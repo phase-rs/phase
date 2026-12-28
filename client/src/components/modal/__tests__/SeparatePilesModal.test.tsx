@@ -43,6 +43,10 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 
 let compactHeight = false;
 
+afterEach(() => {
+  useMultiplayerStore.setState({ playerNames: new Map() });
+});
+
 vi.mock("../../../hooks/useIsCompactHeight.ts", () => ({
   useIsCompactHeight: () => compactHeight,
 }));
@@ -120,11 +124,12 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
   it.each([
     { compact: false, chooser: { kind: "Opponent" }, instruction: /An opponent will choose one/ },
     { compact: true, chooser: { kind: "Opponent" }, instruction: /An opponent chooses one/ },
-    { compact: false, chooser: { kind: "Seat", player: 1 }, instruction: /Player 2 will choose one/ },
-    { compact: true, chooser: { kind: "Seat", player: 1 }, instruction: /Player 2 chooses one/ },
+    { compact: false, chooser: { kind: "Seat", player: 1 }, instruction: /Morgan will choose one/ },
+    { compact: true, chooser: { kind: "Seat", player: 1 }, instruction: /Morgan chooses one/ },
   ] as const)("renders the engine chooser and faces ($compact, $chooser.kind)", ({
     compact, chooser, instruction,
   }) => {
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Morgan"]]) });
     compactHeight = compact;
     const current = useGameStore.getState().waitingFor;
     if (current?.type !== "SeparatePilesPartition") throw new Error("Expected a partition prompt");
@@ -455,6 +460,12 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
       expect(dispatchMock).not.toHaveBeenCalled();
     });
+  });
+
+  it.each(["Morgan", undefined])("identifies the pile subject with name %s", (name) => {
+    useMultiplayerStore.setState({ playerNames: new Map(name ? [[1, name]] : []) });
+    render(<CardChoiceModal />);
+    expect(screen.getByText(`Choose one of ${name ?? "Seat 2"}'s piles.`)).toBeInTheDocument();
   });
 
   it("dispatches ChoosePile A", () => {

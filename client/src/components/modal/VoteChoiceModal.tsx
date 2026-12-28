@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 
 import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useSeatNames } from "../../hooks/useSeatNames.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import type { WaitingFor } from "../../adapter/types.ts";
 
@@ -36,14 +38,10 @@ type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
  */
 export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const { t } = useTranslation("game");
+  const viewer = usePlayerId();
+  const seatLabel = useSeatNames(viewer);
   const dispatch = useGameDispatch();
   const [selected, setSelected] = useState<number | null>(null);
-  // Frontend renders engine-provided state. The Player struct does not yet
-  // carry a display name (would require lobby/persistence plumbing across
-  // engine + server), so we fall back to the 1-indexed seat ordinal here.
-  // Tracked as a follow-up; the engine-side `Player.name` field is the
-  // correct long-term home for this label.
-  const subjectName = t("voteChoice.subjectName", { number: data.player + 1 });
   const isObjectVote = data.candidate_objects.length > 0;
   // The engine names the candidates that can no longer be voted for.
   const isWithdrawn = (index: number) => data.withdrawn_candidates?.includes(index) ?? false;
@@ -64,7 +62,9 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const isLabelingMode = data.actor.type === "Delegated";
   const title = isLabelingMode ? t("voteChoice.titleLabel") : t("voteChoice.titleVote");
   const subtitle = isLabelingMode
-    ? t("voteChoice.subtitleLabel", { name: subjectName })
+    ? data.player === viewer
+      ? t("voteChoice.subtitleLabelSelf")
+      : t("voteChoice.subtitleLabel", { name: seatLabel(data.player) })
     : data.remaining_votes > 1
       ? t("voteChoice.subtitleVoteRemaining", { count: data.remaining_votes })
       : t("voteChoice.subtitleVote");

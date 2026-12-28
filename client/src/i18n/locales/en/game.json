@@ -1496,7 +1496,7 @@
       "titleChooseOne": "{{effect}} Unless You Pay One",
       "dontPay": "Don’t Pay",
       "takeEffect": "Take the Effect",
-      "priorChoice": "Player {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "Splice onto Arcane?",
@@ -1513,7 +1513,7 @@
       "choosePair": "Choose Cards to Meld",
       "into": "Meld into {{result}}",
       "chooseAttackTarget": "Choose What It Attacks",
-      "player": "Player {{id}}",
+      "chooseAttackTargetFor": "Choose what {{name}} attacks",
       "permanent": "Permanent {{id}}"
     },
     "debug": {
@@ -3091,7 +3091,6 @@
     "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "An opponent",
-    "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",
     "partitionSubtitleRemaining_one": "Separate your creatures into two piles. {{chooser}} will choose one. ({{count}} more player after you)",
@@ -3162,10 +3161,10 @@
     "reportWhatHappened": "**What happened**\n_briefly describe what you were doing_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
-    "subjectName": "Player {{number}}",
     "titleLabel": "Label Player",
     "titleVote": "Vote",
     "subtitleLabel": "Choose a label for {{name}}",
+    "subtitleLabelSelf": "Choose a label for yourself",
     "subtitleVoteRemaining": "Cast a vote ({{count}} remaining)",
     "subtitleVote": "Cast your vote"
   },

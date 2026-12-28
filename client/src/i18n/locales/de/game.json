@@ -1457,7 +1457,7 @@
       "titleChooseOne": "{{effect}}, sofern du nicht eines bezahlst",
       "dontPay": "Nicht bezahlen",
       "takeEffect": "Den Effekt hinnehmen",
-      "priorChoice": "Spieler {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "An Arkan koppeln?",
@@ -1474,7 +1474,7 @@
       "choosePair": "Wähle die zu verschmelzenden Karten",
       "into": "Zu {{result}} verschmelzen",
       "chooseAttackTarget": "Wähle, was angegriffen wird",
-      "player": "Spieler {{id}}",
+      "chooseAttackTargetFor": "Wähle, was {{name}} angreift",
       "permanent": "Bleibende Karte {{id}}"
     },
     "debug": {
@@ -3047,7 +3047,6 @@
     "partitionLibrarySubtitle": "Teile die Karten in zwei Stapel. {{chooser}} wählt einen aus.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Ein Gegner",
-    "chooserName": "Spieler {{number}}",
     "partitionTitle": "In zwei Stapel aufteilen",
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",
     "partitionSubtitleRemaining_one": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen. ({{count}} weiterer Spieler nach dir)",
@@ -3060,9 +3059,9 @@
     "pileAria": "{{name}} — Stapel {{pile}}",
     "pileBadge": "Stapel {{pile}}",
     "chooseTitle": "Wähle einen Stapel",
-    "chooseSubtitle": "Wähle einen von {{subject}}s Stapeln.",
-    "chooseSubtitleRemaining_one": "Wähle einen von {{subject}}s Stapeln. ({{count}} weitere Aufteilung danach)",
-    "chooseSubtitleRemaining_other": "Wähle einen von {{subject}}s Stapeln. ({{count}} weitere Aufteilungen danach)",
+    "chooseSubtitle": "Wähle einen der Stapel von {{subject}}.",
+    "chooseSubtitleRemaining_one": "Wähle einen der Stapel von {{subject}}. ({{count}} weitere Aufteilung danach)",
+    "chooseSubtitleRemaining_other": "Wähle einen der Stapel von {{subject}}. ({{count}} weitere Aufteilungen danach)",
     "pileHeader": "Stapel {{pile}} ({{count}})",
     "empty": "(leer)",
     "choosePileA": "Stapel A wählen",
@@ -3118,10 +3117,10 @@
     "reportWhatHappened": "**Was ist passiert**\n_beschreibe kurz, was du gerade getan hast_\n\n**Diagnose**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
-    "subjectName": "Spieler {{number}}",
     "titleLabel": "Spieler kennzeichnen",
     "titleVote": "Abstimmen",
     "subtitleLabel": "Wähle eine Kennzeichnung für {{name}}",
+    "subtitleLabelSelf": "Wähle eine Kennzeichnung für dich selbst",
     "subtitleVoteRemaining": "Gib eine Stimme ab ({{count}} verbleibend)",
     "subtitleVote": "Gib deine Stimme ab"
   },

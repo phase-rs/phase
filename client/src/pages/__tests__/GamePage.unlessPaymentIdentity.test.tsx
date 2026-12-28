@@ -150,7 +150,7 @@ function seedPrompt(waitingFor: unknown, activePlayerId: number) {
 function clearSession() {
   act(() => {
     useGameStore.setState({ gameId: null, gameState: null, waitingFor: null, adapter: null });
-    useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
+    useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
   });
 }
 
@@ -246,11 +246,11 @@ describe("GamePage unless-payment card identity", () => {
         gameState: state,
         waitingFor: paymentPrompt(2, null) as never,
       });
-      useMultiplayerStore.setState({ activePlayerId: 2, isSpectator: false });
+      useMultiplayerStore.setState({ activePlayerId: 2, isSpectator: false, playerNames: new Map([[0, "Dana"], [1, "Morgan"]]) });
     });
     render(gamePageTree());
 
-    expect(await screen.findByText("Player 1: Grizzly Bears")).toBeInTheDocument();
-    expect(screen.getByText(/Player 2:/)).toBeInTheDocument();
+    expect(await screen.findByText("Dana: Grizzly Bears")).toBeInTheDocument();
+    expect(screen.getByText(/Morgan:/)).toBeInTheDocument();
   });
 });

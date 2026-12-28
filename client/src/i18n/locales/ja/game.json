@@ -1496,7 +1496,7 @@
       "titleChooseOne": "いずれかを支払わなければ：{{effect}}",
       "dontPay": "支払わない",
       "takeEffect": "効果を受ける",
-      "priorChoice": "プレイヤー{{id}}：{{choice}}"
+      "priorChoice": "{{name}}：{{choice}}"
     },
     "spliceOffer": {
       "title": "秘儀に連繋しますか？",
@@ -1513,7 +1513,7 @@
       "choosePair": "合体するカードを選択",
       "into": "{{result}}に合体",
       "chooseAttackTarget": "攻撃先を選択",
-      "player": "プレイヤー{{id}}",
+      "chooseAttackTargetFor": "{{name}}の攻撃先を選択",
       "permanent": "パーマネント{{id}}"
     },
     "debug": {
@@ -3091,7 +3091,6 @@
     "partitionLibrarySubtitle": "カードを2つの束に分ける。{{chooser}}が一方を選ぶ。",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "対戦相手１人",
-    "chooserName": "プレイヤー{{number}}",
     "partitionTitle": "2つの束に分ける",
     "partitionSubtitle": "あなたのクリーチャーを2つの束に分ける。{{chooser}}が1つを選ぶ。",
     "partitionSubtitleRemaining_one": "あなたのクリーチャーを2つの束に分ける。{{chooser}}が1つを選ぶ。（あなたの後に残りプレイヤー{{count}}人）",
@@ -3144,10 +3143,10 @@
     "reportWhatHappened": "**何が起きたか**\n_何をしていたかを簡潔に説明_\n\n**診断**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
-    "subjectName": "プレイヤー{{number}}",
     "titleLabel": "プレイヤーにラベルを付ける",
     "titleVote": "投票",
     "subtitleLabel": "{{name}}のラベルを選択",
+    "subtitleLabelSelf": "自分のラベルを選択",
     "subtitleVoteRemaining": "投票する（残り{{count}}）",
     "subtitleVote": "投票する"
   },

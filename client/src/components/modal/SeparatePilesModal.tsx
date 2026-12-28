@@ -6,6 +6,7 @@ import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { CardImage } from "../card/CardImage.tsx";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useSeatNames } from "../../hooks/useSeatNames.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useChoiceCardLayout } from "../../hooks/useChoiceCardLayout.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
@@ -64,6 +65,7 @@ export function SeparatePilesPartitionModal({
 }: {
   data: SeparatePilesPartition["data"];
 }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -97,7 +99,7 @@ export function SeparatePilesPartitionModal({
   const chooser = data.chooser;
   const chooserName = chooser.kind === "Opponent"
     ? t("separatePiles.opponentChooserName")
-    : t("separatePiles.chooserName", { number: chooser.player + 1 });
+    : seatLabel(chooser.player);
   const remaining = data.remaining_subjects.length;
   const faceDownFirst = pileDisplay?.faces === "FaceDownFirst";
   const faceDownLabel = t("separatePiles.faceDown");
@@ -232,6 +234,7 @@ export function SeparatePilesChoiceModal({
 }: {
   data: SeparatePilesChoice["data"];
 }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -247,7 +250,7 @@ export function SeparatePilesChoiceModal({
     dispatch({ type: "ChoosePile", data: { pile: { type: "B" } } });
   }, [dispatch]);
 
-  const subjectName = t("separatePiles.chooserName", { number: data.current.subject + 1 });
+  const subjectName = seatLabel(data.current.subject);
   const pendingCount = data.pending.length;
   const subtitle = pendingCount > 0
     ? t("separatePiles.chooseSubtitleRemaining", { subject: subjectName, count: pendingCount })

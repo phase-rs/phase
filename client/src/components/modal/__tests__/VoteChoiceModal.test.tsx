@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { VoteChoiceModal } from "../VoteChoiceModal.tsx";
 
 const dispatch = vi.fn<(action: GameAction) => void>();
@@ -29,10 +31,35 @@ function objectVote(withdrawn_candidates?: number[]): VoteChoice["data"] {
 
 afterEach(() => {
   cleanup();
+  useMultiplayerStore.setState({ playerNames: new Map(), activePlayerId: null });
+  useGameStore.setState({ gameMode: null });
   dispatch.mockClear();
 });
 
 describe("VoteChoiceModal", () => {
+  it.each(["Morgan", undefined])("labels the delegated subject with name %s", (name) => {
+    useMultiplayerStore.setState({ playerNames: new Map(name ? [[2, name]] : []) });
+    render(<VoteChoiceModal data={{ ...objectVote(), actor: { type: "Delegated", data: 0 } }} />);
+    expect(screen.getByText(`Choose a label for ${name ?? "Seat 3"}`)).toBeInTheDocument();
+  });
+
+  it.each([1, 2])("names the subject when the viewer controls actor %i", (actor) => {
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({
+      activePlayerId: 0,
+      playerNames: new Map([[0, "Dana"], [1, "Alex"], [2, "Morgan"]]),
+    });
+    render(<VoteChoiceModal data={{ ...objectVote(), actor: { type: "Delegated", data: actor } }} />);
+    expect(screen.getByText("Choose a label for Morgan")).toBeInTheDocument();
+  });
+
+  it("asks for a label for yourself when the subject is the viewer", () => {
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 2, playerNames: new Map([[2, "Morgan"]]) });
+    render(<VoteChoiceModal data={{ ...objectVote(), actor: { type: "Delegated", data: 1 } }} />);
+    expect(screen.getByText("Choose a label for yourself")).toBeInTheDocument();
+  });
+
   it("submits an object vote by its position in the engine's list", () => {
     render(<VoteChoiceModal data={objectVote([0])} />);
     fireEvent.click(screen.getByRole("button", { name: "Llanowar Elves" }));

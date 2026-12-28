@@ -114,12 +114,12 @@ const MELD_PROMPTS = [
         valid_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }],
       },
     },
-    shows: /Choose What It Attacks/,
+    shows: /Choose what Ragavan attacks/,
   },
   {
     name: "the attack target of the melded creature",
     waitingFor: { type: "MeldAttackTargetChoice", data: { player: 0, context: MELD_PAIR, valid_targets: MELD_ATTACK_TARGETS } },
-    shows: /Choose What It Attacks/,
+    shows: /Choose what Mishra, Lost to Phyrexia attacks/,
   },
   {
     name: "the cards to meld",
@@ -428,7 +428,7 @@ describe("GamePage watching a game", () => {
     act(() => useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false }));
     showGame("join", MELD_PROMPTS[0].waitingFor);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Player 2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Seat 3" }));
 
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
       type: "ChooseEntryAttackTarget",

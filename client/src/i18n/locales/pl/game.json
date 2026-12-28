@@ -1457,7 +1457,7 @@
       "titleChooseOne": "{{effect}}, chyba że zapłacisz jeden",
       "dontPay": "Nie płać",
       "takeEffect": "Przyjmij efekt",
-      "priorChoice": "Gracz {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "Połącz z Arcane?",
@@ -1474,7 +1474,7 @@
       "choosePair": "Wybierz karty do scalenia",
       "into": "Scal w {{result}}",
       "chooseAttackTarget": "Wybierz, co atakuje",
-      "player": "Gracz {{id}}",
+      "chooseAttackTargetFor": "Wybierz, co atakuje {{name}}",
       "permanent": "Permanent {{id}}"
     },
     "debug": {
@@ -3047,7 +3047,6 @@
     "partitionLibrarySubtitle": "Rozdziel karty na dwa stosy. {{chooser}} wybierze jeden.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Przeciwnik",
-    "chooserName": "Gracz {{number}}",
     "partitionTitle": "Rozdziel na dwa stosy",
     "partitionSubtitle": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden.",
     "partitionSubtitleRemaining_one": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden. ({{count}} gracz więcej po tobie)",
@@ -3118,10 +3117,10 @@
     "reportWhatHappened": "**Co się stało**\n_opisz krótko, co robiłeś_\n\n**Diagnostyka**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
-    "subjectName": "Gracz {{number}}",
     "titleLabel": "Oznacz gracza",
     "titleVote": "Głosuj",
     "subtitleLabel": "Wybierz oznaczenie dla {{name}}",
+    "subtitleLabelSelf": "Wybierz oznaczenie dla siebie",
     "subtitleVoteRemaining": "Oddaj głos (pozostało {{count}})",
     "subtitleVote": "Oddaj swój głos"
   },

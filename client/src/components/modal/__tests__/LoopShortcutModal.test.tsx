@@ -394,6 +394,14 @@ function seed(
   setGameStoreForTest({ gameState, waitingFor, viewerInteraction });
 }
 
+beforeEach(() => {
+  useMultiplayerStore.setState({ playerNames: new Map([[0, "Dana"], [1, "Morgan"], [2, "Alex"], [3, "Sam"]]) });
+});
+
+afterEach(() => {
+  useMultiplayerStore.setState({ playerNames: new Map() });
+});
+
 describe("LoopShortcutModal", () => {
   beforeEach(() => {
     dispatchMock.mockReset();
@@ -706,15 +714,15 @@ describe("LoopShortcutModal", () => {
     render(<DeclareShortcutModal />);
 
     expect(screen.getByText("Repeating 4 times produces:")).toBeInTheDocument();
-    expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-40 life — Morgan")).toBeInTheDocument();
     expect(screen.getByText("12 mana")).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "2" } });
     expect(screen.getByText("Repeating 2 times produces:")).toBeInTheDocument();
-    expect(screen.getByText("-7 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-7 life — Morgan")).toBeInTheDocument();
     expect(screen.getByText("3 mana")).toBeInTheDocument();
-    expect(screen.queryByText("-40 life — P2")).toBeNull();
-    expect(screen.queryByText("-20 life — P2")).toBeNull();
+    expect(screen.queryByText("-40 life — Morgan")).toBeNull();
+    expect(screen.queryByText("-20 life — Morgan")).toBeNull();
   });
 
   // The engine samples the count window, so a count inside it may carry no element. The match is
@@ -735,13 +743,13 @@ describe("LoopShortcutModal", () => {
     render(<DeclareShortcutModal />);
 
     // Paired positive: the suggested count IS published and renders.
-    expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-40 life — Morgan")).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "3" } });
     expect(screen.queryByText(/produces:/)).toBeNull();
-    expect(screen.queryByText("-5 life — P2")).toBeNull();
-    expect(screen.queryByText("-40 life — P2")).toBeNull();
-    expect(screen.queryByText("-15 life — P2")).toBeNull();
+    expect(screen.queryByText("-5 life — Morgan")).toBeNull();
+    expect(screen.queryByText("-40 life — Morgan")).toBeNull();
+    expect(screen.queryByText("-15 life — Morgan")).toBeNull();
   });
 
   // An offer that publishes no magnitudes at all renders no preview block, paired against the
@@ -763,7 +771,7 @@ describe("LoopShortcutModal", () => {
       offer([{ count: 4, entries: [{ family: "life", player: 1, amount: -40 }] }]),
     );
     render(<DeclareShortcutModal />);
-    expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-40 life — Morgan")).toBeInTheDocument();
   });
 
   // CR 733.2a: the outcome line renders the ENGINE's projection for the selected ending and never
@@ -1033,7 +1041,7 @@ describe("LoopShortcutModal", () => {
   /** The allocation rows in render order. `getAllByText` throws on an empty match, which is the
    *  query's own control against an assertion satisfied by rendering nothing. */
   const allocationRows = () =>
-    screen.getAllByText(/^P\d+ — ×\d+$/).map((node) => node.textContent);
+    screen.getAllByText(/ ×\d+$/).map((node) => node.textContent);
 
   // Every rendered magnitude is a direct read of a published entry. The discriminator is
   // the MUTATION: the same seed re-rendered with ONE published entry changed must render a
@@ -1046,6 +1054,7 @@ describe("LoopShortcutModal", () => {
   // lines beside them, and it is the object the responder names a place in. Distinct seats and
   // distinct magnitudes, so a reversal is a different list.
   it("renders the published element's magnitude, and follows it when it changes", () => {
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Morgan"]]) });
     const render_at = (amount: number) => {
       cleanup();
       seed(
@@ -1068,16 +1077,16 @@ describe("LoopShortcutModal", () => {
     };
 
     render_at(-13);
-    expect(screen.getByText("-13 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-13 life — Morgan")).toBeInTheDocument();
     expect(screen.getByText("Proposed declaration:")).toBeInTheDocument();
-    expect(allocationRows()).toEqual(["P2 — ×2", "P3 — ×5"]);
+    expect(allocationRows()).toEqual(["Morgan — ×2", "Seat 3 — ×5"]);
 
     render_at(-29);
-    expect(screen.getByText("-29 life — P2")).toBeInTheDocument();
-    expect(screen.queryByText("-13 life — P2")).not.toBeInTheDocument();
+    expect(screen.getByText("-29 life — Morgan")).toBeInTheDocument();
+    expect(screen.queryByText("-13 life — Morgan")).not.toBeInTheDocument();
     // The partition is unchanged, so the magnitude moved BECAUSE the published entry did —
     // not because anything the modal computes from the allocation did.
-    expect(allocationRows()).toEqual(["P2 — ×2", "P3 — ×5"]);
+    expect(allocationRows()).toEqual(["Morgan — ×2", "Seat 3 — ×5"]);
   });
 
   // The degrade half: a respond window whose spec carries NO declared sequence renders the base
@@ -1107,9 +1116,9 @@ describe("LoopShortcutModal", () => {
     );
     render(<RespondToShortcutModal />);
 
-    expect(screen.getByText("1. P3")).toBeInTheDocument();
-    expect(screen.getByText("2. P1")).toBeInTheDocument();
-    expect(screen.queryByText("2. P3")).not.toBeInTheDocument();
+    expect(screen.getByText("1. Alex")).toBeInTheDocument();
+    expect(screen.getByText("2. Dana")).toBeInTheDocument();
+    expect(screen.queryByText("2. Alex")).not.toBeInTheDocument();
     expect(screen.queryByText(/^Repeating /)).not.toBeInTheDocument();
     expect(screen.queryByText(/ — ×/)).not.toBeInTheDocument();
   });
@@ -1139,15 +1148,15 @@ describe("LoopShortcutModal", () => {
     render(<RespondToShortcutModal />);
 
     // The first decision reaches the responder as the allocation, in its published order.
-    expect(screen.getByText("P2 — ×2")).toBeInTheDocument();
-    expect(screen.getByText("P3 — ×5")).toBeInTheDocument();
+    expect(screen.getByText("Morgan — ×2")).toBeInTheDocument();
+    expect(screen.getByText("Alex — ×5")).toBeInTheDocument();
     // The second reaches it as an ORDER — the assertion that fails before the fix, where a
     // published allocation suppressed every order line.
-    expect(screen.getByText("1. P4")).toBeInTheDocument();
-    expect(screen.getByText("2. P1")).toBeInTheDocument();
+    expect(screen.getByText("1. Sam")).toBeInTheDocument();
+    expect(screen.getByText("2. Dana")).toBeInTheDocument();
     // And the allocated decision is not restated as an order beside its own partition.
-    expect(screen.queryByText("1. P2")).not.toBeInTheDocument();
-    expect(screen.queryByText("2. P3")).not.toBeInTheDocument();
+    expect(screen.queryByText("1. Morgan")).not.toBeInTheDocument();
+    expect(screen.queryByText("2. Alex")).not.toBeInTheDocument();
 
     // The other half of the same reduction: with NO allocation to state, both decisions publish
     // an order and both must render — a renderer reading `points.find(…)` renders only the first.
@@ -1155,10 +1164,10 @@ describe("LoopShortcutModal", () => {
     seed(buildRespondToShortcutWaitingFor(), {}, respondInteraction({ points }, candidates));
     render(<RespondToShortcutModal />);
 
-    expect(screen.getByText("1. P2")).toBeInTheDocument();
-    expect(screen.getByText("2. P3")).toBeInTheDocument();
-    expect(screen.getByText("1. P4")).toBeInTheDocument();
-    expect(screen.getByText("2. P1")).toBeInTheDocument();
+    expect(screen.getByText("1. Morgan")).toBeInTheDocument();
+    expect(screen.getByText("2. Alex")).toBeInTheDocument();
+    expect(screen.getByText("1. Sam")).toBeInTheDocument();
+    expect(screen.getByText("2. Dana")).toBeInTheDocument();
   });
 
   // Hostile: the allocation is stated over the SECOND announced-target decision. Only the
@@ -1187,13 +1196,13 @@ describe("LoopShortcutModal", () => {
     );
     render(<RespondToShortcutModal />);
 
-    expect(allocationRows()).toEqual(["P4 — ×3", "P1 — ×4"]);
+    expect(allocationRows()).toEqual(["Sam — ×3", "Dana — ×4"]);
     // The decision with no allocation over it states its order...
-    expect(screen.getByText("1. P2")).toBeInTheDocument();
-    expect(screen.getByText("2. P3")).toBeInTheDocument();
+    expect(screen.getByText("1. Morgan")).toBeInTheDocument();
+    expect(screen.getByText("2. Alex")).toBeInTheDocument();
     // ...and the allocated one is not restated as an order beside its own partition.
-    expect(screen.queryByText("1. P4")).not.toBeInTheDocument();
-    expect(screen.queryByText("2. P1")).not.toBeInTheDocument();
+    expect(screen.queryByText("1. Sam")).not.toBeInTheDocument();
+    expect(screen.queryByText("2. Dana")).not.toBeInTheDocument();
   });
 
   // Hostile: a declared element with EMPTY entries renders no preview block — the shared
@@ -1214,8 +1223,8 @@ describe("LoopShortcutModal", () => {
     );
     render(<RespondToShortcutModal />);
 
-    expect(screen.getByText("P2 — ×2")).toBeInTheDocument();
-    expect(screen.getByText("P3 — ×5")).toBeInTheDocument();
+    expect(screen.getByText("Morgan — ×2")).toBeInTheDocument();
+    expect(screen.getByText("Alex — ×5")).toBeInTheDocument();
     expect(screen.queryByText(/^Repeating /)).not.toBeInTheDocument();
   });
 
@@ -1241,7 +1250,7 @@ describe("LoopShortcutModal", () => {
       );
       render(<RespondToShortcutModal />);
 
-      expect(screen.getByText("1. P3")).toBeInTheDocument();
+      expect(screen.getByText("1. Alex")).toBeInTheDocument();
       expect(screen.getByText(`1. ${first}'s replacement effect`)).toBeInTheDocument();
       expect(screen.getByText(`2. ${second}'s replacement effect`)).toBeInTheDocument();
       cleanup();
@@ -1492,15 +1501,15 @@ describe("LoopShortcutModal", () => {
     render(<DeclareShortcutModal />);
 
     // leg A — unedited: the published split renders, and so do its life lines.
-    expect(screen.getByText("-2 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-2 life — Morgan")).toBeInTheDocument();
     const imgCount = screen.getAllByRole("img").length;
     expect(imgCount).toBeGreaterThan(1);
     expect(screen.queryByText(/custom distribution/i)).toBeNull();
 
     // leg B — authored away from the published split.
-    fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
-    fireEvent.change(allocationRow("P3"), { target: { value: "2" } });
-    expect(screen.queryByText("-2 life — P2")).toBeNull();
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "3" } });
+    fireEvent.change(allocationRow("Alex"), { target: { value: "2" } });
+    expect(screen.queryByText("-2 life — Morgan")).toBeNull();
     expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
     fireEvent.click(confirmButton());
     expect(submittedPins()).toEqual([
@@ -1513,7 +1522,7 @@ describe("LoopShortcutModal", () => {
 
     // Hostile sibling: clearing the edit restores the published split, so the gate is two-way.
     fireEvent.click(screen.getByRole("button", { name: "Reset to the even split" }));
-    expect(screen.getByText("-2 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-2 life — Morgan")).toBeInTheDocument();
     vi.mocked(dispatchInteraction).mockClear();
     fireEvent.click(confirmButton());
     expect(submittedPins()).toEqual([
@@ -1803,15 +1812,15 @@ describe("LoopShortcutModal", () => {
     // leg A — both windows are the engine's.
     expect(countBox()).toHaveAttribute("aria-valuemin", "1");
     expect(countBox()).toHaveAttribute("aria-valuemax", "5");
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuemax", "5");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuemax", "5");
     fireEvent.change(countBox(), { target: { value: "3" } });
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuemax", "3");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuemax", "3");
     fireEvent.change(countBox(), { target: { value: "5" } });
 
     // leg B — an out-of-window row entry is REFUSED and left VISIBLE, never coerced into range.
-    fireEvent.change(allocationRow("P2"), { target: { value: "6" } });
-    expect(allocationRow("P2")).toHaveValue("6");
-    expect(allocationRow("P2")).toHaveAttribute("aria-invalid", "true");
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "6" } });
+    expect(allocationRow("Morgan")).toHaveValue("6");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-invalid", "true");
     expect(confirmButton()).toBeDisabled();
     fireEvent.click(confirmButton());
     expect(dispatchInteraction).not.toHaveBeenCalled();
@@ -1819,8 +1828,8 @@ describe("LoopShortcutModal", () => {
 
     // Paired positive in the same row: a legal partition re-enables Confirm and is what goes out,
     // so a modal whose Confirm never enables cannot satisfy leg B.
-    fireEvent.change(allocationRow("P2"), { target: { value: "4" } });
-    fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "4" } });
+    fireEvent.change(allocationRow("Alex"), { target: { value: "1" } });
     expect(confirmButton()).toBeEnabled();
     fireEvent.click(confirmButton());
     expect(submittedPins()).toEqual([
@@ -1853,9 +1862,9 @@ describe("LoopShortcutModal", () => {
 
     // Positive reach-guard: the edits actually LANDED, so "back to default" cannot pass on a
     // control that never accepted input.
-    fireEvent.change(allocationRow("P2"), { target: { value: "1" } });
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Take optional ability 1" }));
-    expect(allocationRow("P2")).toHaveValue("1");
+    expect(allocationRow("Morgan")).toHaveValue("1");
     expect(screen.getByRole("button", { name: "Take optional ability 1" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -1867,7 +1876,7 @@ describe("LoopShortcutModal", () => {
       fixedOffer("session.0.2"),
     );
     view.rerender(<DeclareShortcutModal />);
-    expect(allocationRow("P2")).toHaveValue("3");
+    expect(allocationRow("Morgan")).toHaveValue("3");
     expect(screen.getByRole("button", { name: "Take optional ability 1" })).toHaveAttribute(
       "aria-pressed",
       "false",
@@ -1930,7 +1939,7 @@ describe("LoopShortcutModal", () => {
     render(<DeclareShortcutModal />);
 
     // Reach-guard: the modal rendered its published state rather than nothing.
-    expect(screen.getByText("-9 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("-9 life — Morgan")).toBeInTheDocument();
     // The allocation control is absent. The name filter is required: the count picker is itself a
     // spinbutton on a Fixed offer. Positive control for this query: P5-1 and P5-11 find them.
     expect(screen.queryAllByRole("spinbutton", { name: /repetitions for/i })).toHaveLength(0);
@@ -2006,14 +2015,14 @@ describe("LoopShortcutModal", () => {
 
     // leg A — at the published count the rows read the published split and Confirm is enabled, so
     // a modal that never enables cannot satisfy this row.
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "4");
-    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "4");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "4");
+    expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", "4");
     expect(confirmButton()).toBeEnabled();
 
     // leg B — the gap, with nothing to seed from: the transport cannot answer.
     fireEvent.change(countBox(), { target: { value: "5" } });
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "0");
-    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "0");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "0");
+    expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", "0");
     expect(screen.queryByText(/produces:/)).toBeNull();
     expect(confirmButton()).toBeDisabled();
     fireEvent.click(confirmButton());
@@ -2022,8 +2031,8 @@ describe("LoopShortcutModal", () => {
 
     // leg C — authoring a partition there enables Confirm and dispatches it, under the count the
     // player picked.
-    fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
-    fireEvent.change(allocationRow("P3"), { target: { value: "2" } });
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "3" } });
+    fireEvent.change(allocationRow("Alex"), { target: { value: "2" } });
     expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
     expect(confirmButton()).toBeEnabled();
     fireEvent.click(confirmButton());
@@ -2040,8 +2049,8 @@ describe("LoopShortcutModal", () => {
     // filter rather than declared.
     vi.mocked(dispatchInteraction).mockClear();
     fireEvent.change(countBox(), { target: { value: "1" } });
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "1");
-    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "0");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "1");
+    expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", "0");
     expect(confirmButton()).toBeEnabled();
     fireEvent.click(confirmButton());
     expect(submittedPins()).toEqual([{ group: 2, choiceIds: ["k4"], amounts: [amt("k4", 1)] }]);
@@ -2073,7 +2082,7 @@ describe("LoopShortcutModal", () => {
 
     // The player arm is the paired positive.
     expect(
-      screen.getByRole("spinbutton", { name: "Repetitions for P2" }),
+      screen.getByRole("spinbutton", { name: "Repetitions for Morgan" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("spinbutton", { name: "Repetitions for comboShortcut.confirm" }),
@@ -2125,7 +2134,7 @@ describe("LoopShortcutModal", () => {
     fireEvent.change(countBox(), { target: { value: "18" } });
     fireEvent.click(screen.getByRole("button", { name: "Take optional ability 1" }));
     fireEvent.keyDown(countBox(), { key: "Enter" });
-    fireEvent.keyDown(allocationRow("P2"), { key: "Enter" });
+    fireEvent.keyDown(allocationRow("Morgan"), { key: "Enter" });
     expect(dispatchInteraction).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
 
@@ -2185,10 +2194,10 @@ describe("LoopShortcutModal", () => {
 
     // Reach-guard: the allocation panel is mounted, and each box carries both names — the
     // accessible one queried here and the visible one asserted below.
-    expect(allocationRow("P2")).toBeInTheDocument();
+    expect(allocationRow("Morgan")).toBeInTheDocument();
     // Each victim's box states WHICH victim it is. Drop the visible subject and these three
     // spinboxes are indistinguishable on screen, so each of these three queries fails.
-    for (const seat of ["P2", "P3", "P4"]) {
+    for (const seat of ["Morgan", "Alex", "Sam"]) {
       expect(screen.getByText(seat), seat).toBeInTheDocument();
     }
     // Two may panels, two DIFFERENT visible headings. `getByText` throws when more than one node
@@ -2243,9 +2252,9 @@ describe("LoopShortcutModal", () => {
     expect(allocationNames).toEqual(
       expect.arrayContaining([
         "Decrease the number of iterations",
-        "Decrease repetitions for P2",
-        "Decrease repetitions for P3",
-        "Decrease repetitions for P4",
+        "Decrease repetitions for Morgan",
+        "Decrease repetitions for Alex",
+        "Decrease repetitions for Sam",
       ]),
     );
     expect(allocationNames.filter((n) => n.length === 0)).toEqual([]);
@@ -2280,7 +2289,7 @@ describe("LoopShortcutModal", () => {
 
     // Reach-guard: the offer took the pin route (the allocation control beside the panel is only
     // rendered there), so the single panel below is a rendered may point, not an absent one.
-    expect(allocationRow("P2")).toBeInTheDocument();
+    expect(allocationRow("Morgan")).toBeInTheDocument();
     // The whole set of headings, so an "ability 1" that renders ALONGSIDE a stray "ability 2"
     // cannot pass. `getAllByText` throws on an empty match, which is the query's own control.
     expect(screen.getAllByText(/^Optional ability \d+ —/).map((n) => n.textContent)).toEqual([
@@ -2405,13 +2414,13 @@ function seedPreviewOffer(store: StoreOverrides = {}) {
 /** Author the 4/1 split. The first edit leaves the declaration INCOMPLETE (the rows sum to 6),
  *  so exactly one settled declaration reaches the effect. */
 function authorFourOne() {
-  fireEvent.change(allocationRow("P2"), { target: { value: "4" } });
-  fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+  fireEvent.change(allocationRow("Morgan"), { target: { value: "4" } });
+  fireEvent.change(allocationRow("Alex"), { target: { value: "1" } });
 }
 
 function authorOneFour() {
-  fireEvent.change(allocationRow("P2"), { target: { value: "1" } });
-  fireEvent.change(allocationRow("P3"), { target: { value: "4" } });
+  fireEvent.change(allocationRow("Morgan"), { target: { value: "1" } });
+  fireEvent.change(allocationRow("Alex"), { target: { value: "4" } });
 }
 
 /** An adapter implementing only what the seam's guards read, plus whatever a row installs. */
@@ -2461,7 +2470,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
 
       authorFourOne();
 
-      expect(await screen.findByText(`${amount} life — P3`)).toBeInTheDocument();
+      expect(await screen.findByText(`${amount} life — Alex`)).toBeInTheDocument();
       expect(screen.queryByText(/custom distribution/i)).toBeNull();
     }
   });
@@ -2503,7 +2512,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
     authorFourOne();
 
     expect(await screen.findByText(/custom distribution/i)).toBeInTheDocument();
-    expect(screen.queryByText(/life — P3$/)).toBeNull();
+    expect(screen.queryByText(/life — Alex$/)).toBeNull();
 
     cleanup();
     const previewInteraction = vi.fn((request: InteractionPreviewRequest) =>
@@ -2513,7 +2522,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
     render(<DeclareShortcutModal />);
     authorFourOne();
 
-    expect(await screen.findByText("-9 life — P3")).toBeInTheDocument();
+    expect(await screen.findByText("-9 life — Alex")).toBeInTheDocument();
     expect(screen.queryByText(/custom distribution/i)).toBeNull();
   });
 
@@ -2546,7 +2555,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
     });
 
     expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
-    expect(screen.queryByText(/life — P\d/)).toBeNull();
+    expect(screen.queryByText(/life —/)).toBeNull();
     expect(screen.queryByText(/Repeating/)).toBeNull();
 
     // MANDATORY PAIRED POSITIVE: identical mechanics, ONE entry added to the SAME element, and the
@@ -2571,7 +2580,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByText("-9 life — P3")).toBeInTheDocument();
+    expect(screen.getByText("-9 life — Alex")).toBeInTheDocument();
     expect(screen.queryByText(/custom distribution/i)).toBeNull();
   });
 
@@ -2619,7 +2628,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
     // PAIRED POSITIVE: the same spy IS called once the split is authored, so "not called" is a
     // gate rather than a dead fixture.
     authorFourOne();
-    expect(await screen.findByText("-9 life — P3")).toBeInTheDocument();
+    expect(await screen.findByText("-9 life — Alex")).toBeInTheDocument();
     expect(previewInteraction).toHaveBeenCalledOnce();
   });
 
@@ -2654,8 +2663,8 @@ describe("DeclareShortcutModal — authored-split preview", () => {
 
     // PAIRED POSITIVE: the two answers carry DIFFERENT non-empty entries, so "renders the later
     // one" is distinguishable from "renders nothing".
-    expect(await screen.findByText("-1 life — P3")).toBeInTheDocument();
-    expect(screen.queryByText("-4 life — P3")).toBeNull();
+    expect(await screen.findByText("-1 life — Alex")).toBeInTheDocument();
+    expect(screen.queryByText("-4 life — Alex")).toBeNull();
   });
 
   // Row 10b: the board-identity latch. `requestId` cannot catch this — the engine answered the
@@ -2682,7 +2691,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
     });
 
     expect(await screen.findByText(/custom distribution/i)).toBeInTheDocument();
-    expect(screen.queryByText("-9 life — P3")).toBeNull();
+    expect(screen.queryByText("-9 life — Alex")).toBeNull();
 
     // MANDATORY PAIRED POSITIVE: the same answer with the epoch UNCHANGED does render, so the
     // discard is a branch rather than a render that never happens.
@@ -2696,7 +2705,7 @@ describe("DeclareShortcutModal — authored-split preview", () => {
       gates[0]();
       await Promise.resolve();
     });
-    expect(await screen.findByText("-9 life — P3")).toBeInTheDocument();
+    expect(await screen.findByText("-9 life — Alex")).toBeInTheDocument();
   });
 
   // Row 11: an adapter that cannot submit produces a user-visible error. With the guard above
@@ -2746,11 +2755,11 @@ describe("DeclareShortcutModal — authored-split preview", () => {
       // gate asks nothing and the rows read the published split.
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(previewInteraction).not.toHaveBeenCalled();
-      expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "3");
-      expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "2");
+      expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "3");
+      expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", "2");
 
       fireEvent.change(countBox(), { target: { value: "4" } });
-      expect(await screen.findByText(`${amount} life — P3`)).toBeInTheDocument();
+      expect(await screen.findByText(`${amount} life — Alex`)).toBeInTheDocument();
 
       // ONE request per settled state, naming nothing over the announced point.
       expect(previewInteraction).toHaveBeenCalledOnce();
@@ -2762,8 +2771,8 @@ describe("DeclareShortcutModal — authored-split preview", () => {
         },
       });
 
-      expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", String(allocation[0].amount));
-      expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", String(allocation[1].amount));
+      expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", String(allocation[0].amount));
+      expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", String(allocation[1].amount));
       expect(confirmButton()).toBeEnabled();
       fireEvent.click(confirmButton());
       expect(vi.mocked(dispatchInteraction).mock.calls[0][0].response).toEqual({
@@ -3032,28 +3041,28 @@ describe("LoopShortcutModal period statement", () => {
     render(<DeclareShortcutModal />);
   }
 
-  function moveTheRepetitionToP3() {
-    fireEvent.change(allocationRow("P2"), { target: { value: "0" } });
-    fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+  function moveTheRepetitionToAlex() {
+    fireEvent.change(allocationRow("Morgan"), { target: { value: "0" } });
+    fireEvent.change(allocationRow("Alex"), { target: { value: "1" } });
   }
 
   it("labels the statement for the suggested targets once the split departs from them", () => {
     renderCountOne("targets");
-    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "1");
-    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "0");
+    expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "1");
+    expect(allocationRow("Alex")).toHaveAttribute("aria-valuenow", "0");
     expect(screen.getByText("One repetition:")).toBeInTheDocument();
     expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
 
-    moveTheRepetitionToP3();
+    moveTheRepetitionToAlex();
     expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
     expect(screen.queryByText("One repetition:")).toBeNull();
-    expect(screen.getByText("2 life — P1")).toBeInTheDocument();
-    expect(screen.getByText("-2 life — P2")).toBeInTheDocument();
+    expect(screen.getByText("2 life — Dana")).toBeInTheDocument();
+    expect(screen.getByText("-2 life — Morgan")).toBeInTheDocument();
   });
 
   it("labels a defender split for the suggested defenders", () => {
     renderCountOne("defender");
-    moveTheRepetitionToP3();
+    moveTheRepetitionToAlex();
     expect(screen.getByText("One repetition, for the suggested defenders:")).toBeInTheDocument();
     expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
   });
@@ -3083,15 +3092,15 @@ describe("LoopShortcutModal period statement", () => {
       render(<DeclareShortcutModal />);
 
       fireEvent.change(countBox(), { target: { value: "4" } });
-      await waitFor(() => expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "2"));
+      await waitFor(() => expect(allocationRow("Morgan")).toHaveAttribute("aria-valuenow", "2"));
       expect(previewInteraction).toHaveBeenCalledOnce();
-      expect(screen.queryAllByText("-8 life — P3")).toHaveLength(entries.length);
+      expect(screen.queryAllByText("-8 life — Alex")).toHaveLength(entries.length);
       expect(screen.getByText("One repetition:")).toBeInTheDocument();
       expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
       expect(screen.queryByText(/custom distribution/i)).toBeNull();
 
-      fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
-      fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+      fireEvent.change(allocationRow("Morgan"), { target: { value: "3" } });
+      fireEvent.change(allocationRow("Alex"), { target: { value: "1" } });
       expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
       if (entries.length === 0) {
         expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
@@ -3172,15 +3181,16 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
       // A published reply spec the view must not read: a non-submitter never receives one.
       respondInteraction({ minIteration: 0, maxIteration: 3 }),
     );
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Dana"], [1, "Morgan"]]) });
     const modal = render(<RespondToShortcutModal />);
     expect(modal.container).toBeEmptyDOMElement();
     modal.unmount();
     render(<RespondToShortcutWatchOverlay />);
 
     expect(screen.getByText("Loop Shortcut Proposed")).toBeInTheDocument();
-    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Dana proposed a loop shortcut. Waiting for Seat 3 to accept it or shorten it.")).toBeInTheDocument();
     expect(screen.getByText("Repeat at most 7 times.")).toBeInTheDocument();
-    expect(screen.getByText("Shortened by P2.")).toBeInTheDocument();
+    expect(screen.getByText("Shortened by Morgan.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Shorten it" })).toBeNull();
     expect(screen.queryByRole("spinbutton")).toBeNull();
@@ -3206,7 +3216,7 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
     useGameStore.setState({ gameMode: "spectate" });
     render(<RespondToShortcutWatchOverlay />);
 
-    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P2 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Dana proposed a loop shortcut. Waiting for Morgan to accept it or shorten it.")).toBeInTheDocument();
     expect(screen.queryByText(/^Shortened by/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
@@ -3236,7 +3246,7 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
       active_player: 0,
     });
     renderGameOverlays();
-    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Dana proposed a loop shortcut. Waiting for Alex to accept it or shorten it.")).toBeInTheDocument();
     expect(blockingLayers()).toEqual([]);
     cleanup();
 
@@ -3271,7 +3281,7 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
     expect(host?.style.transform).toMatch(/translate/);
     const titles = screen.getAllByText("Loop Shortcut Proposed");
     for (const title of titles) expect(transformedAncestor(title)).toBeNull();
-    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Dana proposed a loop shortcut. Waiting for Alex to accept it or shorten it.")).toBeInTheDocument();
     expect(blockingLayers()).toEqual([]);
   });
 });

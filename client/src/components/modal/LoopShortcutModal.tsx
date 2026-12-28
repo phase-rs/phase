@@ -32,6 +32,7 @@ import {
   subscribeDispatchIdle,
 } from "../../game/dispatch.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { useSeatNames } from "../../hooks/useSeatNames.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -182,12 +183,12 @@ function sameAllocation(a: AmountAssignment[], b: AmountAssignment[]): boolean {
 
 /**
  * CR 601.2c: the announcement subject a candidate names, read off the engine's own surfaces —
- * a player seat or an object. The seat label is frontend chrome and is translated; an object's
+ * a player seat or an object. Player names and card names pass through unchanged. An object's
  * `name` is card/engine pass-through and is rendered RAW, falling back to the published
  * `reference` because the binding declares `name` nullable (`client/src/i18n/README.md`).
  */
 function candidateLabel(
-  t: TFunction<"game">,
+  seatLabel: (seat: PlayerId) => string,
   candidates: InteractionChoice[],
   id: InteractionChoiceId,
 ): string {
@@ -195,9 +196,7 @@ function candidateLabel(
   const player = surfaces.find(
     (s): s is Extract<InteractionPresentationSurface, { type: "player" }> => s.type === "player",
   );
-  // The same +1 display formatting `PreviewLines` applies to `entry.player`. Formatting, not
-  // derivation.
-  if (player) return t("lifeTotal.playerLabel", { seat: player.data.seat + 1 });
+  if (player) return seatLabel(player.data.seat);
   const object = surfaces.find(
     (s): s is Extract<InteractionPresentationSurface, { type: "object" }> => s.type === "object",
   );
@@ -296,6 +295,7 @@ function PreviewLines({ preview }: { preview: InteractionShortcutPreview }) {
 
 /** One engine-published magnitude, signed and already multiplied. */
 function EntryLine({ entry }: { entry: InteractionShortcutPreviewEntry }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   return (
     <p className="text-sm text-slate-200 tabular-nums">
@@ -307,9 +307,7 @@ function EntryLine({ entry }: { entry: InteractionShortcutPreviewEntry }) {
         : t("comboShortcut.previewEntryPlayer", {
             amount: entry.amount,
             resource: t(UNBOUNDED_FAMILY_LABEL_KEY[entry.family]),
-            // Seat display numbering, the same +1 formatting `LifeTotal` uses on the engine's
-            // seat id. Formatting, not derivation.
-            player: t("lifeTotal.playerLabel", { seat: entry.player + 1 }),
+            player: seatLabel(entry.player),
           })}
     </p>
   );
@@ -452,6 +450,7 @@ function DeclareShortcutOffer({
   data: Extract<WaitingFor, { type: "LoopShortcut" }>["data"];
   spec: ShortcutSpec | null;
 }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   // Read here rather than passed down: the routing rule and the submission's `interactionId` both
@@ -827,7 +826,7 @@ function DeclareShortcutOffer({
               )}
             </p>
             {targetsControl.point.candidateIds.map((id) => {
-              const subject = candidateLabel(t, candidates, id);
+              const subject = candidateLabel(seatLabel, candidates, id);
               return (
                 <SubjectControl key={id} subject={subject}>
                   <AmountInput
@@ -947,10 +946,6 @@ export function RespondToShortcutModal() {
 
 type RespondData = Extract<WaitingFor, { type: "RespondToShortcut" }>["data"];
 
-function seatLabel(t: TFunction<"game">, player: PlayerId): string {
-  return t("lifeTotal.playerLabel", { seat: player + 1 });
-}
-
 /** Permanently mounted, so assistive technology announces the text when it appears. */
 function DispatchStatus({ idle }: { idle: boolean }) {
   const { t } = useTranslation("game");
@@ -971,6 +966,7 @@ export function RespondToShortcutWatchOverlay() {
 
 /** CR 733.2b: the proposal as every seat that cannot answer it sees it, read-only. */
 function RespondToShortcutWatch({ data }: { data: RespondData }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
   const { proposal } = data;
@@ -982,8 +978,8 @@ function RespondToShortcutWatch({ data }: { data: RespondData }) {
           <h2 className="text-sm font-semibold">{t("comboShortcut.respondTitle")}</h2>
           <p className="mt-1 text-xs text-cyan-100/80">
             {t("comboShortcut.watchSubtitle", {
-              proposer: seatLabel(t, proposal.proposer),
-              responder: seatLabel(t, data.player),
+              proposer: seatLabel(proposal.proposer),
+              responder: seatLabel(data.player),
             })}
           </p>
         </div>
@@ -991,7 +987,7 @@ function RespondToShortcutWatch({ data }: { data: RespondData }) {
         <FamilyBadges axes={proposal.unbounded} />
         {proposal.shortened_by !== undefined && (
           <p className="text-sm text-slate-300">
-            {t("comboShortcut.shortenedBy", { player: seatLabel(t, proposal.shortened_by) })}
+            {t("comboShortcut.shortenedBy", { player: seatLabel(proposal.shortened_by) })}
           </p>
         )}
         <DispatchStatus idle={idle} />
@@ -1001,6 +997,7 @@ function RespondToShortcutWatch({ data }: { data: RespondData }) {
 }
 
 function RespondToShortcut({ data }: { data: RespondData }) {
+  const seatLabel = useSeatNames();
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
@@ -1078,7 +1075,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
       return [
         <p key={point.group} className="text-sm text-slate-200">
           {t(`comboShortcut.respondDecision.${answer}`, {
-            subject: candidateLabel(t, candidates, subjectId),
+            subject: candidateLabel(seatLabel, candidates, subjectId),
           })}
         </p>,
       ];
@@ -1135,7 +1132,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
               <p key={entry.choiceId} className="text-sm text-slate-200 tabular-nums">
                 {t("comboShortcut.respondAllocationEntry", {
                   repetitions: entry.amount,
-                  subject: candidateLabel(t, candidates, entry.choiceId),
+                  subject: candidateLabel(seatLabel, candidates, entry.choiceId),
                 })}
               </p>
             ))}
@@ -1154,7 +1151,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
                       : "comboShortcut.respondOrderEntry",
                     {
                       position: index + 1,
-                      subject: candidateLabel(t, candidates, id),
+                      subject: candidateLabel(seatLabel, candidates, id),
                     },
                   )}
                 </p>

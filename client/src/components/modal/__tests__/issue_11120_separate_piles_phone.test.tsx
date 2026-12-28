@@ -16,7 +16,7 @@ import { CardChoiceModal } from "../CardChoiceModal.tsx";
 // buttons in the footer. On a phone both steps now fill the screen and draw
 // their cards in the same larger-card grid as Search Library (#11063). On a
 // short screen the partition's header is one line, "Separate into Two Piles •
-// Player 1 chooses one", with Confirm at its end and the pile counts kept in
+// Seat 1 chooses one", with Confirm at its end and the pile counts kept in
 // view; the choosing step's header is its instruction with both choose buttons.
 // A desktop keeps today's panel.
 
@@ -50,7 +50,7 @@ function tableState() {
   return gameStateFactory.withPlayers(0, 1).withObjects(...CREATURES);
 }
 
-/** The second player separates the three creatures; the first, shown as "Player 1", will choose. */
+/** The second player separates the three creatures; the first, shown as "Seat 1", will choose. */
 function partitionState(remainingSubjects = 0) {
   const remaining_subjects = Array.from(
     { length: remainingSubjects },
@@ -126,7 +126,7 @@ describe("separating into piles on a phone turned sideways", () => {
   it("fills the screen with one title line and Confirm at its end", () => {
     showPrompt(partitionState(), 1);
 
-    expect(screen.getByRole("heading").textContent).toBe("Separate into Two Piles • Player 1 chooses one");
+    expect(screen.getByRole("heading").textContent).toBe("Separate into Two Piles • Seat 1 chooses one");
     expect(within(overlayHeader()).queryByText("Game Choice")).toBeNull();
     expect(screen.queryByText(/^Separate your creatures/)).toBeNull();
     headerButton("Confirm");
@@ -138,7 +138,7 @@ describe("separating into piles on a phone turned sideways", () => {
     showPrompt(partitionState(1), 1);
 
     expect(screen.getByRole("heading").textContent).toBe(
-      "Separate into Two Piles • Player 1 chooses one (1 more player after you)",
+      "Separate into Two Piles • Seat 1 chooses one (1 more player after you)",
     );
   });
 
@@ -172,7 +172,7 @@ describe("choosing a pile on a phone turned sideways", () => {
   it("shows the instruction alone as its one title, with both choose buttons at its end", () => {
     showPrompt(choiceState(), 0);
 
-    expect(screen.getByRole("heading").textContent).toBe("Choose one of Player 2's piles.");
+    expect(screen.getByRole("heading").textContent).toBe("Choose one of Seat 2's piles.");
     expect(screen.queryByText("Choose a Pile")).toBeNull();
     expect(within(overlayHeader()).queryByText("Game Choice")).toBeNull();
     expect(overlayFrame()).toHaveClass("w-full", "lg:w-fit");
@@ -196,7 +196,7 @@ describe("choosing a pile on a phone turned sideways", () => {
     );
 
     expect(screen.getByRole("heading").textContent).toBe(
-      "Choose one of Player 2's piles. (1 more partition after this)",
+      "Choose one of Seat 2's piles. (1 more partition after this)",
     );
   });
 
@@ -267,7 +267,7 @@ describe("separating into piles and choosing one on a desktop", () => {
     expect(within(overlayHeader()).getByText("Game Choice")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Separate into Two Piles" })).toBeInTheDocument();
     expect(
-      within(overlayHeader()).getByText("Separate your creatures into two piles. Player 1 will choose one."),
+      within(overlayHeader()).getByText("Separate your creatures into two piles. Seat 1 will choose one."),
     ).toBeInTheDocument();
     expect(within(overlayHeader()).queryByRole("button")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Confirm" })).toHaveLength(1);
