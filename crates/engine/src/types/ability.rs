@@ -125,9 +125,10 @@ pub enum ChosenAttribute {
     Counter(CounterType),
     /// CR 607.2d: The chosen seat direction (left/right) for a directional
     /// "choose left or right" ability linked to a "the [last] chosen direction"
-    /// static (Pramikon, Sky Rampart; Mystic Barrier; Teyo, Geometric
-    /// Tactician). Stored on the source's `chosen_attributes` and read by
-    /// `GameObject::chosen_direction()` during the CR 508.1c attacker gate.
+    /// static (Pramikon, Sky Rampart; Mystic Barrier). Stored on the source's
+    /// `chosen_attributes` and read by `GameObject::chosen_direction()` during
+    /// the CR 508.1c attacker gate. A resolved grant (Teyo, Geometric
+    /// Tactician) reads `TransientContinuousEffect::chosen_direction` instead.
     /// Replace-on-rechoose: the {Left,Right} hijack in `choose.rs` removes any
     /// prior `Direction` before pushing, so only the "last chosen" survives.
     Direction(SeatDirection),

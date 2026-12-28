@@ -46637,6 +46637,12 @@ pub struct TransientContinuousEffect {
     /// CR 611.2a + CR 400.7: the source context a `Duration::UntilEvent` effect's event is matched against, captured when the effect is created (as a `WhenNextEvent` delayed trigger carries one). Where the installer passes the creating ability — today only `effect.rs::install_transient`, the GenericEffect installer — it is captured from that ability's own source (`ResolvedAbility::effect_source_ref`): the live object while it is that incarnation, else its last known information, from its departure record this turn, else the source context the ability itself carries (CR 113.7a + CR 603.7d / CR 603.7e); a newer object at the same id never stands in, and it is `None` (the deadline never matches) only when none of these exists. Every other install passes no creating ability: the three public `add_transient_continuous_effect*` wrappers and `add_simultaneous_transient_continuous_effects`, and through them the other ability-driven effect handlers. For other installs it is captured from the live source, else its terminal battlefield departure record. `None` for every other duration. Rides inside the journaled `ResolvedContinuousEffectCommand`, so replay installs it verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_event_source: Option<Box<TriggerSourceContext>>,
+    /// CR 608.2h + CR 607.2d: the "last chosen direction" of a resolution that
+    /// grants `StaticMode::AttackOnlyNeighbor`, latched at installation so the
+    /// restriction does not depend on the source afterwards. `None` for every
+    /// other effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_direction: Option<crate::types::ability::SeatDirection>,
     /// CR 116.2c: see [`EndEffectPermission`]. `None` for every effect with no
     /// printed termination permission. Set inside the single construction
     /// authority (`add_transient_continuous_effect_inner`), so it
@@ -55568,6 +55574,19 @@ impl GameState {
         } else {
             None
         };
+        let chosen_direction = creating_ability
+            .filter(|_| {
+                modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::GrantStaticAbility { definition }
+                            if definition.mode == crate::types::statics::StaticMode::AttackOnlyNeighbor
+                    )
+                })
+            })
+            .and_then(|_| {
+                crate::game::effects::choose::resolution_chosen_direction(self)
+            });
         let display_source = self.transient_display_source(source_id, creating_ability);
         let public_source_name = DisplayOnly::new(display_source.and_then(|source| {
             // CR 400.2: a public zone proves a name only for a face-up object.
@@ -55603,6 +55622,7 @@ impl GameState {
                 condition,
                 duration_subject: bindings.duration_subject,
                 duration_event_source,
+                chosen_direction,
                 end_permission,
                 granting_object: bindings.granting_object,
                 source_name,
@@ -66329,6 +66349,7 @@ mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: String::new(),
             public_source_name: DisplayOnly::default(),
             bound_actor: None,
