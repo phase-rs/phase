@@ -3805,9 +3805,9 @@ impl LinkedExileSnapshot {
 }
 
 /// CR 400.7 + CR 607.2a + CR 607.2b + CR 113.7a: The linked exiles a source had
-/// when it left the battlefield, bounded to the object that left (`departed`) and
-/// the object it became in its new zone (`successor`). A later incarnation under
-/// the same id is a new object with no cards exiled with it.
+/// when it left the battlefield (or, for a spell, the stack), bounded to the object
+/// that left (`departed`) and the object it became in its new zone (`successor`). A
+/// later incarnation under the same id is a new object with no cards exiled with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedExileLki {
     pub departed: u64,
@@ -10253,10 +10253,8 @@ pub struct PendingPerCategoryZoneChoice {
     pub remaining_member_filters: Vec<crate::types::ability::TargetFilter>,
 }
 
-/// CR 701.38d + CR 608.2c: Stores the remaining voters whose per-ballot
-/// interactive body has not yet been resolved. Created when the first
-/// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
-/// after each choice resolves until all voters are processed.
+/// CR 701.38d + CR 608.2c: Resume a paused vote outcome after its child
+/// chain finishes, first within its slot and then in printed slot order.
 ///
 /// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
 /// frame exists, so `remaining_voters` lists ballots already cast, not players
@@ -10275,11 +10273,16 @@ pub struct PendingVoteBallotIteration {
     pub ability_template: Box<AbilityDefinition>,
     /// The voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
-    /// for this voter. `None` only in a journaled frame written before this was
-    /// recorded: a save that still has such a ballot open is refused
-    /// ([`reject_legacy_open_vote`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// for this voter. An aggregate or player-scoped dispatch records an
+    /// explicit null, distinct from an older save missing the field entirely.
+    #[serde(default)]
     pub current_voter: Option<PlayerId>,
+    /// Original ledger for VoteCount and voter-scoped filters.
+    #[serde(default)]
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    /// Later nonzero slots, retaining their original ballot indices.
+    #[serde(default)]
+    pub remaining_slots: Vec<(u32, Box<AbilityDefinition>)>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -30204,7 +30207,18 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
         .into_iter()
         .flatten()
         .filter(|frame| frame["type"] == "VoteBallot")
-        .any(|frame| missing(&frame["data"], "current_voter"));
+        .any(|frame| {
+            let data = &frame["data"];
+            // Bare saves have no declared version. Only the aggregate frame
+            // with its ledger and later slots can resume with a null voter.
+            match data.get("current_voter") {
+                None => true,
+                Some(serde_json::Value::Null) => {
+                    missing(data, "ballots") || missing(data, "remaining_slots")
+                }
+                Some(_) => false,
+            }
+        });
 
     if prompt_is_legacy || ballot_is_legacy {
         return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
@@ -42702,14 +42716,16 @@ declare_game_state! {
 
     /// CR 607.2a + CR 607.2b + CR 113.7a: Last-known "cards exiled with [source]" linkage,
     /// captured when a source with `TrackedBySource` exile links leaves the
-    /// battlefield. The live `exile_links` are pruned on battlefield exit
-    /// (CR 400.7), but an ability that sacrifices its own source as a cost and
-    /// then refers to "cards exiled with this permanent" (Rod of Absorption)
+    /// battlefield, or leaves the stack as a spell that does not become a
+    /// permanent. The live `exile_links` are pruned on battlefield exit, and when a
+    /// spell's card is cast again (CR 400.7), but an ability that sacrifices its own
+    /// source as a cost and then refers to "cards exiled with this permanent" (Rod
+    /// of Absorption), or a spell's pending reflexive trigger (Espers to Magicite),
     /// must still see those cards at resolution. `linked_exile_cards_for_source`
     /// consults this as its final fallback, filtered to cards still in exile as
     /// the object the entry captured (CR 400.7), so a card that left exile
     /// contributes nothing, even if it was exiled again.
-    /// One entry per battlefield departure (a source can leave more than once in
+    /// One entry per departure (a source can leave more than once in
     /// a step), each bounded to that departure's incarnations, so a later
     /// incarnation of the same id never reads it (CR 400.7).
     /// Cleared on phase/step transitions via `advance_phase()`.
