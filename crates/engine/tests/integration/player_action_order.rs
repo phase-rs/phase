@@ -234,7 +234,11 @@ fn zurzoth_resumes_after_dredge_before_either_player_discards() {
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("accept dredge")
         .events;
-    assert_settled(runner.state());
+    // P1's first draw on P0's turn triggers Zurzoth's Devil ability, which waits on the stack.
+    let state = runner.state();
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let waiting: Vec<_> = state.stack.iter().map(|entry| entry.source_id).collect();
+    assert_eq!(waiting, [zurzoth]);
     // CR 702.52a: dredge mills five cards and returns the Imp to hand.
     assert_eq!(runner.state().players[0].library.len(), 5);
     assert!(events.iter().any(|event| matches!(
