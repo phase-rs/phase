@@ -39,7 +39,7 @@ use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
 use super::un_actions::PhrasePace;
-use super::zones::{EtbTapState, Zone};
+use super::zones::{EtbTapState, ExileCostSourceZone, Zone};
 use crate::types::object_data::{BackFaceData, DisplayIdentity};
 
 // ---------------------------------------------------------------------------
@@ -1213,7 +1213,7 @@ pub struct KeeperCounterMark {
 /// `CardChoiceModal` confirm gate reads `constraint.type`; without the tag the
 /// default external representation (`{ "DistinctCardTypes": {...} }`) leaves
 /// `type` undefined and the modal can never validate a selection.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChooseFromZoneConstraint {
     /// The chosen cards must admit an injective assignment to distinct card types
@@ -1228,6 +1228,9 @@ pub enum ChooseFromZoneConstraint {
         qualities: Vec<SharedQuality>,
         relation: SharedQualityRelation,
     },
+    /// CR 608.2d + CR 205.2b: "a X card and/or a Y card": each chosen card
+    /// fills its own description slot; a card matching several fills one of them.
+    MatchEachFilter { filters: Vec<TargetFilter> },
 }
 
 /// Selection constraint applied to multi-card library searches at the
@@ -1296,6 +1299,16 @@ impl OutsideGameSourcePool {
     pub fn includes_face_up_exile(self) -> bool {
         matches!(self, OutsideGameSourcePool::SideboardAndFaceUpExile)
     }
+}
+
+/// CR 400.11 + CR 608.2d: After revealing outside-the-game cards without
+/// bringing them into the game, another player (or the controller) chooses
+/// `count` of the revealed cards to enter the game; unchosen cards stay
+/// outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OutsideGameOpponentChoice {
+    pub chooser: Chooser,
+    pub count: u32,
 }
 
 /// CR 701.23a + CR 608.2c: A search whose found set is partitioned between two
@@ -2201,7 +2214,7 @@ impl<'de> Deserialize<'de> for ChoiceType {
 }
 
 /// The five basic land types (CR 305.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BasicLandType {
     Plains,
     Island,
@@ -6243,6 +6256,16 @@ impl AbilityDefinition {
             concession: self.activation_mana_spend_concession?,
         })
     }
+
+    /// CR 113.2c + CR 609.4b: this ability as worded, without the provider stamp,
+    /// re-donation lineage and payment rider that record how it was acquired.
+    pub fn without_acquisition(mut self) -> Self {
+        self.granting_object = None;
+        self.grant_chain.clear();
+        self.activated_ability_grant = None;
+        self.activation_mana_spend_concession = None;
+        self
+    }
 }
 
 impl ManaSpendPermission {
@@ -7706,7 +7729,8 @@ pub enum ControllerRef {
     /// CR 603.2 + CR 109.4: Filter controller is the player identified by the
     /// triggering event (the drawer, life-gainer, attacker, etc.). Resolved
     /// against `state.current_trigger_event` via `extract_player_from_event`.
-    /// Mirrors `PlayerFilter::TriggeringPlayer` and `TargetFilter::TriggeringPlayer`.
+    /// Reads the representative event only, unlike `PlayerFilter::TriggeringPlayer`,
+    /// which names every player of the event batch.
     /// Used by control-relative trigger restrictions
     /// ("an opponent who controls F draws a card").
     TriggeringPlayer,
@@ -11033,7 +11057,8 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|inner| filter_grammar_any(inner, visit)),
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
@@ -11109,7 +11134,6 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -11885,7 +11909,8 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => {
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => {
             filter.as_mut().into_iter().for_each(|inner| {
                 rewrite_filter_props(
                     inner,
@@ -11994,7 +12019,6 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -12353,6 +12377,13 @@ pub fn filter_binds_target_player(filter: &TargetFilter, axis: PlayerBindingAxis
 /// are determined, not chosen; a player-only recipient ("an opponent", "a
 /// player") names no object population and keeps its existing reading; and a
 /// filter that matches everything ("any target") is announced as a target.
+/// One union names a determined player and still describes a choice: "that
+/// player or a planeswalker that player controls". Every object leg is then
+/// controlled by that same player, so the legs are a described set the
+/// controller chooses from (CR 608.2d). "That player or planeswalker" scopes no
+/// planeswalker to the player: it refers back to one earlier target (CR 608.2c)
+/// and stays out.
+///
 /// The parser (the timing) and the resolver (the prompt) both ask this one
 /// question, so a recipient the parser times for resolution is exactly one the
 /// resolver offers a choice for.
@@ -12365,12 +12396,22 @@ pub fn names_resolution_chosen_recipient(target: &TargetFilter) -> bool {
     }
     match target {
         TargetFilter::Or { filters } => {
+            let bound = filters
+                .iter()
+                .find_map(TargetFilter::bound_player_controller_ref);
             filters
                 .iter()
-                .all(|leg| leg.denotes_battlefield_objects() || matches!(leg, TargetFilter::Player))
-                && filters
-                    .iter()
-                    .any(TargetFilter::denotes_battlefield_objects)
+                .any(TargetFilter::denotes_battlefield_objects)
+                && filters.iter().all(|leg| match &bound {
+                    None => {
+                        leg.denotes_battlefield_objects() || matches!(leg, TargetFilter::Player)
+                    }
+                    Some(player) if leg.denotes_battlefield_objects() => matches!(
+                        leg,
+                        TargetFilter::Typed(typed) if typed.controller.as_ref() == Some(player)
+                    ),
+                    Some(player) => leg.bound_player_controller_ref().as_ref() == Some(player),
+                })
         }
         leaf => leaf.denotes_battlefield_objects(),
     }
@@ -12754,7 +12795,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
             target,
             cant_regenerate: _,
         }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate { target, scope: _ }
         | Effect::RemoveAllDamage { target }
         | Effect::TargetOnly { target }
         | Effect::GainControl { target }
@@ -13245,6 +13286,11 @@ pub fn mass_population_target(effect: &Effect) -> Option<&TargetFilter> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        // CR 701.19a + CR 115.10a: "regenerate each/all ..." shields a population.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
@@ -14512,7 +14558,6 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -14524,6 +14569,12 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { player, filter } => {
             player_scope_is_selected_dependent(player)
                 || target_filter_has_unsupported_selected_ref(filter, true)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_is_selected_dependent(player)
+                || source
+                    .as_ref()
+                    .is_some_and(|member| target_filter_has_unsupported_selected_ref(member, true))
         }
         QuantityRef::Power { scope, target_slot } => {
             object_scope_is_selected_dependent(scope)
@@ -16311,13 +16362,19 @@ pub enum QuantityRef {
     /// CR 603.4: Whether the controller descended this turn (permanent card entered graveyard).
     DescendedThisTurn,
     /// CR 606.1 + CR 603.4: Number of loyalty abilities the scoped player has
-    /// activated this turn (counts per CR 606.3 activations, summed across every
-    /// planeswalker they controlled at activation time). Used for "if you
-    /// activated a loyalty ability of a planeswalker this turn" intervening-if
-    /// triggers (The Chain Veil class). Backed by
-    /// `GameState::loyalty_abilities_activated_this_turn` and incremented in
-    /// `finalize_loyalty_activation`.
-    LoyaltyAbilitiesActivatedThisTurn { player: PlayerScope },
+    /// activated this turn. `source: None` is the unlimited count ("a loyalty
+    /// ability"), read from
+    /// `GameState::loyalty_abilities_activated_this_turn`. `source: Some(_)`
+    /// ("a loyalty ability of a planeswalker", The Chain Veil) counts the
+    /// activation journal's loyalty rows whose source matched the filter as it
+    /// was at the activation (CR 608.2h), plus the counted activations that
+    /// have no journal row (saves from older releases, where only planeswalkers
+    /// could activate loyalty abilities).
+    LoyaltyAbilitiesActivatedThisTurn {
+        player: PlayerScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<TargetFilter>,
+    },
     /// CR 117.1 + CR 601.2: Number of spells cast this game by players in
     /// `scope`, optionally filtered by spell characteristics (mirrors
     /// `SpellsCast`).
@@ -16603,7 +16660,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -16757,7 +16814,8 @@ impl QuantityRef {
             | QuantityRef::AttackedThisTurn { filter, .. }
             | QuantityRef::SpellsCast { filter, .. }
             | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
-            | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+            | QuantityRef::SpellsCastThisGame { filter, .. }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
                 .as_ref()
                 .is_some_and(TargetFilter::references_cost_paid_object),
 
@@ -16844,7 +16902,6 @@ impl QuantityRef {
             | QuantityRef::NotedNumber
             | QuantityRef::DescendedThisTurn
             | QuantityRef::CardsCycled { .. }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
             | QuantityRef::CardsDiscardedThisTurn { .. }
@@ -16896,7 +16953,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -17527,9 +17584,14 @@ pub enum PlayerFilter {
     /// Each owner of a card currently exiled with the ability's source.
     /// Used by linked-exile follow-ups like Skyclave Apparition's leaves trigger.
     OwnersOfCardsExiledBySource,
-    /// CR 113.3c + CR 603.2: The player identified by `state.current_trigger_event`. Used to route
-    /// "they [verb]" effects on triggers whose subject is a player (e.g. Firemane
-    /// Commando's "another player ... they draw a card").
+    /// CR 113.3c + CR 603.2c: Every player the triggering event names. A
+    /// single-event trigger names one: it routes "they [verb]" effects on triggers
+    /// whose subject is a player (e.g. Firemane Commando's "another player ... they
+    /// draw a card"). A "one or more" trigger's event batch
+    /// (`state.current_trigger_events`) may name several ("each of those opponents",
+    /// Breeches, Brazen Plunderer). As a player scope, recipient or count it names
+    /// all of them; `TriggerCondition::DuringPlayersTurn` ("that player's turn")
+    /// reads the representative event only.
     TriggeringPlayer,
     /// CR 109.4 + CR 608.2h + CR 608.2k: the controller of the object the
     /// trigger event carries — "that creature's controller" after "whenever a
@@ -19822,6 +19884,14 @@ pub enum StaticCondition {
     /// Sibling of `SourceIsMonstrous` — a distinct CR designation marker, not a
     /// parameterization of it (each marker is its own CR 701.x designation).
     SourceIsHarnessed,
+    /// CR 719.3b + CR 702.169b: True when the source permanent has the solved
+    /// designation. Read from `GameObject::case_state`. This is the gate of a
+    /// Case's Solved static ability: "Solved — [Ability text]" means "As long as
+    /// this Case is solved, [ability text]." The static-ability counterpart of
+    /// `ActivationRestriction::IsSolved` (CR 702.169d). Sibling of
+    /// `SourceIsMonstrous` and `SourceIsHarnessed`: each designation is defined
+    /// by its own rule, so it is not a parameterization of them.
+    SourceIsSolved,
     /// CR 301.5 + CR 303.4: True when the source Aura/Equipment is attached to a creature.
     /// All observed Oracle text uses "attached to a creature"; no filter parameter needed.
     /// Used for "as long as this Equipment is attached to a creature" statics (Pact Weapon, etc.).
@@ -19985,6 +20055,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20141,6 +20212,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20389,6 +20461,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20517,6 +20590,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20626,6 +20700,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -21799,6 +21874,25 @@ pub enum CostRecipientSelection {
     Each,
 }
 
+/// CR 118.1 + CR 401.4: typed view of an effect-as-cost whose payer chooses cards
+/// from their own hand or graveyard and puts them on the top or bottom of their
+/// library (Penance, Battlefield Scrounger). Single recognizer
+/// ([`AbilityCost::chosen_cards_to_library_cost`]): payability, the prompt, the
+/// payment and AI pricing all read this view, so they can't disagree on the shape.
+///
+/// A borrowed, unserialized projection over `AbilityCost::EffectCost`, like
+/// [`PlayerRecipientCost`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChosenCardsToLibraryCost<'a> {
+    /// How many cards the payer puts into the library; at least 1.
+    pub count: u32,
+    /// The one zone the cards are chosen from.
+    pub zone: ExileCostSourceZone,
+    pub filter: &'a TargetFilter,
+    /// `Top` or `Bottom`.
+    pub position: &'a LibraryPosition,
+}
+
 /// CR 107.3a and CR 701.68a: the number of counters for a Blight cost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "BlightCountWire", into = "BlightCountWire")]
@@ -22832,8 +22926,8 @@ impl AbilityCost {
     /// **The structural arms are NOT CR 118.6 cases and this doc does not claim
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
-    /// shape outside both `supports_effect_cost_payment` and
-    /// `is_self_library_position_cost` are limits of **this engine's payment
+    /// shape outside `supports_effect_cost_payment`,
+    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are limits of **this engine's payment
     /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be
@@ -22847,15 +22941,16 @@ impl AbilityCost {
     /// payment path; this is a second such site and the `EffectCost` fallback in
     /// `costs.rs` a third. Widening it without revisiting all three silently
     /// changes what this read-out claims.
-    /// `is_self_library_position_cost` is read by both this arm and the
-    /// `costs.rs` payment arm, so the two cannot disagree on that shape.
+    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are
+    /// each read by both this arm and the `costs.rs` payment arm, so the two
+    /// cannot disagree on those shapes.
     pub fn payability_verdict_is_resource_based(&self) -> bool {
         match self {
             // The dry run has a real arm for the shapes
             // `supports_effect_cost_payment` admits (PutCounter{SelfRef} /
             // Mana{Fixed} / Draw by a context-ref player) and for the
-            // activation-only self-to-library-position shape
-            // `is_self_library_position_cost` admits; a shape that reaches the
+            // activation-only library shapes `is_self_library_position_cost`
+            // and `chosen_cards_to_library_cost` admit; a shape that reaches the
             // payment-path fallback is refused on every board.
             // `supports_cumulative_upkeep_payment`
             // below delegates to the same predicate, but as a MATCH GUARD
@@ -22865,7 +22960,9 @@ impl AbilityCost {
             // here would be non-exhaustive. Same delegation, different arm shape —
             // do not copy that syntax.
             AbilityCost::EffectCost { .. } => {
-                self.supports_effect_cost_payment() || self.is_self_library_position_cost()
+                self.supports_effect_cost_payment()
+                    || self.is_self_library_position_cost()
+                    || self.chosen_cards_to_library_cost().is_some()
             }
             // CR 702.24a: cumulative upkeep is "put an age counter on this
             // permanent. Then you may pay [cost] for each age counter on it" —
@@ -23082,6 +23179,62 @@ impl AbilityCost {
             return false;
         };
         position.is_fixed_placement()
+    }
+
+    /// CR 118.1 + CR 401.4: single recognizer for the activation-only effect cost
+    /// whose payer chooses a fixed number of cards from their own hand or
+    /// graveyard and puts them on the top or bottom of their library. Like
+    /// [`Self::is_self_library_position_cost`] it stays outside
+    /// `supports_effect_cost_payment`, the resolution and cumulative-upkeep
+    /// boundary.
+    ///
+    /// Fails closed on everything the payer has no prompt for: no "your" on the
+    /// cards (Jötun Grunt's "from a single graveyard"), no single source zone, a
+    /// count that is not a positive literal, another library position, or an
+    /// arranger other than the owner.
+    pub fn chosen_cards_to_library_cost(&self) -> Option<ChosenCardsToLibraryCost<'_>> {
+        let AbilityCost::EffectCost { effect } = self else {
+            return None;
+        };
+        let Effect::PutAtLibraryPosition {
+            target: filter,
+            count: QuantityExpr::Fixed { value },
+            position,
+            arranger: None,
+        } = effect.as_ref()
+        else {
+            return None;
+        };
+        match position {
+            LibraryPosition::Top | LibraryPosition::Bottom => {}
+            LibraryPosition::NthFromTop { .. }
+            | LibraryPosition::BeneathTop { .. }
+            | LibraryPosition::RandomWithinTop { .. } => return None,
+        }
+        let TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::You),
+            properties,
+            ..
+        }) = filter
+        else {
+            return None;
+        };
+        let mut zones = properties.iter().filter_map(|property| match property {
+            FilterProp::InZone { zone } => Some(ExileCostSourceZone::try_from_zone(*zone)),
+            FilterProp::InAnyZone { .. } => Some(None),
+            _ => None,
+        });
+        let zone = zones.next()??;
+        if zones.next().is_some() {
+            return None;
+        }
+        let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+        Some(ChosenCardsToLibraryCost {
+            count,
+            zone,
+            filter,
+            position,
+        })
     }
 
     /// CR 118.3 + CR 115.10a: Single recognizer for an effect-as-cost whose
@@ -25092,9 +25245,10 @@ pub enum PerpetualModification {
     /// so only `Fixed` may ever persist in `perpetual_mods`.
     ///
     /// The leading "perpetually" scopes over a compound verb phrase, so the
-    /// mixed "[subject] perpetually gets +N/+M and gains [keyword(s)]" shape
-    /// (Jaheira, Stirring Harper's boon; By Elspeth's Command) carries its
-    /// keywords here, mirroring `Become`'s combined P/T + keywords payload —
+    /// mixed shape carries its keywords here in either printed order, "gets
+    /// +N/+M and gains [keyword(s)]" (Jaheira, Stirring Harper's boon; By
+    /// Elspeth's Command) or "gains [keyword(s)] and gets +X/+X" (Dina, Flesh
+    /// Sower), mirroring `Become`'s combined P/T + keywords payload —
     /// one application, one recording, no sibling variant. Empty (and off the
     /// wire) for every pure-P/T edit.
     ///
@@ -25822,6 +25976,22 @@ impl From<QuantityExpr> for SacrificeSelection {
     }
 }
 
+/// Distinguishes a rules emblem from a continuous effect carried by an engine emblem object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmblemCreationKind {
+    /// CR 114.2: The effect explicitly grants an emblem.
+    #[default]
+    RulesEmblem,
+    /// CR 611.2: A resolving spell or ability creates a continuous effect.
+    ContinuousEffectCarrier,
+}
+
+impl EmblemCreationKind {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(tag = "type")]
@@ -25996,10 +26166,22 @@ pub enum Effect {
         #[serde(default)]
         cant_regenerate: bool,
     },
-    /// CR 701.19a: Create a regeneration shield on the target permanent.
+    /// CR 701.19a: Create a regeneration shield on a permanent.
+    ///
+    /// `scope` is the single-vs-mass axis:
+    ///   - `Single` == "regenerate target creature" (or a self/anaphoric form);
+    ///     `target_filter()` exposes `target`.
+    ///   - `All` == "regenerate each/all ...": no permanent is a target
+    ///     (CR 115.10a), so `target` is a population filter read when the effect
+    ///     applies (CR 608.2h) and `target_filter()` returns `None`.
     Regenerate {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
+        #[serde(
+            default = "default_effect_scope_single",
+            skip_serializing_if = "EffectScope::is_single"
+        )]
+        scope: EffectScope,
     },
     /// CR 120.6 + CR 120.3: Remove all damage marked on the target creature(s)
     /// ("all damage already dealt to him is healed"). Unlike `Regenerate`, this
@@ -27675,6 +27857,19 @@ pub enum Effect {
         destination: Zone,
         #[serde(default, skip_serializing_if = "is_default_outside_game_source_pool")]
         source_pool: OutsideGameSourcePool,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction across
+        /// multi-card outside-game reveals (e.g., "with different names").
+        #[serde(
+            default,
+            skip_serializing_if = "is_default_search_selection_constraint"
+        )]
+        selection_constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: When `Some`, the initial selection only
+        /// reveals the cards outside the game; `chooser` then picks `count` of
+        /// those revealed cards to enter `destination` while the rest stay
+        /// outside the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opponent_choice: Option<OutsideGameOpponentChoice>,
     },
     /// CR 400.11 + CR 400.11b + CR 701.20: Open a sealed Magic booster pack —
     /// a set of cards from OUTSIDE the game — reveal them, and bring `count` of
@@ -28206,6 +28401,8 @@ pub enum Effect {
     /// be removed. Per CR 114.4 their abilities (statics AND triggers)
     /// function in the command zone.
     CreateEmblem {
+        #[serde(default, skip_serializing_if = "EmblemCreationKind::is_default")]
+        kind: EmblemCreationKind,
         #[serde(default)]
         statics: Vec<StaticDefinition>,
         /// CR 113.1c + CR 114.4: Triggered abilities hosted on the emblem.
@@ -30040,6 +30237,13 @@ pub fn mass_all_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
         | Effect::ChangeZoneAll { target, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration reads its population at
+        // resolution; "each creature target player controls" still needs the
+        // companion player slot.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         // CR 701.27a + CR 115.10a: mass Transform's `target` is a resolution-time
         // population scan (`target_filter()`==None), exactly like `TapAll`/`DestroyAll`.
         | Effect::Transform {
@@ -30637,7 +30841,10 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
     // Healing Salve) is a player-chosen target slot over creatures, planeswalkers,
     // and players. When `damage_source_filter` is present (Awe Strike, Maze of Ith),
     // the target slot is carried by the source filter and `Any` is an untargeted
-    // broadcast recipient that must not mint a slot. When `amount` is `All`
+    // broadcast recipient that must not mint a slot. A `ChosenDamageSource` is chosen as
+    // the effect is created (CR 609.7a), not targeted, so in "the next time a source of your
+    // choice would deal damage to any target" (Martyr's Cause) the recipient is the target.
+    // Otherwise, when `amount` is `All`
     // (Fog, Sewers of Estark), it is an untargeted mass prevention effect that must
     // not mint a slot.
     if effect.target_filter() == Some(&TargetFilter::Any)
@@ -30655,6 +30862,12 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
                     recipient_scope: EffectScope::Single,
                     damage_source_filter: None,
                     amount_dynamic: Some(_),
+                    ..
+                }
+                | Effect::PreventDamage {
+                    recipient_scope: EffectScope::Single,
+                    damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+                    lifetime: RedirectionLifetime::OneOpportunity,
                     ..
                 }
         )
@@ -31414,6 +31627,11 @@ fn effect_references_parent_target_combat_relation(effect: &Effect) -> bool {
         | Effect::ChangeZoneAll { target, .. }
         | Effect::DoublePTAll { target, .. }
         | Effect::DamageAll { target, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration's population filter.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         // CR 701.27a + CR 115.10a: parity with the other mass-population `target`
         // filters — mass Transform's population filter is walked here too.
         | Effect::Transform {
@@ -31508,6 +31726,9 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: the removal names a printed ability slot, not a quantity —
+        // no count-derived target slot, exactly like `RemoveAllAbilities`.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -31598,6 +31819,11 @@ pub fn effect_target_slot_filter(effect: &Effect) -> Option<QuantitySlotDerivati
             scope: EffectScope::All,
             target,
             ..
+        }
+        // CR 701.19a + CR 115.10a: mass regeneration's population filter.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
@@ -32164,7 +32390,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::TokensCreatedThisTurn { player, .. }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -33928,6 +34154,21 @@ impl TargetFilter {
         }
     }
 
+    /// CR 608.2c + CR 701.21a: the parent-object leg of a filter that names one
+    /// already-bound object, alone or conjoined with the player who acts on it.
+    pub fn parent_object_reference(&self) -> Option<&TargetFilter> {
+        fn is_leg(filter: &TargetFilter) -> bool {
+            matches!(
+                filter,
+                TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. }
+            )
+        }
+        match self {
+            TargetFilter::And { filters } => filters.iter().find(|leg| is_leg(leg)),
+            filter => is_leg(filter).then_some(filter),
+        }
+    }
+
     /// CR 109.4: the controller relation this filter names, reading the first `Typed`
     /// operand through `And` / `Or` / `Not`.
     pub fn controller_scope(&self) -> Option<ControllerRef> {
@@ -34899,6 +35140,20 @@ impl TargetFilter {
                 TargetFilter::Not { filter } => filter.denotes_battlefield_objects(),
                 _ => false,
             }
+    }
+
+    /// CR 608.2c: The `ControllerRef` naming the same single, already-determined
+    /// player as this player-only filter, so that "that player" inside a later
+    /// phrase ("a planeswalker that player controls") binds to the player this
+    /// filter names. `None` for every other filter, announced targets included:
+    /// an inherited target list already binds those.
+    pub fn bound_player_controller_ref(&self) -> Option<ControllerRef> {
+        match self {
+            TargetFilter::TriggeringPlayer => Some(ControllerRef::TriggeringPlayer),
+            other => other
+                .chosen_player_index()
+                .map(|index| ControllerRef::ChosenPlayer { index }),
+        }
     }
 
     /// CR 608.2c + CR 109.4: If this filter is a player-only reference to the
@@ -36182,7 +36437,6 @@ impl Effect {
             | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
-            | Effect::Regenerate { target, .. }
             | Effect::RemoveAllDamage { target, .. }
             | Effect::Counter { target, .. }
             | Effect::Sacrifice { target, .. }
@@ -36472,6 +36726,17 @@ impl Effect {
                 ..
             } => Some(target),
             Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            } => None,
+
+            // CR 115.1 + CR 115.10a: only the single scope declares a target; a
+            // mass regeneration's filter is a population, not a target.
+            Effect::Regenerate {
+                scope: EffectScope::Single,
+                target,
+            } => Some(target),
+            Effect::Regenerate {
                 scope: EffectScope::All,
                 ..
             } => None,
@@ -36876,7 +37141,6 @@ impl Effect {
             | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
-            | Effect::Regenerate { target, .. }
             | Effect::RemoveAllDamage { target, .. }
             | Effect::Counter { target, .. }
             | Effect::Sacrifice { target, .. }
@@ -37047,6 +37311,17 @@ impl Effect {
                 ..
             } => Some(target),
             Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            } => None,
+
+            // CR 115.1 + CR 115.10a: only the single scope declares a target; a
+            // mass regeneration's filter is a population, not a target.
+            Effect::Regenerate {
+                scope: EffectScope::Single,
+                target,
+            } => Some(target),
+            Effect::Regenerate {
                 scope: EffectScope::All,
                 ..
             } => None,
@@ -43435,9 +43710,9 @@ pub enum EffectOutcomeSignal {
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
 /// [`AbilityCondition::AbilityUseCountThisTurn`] reads.
 ///
-/// The `Resolved` tally is keyed `(source_id, ability_index)` while the
-/// `Activated` tally is keyed by the per-acquisition `AbilityUsageKey`
-/// (CR 602.5c); both clear together at end-of-turn cleanup. They differ only
+/// The `Resolved` tally keys an activated ability by its announced
+/// `AbilityUsageKey`, as the `Activated` tally does (CR 602.5c), and any other
+/// ability by its source and slot; both clear together at end-of-turn cleanup. They differ only
 /// in which point of an ability's life increments them. The distinction is
 /// rules-visible: an activation that is countered before it resolves still
 /// counts as an activation (CR 602.2a puts the ability on the stack at
@@ -43825,11 +44100,12 @@ pub enum AbilityCondition {
         /// first object target, else the triggering source. `EventSource` is
         /// the object the current trigger event names even when the node also
         /// declares a target ("Whenever you cast a spell, earthbend 1. If that
-        /// spell is a Lesson, ..." reads the spell, not the land). Only these two
-        /// values are produced by the parser; every other `ObjectScope` is
-        /// serde-constructible but has no referent here, so the evaluator treats
-        /// it as unmatched. `subject_slot: Some(_)` is meaningful only with
-        /// `Target`.
+        /// spell is a Lesson, ..." reads the spell, not the land). `EventTarget` is
+        /// the creature the current exploit event sacrificed (CR 702.110b). Only
+        /// these three values are produced by the parser; every other
+        /// `ObjectScope` is serde-constructible but has no referent here, so the
+        /// evaluator treats it as unmatched. `subject_slot: Some(_)` is meaningful
+        /// only with `Target`.
         #[serde(
             default = "AbilityCondition::default_subject_target",
             skip_serializing_if = "AbilityCondition::is_subject_target"
@@ -43995,8 +44271,8 @@ pub enum AbilityCondition {
     /// condition under CR 603.4) gating on how many times THIS printed ability
     /// has been used so far this turn.
     ///
-    /// Both tallies this reads are keyed by the same `(source_id,
-    /// ability_index)` pair, are cleared together at end-of-turn cleanup, and
+    /// Both tallies this reads key an activated ability by the same
+    /// `AbilityUsageKey`, are cleared together at end-of-turn cleanup, and
     /// address the same subject — one printed ability on one object — so
     /// `tally` is a leaf parameter here rather than a second variant:
     ///
@@ -45193,8 +45469,10 @@ pub enum TriggerCondition {
     WasPlayed,
     /// CR 603.4 + CR 702.33d-f: Intervening-if for "if it was kicked" /
     /// "if it was kicked with its [A] kicker" / "if it was kicked twice".
-    /// Evaluates the triggering zone-change object when present, otherwise the
-    /// trigger source, using `GameObject::kickers_paid` recorded at cast time.
+    /// Evaluates the object the trigger event names when it is not the trigger
+    /// source itself (the zone-change object, or the cast spell of "if that
+    /// spell was kicked / bargained"), otherwise the trigger source, using the
+    /// payments recorded at cast time.
     AdditionalCostPaid {
         #[serde(default, skip_serializing_if = "AdditionalCostPaymentSource::is_any")]
         source: AdditionalCostPaymentSource,
@@ -45255,6 +45533,11 @@ pub enum TriggerCondition {
     /// checked at both trigger time and resolution; the count model lets the
     /// resolution-time re-check stay correct.
     FirstTimeObjectTappedThisTurn,
+
+    /// CR 508.1f + CR 603.4: True iff the triggering event is a tap recorded as
+    /// part of declaring the permanent as an attacker ("if it's being declared
+    /// as an attacker"; the printed "isn't" form is `Not` around this leaf).
+    TappedByAttackDeclaration,
 
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
     /// received one or more counters) has had counters put on it exactly once so
@@ -45729,6 +46012,11 @@ pub enum TriggerConditionAnchor<'a> {
     /// so `TriggerCondition::Not` cannot invert missing combat or target context
     /// into a firing trigger.
     SameAttackTargetCoAttacker,
+    /// CR 508.1f + CR 603.4: a tap event that records why the permanent became
+    /// tapped. Without that record the leaf is unanswerable (never false), so
+    /// `TriggerCondition::Not` cannot invert a missing record into a firing
+    /// trigger.
+    RecordedTapOrigin,
 }
 
 impl TriggerCondition {
@@ -45796,6 +46084,7 @@ impl TriggerCondition {
             | TriggerCondition::DealtDamageBySourceThisTurn
             | TriggerCondition::DealtDamageThisTurnBySource { .. }
             | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::TappedByAttackDeclaration
             | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
             | TriggerCondition::WasType { .. }
             | TriggerCondition::LifeTotalGE { .. }
@@ -45869,7 +46158,7 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
@@ -45877,7 +46166,9 @@ impl TriggerCondition {
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
     /// activation event and its completed payment result. A same-attack-target
     /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
-    /// resolvable `AttackTarget` for the excluded attacking creature.
+    /// resolvable `AttackTarget` for the excluded attacking creature. A
+    /// tap-origin leaf (CR 508.1f) requires a tap event that recorded why the
+    /// permanent became tapped.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -45908,6 +46199,9 @@ impl TriggerCondition {
                 scope: CoAttackerScope::SameAttackTarget,
                 ..
             } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
+            TriggerCondition::TappedByAttackDeclaration => {
+                Some(TriggerConditionAnchor::RecordedTapOrigin)
+            }
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -49313,18 +49607,21 @@ pub struct ReplacementDefinition {
     /// `controller` are filled from the replacement source at apply time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_token_spec: Option<Box<AdditionalTokenSpec>>,
-    /// CR 614.1a + CR 111.1: Ensure-all token-creation replacement. Used by
-    /// Academy Manufactor ("If you would create a Clue, Food, or Treasure
-    /// token, instead create one of each"). Each listed spec whose subtype
-    /// is *not already present* in the proposed event's `TokenSpec.subtypes`
-    /// is emitted as an additional `CreateToken` event via the same recursive
-    /// `replace_event` path Chatterfang uses, preserving CR 616.1 ordering
-    /// and idempotence (the `applied: HashSet<AppliedReplacementKey>` set on each
-    /// spawned event blocks re-application of the same Manufactor).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Full multi-token substitution
+    /// replacement. Used by Academy Manufactor ("If you would create a Clue,
+    /// Food, or Treasure token, instead create one of each") and Bilbo, Fellow
+    /// Conspirator ("If you would create a Food token, instead create a Food
+    /// token and a Treasure token"). Per CR 614.6 the original token creation
+    /// never happens, so the proposed event's token characteristics and any
+    /// copy body (`copy = None`) are entirely replaced by the listed predefined
+    /// `TokenSpec`s while preserving creating-instruction entry riders
+    /// (`tapped`, `enters_attacking`, `attack_request`, `blocking`,
+    /// `sacrifice_at`, `enter_with_counters`) on each resulting batch and
+    /// `applied` idempotence (CR 614.5).
     ///
-    /// Distinct from `additional_token_spec` (which always appends): this
-    /// field is *conditional* on subtype absence. The two fields are
-    /// orthogonal — a single replacement may set either, but not both.
+    /// Distinct from `additional_token_spec` (which preserves the original
+    /// token and appends extra batches, e.g. "those tokens plus ..."). The two
+    /// fields are orthogonal — a single replacement may set either, but not both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ensure_token_specs: Option<Vec<crate::types::token_spec::TokenSpec>>,
     /// CR 614.1a + CR 122.1a: Counter-type discriminator for `AddCounter`
@@ -49861,9 +50158,9 @@ impl ReplacementDefinition {
         self
     }
 
-    /// CR 614.1a + CR 111.1: Attach the ensure-all token-spec list (Manufactor).
-    /// At apply time, only specs whose subtype is missing from the proposed
-    /// event's `TokenSpec.subtypes` are emitted.
+    /// CR 614.1a + CR 614.6: Replace each admitted token with one token of each
+    /// listed spec (Manufactor, Bilbo). A matching subtype selects the primary
+    /// batch. Use `additional_token_spec` to keep the original and append tokens.
     pub fn ensure_token_specs(mut self, specs: Vec<crate::types::token_spec::TokenSpec>) -> Self {
         self.ensure_token_specs = Some(specs);
         self
@@ -50108,6 +50405,10 @@ pub struct CopiableValues {
     pub card_types: CardType,
     pub power: Option<i32>,
     pub toughness: Option<i32>,
+    /// Digital-only Alchemy (no CR entry): `power` and `toughness` without the
+    /// perpetual bonus baked into them. `None` when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perpetual_base_pt: Option<(i32, i32)>,
     pub loyalty: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_loyalty: Option<PrintedLoyalty>,
@@ -50351,6 +50652,84 @@ pub enum ContinuousModification {
         replacement: Box<ReplacementDefinition>,
     },
     RemoveAllAbilities,
+    /// CR 113.10 + CR 613.1f + CR 611.2a: removal of ONE named activated
+    /// ability, as opposed to `RemoveAllAbilities`' total wipe.
+    ///
+    /// **Authorizing rule: CR 113.10** — "Effects can add or remove abilities of
+    /// objects… An effect that removes an ability will state that the object
+    /// 'loses' that ability." CR 613.1f is the LAYER it applies in (layer 6,
+    /// ability-removing effects) and CR 113.10b ("effects that remove an ability
+    /// remove all instances of it") is why the apply arm strips every
+    /// structurally-equal instance rather than one position.
+    ///
+    /// Written by "<object> loses this ability": twelve Licids ("This
+    /// creature loses this ability and becomes an Aura enchantment with enchant
+    /// creature"); Flanking Licid's "instead of a creature" clause gets none
+    /// until its type exclusion is modelled. Great Fang Chroniclers
+    /// prints the same clause as an intra-sentence ", then this creature loses
+    /// this ability" tail, which `split_comma_clause_boundary` does not yet cut,
+    /// so that card produces nothing today and is covered only by the
+    /// two-sentence parser tests in
+    /// `phase-parser/src/parser/oracle_effect/tests.rs`.
+    ///
+    /// CR 113.7a lets the activated ability that installs this effect finish
+    /// resolving after it has removed itself: once activated, the ability exists
+    /// on the stack independently of its source. Neither printed text states a
+    /// duration, so per CR 611.2a the installing effect carries
+    /// `Duration::Permanent` — it lasts until the end of the game, or, for a
+    /// Licid, until its CR 116.2c "pay {X} to end this effect" permission is
+    /// taken (`calming_licid_loses_its_own_ability_when_it_becomes_an_aura`
+    /// drives that path).
+    ///
+    /// # Identity: two representations, one consumer
+    ///
+    /// `ability_index` is the PARSE-TIME representation and the card-data wire
+    /// shape. It addresses the printed activated-ability track (CR 602.1) and is
+    /// the index convention `RetainPrintedAbilityFromSource` already uses: baked
+    /// as `None` by the clause lowerer — which does not know its own printed
+    /// position — and resolved post-assembly by
+    /// `oracle_ir::doc::stamp_printed_ability_slot`, the same pass CR 707.9a's
+    /// copy-except retains use. `None` means "this clause names no printed
+    /// activated-ability slot" — a triggered ability's body, whose "this
+    /// ability" lives in `base_trigger_definitions` (CR 603.1 vs CR 602.1). No
+    /// printed card produces the `None` form today.
+    ///
+    /// `ability` is the ANNOUNCEMENT-BOUND identity and the only thing the
+    /// layer arm reads. CR 602.2a creates an activated ability on the stack at
+    /// announcement with "the text of the ability that created it", and
+    /// CR 113.7a makes it independent of its source from then on — so "this
+    /// ability" is the activated ability as it was announced, and nothing the
+    /// source's ability list does afterwards changes it.
+    /// `casting::record_activation_announcement` binds it
+    /// (`ResolvedAbility::bind_source_ability_removal_recursive`) from the
+    /// announced live slot, so it rides the stack object, its copies
+    /// (CR 707.10) and every continuation of the chain.
+    ///
+    /// A printed slot cannot be that identity. The same `AbilityDefinition` can
+    /// be GAINED by another object (Agatha's Soul Cauldron exiling a Licid and
+    /// donating its ability; Necrotic Ooze, Experiment Kraj, Myr Welder and the
+    /// rest of that family), where it occupies a live slot whose number says
+    /// nothing about the recipient's printed list. And the source's live list
+    /// can change while the ability waits on the stack: a Turn to Frog response
+    /// empties it, a Mirrorweave response replaces it with a copied creature's.
+    /// Re-reading the source at resolution would then bind nothing (and the
+    /// ability returns when Frog ends) or bind an unrelated ability.
+    ///
+    /// `None` resolves to nothing (CR 609.3: an effect does only as much as it
+    /// can). That is the fail-closed state for every path that never reaches the
+    /// announcement binding: a printed `StaticDefinition` carrying this
+    /// modification (gathered by `def_index`, never bound), a parse-time
+    /// value decoded from card data, an unstamped clause (`ability_index:
+    /// None`), and a triggered ability's body (never announced). The binding is
+    /// read from a live ability whose own nested modifications are parser
+    /// values, so the embedded definition always carries `ability: None` — the
+    /// nesting is one level deep by construction and cannot recurse.
+    RemoveSourceAbility {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability: Option<Box<AbilityDefinition>>,
+    },
     AddType {
         core_type: CoreType,
     },
@@ -55250,6 +55629,176 @@ mod tests {
         assert!(!dynamic_depth.payability_verdict_is_resource_based());
     }
 
+    /// CR 118.1 + CR 401.4: `chosen_cards_to_library_cost` admits exactly a fixed
+    /// number of the payer's own hand or graveyard cards going to the top
+    /// (Penance) or bottom (Battlefield Scrounger). "No controller" is Jötun
+    /// Grunt's "from a single graveyard", which has no payer. No printed card
+    /// exhibits the other refused shapes; the nearest is Penance.
+    #[test]
+    fn chosen_cards_to_library_cost_admits_only_own_cards_to_top_or_bottom() {
+        fn cards(controller: Option<ControllerRef>, zones: &[Zone]) -> TargetFilter {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                controller,
+                properties: zones
+                    .iter()
+                    .map(|&zone| FilterProp::InZone { zone })
+                    .collect(),
+            })
+        }
+        fn cost(
+            target: TargetFilter,
+            count: QuantityExpr,
+            position: LibraryPosition,
+            arranger: Option<TargetFilter>,
+        ) -> AbilityCost {
+            AbilityCost::EffectCost {
+                effect: Box::new(Effect::PutAtLibraryPosition {
+                    target,
+                    count,
+                    position,
+                    arranger,
+                }),
+            }
+        }
+        let fixed = |value| QuantityExpr::Fixed { value };
+        let hand = || cards(Some(ControllerRef::You), &[Zone::Hand]);
+
+        for (zone, source, count, position) in [
+            (
+                Zone::Hand,
+                ExileCostSourceZone::Hand,
+                1,
+                LibraryPosition::Top,
+            ),
+            (
+                Zone::Graveyard,
+                ExileCostSourceZone::Graveyard,
+                3,
+                LibraryPosition::Bottom,
+            ),
+        ] {
+            let filter = cards(Some(ControllerRef::You), &[zone]);
+            let admitted = cost(filter.clone(), fixed(count), position.clone(), None);
+            assert_eq!(
+                admitted.chosen_cards_to_library_cost(),
+                Some(ChosenCardsToLibraryCost {
+                    count: count as u32,
+                    zone: source,
+                    filter: &filter,
+                    position: &position,
+                })
+            );
+            assert!(admitted.payability_verdict_is_resource_based());
+            assert!(
+                !admitted.supports_effect_cost_payment(),
+                "the resolution and cumulative-upkeep boundary is not widened"
+            );
+        }
+
+        let top = LibraryPosition::Top;
+        for (label, refused) in [
+            (
+                "no controller",
+                cost(
+                    cards(None, &[Zone::Graveyard]),
+                    fixed(2),
+                    LibraryPosition::Bottom,
+                    None,
+                ),
+            ),
+            (
+                "an opponent's cards",
+                cost(
+                    cards(Some(ControllerRef::Opponent), &[Zone::Graveyard]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "self",
+                cost(TargetFilter::SelfRef, fixed(1), top.clone(), None),
+            ),
+            ("any", cost(TargetFilter::Any, fixed(1), top.clone(), None)),
+            ("count 0", cost(hand(), fixed(0), top.clone(), None)),
+            (
+                "dynamic count",
+                cost(
+                    hand(),
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::HandSize {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "second from the top",
+                cost(hand(), fixed(1), LibraryPosition::NthFromTop { n: 2 }, None),
+            ),
+            (
+                "beneath the top",
+                cost(
+                    hand(),
+                    fixed(1),
+                    LibraryPosition::BeneathTop { depth: fixed(3) },
+                    None,
+                ),
+            ),
+            (
+                "random slot",
+                cost(
+                    hand(),
+                    fixed(1),
+                    LibraryPosition::RandomWithinTop { n: fixed(5) },
+                    None,
+                ),
+            ),
+            (
+                "no zone",
+                cost(
+                    cards(Some(ControllerRef::You), &[]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "two zones",
+                cost(
+                    cards(Some(ControllerRef::You), &[Zone::Hand, Zone::Graveyard]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "battlefield",
+                cost(
+                    cards(Some(ControllerRef::You), &[Zone::Battlefield]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "arranger",
+                cost(
+                    hand(),
+                    fixed(1),
+                    top.clone(),
+                    Some(TargetFilter::Controller),
+                ),
+            ),
+            ("not an effect", AbilityCost::Tap),
+        ] {
+            assert_eq!(refused.chosen_cards_to_library_cost(), None, "{label}");
+        }
+    }
+
     /// CR 401.4: `LibraryPosition::is_fixed_placement` is the one
     /// fixed-placement partition, and both `is_owner_arrangeable` and the
     /// self-library cost predicate read it. The printed card behind each
@@ -59739,6 +60288,19 @@ mod monarch_subject_axis_tests {
             .evaluation_anchor(),
             None
         );
+        // CR 508.1f: the tap-origin leaf needs a recorded origin; the `Not` that
+        // negates it is a combinator, not a leaf.
+        assert_eq!(
+            TriggerCondition::TappedByAttackDeclaration.evaluation_anchor(),
+            Some(TriggerConditionAnchor::RecordedTapOrigin)
+        );
+        assert_eq!(
+            TriggerCondition::Not {
+                condition: Box::new(TriggerCondition::TappedByAttackDeclaration),
+            }
+            .evaluation_anchor(),
+            None
+        );
         // A quantity tests a quantity, not a designation — by definition.
         assert_eq!(
             TriggerCondition::QuantityComparison {
@@ -59828,6 +60390,7 @@ mod monarch_subject_axis_tests {
             },
             QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
                 player: player.clone(),
+                source: None,
             },
             QuantityRef::CardsDiscardedThisTurn {
                 player: player.clone(),

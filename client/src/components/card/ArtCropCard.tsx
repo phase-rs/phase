@@ -223,6 +223,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                   onLoad={tileFace.onLoad}
                   onError={() => advanceFailedSource?.(artSrc)}
                   className="absolute inset-0 w-full h-full object-cover"
+                  data-permanent-art={tileFace.painted && !tileFace.hidePicture ? "" : undefined}
                   style={tileFace.hidePicture ? { opacity: 0 } : undefined}
                 />
               )}

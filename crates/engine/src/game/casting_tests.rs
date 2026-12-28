@@ -2103,6 +2103,92 @@ fn ability_condition_currently_met_gates_on_board_relative_quantity() {
     assert_eq!(ability_condition_currently_met(&state, targeter, 0), None);
 }
 
+/// CR 608.2c: an "instead" the board settles is read one way, with the sentence printed
+/// after it kept; one that depends on a target is not read at all.
+#[test]
+fn effects_currently_carried_out_settle_each_instead() {
+    let carried_out = |name: &str, text: &str, graveyard: &[CoreType], outlaw: bool| {
+        let mut scenario = GameScenario::new();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .id();
+        for core in graveyard {
+            let card = scenario
+                .add_creature_to_graveyard(P0, "Hill Giant", 3, 3)
+                .id();
+            scenario
+                .state
+                .objects
+                .get_mut(&card)
+                .unwrap()
+                .card_types
+                .core_types = vec![*core];
+        }
+        if outlaw {
+            scenario
+                .add_creature(P0, "Goblin Turncoat", 2, 1)
+                .with_subtypes(vec!["Goblin", "Mercenary"]);
+        }
+        let state = scenario.build().state().clone();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
+        effects_currently_carried_out(&state, &ability)
+            .map(|effects| effects.into_iter().cloned().collect::<Vec<_>>())
+    };
+    let damage = |effects: Option<Vec<Effect>>| {
+        effects.map(|effects| {
+            effects
+                .into_iter()
+                .map(|effect| match effect {
+                    Effect::DealDamage {
+                        amount: QuantityExpr::Fixed { value },
+                        ..
+                    } => value,
+                    other => panic!("only fixed damage here, got {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let types = [
+        CoreType::Creature,
+        CoreType::Land,
+        CoreType::Instant,
+        CoreType::Sorcery,
+    ];
+    let heat = "Unholy Heat deals 2 damage to target creature or planeswalker.\nDelirium — Unholy Heat deals 6 damage instead if there are four or more card types among cards in your graveyard.";
+    for (graveyard, dealt) in [(&types[..], 6), (&types[..3], 2)] {
+        assert_eq!(
+            damage(carried_out("Unholy Heat", heat, graveyard, false)),
+            Some(vec![dealt])
+        );
+    }
+    let hands = "Burning Hands deals 2 damage to target creature or planeswalker. If that permanent is green, Burning Hands deals 6 damage instead.";
+    assert_eq!(carried_out("Burning Hands", hands, &[], false), None);
+    let outrage = "Chandra's Outrage deals 4 damage to target creature and 2 damage to that creature's controller.";
+    assert_eq!(
+        damage(carried_out("Chandra's Outrage", outrage, &[], false)),
+        Some(vec![4, 2])
+    );
+
+    let fall = "Target creature gets -1/-0 until end of turn. It gets -4/-0 until end of turn instead if you control an outlaw. (Assassins, Mercenaries, Pirates, Rogues, and Warlocks are outlaws.)\nDraw a card.";
+    for (outlaw, shrunk) in [(true, -4), (false, -1)] {
+        let effects = carried_out("Take the Fall", fall, &[], outlaw).expect("settled");
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [
+                    Effect::Pump {
+                        power: PtValue::Fixed(power),
+                        ..
+                    },
+                    Effect::Draw { .. }
+                ] if *power == shrunk
+            ),
+            "outlaw {outlaw}: {effects:?}"
+        );
+    }
+}
+
 #[test]
 fn activation_mana_payment_auto_taps_activation_only_source() {
     let mut state = setup_game_at_main_phase();
@@ -30718,21 +30804,20 @@ fn battlefield_cost_increase_applies_before_reduction_floor() {
 /// CR 601.2f + CR 611.2c + CR 611.2d + CR 119.3 + CR 105.2: End-to-end Rowan,
 /// Scion of War. Parsing the activated ability, resolving its `GenericEffect`
 /// through the real effect pipeline, and re-evaluating layers must install a
-/// turn-duration `ModifyCost` static on Rowan that reduces black/red spells
-/// by exactly the controller's life LOST this turn AT THE MOMENT THE ABILITY
-/// RESOLVED — and leave other-color spells untouched.
+/// turn-duration `ModifyCost` grant for Rowan's controller that reduces
+/// black/red spells by exactly the controller's life LOST this turn AT THE
+/// MOMENT THE ABILITY RESOLVED — and leave other-color spells untouched.
 ///
 /// CR 611.2d: the variable X in a resolution-created continuous effect is
 /// determined once, on resolution. The reduction must be snapshotted then;
 /// later same-turn life changes must NOT move it.
 ///
 /// Discrimination map:
-/// - Reverting the `and/or` color-separator fix drops the color filter to
-///   `None`, so the green spell would ALSO be reduced (the `green == {2}`
-///   assertion flips).
+/// - Reverting the `and/or` color-separator fix leaves the color clause
+///   unread, so the handler fails closed and the ability is `Unimplemented`
+///   (the `Rowan must parse a GenericEffect cost ability` expect panics).
 /// - Reverting the `try_parse_temporary_spell_cost_modification` handler
-///   leaves the ability `Unimplemented`, so no static is granted and the
-///   black spell stays at `{2}` (the `black == {0}` assertion flips).
+///   leaves the ability `Unimplemented`, so the same expect panics.
 /// - Reverting the `snapshot_granted_cost_modifier` fix (CR 611.2d) re-reads
 ///   the dynamic count at cast time: the post-resolution `life_lost = 5`
 ///   change would push black to `{0}` instead of holding the snapshotted
@@ -66016,6 +66101,7 @@ fn an_activation_journal_row_round_trips() {
             ActivationTargetFact::Object {
                 id: target,
                 lki: Box::new(state.objects[&target].snapshot_public_characteristics()),
+                zone: Zone::Graveyard,
             },
         ],
     };

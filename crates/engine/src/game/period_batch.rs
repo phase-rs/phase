@@ -18,7 +18,7 @@ use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::{record_extremum_reads, without_extremum_reads};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{
-    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Repetition,
+    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Library, Repetition,
 };
 use crate::game::play_trace::PeriodReach;
 use crate::game::stack::OccurrenceTally;
@@ -761,7 +761,7 @@ fn apply_summed(
                         .and_then(|sum| u32::try_from(sum).ok())
                         .ok_or(REFUSED)?;
                     let command = Summed::Tally {
-                        tally: *tally,
+                        tally: tally.clone(),
                         by,
                         change: *change,
                         cause: x.cause,
@@ -853,8 +853,8 @@ impl Summed {
                 cause,
             } => ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
                 edit: ResolvedLedgerEdit::TurnTally {
+                    expected_old: super::ledger::turn_tally_count(state, &tally),
                     tally,
-                    expected_old: super::ledger::turn_tally_count(state, tally),
                     by,
                     change,
                 },
@@ -1045,6 +1045,9 @@ pub(crate) struct Performance {
     pub(crate) repetitions: u32,
     /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
     pub(crate) departures: Vec<PredictedDeparture>,
+    /// The charged seat's library after each repetition from the performance's start,
+    /// while its count recorded every one.
+    pub(crate) libraries: Vec<u32>,
     /// How the last repetition attempted ended; `CameRound` when the count was reached.
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
@@ -1182,7 +1185,7 @@ struct Performing<'p, 'a> {
 impl Performing<'_, '_> {
     /// Performs the next repetition; whether another may follow.
     fn one(&mut self, state: &mut GameState) -> bool {
-        let index = self.count.repetitions;
+        let index = self.count.repetitions();
         if let Some(record) = self.record.as_deref_mut() {
             record.append(&mut self.last_events);
         }
@@ -1271,17 +1274,24 @@ impl Performing<'_, '_> {
     /// [`Performing::one`], noting the repetition it performed in `last` as the next one's
     /// predecessor.
     fn one_after(&mut self, state: &mut GameState, last: &mut Option<Predecessor>) -> bool {
-        let start = Footprint::of(state, self.count.repetitions);
+        let start = Footprint::of(state, self.count.repetitions());
         let more = self.one(state);
         *last = Predecessor::of(start, state);
         more
     }
 
-    /// Counts `k` repetitions applied from `start`, the frame before them, which `orders` trigger
-    /// orders had reached, to `state`.
-    fn applied(&mut self, k: u32, start: Option<GameState>, orders: usize, state: &GameState) {
-        let from = self.count.repetitions;
-        self.count.repetitions += k;
+    /// Counts `k` repetitions `delta` applied from `start`, the frame before them, which `orders`
+    /// trigger orders had reached, to `state`.
+    fn applied(
+        &mut self,
+        k: u32,
+        delta: &CertifiedDelta,
+        start: Option<GameState>,
+        orders: usize,
+        state: &GameState,
+    ) {
+        let from = self.count.repetitions();
+        self.count.advance(k, Library::Law(delta));
         if let Some(start) = start {
             self.show(Reached::Applied {
                 from,
@@ -1386,19 +1396,18 @@ pub(crate) fn perform_observed<'p>(
     let left = |count: &Count| {
         until
             .allows(start, &count.departures)
-            .saturating_sub(count.repetitions - start)
+            .saturating_sub(count.repetitions() - start)
     };
     let mut run = Performing {
         repetition,
-        count: Count {
-            repetitions: start,
-            departures: Vec::new(),
-            charge: repetition.charge.map(|(seat, charged)| Charge {
+        count: Count::new(
+            start,
+            repetition.charge.map(|(seat, charged)| Charge {
                 seat,
                 charged,
                 rate: (0, 0),
             }),
-        },
+        ),
         last: CycleEnd::CameRound,
         last_events: Vec::new(),
         charges: [0, 0],
@@ -1426,7 +1435,7 @@ pub(crate) fn perform_observed<'p>(
         }
         if !batching
             || to_go <= 2
-            || near_boundary(run.count.repetitions)
+            || near_boundary(run.count.repetitions())
             || performs_every_repetition()
         {
             let revealed_before = run.revealed;
@@ -1476,7 +1485,7 @@ pub(crate) fn perform_observed<'p>(
                     let mut learning = false;
                     if reads == [false, false] {
                         let answer = if draws_between(&s0, state) {
-                            groups.measure([&s0, &s1, state], orders, run.count.repetitions - 2)
+                            groups.measure([&s0, &s1, state], orders, run.count.repetitions() - 2)
                         } else {
                             certify(
                                 [&s0, &s1, state],
@@ -1519,7 +1528,7 @@ pub(crate) fn perform_observed<'p>(
                     // feeding one more member.
                     if (slid && !learning)
                         || left(&run.count) < 3
-                        || near_boundary(run.count.repetitions - 1)
+                        || near_boundary(run.count.repetitions() - 1)
                     {
                         batching = false;
                         continue 'segments;
@@ -1537,7 +1546,7 @@ pub(crate) fn perform_observed<'p>(
         };
         run.measure_rate();
         let (first, growth) = delta.budget();
-        let next = run.count.repetitions;
+        let next = run.count.repetitions();
         let to_boundary = boundaries.as_ref().map_or(0, |set| {
             set.range(next..)
                 .next()
@@ -1553,8 +1562,8 @@ pub(crate) fn perform_observed<'p>(
                 && rest <= repetition_budget(state, first, growth, delta.object_law())
                 && first_breakpoint(&delta, state, rest).is_none()
             {
-                let from = run.count.repetitions;
-                run.count.repetitions += rest;
+                let from = run.count.repetitions();
+                run.count.advance(rest, Library::Law(&delta));
                 run.show(Reached::Counted {
                     from,
                     to: from + rest,
@@ -1585,7 +1594,7 @@ pub(crate) fn perform_observed<'p>(
             }
         };
         if k >= 1 {
-            run.applied(k, start, orders, state);
+            run.applied(k, &delta, start, orders, state);
         }
         // An occurrence the delta has no template for is measured where it lies.
         if opens_window(&delta, state) {
@@ -1607,9 +1616,12 @@ pub(crate) fn perform_observed<'p>(
     if let (Some(record), true) = (record, last.performed()) {
         record.extend(last_events.iter().cloned());
     }
+    let repetitions = count.repetitions() - start;
+    let (departures, libraries) = count.into_record();
     Performance {
-        repetitions: count.repetitions - start,
-        departures: count.departures,
+        repetitions,
+        departures,
+        libraries,
         last,
         last_events,
         started,

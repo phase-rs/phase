@@ -458,8 +458,7 @@ pub struct ResourceVector {
 /// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
 /// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
-/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode. Not
-/// `types::game_state::tuple_key_map`: it stringifies, and is monomorphic.
+/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
 /// The `PlayerId` maps need it on the PRODUCTION path though they encode fine in isolation,
 /// and the reason is the ENCLOSING type: `WaitingFor` is adjacently tagged, so its payload
@@ -849,7 +848,7 @@ impl PeriodObjects {
             );
         }
         changes.extend(
-            crate::game::engine::remade_tokens(before, after)
+            crate::game::engine::remade_objects(before, after)
                 .into_iter()
                 .map(|(spent, _)| spent)
                 .filter(|spent| {
@@ -4204,6 +4203,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -4559,7 +4559,7 @@ fn battlefield_ids(state: &GameState) -> HashSet<ObjectId> {
 /// keywords, static grants) reflects the current continuous environment before any content
 /// compare or firewall scan — flush ONCE, up front, on both frames, because a stale layer
 /// state could hide a |G|-scaling grant.
-fn flush_clone(state: &GameState) -> GameState {
+pub(crate) fn flush_clone(state: &GameState) -> GameState {
     let mut clone = state.clone();
     crate::game::layers::flush_layers(&mut clone);
     clone
@@ -5887,16 +5887,28 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // `GameState::PartialEq` compares only `objects.len()`, so stable-engine object CONTENT is
     // covered by `board_covers_modulo_fodder`'s `objects_content_eq` above, not here.
     // CR 732.2a: history the period grew and no live surface reads is no part of the remainder.
-    // CR 608.2h + CR 111.7: this comparison drops the stack, so last-known records are judged
-    // only when neither frame held one.
     let mut equalized = pb.clone();
     // CR 603.2c: the judges read the flushed frames, whose journals the projection clears.
-    let equalizes = equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads);
-    let records_grew = pb.lki_cache != equalized.lki_cache
-        || pb.lki_copiable_values != equalized.lki_copiable_values;
-    let equalized_history =
-        equalizes && (!records_grew || (pf.stack.is_empty() && cf.stack.is_empty()));
-    if equalized_history {
+    if equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads) {
+        let records_grew = pb.lki_cache != equalized.lki_cache
+            || pb.lki_copiable_values != equalized.lki_copiable_values;
+        // CR 405.5 + CR 608.2h + CR 113.7a: this comparison drops the stack, so a grown record
+        // that a carrier of either frame can still read is put back for the comparison.
+        if records_grew && !(pf.stack.is_empty() && cf.stack.is_empty()) {
+            let referenced: HashSet<ObjectId> = pf
+                .carrier_referenced_lki()
+                .into_iter()
+                .chain(cf.carrier_referenced_lki())
+                .map(|record| record.object_id)
+                .collect();
+            let grown_record = |id: &ObjectId| {
+                pa.lki_cache.get(id) != pb.lki_cache.get(id)
+                    || pa.lki_copiable_values.get(id) != pb.lki_copiable_values.get(id)
+            };
+            if referenced.iter().any(grown_record) {
+                HistoryMember::LastKnownRecords.equalize(&mut equalized.0, &pb.0);
+            }
+        }
         pb = equalized;
     }
     if !eq_except_growable(&pa, &pb, &growing, Some(&recipient_cohort)) {
@@ -5936,11 +5948,10 @@ pub enum RecurrenceCover {
     Equal,
     /// Covered modulo preserved-`Generic` counter growth.
     CounterGrowth,
-    /// Covered once a certified instructed departure is stripped.
-    Departure,
     /// Covered once per-turn and per-game history no live surface reads is equalized.
     History,
-    /// CR 121.1: covered within one turn once the caster's draws are put back in its library.
+    /// CR 121.1 + CR 701.17a: covered within one turn once the caster's draws are put back in its
+    /// library, or once a certified instructed library departure is set aside from both frames.
     LibraryDepartures,
     /// Covered once the caster's own turns and their draws are equalized.
     TurnCycle,
@@ -5987,6 +5998,11 @@ pub(crate) fn resource_recurrence_covers(
     floors: Option<(usize, usize)>,
     executed: Option<&ExecutedSources>,
 ) -> Option<PairCover> {
+    let (prior, current) = (
+        without_departed_referent_triggers(prior),
+        without_departed_referent_triggers(current),
+    );
+    let (prior, current) = (prior.as_ref(), current.as_ref());
     let buried = floors.map(|(fp, fc)| (buried_ids(prior, fp), buried_ids(current, fc)));
     let buried = buried.as_ref();
     if let Some(cover) = certifying_cover(prior, current, caster, buried, executed) {
@@ -6129,10 +6145,10 @@ fn without_spend(
     Some((prior, frame_without(current, &left)))
 }
 
-/// CR 732.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers when it is equal modulo projected resources or covers modulo
-/// preserved-`Generic` counter growth, or does so once the ids of a certified instructed
-/// departure are stripped from both frames, or once the history it grew that no live surface
-/// reads is equalized, or once the caster's own turns are.
+/// CR 732.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers
+/// when it is equal modulo projected resources or covers modulo preserved-`Generic` counter
+/// growth, or once the history it grew that no live surface reads is equalized, or once the
+/// caster's own turns are, or once its library departures are accounted for.
 fn certifying_cover(
     prior: &GameState,
     current: &GameState,
@@ -6145,26 +6161,6 @@ fn certifying_cover(
     }
     if loop_states_cover_modulo_counter_growth(prior, current) {
         return Some(RecurrenceCover::CounterGrowth);
-    }
-    // CR 701.17b: the fodder arm's certificate, asked on the fodder arm's frames.
-    let cf = flush_clone(current);
-    let projected_prior = project_out_resources(&flush_clone(prior));
-    let projected_current = project_out_resources(&cf);
-    let departure = certify_instructed_library_departure(
-        &projected_prior,
-        &projected_current,
-        [prior, current],
-        caster,
-    )
-    .is_some_and(|certified| {
-        grown_objects_are_inert(&cf, &certified.departed)
-            && covers_modulo_resources(
-                &frame_without(prior, &certified.departed),
-                &frame_without(current, &certified.departed),
-            )
-    });
-    if departure {
-        return Some(RecurrenceCover::Departure);
     }
     if history_covers(prior, current, executed) {
         return Some(RecurrenceCover::History);
@@ -6210,6 +6206,8 @@ macro_rules! history_members {
             PlayerGraveyards,
             /// Dependency marker for the completed cycling ledger, outside history equalization.
             CompletedCyclingHistory,
+            /// The batched zone-change trigger records (CR 603.2c), each naming the move it fired on.
+            BatchedZoneChangeTriggerFired,
         }
 
         impl HistoryMember {
@@ -6245,6 +6243,10 @@ macro_rules! history_members {
                         equalize_field(&mut into.lki_copiable_values, &from.lki_copiable_values)
                             || records
                     }
+                    HistoryMember::BatchedZoneChangeTriggerFired => equalize_field(
+                        &mut into.batched_zone_change_trigger_fired,
+                        &from.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => false,
                 }
             }
@@ -6266,6 +6268,10 @@ macro_rules! history_members {
                         rise(&prior.tracked_object_sets, &current.tracked_object_sets)
                     }
                     HistoryMember::LastKnownRecords => rise(&prior.lki_cache, &current.lki_cache),
+                    HistoryMember::BatchedZoneChangeTriggerFired => rise(
+                        &prior.batched_zone_change_trigger_fired,
+                        &current.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::CompletedCyclingHistory => 0,
                     HistoryMember::PlayerGraveyards => prior
                         .players
@@ -6287,10 +6293,43 @@ macro_rules! history_members {
                     HistoryMember::LastKnownRecords => false,
                     HistoryMember::PlayerGraveyards => true,
                     HistoryMember::CompletedCyclingHistory => false,
+                    HistoryMember::BatchedZoneChangeTriggerFired => true,
+                }
+            }
+
+            /// How `equalize_history` judges this member's growth.
+            fn growth_judge(self) -> GrowthJudge {
+                match self {
+                    $(HistoryMember::$sv => GrowthJudge::Unread,)*
+                    $(HistoryMember::$pv => GrowthJudge::Unread,)*
+                    HistoryMember::TrackedObjectSets => {
+                        GrowthJudge::UnreadAnd(tracked_sets_grow_unread)
+                    }
+                    HistoryMember::LastKnownRecords => {
+                        GrowthJudge::Own(last_known_records_grow_unread)
+                    }
+                    HistoryMember::BatchedZoneChangeTriggerFired => {
+                        GrowthJudge::Own(batched_records_grow_stale)
+                    }
+                    HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => {
+                        GrowthJudge::Unread
+                    }
                 }
             }
         }
     };
+}
+
+/// How `equalize_history` judges a grown history member: it stays equalized only when this holds.
+#[derive(Clone, Copy)]
+enum GrowthJudge {
+    /// Attributed and unread.
+    Unread,
+    /// Attributed, unread, and its own predicate holds across the judged frames.
+    UnreadAnd(fn(&GameState, &GameState) -> bool),
+    /// CR 608.2h + CR 603.2c: read by id from whatever holds it, or only by the move it names, so
+    /// only its own predicate judges it.
+    Own(fn(&GameState, &GameState) -> bool),
 }
 
 history_members! {
@@ -6300,7 +6339,6 @@ history_members! {
         AttackedDefendersThisTurn => attacked_defenders_this_turn: false,
         AttackerDeclarationsThisTurn => attacker_declarations_this_turn: true,
         AttackingCreaturesThisTurn => attacking_creatures_this_turn: true,
-        BatchedZoneChangeTriggerFired => batched_zone_change_trigger_fired: true,
         CardsDiscardedThisTurnByPlayer => cards_discarded_this_turn_by_player: true,
         CardsExiledWithSourceThisTurn => cards_exiled_with_source_this_turn: false,
         CreatureAttackedDefendersThisTurn => creature_attacked_defenders_this_turn: false,
@@ -6545,9 +6583,10 @@ fn history_covers_reading(prior: &GameState, current: &GameState, reads: History
 }
 
 /// CR 732.2a + CR 732.1b: equalizes in `copy` the history members other than the turn cycle's
-/// that it grew from `prior`, and collapses its inserted unit run; whether something grew, each
-/// grown member is attributed and unread under `reads`, and each member judged by its own
-/// predicate passes it on `judged`, the unprojected frames that `prior` and `copy` stand for.
+/// that it grew from `prior`, and collapses its inserted unit run; whether something grew or
+/// collapsed. A grown member stays equalized only when it is attributed and unread under `reads`,
+/// and, if judged by its own predicate, passes it on `judged`, the unprojected frames that `prior`
+/// and `copy` stand for; any other grown member is put back for the caller's comparison to judge.
 fn equalize_history(
     copy: &mut GameState,
     prior: &GameState,
@@ -6555,6 +6594,7 @@ fn equalize_history(
     reads: HistoryReads,
 ) -> bool {
     use strum::IntoEnumIterator;
+    let original = copy.clone();
     let grown: Vec<HistoryMember> = HistoryMember::iter()
         .filter(|member| !member.turn_cycle() && member.equalize(copy, prior))
         .collect();
@@ -6562,29 +6602,21 @@ fn equalize_history(
     if grown.is_empty() && !collapsed {
         return false;
     }
-    // CR 608.2h + CR 603.2c: a last-known record is read by id from whatever holds the id, and a
-    // batched record only by the move it names; each is judged by its own predicate below.
-    if grown.iter().any(|member| {
-        !matches!(
-            member,
-            HistoryMember::LastKnownRecords | HistoryMember::BatchedZoneChangeTriggerFired
-        ) && (!member.is_attributed() || reads.reads(*member))
-    }) {
-        return false;
-    }
     let [before, after] = judged;
-    let judge = |member: HistoryMember, holds: fn(&GameState, &GameState) -> bool| {
-        !grown.contains(&member) || holds(before, after)
-    };
-    judge(HistoryMember::TrackedObjectSets, tracked_sets_grow_unread)
-        && judge(
-            HistoryMember::LastKnownRecords,
-            last_known_records_grow_unread,
-        )
-        && judge(
-            HistoryMember::BatchedZoneChangeTriggerFired,
-            batched_records_grow_stale,
-        )
+    for member in grown {
+        let unread = || member.is_attributed() && !reads.reads(member);
+        let stays = match member.growth_judge() {
+            GrowthJudge::Unread => unread(),
+            GrowthJudge::UnreadAnd(holds) => unread() && holds(before, after),
+            GrowthJudge::Own(holds) => holds(before, after),
+        };
+        // CR 732.2a: a member some surface reads, or whose growth its judge refuses, is part of
+        // the remainder, so it is put back for the comparison.
+        if !stays {
+            member.equalize(copy, &original);
+        }
+    }
+    true
 }
 
 /// CR 603.2c: the period only added batched zone-change records, each naming a move this turn
@@ -7028,11 +7060,12 @@ fn draws_restored(
     Some(copy)
 }
 
-/// CR 121.1 + CR 732.2a: `current` covers `prior` within one turn once the caster's draws are put
-/// back and no live surface reads its draw count, the triggers those draws put on the stack
-/// judged as in [`set_aside_unread_trigger_events`]: the restored copy passes the equality or
-/// counter-growth disjunct or the history cover, alone or with a certified instructed library
-/// departure stripped from both frames.
+/// CR 121.1 + CR 701.17a + CR 732.2a: `current` covers `prior` once the caster's draws within one
+/// turn are put back and no live surface reads its draw count, or, when the caster drew nothing,
+/// as it is; the triggers on the stack are judged as in [`set_aside_unread_trigger_events`]. A
+/// restored copy passes whole by the equality or counter-growth disjunct or the history cover;
+/// either copy passes by the same disjuncts with a certified instructed library departure
+/// stripped from both frames.
 fn library_departures_cover(
     prior: &GameState,
     current: &GameState,
@@ -7040,14 +7073,20 @@ fn library_departures_cover(
     executed: Option<&ExecutedSources>,
 ) -> bool {
     let reads = frame_history_reads(prior, current, executed);
-    let Some(mut copy) = draws_restored(prior, current, caster, reads) else {
+    let restored = draws_restored(prior, current, caster, reads);
+    let drew = restored.is_some();
+    let drew_nothing = || {
+        drawn_between(prior, current)
+            .is_some_and(|drawn| drawn.get(&caster).is_none_or(|cards| cards.is_empty()))
+    };
+    let Some(mut copy) = restored.or_else(|| drew_nothing().then(|| current.clone())) else {
         return false;
     };
     set_aside_unread_trigger_events(&mut copy, prior);
     let covers = |prior: &GameState, current: &GameState| {
         covers_modulo_resources(prior, current) || history_covers_reading(prior, current, reads)
     };
-    if covers(prior, &copy) {
+    if drew && covers(prior, &copy) {
         return true;
     }
     let restored = flush_clone(&copy);
@@ -8068,10 +8107,10 @@ fn eq_except_growable(
     }
     // (`resolution_source_relatch` VARIES per iteration, so it MUST stay excluded.)
     for frame in [&mut a, &mut b] {
-        frame
-            .0
-            .delayed_triggers
-            .retain(|t| !delayed_trigger_acts_only_on_grown(t, grown, pa.phase));
+        let sets = frame.0.tracked_object_sets.clone();
+        frame.0.delayed_triggers.retain(|t| {
+            !delayed_trigger_acts_only_on(t, &|id| grown.contains(&id), &sets, pa.phase)
+        });
     }
     let window_floor = pa.next_tracked_set_id;
     b.0.tracked_object_sets.retain(|id, _| id.0 < window_floor);
@@ -8080,6 +8119,24 @@ fn eq_except_growable(
     b.0.tracked_set_member_origins
         .retain(|id, _| id.0 < window_floor);
     b.0.next_tracked_set_id = a.next_tracked_set_id;
+    // CR 508.1k + CR 508.1b: a grown attacker's attack records go with it; a kept attacker's stay.
+    for frame in [&mut a, &mut b] {
+        let kept = |id: &ObjectId| !grown.contains(id);
+        if let Some(combat) = frame.0.combat.as_mut() {
+            combat.attackers.retain(|info| kept(&info.object_id));
+            combat
+                .creature_attacked_defenders_this_combat
+                .retain(|id, _| kept(id));
+            combat
+                .attacking_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
+        }
+        frame.0.creatures_attacked_this_turn.retain(kept);
+        frame
+            .0
+            .creature_attacked_defenders_this_turn
+            .retain(|id, _| kept(id));
+    }
     if let Some(cohort) = fodder_recipients {
         // Quotient only the proven homogeneous recipient cohort. Ineligible
         // rows stay intact in the ordinary remainder, including legacy rows.
@@ -8203,10 +8260,11 @@ fn take_fodder_recipient_groups(
 }
 
 /// CR 603.7a + CR 603.7b: a one-shot delayed trigger for a step after the frame's, whose every
-/// instruction acts only on grown objects, is part of what the period grows, not remainder.
-fn delayed_trigger_acts_only_on_grown(
+/// instruction acts only on objects `disregarded` names, among them the members of `sets`.
+fn delayed_trigger_acts_only_on(
     trigger: &crate::types::game_state::DelayedTrigger,
-    grown: &HashSet<ObjectId>,
+    disregarded: &impl Fn(ObjectId) -> bool,
+    sets: &im::HashMap<crate::types::identifiers::TrackedSetId, Vec<ObjectId>>,
     frame_phase: Phase,
 ) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
@@ -8215,44 +8273,171 @@ fn delayed_trigger_acts_only_on_grown(
         | DelayedTriggerCondition::AtNextPhaseForPlayer { phase, .. } => phase > frame_phase,
         _ => false,
     };
-    later_step && trigger.one_shot && ability_acts_only_on_grown(&trigger.ability, grown)
+    later_step && trigger.one_shot && ability_acts_only_on(&trigger.ability, disregarded, sets)
 }
 
-/// Every node of the chain targets only grown objects and moves them by sacrifice (CR 701.21a),
-/// exile or a return to hand, through a filter that reads the snapshotted targets (CR 603.7c).
-fn ability_acts_only_on_grown(
+/// Every node of the chain moves by sacrifice (CR 701.21a), exile or a return to hand only
+/// disregarded objects: its snapshotted targets (CR 603.7c), or every member of the tracked set it
+/// names (CR 608.2c).
+fn ability_acts_only_on(
     ability: &crate::types::ability::ResolvedAbility,
-    grown: &HashSet<ObjectId>,
+    disregarded: &impl Fn(ObjectId) -> bool,
+    sets: &im::HashMap<crate::types::identifiers::TrackedSetId, Vec<ObjectId>>,
 ) -> bool {
-    use crate::types::ability::{Effect, TargetFilter, TargetRef};
-    let references_grown = !ability.targets.is_empty()
+    use crate::types::ability::{Effect, TargetRef};
+    let targets_disregarded = !ability.targets.is_empty()
         && ability
             .targets
             .iter()
-            .all(|t| matches!(t, TargetRef::Object(id) if grown.contains(id)));
-    let target = match &ability.effect {
-        Effect::Sacrifice { target, .. }
-        | Effect::ChangeZone {
-            destination: Zone::Exile | Zone::Hand,
-            target,
-            ..
-        }
-        | Effect::Bounce {
-            destination: None | Some(Zone::Hand),
-            target,
-            ..
-        } => target,
-        _ => return false,
+            .all(|t| matches!(t, TargetRef::Object(id) if disregarded(*id)));
+    let set_disregarded = |id| {
+        sets.get(&id).is_some_and(|members| {
+            !members.is_empty() && members.iter().all(|member| disregarded(*member))
+        })
     };
-    references_grown
-        && matches!(
-            target,
-            TargetFilter::ParentTarget | TargetFilter::LastCreated
-        )
+    let to_exile_or_hand = matches!(
+        &ability.effect,
+        Effect::Sacrifice { .. }
+            | Effect::Bounce {
+                destination: None | Some(Zone::Hand),
+                ..
+            }
+            | Effect::ChangeZone {
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+            | Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+    );
+    let acts_only_on = to_exile_or_hand
+        && crate::types::ability::battlefield_departure_slot(&ability.effect).is_some_and(
+            |target| match filter_referent(target) {
+                FilterReferent::Targets | FilterReferent::Created => targets_disregarded,
+                FilterReferent::TrackedSet(id) => set_disregarded(id),
+                FilterReferent::All(_) | FilterReferent::Other => false,
+            },
+        );
+    acts_only_on
         && [&ability.sub_ability, &ability.else_ability]
             .into_iter()
             .flatten()
-            .all(|next| ability_acts_only_on_grown(next, grown))
+            .all(|next| ability_acts_only_on(next, disregarded, sets))
+}
+
+/// CR 603.7c + CR 608.2c: what an instruction's object filter names, as the covers read it.
+enum FilterReferent<'a> {
+    /// The ability's own targets.
+    Targets,
+    /// What an earlier instruction of its resolution made.
+    Created,
+    /// The tracked set it reads, whole or narrowed to some of its members.
+    TrackedSet(crate::types::identifiers::TrackedSetId),
+    /// The objects every one of these filters admits.
+    All(&'a [crate::types::ability::TargetFilter]),
+    /// Any other population.
+    Other,
+}
+
+/// What `filter` names.
+fn filter_referent(filter: &crate::types::ability::TargetFilter) -> FilterReferent<'_> {
+    use crate::types::ability::TargetFilter;
+    match filter {
+        TargetFilter::ParentTarget => FilterReferent::Targets,
+        TargetFilter::LastCreated => FilterReferent::Created,
+        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => {
+            FilterReferent::TrackedSet(*id)
+        }
+        TargetFilter::And { filters } => FilterReferent::All(filters),
+        TargetFilter::Typed(_)
+        | TargetFilter::Or { .. }
+        | TargetFilter::Not { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => FilterReferent::Other,
+    }
+}
+
+/// CR 603.7c + CR 400.7: `frame` without its delayed triggers that act only on referents gone
+/// from it: a pinned target none of whose pins names its current incarnation, or an unpinned
+/// referent no longer on the battlefield.
+fn without_departed_referent_triggers(frame: &GameState) -> Cow<'_, GameState> {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    let departed = |trigger: &crate::types::game_state::DelayedTrigger| {
+        let pins = &trigger.ability.target_incarnations;
+        let gone = |id: ObjectId| {
+            let mut pinned = pins.iter().filter(|pin| pin.object_id == id).peekable();
+            if pinned.peek().is_some() {
+                pinned.all(|pin| !pin.is_current(frame))
+            } else {
+                frame
+                    .objects
+                    .get(&id)
+                    .is_none_or(|object| object.zone != Zone::Battlefield)
+            }
+        };
+        delayed_trigger_acts_only_on(trigger, &gone, &frame.tracked_object_sets, frame.phase)
+    };
+    if !frame.delayed_triggers.iter().any(departed) {
+        return Cow::Borrowed(frame);
+    }
+    let mut kept = frame.clone();
+    kept.delayed_triggers.retain(|trigger| !departed(trigger));
+    Cow::Owned(kept)
 }
 
 /// One surface the fire-time firewall walks, borrowed from the frame.
@@ -8508,6 +8693,82 @@ fn grown_member_read(
     fire_time_surfaces(state, &mut |source, surface| {
         !skipped.iter().any(|def| surface.of_trigger(def))
             && sibling_reads_live(state, source, &surface.sibling_reads(), member, differing)
+    })
+}
+
+/// CR 732.2a: does a functioning surface of `current` read one of `members` where what it reads
+/// can change from one repetition to the next? Skipped are a member's own surfaces, the enters
+/// trigger of a permanent that is the same object in `prior` (CR 603.6a + CR 400.7: it cannot
+/// trigger again without leaving), and a read naming only what the reader's own resolution made
+/// (CR 608.2c + CR 603.7c).
+pub(crate) fn grown_objects_read_by_another(
+    prior: &GameState,
+    current: &GameState,
+    members: &[ObjectId],
+) -> bool {
+    use crate::game::ability_scan::{SiblingRead, SiblingReads};
+    use crate::types::ability::TargetFilter;
+    let dormant: Vec<&crate::types::ability::TriggerDefinition> = current
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.zone == Zone::Battlefield
+                && prior.objects.get(&obj.id).is_some_and(|was| {
+                    was.zone == Zone::Battlefield && was.incarnation == obj.incarnation
+                })
+        })
+        .flat_map(|obj| {
+            crate::game::functioning_abilities::active_trigger_definitions(current, obj)
+        })
+        .map(|active| active.definition)
+        .filter(|def| {
+            def.mode == crate::types::triggers::TriggerMode::ChangesZone
+                && def.destination == Some(Zone::Battlefield)
+                && matches!(def.valid_card, Some(TargetFilter::SelfRef))
+        })
+        .collect();
+    // CR 608.2c + CR 603.7c: a set within what an earlier instruction of the reader's own
+    // resolution made.
+    fn names_only_own_made(filter: &TargetFilter) -> bool {
+        match filter_referent(filter) {
+            FilterReferent::Created | FilterReferent::TrackedSet(_) => true,
+            FilterReferent::All(filters) => filters.iter().any(names_only_own_made),
+            FilterReferent::Targets | FilterReferent::Other => false,
+        }
+    }
+    fire_time_surfaces(current, &mut |source, surface| {
+        if dormant.iter().any(|def| surface.of_trigger(def)) {
+            return false;
+        }
+        let reads = match surface.sibling_reads() {
+            SiblingReads::Reads(reads) => {
+                let kept: Vec<_> = reads
+                    .into_iter()
+                    .filter(|read| {
+                        !matches!(
+                            read,
+                            SiblingRead::Filtered { filter, .. } if names_only_own_made(filter)
+                        )
+                    })
+                    .collect();
+                if kept.is_empty() {
+                    SiblingReads::None
+                } else {
+                    SiblingReads::Reads(kept)
+                }
+            }
+            reads @ (SiblingReads::None | SiblingReads::Any) => reads,
+        };
+        // A surface that reads no sibling cannot read a grown member.
+        if !reads.is_read() {
+            return false;
+        }
+        members.iter().any(|&member| {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_grown_member_read_check();
+            source != Some(member)
+                && sibling_reads_live(current, source, &reads, member, Differing::Whole)
+        })
     })
 }
 
@@ -8909,6 +9170,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -11156,6 +11418,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         source_incarnation: incarnation,
                         target_incarnation: None,
@@ -12826,6 +13089,7 @@ mod tests {
             let doll = battlefield_creature(&mut state, 22, 1);
             state.objects.get_mut(&doll).unwrap().incarnation = 7;
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(3),
                 target_incarnation: None,
@@ -13176,6 +13440,7 @@ mod tests {
             panic!("recipient fixture must retain its damage carrier");
         };
         let second_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(20),
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -16531,6 +16796,7 @@ mod tests {
             unreachable!("the cover rig builds triggered entries");
         };
         *trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -18536,6 +18802,7 @@ mod tests {
         let grown = ObjectId(702);
         let incarnation = current.objects[&grown].incarnation;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: grown,
             source_incarnation: Some(incarnation),
             target_incarnation: None,
@@ -18617,6 +18884,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: target,
                         source_incarnation: Some(stamp),
                         target_incarnation: None,
@@ -26396,7 +26664,7 @@ mod tests {
             beside(no_mint_pair_with_departure(PlayerId(1), Zone::Graveyard));
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
             "reach: the in-order pair certifies"
         );
         assert!(
@@ -26447,13 +26715,13 @@ mod tests {
         let (prior, current) = no_mint_pair_with_departure(PlayerId(1), Zone::Graveyard);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures))
         );
 
         let (prior, current) = no_mint_pair_with_departure(PlayerId(0), Zone::Graveyard);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures))
         );
 
         let (prior, mut current) = no_mint_pair_with_departure(PlayerId(0), Zone::Graveyard);
@@ -26481,7 +26749,7 @@ mod tests {
         cover_library_card(&mut current, 901, PlayerId(1));
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
             "reach: a second, motionless library card does not disturb the cover"
         );
         current
@@ -26608,14 +26876,14 @@ mod tests {
         }
         assert_eq!(
             resource_recurrence_covers(&prior, &current, caster, None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
-            "reach: the departure arm admits the unspent pair"
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
+            "reach: the library-departures arm admits the unspent pair"
         );
         set_tapped(&mut current, 800, true);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, caster, None, None),
             Some(PairCover::Spend),
-            "the departure arm admits the remainder"
+            "the library-departures arm admits the remainder"
         );
     }
 
@@ -26806,6 +27074,7 @@ mod tests {
         remove_from_zone(&mut current, card, Zone::Library, caster);
         add_to_zone(&mut current, card, Zone::Hand, caster);
         current.objects.get_mut(&card).expect("drawn card").zone = Zone::Hand;
+        crate::game::effects::drawn_this_turn_choice::record_drawn_card(&mut current, caster, card);
         (prior, current)
     }
 
@@ -26832,14 +27101,11 @@ mod tests {
 
     #[test]
     fn phase4_v7_library_movement_and_spend_retain_cycling_history() {
-        use crate::game::effects::drawn_this_turn_choice::record_drawn_card;
-
         let caster = PlayerId(0);
         let recurrence = |prior: &GameState, current: &GameState| {
             resource_recurrence_covers(prior, current, caster, None, None)
         };
-        let (prior, mut current) = in_step_draw(0);
-        record_drawn_card(&mut current, caster, prior.library_of(caster)[0]);
+        let (prior, current) = in_step_draw(0);
         assert!(library_departures_cover(&prior, &current, caster, None));
         assert_eq!(
             recurrence(&prior, &current),
@@ -26857,7 +27123,7 @@ mod tests {
         }
         assert_eq!(
             recurrence(&prior, &current),
-            Some(PairCover::Certified(RecurrenceCover::Departure,))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures,))
         );
         assert_eq!(recurrence(&prior, &with_added_cycle(&current)), None);
 
@@ -27575,8 +27841,10 @@ mod tests {
         );
         pending.trigger_event = Some(crate::types::events::GameEvent::PermanentTapped {
             object_id: member,
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: None,
         });
         state.deferred_triggers.projection_mut().clear();
         state
@@ -28346,6 +28614,43 @@ mod tests {
             ),
             "stripping the id does not excuse an unrelated `players` drift"
         );
+    }
+
+    /// CR 508.1k + CR 508.1b: a grown attacker's combat and turn attack records leave the
+    /// remainder with it; a kept attacker's stay compared.
+    #[test]
+    fn eq_except_growable_sets_aside_a_grown_attackers_records_only() {
+        use crate::game::combat::{AttackerInfo, CombatState};
+        let (celebrant, token) = (ObjectId(10), ObjectId(50));
+        let attacks = |frame: &mut GameState, attacker: ObjectId| {
+            let combat = frame.combat.get_or_insert_with(CombatState::default);
+            combat
+                .attackers
+                .push(AttackerInfo::attacking_player(attacker, PlayerId(1)));
+            combat
+                .creature_attacked_defenders_this_combat
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+            frame.creatures_attacked_this_turn.insert(attacker);
+            frame
+                .creature_attacked_defenders_this_turn
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+        };
+        let mut prior = GameState::new_two_player(7);
+        prior.combat = Some(CombatState::default());
+        let mut grown = prior.clone();
+        attacks(&mut grown, token);
+        let compared = |current: &GameState| {
+            eq_except_growable(
+                &project_out_resources(&prior),
+                &project_out_resources(current),
+                &HashSet::from([token]),
+                None,
+            )
+        };
+        assert!(compared(&grown), "the grown token's attack records");
+        let mut kept = prior.clone();
+        attacks(&mut kept, celebrant);
+        assert!(!compared(&kept), "the kept Celebrant's attack records");
     }
 
     /// **`without_certified_departure` adds the certified magnitude back into
@@ -30631,5 +30936,673 @@ mod tests {
                 "{name} straddles its threshold: {answers:?}"
             );
         }
+    }
+
+    /// Plays `action`, then drives to the next priority over an empty stack, answering each prompt
+    /// with the legal action that names most of `prefer` (accepting a "may", targeting `player`,
+    /// and choosing no further target).
+    fn play_and_settle(
+        runner: &mut crate::game::scenario::GameRunner,
+        action: crate::types::actions::GameAction,
+        prefer: &[ObjectId],
+        player: PlayerId,
+    ) {
+        use crate::types::actions::GameAction;
+        let shown = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+        let score = |action: &GameAction| {
+            let named = action.related_object_ids();
+            prefer.iter().filter(|id| named.contains(id)).count() as i32 * 2
+                + i32::from(matches!(
+                    action,
+                    GameAction::DecideOptionalEffect { accept: true }
+                        | GameAction::ChooseTarget { target: None }
+                ))
+                + 2 * i32::from(matches!(
+                    action,
+                    GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == player
+                ))
+        };
+        let settled = |s: &GameState| {
+            s.stack.is_empty()
+                && matches!(
+                    s.waiting_for,
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                )
+        };
+        crate::test_support::drive_until(runner, settled, score);
+    }
+
+    fn cast_action(state: &GameState, object_id: ObjectId) -> crate::types::actions::GameAction {
+        crate::types::actions::GameAction::CastSpell {
+            object_id,
+            card_id: state.objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        }
+    }
+
+    fn activate_action(
+        state: &GameState,
+        source_id: ObjectId,
+    ) -> crate::types::actions::GameAction {
+        crate::types::actions::GameAction::ActivateAbility {
+            source_id,
+            ability_index: state.objects[&source_id]
+                .abilities
+                .iter()
+                .position(|a| {
+                    a.kind == crate::types::ability::AbilityKind::Activated
+                        && !crate::game::mana_abilities::is_mana_ability(a)
+                })
+                .expect("a non-mana activated ability"),
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        }
+    }
+
+    /// The battlefield token named `name` that `state` holds and `before` does not.
+    fn new_token(before: &GameState, state: &GameState, name: &str) -> ObjectId {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| {
+                !before.objects.contains_key(id)
+                    && state.objects[id].is_token
+                    && state.objects[id].name == name
+            })
+            .expect("the new token")
+    }
+
+    /// Which of `frame`'s delayed triggers the no-mint cover sets aside.
+    fn set_aside(frame: &GameState) -> Vec<bool> {
+        let kept = without_departed_referent_triggers(frame);
+        frame
+            .delayed_triggers
+            .iter()
+            .map(|trigger| !kept.delayed_triggers.contains(trigger))
+            .collect()
+    }
+
+    /// CR 603.7c + CR 400.7 + CR 702.26d: Kiki-Jiki, Mirror Breaker's "Sacrifice it at the
+    /// beginning of the next end step" is set aside once the token is sacrificed to Altar of
+    /// Dementia, and kept while it is on the battlefield, phased out by Slip Out the Back, or
+    /// controlled by P1 through Ray of Command; Through the Breach's "Sacrifice that creature at the
+    /// beginning of the next end step" is kept for its Grizzly Bears and set aside once Cloudshift
+    /// returns it as a new object.
+    #[test]
+    fn a_delayed_trigger_is_set_aside_only_when_its_referent_is_gone() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let board = || {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            let kiki = sc.add_real_card(p0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+            let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+            let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+            let hand = [
+                "Slip Out the Back",
+                "Through the Breach",
+                "Grizzly Bears",
+                "Cloudshift",
+            ]
+            .map(|name| sc.add_real_card(p0, name, Zone::Hand, db));
+            for (name, n) in [("Island", 2), ("Mountain", 1), ("Plains", 6)] {
+                for _ in 0..n {
+                    sc.add_real_card(p0, name, Zone::Battlefield, db);
+                }
+            }
+            let ray = sc.add_real_card(p1, "Ray of Command", Zone::Hand, db);
+            for _ in 0..4 {
+                sc.add_real_card(p1, "Island", Zone::Battlefield, db);
+            }
+            let mut runner = sc.build();
+            runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+            let before = runner.state().clone();
+            let action = activate_action(runner.state(), kiki);
+            play_and_settle(&mut runner, action, &[bears], p1);
+            let token = new_token(&before, runner.state(), "Grizzly Bears");
+            (runner, token, altar, hand, ray)
+        };
+
+        let (runner, token, ..) = board();
+        assert!(runner.state().battlefield.contains(&token));
+        assert_eq!(set_aside(runner.state()), [false], "present");
+
+        let (mut runner, token_phased, _, [slip, ..], _) = board();
+        let action = cast_action(runner.state(), slip);
+        play_and_settle(&mut runner, action, &[token_phased], p0);
+        assert!(runner.state().objects[&token_phased].is_phased_out());
+        assert_eq!(set_aside(runner.state()), [false], "phased out");
+
+        let (mut runner, token_taken, _, _, ray) = board();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1");
+        let action = cast_action(runner.state(), ray);
+        play_and_settle(&mut runner, action, &[token_taken], p0);
+        assert_eq!(runner.state().objects[&token_taken].controller, p1);
+        assert_eq!(set_aside(runner.state()), [false], "under P1");
+
+        let (mut runner, token_spent, altar, ..) = board();
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &[token_spent], p1);
+        assert!(!runner.state().battlefield.contains(&token_spent));
+        assert_eq!(set_aside(runner.state()), [true], "sacrificed");
+
+        let (mut runner, _, _, [_, breach, sneaked, cloudshift], _) = board();
+        let action = cast_action(runner.state(), breach);
+        play_and_settle(&mut runner, action, &[sneaked], p0);
+        let entered = runner.state().objects[&sneaked].incarnation;
+        assert_eq!(runner.state().objects[&sneaked].zone, Zone::Battlefield);
+        assert_eq!(
+            set_aside(runner.state()),
+            [false, false],
+            "Through the Breach"
+        );
+        let action = cast_action(runner.state(), cloudshift);
+        play_and_settle(&mut runner, action, &[sneaked], p0);
+        let returned = &runner.state().objects[&sneaked];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert_ne!(returned.incarnation, entered);
+        assert_eq!(set_aside(runner.state()), [false, true], "flickered");
+    }
+
+    /// CR 608.2c + CR 603.7c: Twinflame's "Exile those tokens at the beginning of the next end
+    /// step" over two tokens acts only on what is disregarded when both are: grown, or sacrificed
+    /// to Altar of Dementia.
+    #[test]
+    fn a_tracked_set_trigger_is_set_aside_only_when_every_member_is_disregarded() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let bears = [0, 1].map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db));
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let twinflame = sc.add_real_card(p0, "Twinflame", Zone::Hand, db);
+        for _ in 0..5 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = cast_action(runner.state(), twinflame);
+        play_and_settle(&mut runner, action, &bears, p0);
+        let made = runner.state().clone();
+        let tokens: Vec<ObjectId> = made
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| !before.objects.contains_key(id) && made.objects[id].is_token)
+            .collect();
+        assert_eq!(tokens.len(), 2, "reach: a token for each Grizzly Bears");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        let grown = |members: &[ObjectId]| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| members.contains(&id),
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(grown(&tokens), "both tokens grown");
+        assert!(!grown(&tokens[..1]), "one token grown");
+
+        assert_eq!(set_aside(&made), [false], "both tokens present");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[..1], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[0]));
+        assert_eq!(set_aside(runner.state()), [false], "one token sacrificed");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[1..], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[1]));
+        assert_eq!(set_aside(runner.state()), [true], "both tokens sacrificed");
+    }
+
+    /// CR 603.7c + CR 701.21a: Thatcher Revolt's "Sacrifice those tokens at the beginning of the
+    /// next end step", pinned to its three tokens, acts only on what is disregarded when all three
+    /// are: grown, or sacrificed to Altar of Dementia.
+    #[test]
+    fn a_pinned_tracked_set_trigger_is_set_aside_only_when_every_member_is_disregarded() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let revolt = sc.add_real_card(p0, "Thatcher Revolt", Zone::Hand, db);
+        for _ in 0..3 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = cast_action(runner.state(), revolt);
+        play_and_settle(&mut runner, action, &[], p0);
+        let made = runner.state().clone();
+        let tokens: Vec<ObjectId> = made
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| !before.objects.contains_key(id) && made.objects[id].is_token)
+            .collect();
+        assert_eq!(tokens.len(), 3, "reach: three Human tokens");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                &trigger.ability.effect,
+                crate::types::ability::Effect::Sacrifice {
+                    target: crate::types::ability::TargetFilter::TrackedSetFiltered { .. },
+                    ..
+                }
+            ),
+            "reach: the sacrifice is pinned to its tokens: {:?}",
+            trigger.ability.effect
+        );
+        let grown = |members: &[ObjectId]| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| members.contains(&id),
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(grown(&tokens), "all three tokens grown");
+        assert!(!grown(&tokens[..2]), "two tokens grown");
+
+        assert_eq!(set_aside(&made), [false], "all three tokens present");
+        for spent in &tokens[..2] {
+            let action = activate_action(runner.state(), altar);
+            play_and_settle(&mut runner, action, &[*spent], p1);
+            assert!(!runner.state().battlefield.contains(spent));
+        }
+        assert_eq!(set_aside(runner.state()), [false], "two tokens sacrificed");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[2..], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[2]));
+        assert_eq!(
+            set_aside(runner.state()),
+            [true],
+            "all three tokens sacrificed"
+        );
+    }
+
+    /// CR 603.6a: Dualcaster Mage's "When this creature enters, copy target instant or sorcery
+    /// spell" is a self-enter trigger. This comparison test checks that the conservative scanner
+    /// skips it for an unchanged Dualcaster Mage. Twinflame's "Exile those tokens at the beginning
+    /// of the next end step" names the tokens its resolution created (CR 608.2c, CR 603.7c).
+    #[test]
+    fn the_growth_reader_walk_skips_a_dormant_enters_trigger_and_a_read_of_its_own_tokens() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let dualcaster = sc.add_real_card(p0, "Dualcaster Mage", Zone::Battlefield, db);
+        let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+        let twinflame = sc.add_real_card(p0, "Twinflame", Zone::Hand, db);
+        for _ in 0..2 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let prior = runner.state().clone();
+        let action = cast_action(runner.state(), twinflame);
+        play_and_settle(&mut runner, action, &[bears], p0);
+        let current = runner.state().clone();
+        let minted = crate::game::engine::minted_battlefield_ids(&prior, &current);
+        assert_eq!(minted.len(), 1, "reach: Twinflame's token");
+        assert!(
+            current.delayed_triggers.iter().any(|t| matches!(
+                &t.ability.effect,
+                crate::types::ability::Effect::ChangeZoneAll {
+                    target: crate::types::ability::TargetFilter::TrackedSet { .. },
+                    ..
+                }
+            )),
+            "reach: Twinflame's exile over its tracked set"
+        );
+        let read = |prior: &GameState, current: &GameState| {
+            grown_objects_read_by_another(prior, &flush_clone(current), &minted)
+        };
+        assert!(!read(&prior, &current));
+        assert!(
+            read(&frame_without(&prior, [&dualcaster]), &current),
+            "the scanner retains the enters trigger when Dualcaster Mage is absent from the prior frame"
+        );
+        assert!(!read(
+            &frame_without(&prior, [&dualcaster]),
+            &frame_without(&current, [&dualcaster])
+        ));
+    }
+
+    /// Llanowar Elves's "{T}: Add {G}." reads no sibling, so the growth reader walk tests it
+    /// against no grown Grizzly Bears, while Gaea's Cradle's "{T}: Add {G} for each creature you
+    /// control." is tested until it reads one.
+    #[test]
+    fn the_growth_reader_walk_tests_no_member_against_a_surface_that_reads_no_sibling() {
+        use crate::game::perf_counters::{
+            grown_member_read_checks, reset_grown_member_read_checks,
+        };
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let walk = |reader: &str| {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            sc.add_real_card(p0, reader, Zone::Battlefield, db);
+            let bears: Vec<ObjectId> = (0..2)
+                .map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db))
+                .collect();
+            let current = sc.build().state().clone();
+            let prior = frame_without(&current, &bears);
+            reset_grown_member_read_checks();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&current), &bears);
+            (read, grown_member_read_checks())
+        };
+        assert_eq!(walk("Llanowar Elves"), (false, 0));
+        let (_, cradle_checks) = walk("Gaea's Cradle");
+        assert!(cradle_checks > 0, "reach: Gaea's Cradle's read is tested");
+    }
+
+    /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards
+    /// equal to the sacrificed creature's power", paid with a Kiki-Jiki, Mirror Breaker token
+    /// copying Su-Chi, reads that token's last-known power while the activation is on the stack,
+    /// so the carrier walk holds the token's incarnation, and the comparison that drops the stack
+    /// keeps that record while the activation is on the stack, but not a record no carrier names
+    /// (CR 608.2h).
+    #[test]
+    fn the_carrier_walk_reaches_a_sacrificed_token_an_activation_on_the_stack_reads() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let kiki = sc.add_real_card(p0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+        let su_chi = sc.add_real_card(p0, "Su-Chi", Zone::Battlefield, db);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = activate_action(runner.state(), kiki);
+        play_and_settle(&mut runner, action, &[su_chi], p1);
+        let token = new_token(&before, runner.state(), "Su-Chi");
+        let paid = ObjectIncarnationRef::of(token, runner.state().objects[&token].incarnation);
+        let action = activate_action(runner.state(), altar);
+        runner.act(action).expect("Altar of Dementia is activated");
+        crate::test_support::drive_until(
+            &mut runner,
+            |s| {
+                !s.stack.is_empty()
+                    && matches!(
+                        s.waiting_for,
+                        crate::types::game_state::WaitingFor::Priority { .. }
+                    )
+            },
+            |action| {
+                2 * i32::from(action.related_object_ids().contains(&token))
+                    + i32::from(matches!(
+                        action,
+                        GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == p1
+                    ))
+            },
+        );
+        let state = runner.state();
+        assert!(!state.battlefield.contains(&token), "reach: sacrificed");
+        let mut altar_only = state.clone();
+        altar_only.stack.retain(|entry| entry.source_id == altar);
+        assert_eq!(
+            altar_only.stack.len(),
+            1,
+            "reach: Altar's activation on the stack"
+        );
+        assert!(altar_only.carrier_referenced_lki().contains(&paid));
+
+        let mut prior = state.clone();
+        prior.lki_cache.remove(&token);
+        prior.lki_copiable_values.remove(&token);
+        assert!(
+            state.lki_cache.contains_key(&token) && !prior.stack.is_empty(),
+            "reach: the record grew while the stacks stand"
+        );
+        // The unread record differs from the live one only in an id no carrier names.
+        let mut unread = prior.clone();
+        let unnamed = ObjectId(state.next_object_id);
+        unread
+            .lki_cache
+            .insert(unnamed, state.lki_cache[&token].clone());
+        if let Some(values) = state.lki_copiable_values.get(&token) {
+            unread.lki_copiable_values.insert(unnamed, values.clone());
+        }
+        let refusals = |current: &GameState| {
+            fodder_classes_growth_cover_refusals(
+                &prior,
+                current,
+                std::slice::from_ref(&state.objects[&su_chi]),
+                p0,
+            )
+        };
+        assert!(
+            refusals(state).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "live"
+        );
+        assert!(
+            !refusals(&unread).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "unread"
+        );
+    }
+
+    /// CR 603.7c: Saheeli Rai's "Exile it at the beginning of the next end step." refers to the
+    /// token its -2 made, so with that token disregarded the delayed trigger acts only on it; the
+    /// same trigger expecting its object in the graveyard may still act, since the token's absence
+    /// from the battlefield says nothing of the graveyard. The graveyard origin is hand-set: no
+    /// printed delayed exile of one object from the graveyard reaches this predicate.
+    #[test]
+    fn a_delayed_exile_acts_only_on_its_referent_only_from_the_battlefield() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{Effect, TargetFilter};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let saheeli = sc.add_real_card(p0, "Saheeli Rai", Zone::Battlefield, db);
+        let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let minus_two = crate::types::actions::GameAction::ActivateAbility {
+            source_id: saheeli,
+            ability_index: 1,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        };
+        play_and_settle(&mut runner, minus_two, &[bears], p0);
+        let made = runner.state();
+        let token = new_token(&before, made, "Grizzly Bears");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                trigger.ability.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            trigger.ability.effect
+        );
+        assert_eq!(trigger.ability.targets, [TargetRef::Object(token)], "reach");
+        let acts_only_on_token = |trigger: &crate::types::game_state::DelayedTrigger| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| id == token,
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(acts_only_on_token(trigger), "printed");
+        let mut from_graveyard = trigger.clone();
+        if let Effect::ChangeZone { origin, .. } = &mut from_graveyard.ability.effect {
+            *origin = Some(Zone::Graveyard);
+        }
+        assert!(!acts_only_on_token(&from_graveyard), "graveyard origin");
+    }
+
+    /// CR 732.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you
+    /// didn't create a token this way", `And([LastCreated, Typed{Token}])`, only of the token its
+    /// resolution made, so it reads no grown Arbor token; the same count over a set that is not a
+    /// subset of what it made (`Typed{Token}`, `Or(LastCreated, …)`, `Not(LastCreated)`) does.
+    /// The swapped counts are hostile shapes, not printed text; Springheart Nantuko is the nearest printed card.
+    #[test]
+    fn the_growth_reader_walk_skips_a_conjunction_naming_only_the_readers_own_tokens() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{AbilityCondition, QuantityExpr, QuantityRef, TargetFilter};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::WaitingFor;
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let nantuko = sc.add_real_card(p0, "Springheart Nantuko", Zone::Battlefield, db);
+        let arbor = sc.add_real_card(p0, "Dryad Arbor", Zone::Battlefield, db);
+        let forest = sc.add_real_card(p0, "Forest", Zone::Hand, db);
+        sc.with_mana_pool(
+            p0,
+            [ManaType::Green, ManaType::Colorless]
+                .repeat(2)
+                .into_iter()
+                .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = sc.build();
+        runner.attach_as_bestowed_aura(nantuko, arbor);
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let card_id = runner.state().objects[&forest].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: forest,
+                card_id,
+            })
+            .expect("P0 plays Forest");
+        let mut tokens = Vec::new();
+        let mut prior = runner.state().clone();
+        for _ in 0..2 {
+            while !matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ) {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            prior = runner.state().clone();
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("pay {1}{G}");
+            tokens.push(new_token(&prior, runner.state(), "Dryad Arbor"));
+        }
+        let mut current = runner.state().clone();
+        assert_eq!(current.last_created_token_ids, tokens[1..], "reach");
+        assert!(
+            current.stack.last().is_some_and(|e| e.source_id == nantuko),
+            "reach: the second token's landfall trigger on the stack"
+        );
+        let bound = TrackedSetId(900);
+        current.tracked_object_sets.insert(bound, tokens.clone());
+
+        let with_count = |filter: Option<TargetFilter>| {
+            let mut frame = current.clone();
+            let obj = frame.objects.get_mut(&nantuko).expect("Nantuko");
+            let mut found = None;
+            for def in std::sync::Arc::make_mut(&mut obj.base_trigger_definitions) {
+                let Some(AbilityCondition::Or { conditions }) = def
+                    .execute
+                    .as_mut()
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.condition.as_mut())
+                else {
+                    continue;
+                };
+                if let Some(AbilityCondition::QuantityCheck {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter: count },
+                        },
+                    ..
+                }) = conditions.get_mut(1)
+                {
+                    found = Some(count.clone());
+                    if let Some(filter) = &filter {
+                        *count = filter.clone();
+                    }
+                }
+            }
+            obj.materialize_base_trigger_definitions();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&frame), &tokens);
+            (found.expect("Nantuko's token count"), read)
+        };
+        let (printed, read) = with_count(None);
+        let TargetFilter::And { filters } = &printed else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        let [TargetFilter::LastCreated, typed @ TargetFilter::Typed(_)] = &filters[..] else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        assert!(!read, "Nantuko's printed And(LastCreated, Token) count");
+        let nested = TargetFilter::And {
+            filters: vec![typed.clone(), printed.clone()],
+        };
+        assert!(!with_count(Some(nested)).1, "a nested And(LastCreated, …)");
+        let bound_tokens = TargetFilter::TrackedSetFiltered {
+            id: bound,
+            filter: Box::new(typed.clone()),
+            caused_by: None,
+        };
+        assert!(
+            !with_count(Some(bound_tokens)).1,
+            "a count of the tokens a tracked set holds"
+        );
+        assert!(with_count(Some(typed.clone())).1, "Typed{{Token}}");
+        let either = TargetFilter::Or {
+            filters: vec![TargetFilter::LastCreated, typed.clone()],
+        };
+        assert!(
+            with_count(Some(either.clone())).1,
+            "Or(LastCreated, Typed{{Token}})"
+        );
+        let either_in_and = TargetFilter::And {
+            filters: vec![typed.clone(), either],
+        };
+        assert!(
+            with_count(Some(either_in_and)).1,
+            "And(Typed{{Token}}, Or(LastCreated, Typed{{Token}}))"
+        );
+        let not = TargetFilter::Not {
+            filter: Box::new(TargetFilter::LastCreated),
+        };
+        assert!(with_count(Some(not)).1, "Not(LastCreated)");
     }
 }

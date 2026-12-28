@@ -2390,9 +2390,13 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::AttackedThisTurn { .. } => "attacked this turn".into(),
         QuantityRef::DescendedThisTurn => "descended this turn".into(),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
-            format!("loyalty abilities activated this turn ({player:?})")
-        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => match source {
+            None => format!("loyalty abilities activated this turn ({player:?})"),
+            Some(filter) => format!(
+                "loyalty abilities of {} activated this turn ({player:?})",
+                fmt_target(filter)
+            ),
+        },
         QuantityRef::CardsCycled {
             scope,
             window,
@@ -3425,7 +3429,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3499,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
@@ -5521,6 +5532,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5528,7 +5541,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
@@ -5691,6 +5703,7 @@ fn fmt_trigger_condition(
             format!("dealt damage this turn by {}", fmt_target(source))
         }
         TC::FirstTimeObjectTappedThisTurn => "first time tapped this turn".into(),
+        TC::TappedByAttackDeclaration => "tapped by being declared as an attacker".into(),
         TC::FirstTimeObjectCountersAddedThisTurn => {
             "first time counters put on it this turn".into()
         }
@@ -6110,6 +6123,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -6182,6 +6196,19 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::GrantTrigger { .. } => "grant trigger".into(),
         ContinuousModification::GrantReplacement { .. } => "grant replacement".into(),
         ContinuousModification::RemoveAllAbilities => "remove all abilities".into(),
+        // CR 113.10: mirrors the `retain printed ability N` label — same printed
+        // slot vocabulary, opposite direction. Labels the PARSE-TIME slot, which
+        // is what card data carries; the announcement-bound `ability` is
+        // never present in an exported definition. An unstamped removal (no
+        // printed activated-ability slot) is labelled so it reads as a no-op
+        // rather than as a removal of slot 0.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index,
+            ability: _,
+        } => match ability_index {
+            Some(index) => format!("remove printed ability {index}"),
+            None => "remove printed ability (unbound)".into(),
+        },
         ContinuousModification::AddType { core_type } => {
             format!("add type {}", fmt_core_type(core_type))
         }
@@ -6428,9 +6455,10 @@ fn without_unspecified_attack_request(debug: String) -> String {
 ///
 /// Covers every parse-time semantic axis on the struct: recipient/player
 /// scope, mode, shield kind, damage source/target/combat/modification,
-/// quantity modification, destination zone, condition, redirect target, draw
-/// scope, token owner scope/redirect, mana modification/scope, additional and
-/// ensure-all token specs, counter match, and controller overrides
+/// quantity modification, destination zone, functional zones, condition,
+/// redirect target, draw scope, token owner scope/redirect, mana
+/// modification/scope, additional and ensure-all token specs, counter match,
+/// and controller overrides
 /// (`enters_under`) and expiry. Deliberately excludes runtime-only state
 /// (`execute`, `runtime_execute`, `consume_on_apply`, `is_consumed`,
 /// `source_controller`) which carries no parse-time signal of its own.
@@ -6475,6 +6503,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(zone) = &repl.destination_zone {
         d.push(("to zone".into(), fmt_zone(zone)));
+    }
+    if !repl.active_zones.is_empty() {
+        let zones: Vec<_> = repl.active_zones.iter().map(fmt_zone).collect();
+        d.push(("active in".into(), zones.join(", ")));
     }
     if let Some(cond) = &repl.condition {
         d.push(("condition".into(), format!("{cond:?}")));
@@ -7147,7 +7179,9 @@ fn append_effect_static_carrier_items(
             static_registry,
             token_static_traversal,
         )),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 children.push(build_static_item(
                     stat,
@@ -10031,28 +10065,35 @@ static DEFAULT_VALID_SUBTYPES: std::sync::LazyLock<HashSet<String>> =
             .collect()
     });
 
-/// Default lexicon of valid subtypes across Magic, derived from `oracle-subtypes.json`
-/// and canonical noncreature tables in `card_type.rs`.
+/// CR 205.3: Default lexicon of valid subtypes across Magic, derived from
+/// `oracle-subtypes.json` (every CR 205.3m creature type, including ones printed
+/// on no card face, plus the unofficial ones MTGJSON lists) and canonical
+/// noncreature tables in `card_type.rs`
+/// (CR 205.3g, CR 205.3h, CR 205.3i, CR 205.3j, CR 205.3k, CR 205.3q).
 pub fn default_valid_subtypes() -> &'static HashSet<String> {
     &DEFAULT_VALID_SUBTYPES
 }
 
-/// Build a lexicon of every subtype that appears on at least one printed
-/// card face. Used by
-/// [`check_subtype_lexicon`] to flag parser misfires:
-/// any `AddSubtype { subtype }` whose value isn't a real printed subtype
-/// (e.g. `"Gets"`, `"Until"`, `"+1/+1"`) signals that the animation or
-/// static-ability parser tokenized English filler words as subtypes.
+/// CR 205.3: Build the lexicon of valid subtypes by unioning every subtype
+/// printed on a loaded face's type line with [`default_valid_subtypes()`].
+/// Used by [`check_subtype_lexicon`] to flag parser misfires: any
+/// `AddSubtype { subtype }` whose value isn't a valid subtype (e.g. `"Gets"`,
+/// `"Until"`, `"+1/+1"`) signals that the animation or static-ability parser
+/// tokenized English filler words as subtypes.
 ///
-/// The MTG Comprehensive Rules define valid subtypes (CR 205.3), but the
-/// printed corpus is the authoritative source for the engine — anything
-/// that has appeared on a real card's type line is valid.
+/// CR 205.3 defines valid subtypes including ones that appear only on tokens or
+/// in type-changing effects (`Blinkmoth`, `Llama`, `Balloon` per CR 205.3m;
+/// `Blood`, `Gold` per CR 205.3g). Unioning loaded face headers with the
+/// canonical CR 205.3 vocabulary mirrors `collect_creature_type_vocabulary` in
+/// `database/card_db.rs`, keeping token-only and animating subtypes valid while
+/// also retaining CR 205.3n planar subtypes and newly printed face subtypes.
 ///
 /// Reads face headers, so it types no face on a lazily loaded database.
 pub fn collect_valid_subtypes(card_db: &CardDatabase) -> HashSet<String> {
     card_db
         .face_headers()
         .flat_map(|(_, header)| header.card_type.subtypes.iter().cloned())
+        .chain(default_valid_subtypes().iter().cloned())
         .collect()
 }
 
@@ -10217,7 +10258,9 @@ fn visit_effect_static_carrier_modifications(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => visit_static_modifications(static_def, visit),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 visit_static_modifications(stat, visit);
             }
@@ -10237,8 +10280,9 @@ fn visit_effect_static_carrier_modifications(
 }
 
 /// Validate every `AddSubtype` modification on the face against the lexicon
-/// of real printed subtypes. Flags each invalid subtype as a distinct gap
-/// label so the coverage reporter can group parser misfires by the bad value.
+/// of valid subtypes (CR 205.3 vocabulary unioned with loaded face subtypes).
+/// Flags each invalid subtype as a distinct gap label so the coverage reporter
+/// can group parser misfires by the bad value.
 ///
 /// Background: the animation parser (see `parse_animation_types`) and static
 /// parser can over-eagerly tokenize English filler words as subtypes
@@ -10574,7 +10618,9 @@ fn effect_static_carriers_have_unimplemented_parts(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => static_has_unimplemented_parts(static_def),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics.iter().any(static_has_unimplemented_parts)
                 || triggers.iter().any(trigger_has_unimplemented_parts)
         }
@@ -10726,7 +10772,9 @@ fn collect_effect_static_carrier_missing_parts(
             token_static_traversal,
             missing,
         ),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             check_statics(
                 statics,
                 trigger_registry,
@@ -11528,6 +11576,14 @@ fn modification_is_supported(
             static_registry,
             token_static_traversal,
         ),
+        // CR 113.10 + CR 609.3: a "loses this ability" removal the parser could
+        // not bind to a printed activated-ability slot is never bound at
+        // announcement, so it removes nothing at runtime. Report it as a gap
+        // rather than as a supported removal.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: _,
+        } => false,
         _ => true,
     }
 }
@@ -11610,7 +11666,9 @@ fn effect_static_carriers_are_supported(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => statics_supported(std::slice::from_ref(static_def.as_ref())),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics_supported(statics)
                 && triggers.iter().all(|trigger| {
                     is_trigger_supported(
@@ -12408,7 +12466,9 @@ fn extract_effect_static_carrier_features(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => extract_static_features(static_def, features, token_static_traversal),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 extract_static_features(stat, features, token_static_traversal);
             }
@@ -12596,6 +12656,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::DealtDamageBySourceThisTurn
         | TriggerCondition::DealtDamageThisTurnBySource { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
         | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
         | TriggerCondition::WasType { .. }
         | TriggerCondition::LifeTotalGE { .. }
@@ -13704,6 +13765,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -15239,6 +15302,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                 effective_lower.contains("can block creatures with shadow")
                     && effective_lower.contains("as though")
             }
+            // CR 509.1a + CR 609.4: "Tapped creatures [you control] can block".
+            StaticMode::CanBlockWhileTapped => {
+                effective_lower.contains("tapped creature") && effective_lower.contains("can block")
+            }
             // CR 614.1b + CR 614.10: "Skip your [step] step" is a
             // step-specific replacement effect, so coverage must match the
             // parsed `Phase` rather than any syntactically similar skip line.
@@ -15278,6 +15345,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     StaticMode::CanBlockShadow => {
                         effective_lower.contains("can block creatures with shadow")
                             && effective_lower.contains("as though")
+                    }
+                    // CR 509.1a + CR 609.4: mirror predicate for the tapped
+                    // block permission nested under a GenericEffect.
+                    StaticMode::CanBlockWhileTapped => {
+                        effective_lower.contains("tapped creature")
+                            && effective_lower.contains("can block")
                     }
                     _ => false,
                 })
@@ -16158,7 +16231,6 @@ fn line_has_condition_text(lower: &str) -> Option<&'static str> {
             || lower.contains("if it targets")
             // --- Exact-count conditions ("if you have exactly N") — win condition / resolve-time ---
             || lower.contains("if you have exactly")
-            || lower.contains("if target player has exactly")
             // --- Total power conditions ("if creatures you control have total power") ---
             || lower.contains("total power")
             // --- Class/type transformation conditions (resolve-time state checks) ---
@@ -19981,6 +20053,25 @@ mod tests {
         }
     }
 
+    /// CR 113.6b: a replacement's declared zones reach the parse details, so the card
+    /// does not read as one that works from the battlefield. One without them names none.
+    #[test]
+    fn replacement_details_name_the_declared_functional_zones() {
+        let details = |zones: Vec<Zone>| {
+            replacement_details(
+                &ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                    .destination_zone(Zone::Battlefield)
+                    .active_zones(zones),
+            )
+        };
+        assert!(details(vec![Zone::Graveyard])
+            .contains(&("active in".to_string(), "graveyard".to_string())));
+        assert_eq!(
+            details(Vec::new()),
+            [("to zone".to_string(), "battlefield".to_string())]
+        );
+    }
+
     /// A token instruction's named attack destination reaches the parse
     /// details; an unnamed one renders as before.
     #[test]
@@ -22735,7 +22826,7 @@ mod tests {
     }
 
     /// Regression: [`check_subtype_lexicon`] must flag AddSubtype values
-    /// that aren't in the printed-corpus lexicon, catching parser misfires
+    /// that aren't in the subtype lexicon, catching parser misfires
     /// where English filler words leak through as subtypes.
     #[test]
     fn check_subtype_lexicon_flags_unknown_subtype() {
@@ -25136,6 +25227,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![static_def()],
                     triggers: vec![token_trigger_with_static(static_def())],
                 },
@@ -30467,7 +30559,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30476,6 +30568,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",
@@ -32074,10 +32167,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert_eq!(mixed.gap_handlers().len(), 2);
     }
 
-    /// The report keeps its corpus-derived lexicon: a subtype printed on another
-    /// face is valid, one absent from the corpus is flagged even if the default
-    /// Oracle vocabulary lists it. Deck verdicts match the report when given the
-    /// same database lexicon, and a caller-supplied lexicon is honored.
+    /// CR 205.3: The report's subtype lexicon unions every subtype printed on a
+    /// loaded face with `default_valid_subtypes()`: subtypes printed on another
+    /// face and unprinted CR 205.3 subtypes (such as `Blinkmoth`, CR 205.3m)
+    /// are both valid, while words in neither set (such as `"Die"`) remain flagged.
+    /// Deck verdicts match the report when given the same database lexicon, and
+    /// a caller-supplied lexicon is still honored verbatim.
     #[test]
     fn subtype_lexicon_is_corpus_derived_and_caller_supplied() {
         let animate = |name: &str, subtype: &str| {
@@ -32096,10 +32191,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         printed.card_type.subtypes = vec!["Zzyzx".to_string()];
         let uses_printed = animate("Uses Printed", "Zzyzx");
         let uses_default_only = animate("Uses Default Only", "Blinkmoth");
+        let uses_invalid = animate("Uses Invalid", "Die");
         assert!(default_valid_subtypes().contains("Blinkmoth"));
+        assert!(!default_valid_subtypes().contains("Die"));
 
         let mut export = serde_json::Map::new();
-        for face in [&printed, &uses_printed, &uses_default_only] {
+        for face in [&printed, &uses_printed, &uses_default_only, &uses_invalid] {
             export.insert(
                 face.name.to_lowercase(),
                 serde_json::to_value(face).expect("test face should serialize"),
@@ -32120,23 +32217,33 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .collect()
         };
         assert!(report_gaps("Uses Printed").is_empty());
+        assert!(
+            report_gaps("Uses Default Only").is_empty(),
+            "CR 205.3m subtypes from default_valid_subtypes() are valid even when unprinted"
+        );
         assert_eq!(
-            report_gaps("Uses Default Only"),
-            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()],
-            "the report's corpus lexicon is not seeded with the default vocabulary"
+            report_gaps("Uses Invalid"),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()],
+            "words in neither the default vocabulary nor a loaded face remain flagged"
         );
 
         // Deck verdicts with the database lexicon agree with the report.
         let lexicon = collect_valid_subtypes(&db);
         assert!(card_face_coverage_with_subtypes(&uses_printed, &lexicon).is_supported());
+        assert!(card_face_coverage_with_subtypes(&uses_default_only, &lexicon).is_supported());
         assert_eq!(
-            card_face_coverage_with_subtypes(&uses_default_only, &lexicon).gap_handlers(),
-            report_gaps("Uses Default Only")
+            card_face_coverage_with_subtypes(&uses_invalid, &lexicon).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()]
         );
         // Without the database lexicon the printed-elsewhere subtype is unknown.
         assert_eq!(
             card_face_coverage(&uses_printed).gap_handlers(),
             vec!["ParserMisfire:InvalidSubtype(Zzyzx)".to_string()]
+        );
+        // A caller-supplied lexicon is still honored verbatim.
+        assert_eq!(
+            card_face_coverage_with_subtypes(&uses_default_only, &HashSet::new()).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()]
         );
     }
 }
