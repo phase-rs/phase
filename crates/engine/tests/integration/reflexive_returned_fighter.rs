@@ -674,6 +674,17 @@ fn esix_copying_a_royal_role_does_not_trigger_the_monster_role_fight() {
         target: Some(TargetRef::Object(royal)),
     })
     .unwrap();
+    // CR 303.4f: nothing names a host for the copied Aura, so its controller picks one.
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::ReturnAsAuraTarget { player: P0, legal_targets, .. }
+        if legal_targets.contains(&TargetRef::Object(host))),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(host)),
+    })
+    .unwrap();
 
     // CR 707.2 + CR 603.2g: the attached copy is Royal, so no fight triggers.
     let copy = tokens(&r, "Royal Role")
