@@ -2000,7 +2000,7 @@ pub(crate) fn emit_face_dilemma_event(
     });
 }
 
-/// CR 601.2i + CR 602.2b + CR 733.1: record the dilemma in the per-turn history
+/// CR 601.2i + CR 602.2b + CR 734.1: record the dilemma in the per-turn history
 /// once the announcement reaches the stack, so an undone announcement records nothing.
 ///
 /// The same placement publishes `GameEvent::FaceDilemmaPlaced`, the log-only
@@ -2021,7 +2021,7 @@ pub(crate) fn record_face_dilemma_after_stack_placement(
 /// per-turn history entry of a dilemma `chooser` already faced. The entry is
 /// committed once the announcement that faced it ends: when it reaches the
 /// stack ([`record_face_dilemma_after_stack_placement`]) or when its
-/// controller departs mid-announcement, which is not an undone action (CR 733.1)
+/// controller departs mid-announcement, which is not an undone action (CR 734.1)
 /// so the choice the surviving chooser made still occurred. Narration
 /// (`FaceDilemmaPlaced`) stays placement-only.
 pub(crate) fn record_face_dilemma_history(state: &mut GameState, chooser: PlayerId) {

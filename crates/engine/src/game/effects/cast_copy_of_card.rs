@@ -382,7 +382,7 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
 }
 
 /// CR 707.12: whether `id` is a copy of a card that waits in exile to be cast, rather than a
-/// card to copy. The copy of a prepared permanent's spell (CR 722.3c) stays in exile and is cast
+/// card to copy. The copy of a prepared permanent's spell (CR 723.3c) stays in exile and is cast
 /// by its own action.
 fn is_uncast_card_copy(state: &GameState, id: ObjectId) -> bool {
     state.objects.get(&id).is_some_and(|object| {
@@ -439,7 +439,7 @@ fn tracked_cards_to_copy(
     // last known context before collecting the affected objects.
     let effective_filter =
         crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
-    // CR 730.3c: the members, then the components this reader finds (D2, D7, D4).
+    // CR 731.3c: the members, then the components this reader finds (D2, D7, D4).
     let binding = tracked_set_binding_from_filter(&effective_filter)
         .or_else(|| crate::game::targeting::latest_tracked_set_id(state).map(|id| (id, None)));
     binding

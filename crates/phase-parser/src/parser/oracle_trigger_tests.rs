@@ -8170,7 +8170,7 @@ fn attacks_the_player_without_most_life_qualifier_does_not_bind_player_scope() {
 /// the monarch, destroy target tapped nonland permanent that player controls."
 /// The " the monarch" defender scope must parse to
 /// `attack_target_filter = Monarch` so the trigger fires only when the equipped
-/// creature attacks whoever currently holds the monarch designation (CR 725.1).
+/// creature attacks whoever currently holds the monarch designation (CR 726.1).
 /// Before the fix there was no " the monarch" arm, so the trigger degraded to a
 /// bare `Attacks` with no attack-target scope and fired on every attack.
 /// Runtime firing / non-firing is covered by the discriminating integration test
@@ -9946,7 +9946,7 @@ fn trigger_a_player_gains_life_unscoped() {
     assert_ne!(def.valid_target, Some(TargetFilter::Controller));
 }
 
-// CR 725.1: "become the monarch" trigger tests.
+// CR 726.1: "become the monarch" trigger tests.
 #[test]
 fn trigger_you_become_the_monarch_scopes_to_controller() {
     // Custodi Lich: "Whenever you become the monarch, target player
@@ -10037,7 +10037,7 @@ fn trigger_you_venture_into_the_undercity_maps_to_room_entered() {
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
 }
 
-// CR 726.2: take-the-initiative trigger tests.
+// CR 727.2: take-the-initiative trigger tests.
 #[test]
 fn trigger_you_take_the_initiative_scopes_to_controller() {
     let def = parse_trigger_line("Whenever you take the initiative, draw a card.", "Test");
@@ -22784,7 +22784,7 @@ fn unless_they_discard_plural_keeps_chained_or_branch() {
     );
 }
 
-/// CR 608.2c + CR 614.15 + CR 725.1: Court of Ambition's upkeep trigger is a
+/// CR 608.2c + CR 614.15 + CR 726.1: Court of Ambition's upkeep trigger is a
 /// per-opponent punisher whose monarch rider replaces BOTH the life loss and its
 /// unless-cost. Both branches must carry their own `unless_pay` scoped to the
 /// iterating opponent, and the rider must be a `ConditionInstead` swap (an
@@ -27100,9 +27100,9 @@ fn trigger_transforms_into_self() {
     assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
 }
 
-// ── Issue #4359: `As … transforms into …` (CR 701.27e) ────────
+// ── Issue #4359: `As … transforms into …` (CR 701.27f) ────────
 
-/// CR 701.27e + CR 114.2 + CR 114.4: Sephiroth, One-Winged Angel's Super Nova
+/// CR 701.27f + CR 114.2 + CR 114.4: Sephiroth, One-Winged Angel's Super Nova
 /// line, verbatim (including the "Super Nova — " ability-word prefix the
 /// classifier must strip before `has_trigger_prefix` sees the remainder).
 /// The base defect is a MISPARSED STATIC (`StaticDefinition{Continuous,
@@ -27145,7 +27145,7 @@ fn trigger_as_transforms_into_self_grants_emblem() {
     }
 }
 
-/// CR 701.27e: Shinryu, Transcendent Rival — the `As … transforms into …`
+/// CR 701.27f: Shinryu, Transcendent Rival — the `As … transforms into …`
 /// body lowers through the ordinary trigger-body path (`Effect::Choose`),
 /// not `Effect::Unimplemented`.
 #[test]
@@ -27172,7 +27172,7 @@ fn trigger_as_transforms_into_self_choose_opponent() {
     );
 }
 
-/// CR 701.27e: Curse of Leeches — the `As … transforms into …` body degrades
+/// CR 701.27f: Curse of Leeches — the `As … transforms into …` body degrades
 /// honestly (review N2): `parse_target` cannot classify "a player" today, so
 /// the target stays `TargetFilter::Any` with a visible `TargetFallback`
 /// diagnostic rather than a silently wrong filter or a swallowed clause.
@@ -27208,7 +27208,7 @@ fn trigger_as_transforms_into_self_attach() {
     );
 }
 
-/// CR 701.27e + CR 707.9a/b/d: Olag, Ludevic's Hubris — the test that binds
+/// CR 701.27f + CR 707.9a/b/d: Olag, Ludevic's Hubris — the test that binds
 /// Unit 1 (the `As … transforms into …` trigger head) and Unit 2 (the
 /// copy-exception body shapes) together. Base: the whole line is
 /// `Effect::Unimplemented`.
@@ -27319,7 +27319,7 @@ fn as_enters_line_stays_a_replacement() {
     assert_eq!(shinryu.triggers[0].mode, TriggerMode::Transformed);
 }
 
-/// CR 603.1 + CR 701.27e: direct unit coverage on the dispatch primitive
+/// CR 603.1 + CR 701.27f: direct unit coverage on the dispatch primitive
 /// itself (`has_trigger_prefix`), so a regression in the classifier's
 /// `When`/`Whenever`/`At`/`As … transforms into …` alternation is caught at
 /// the combinator level, not only via a downstream mode assertion. Negatives
@@ -27403,7 +27403,7 @@ fn when_transforms_into_forms_are_unchanged() {
     );
 }
 
-/// CR 701.27e: an `As … transforms into …` body the effect parser cannot
+/// CR 701.27f: an `As … transforms into …` body the effect parser cannot
 /// read still yields a `Transformed` trigger (the head classification is
 /// correct) whose body is honestly `Effect::Unimplemented` — coverage stays
 /// red rather than a false-green static. Paired positive: Shinryu's line
@@ -33827,7 +33827,7 @@ fn bridge_monarch() {
     );
 }
 
-/// CR 725.1 + CR 109.5: the subject scope must SURVIVE the static→trigger
+/// CR 726.1 + CR 109.5: the subject scope must SURVIVE the static→trigger
 /// bridge. Dropping it here is the silent-degradation failure mode — the
 /// condition would keep parsing but rebind to the ability's controller.
 ///
@@ -33873,7 +33873,7 @@ fn bridge_monarch_carries_a_non_controller_subject_scope() {
     );
 }
 
-/// CR 725.1: `AbilityCondition` has no player axis, so a scoped monarch gate
+/// CR 726.1: `AbilityCondition` has no player axis, so a scoped monarch gate
 /// must FAIL CLOSED rather than lower to the controller-scoped variant.
 ///
 /// Revert-failing against a `{ .. }`-collapsing arm, which would return
@@ -48345,7 +48345,7 @@ fn cast_or_activate_split_keeps_its_strict_activation_half_unmarked() {
     assert_eq!(leader_offsets(&triggers), vec![None, None]);
 }
 
-// CR 603.4 + CR 722.3a: Woodwork Prodigy (FRA) front face, verbatim Oracle —
+// CR 603.4 + CR 723.3a: Woodwork Prodigy (FRA) front face, verbatim Oracle —
 // "At the beginning of your upkeep, if this creature isn't prepared, it
 // becomes prepared. (While it's prepared, you may cast a copy of its spell.
 // Doing so unprepares it.)" The source-designation gate hoists to a
@@ -53408,7 +53408,7 @@ fn attacks_a_player_alone_printed_cards_cr_506_6() {
 // SHAPE: no printed card currently combines post-target " alone" with these
 // player-destination forms; nearest printed cards are Yuriko, Blade of the
 // Mighty / Jiang Yanggu, Alone (CR 506.6 "attacks a player alone"), The Spear
-// of Bashenga (CR 725.1 "attacks the monarch"), and Curse of Predation
+// of Bashenga (CR 726.1 "attacks the monarch"), and Curse of Predation
 // (CR 303.4e "attacks enchanted player"). Needed because `try_parse_event`
 // composes post-target " alone" directly with `parse_attack_target`'s
 // player-destination outputs rather than special-casing "a player".

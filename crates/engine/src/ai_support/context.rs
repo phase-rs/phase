@@ -166,7 +166,7 @@ impl AiDecisionContract {
     /// opaque proposal token (WASM/server), because a restored state resets its
     /// serialized revision.
     pub fn permits(&self, state: &GameState, actor: PlayerId, action: &GameAction) -> bool {
-        // CR 723.5b: a preference names the submitting seat itself, so it is admitted for the
+        // CR 724.5b: a preference names the submitting seat itself, so it is admitted for the
         // contract's own seat without that seat owning the pending decision. A decision
         // contract never issues a preference candidate, so it still refuses one.
         if action.is_actor_scoped_preference() {
@@ -280,7 +280,7 @@ pub(crate) fn target_selection_requires_reducer_validation(state: &GameState) ->
 /// decline the only target-enabling kicker and receive a targetless cast.
 /// CR 601.2h: an unfinished mana payment cannot be finalized, so its pass
 /// candidate must likewise be simulated before it enters the contract.
-/// CR 732.2b: a shortcut responder may shorten only at a place the reducer admits.
+/// CR 733.2b: a shortcut responder may shorten only at a place the reducer admits.
 fn decision_contract_requires_reducer_validation(state: &GameState) -> bool {
     target_selection_requires_reducer_validation(state)
         || matches!(
@@ -747,7 +747,7 @@ mod tests {
         ));
     }
 
-    /// CR 732.2a: a seat's key proposal applies under its preference contract though the seat
+    /// CR 733.2a: a seat's key proposal applies under its preference contract though the seat
     /// owns no decision; the seat's decision contract refuses the same preference.
     #[test]
     fn a_preference_contract_admits_a_key_a_decision_contract_refuses() {

@@ -1198,7 +1198,7 @@ fn origin_of_thor_retargets_each_own_cast_then_the_chosen_creature_hits_both_opp
     r.cast(saga).decline_optional().resolve();
     settled(&r);
     assert_eq!(counters(&r, saga, CounterType::Lore), 1);
-    // CR 714.3c: Each of our precombat main phases adds one lore counter.
+    // CR 715.3c: Each of our precombat main phases adds one lore counter.
     for _ in 0..3 {
         next_main(&mut r);
     }

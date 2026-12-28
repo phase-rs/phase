@@ -412,7 +412,7 @@ fn prepare_from_source(
             );
             return Box::new(copy_obj);
         }
-        // CR 722.3d: the clone intentionally keeps `prepared_copy_source`, so a
+        // CR 723.3d: the clone intentionally keeps `prepared_copy_source`, so a
         // copy of a spell cast as a prepare spell is itself a prepare spell;
         // `FilterProp::PrepareSpell` relies on this inheritance.
         let mut copy_obj = source_obj.clone();
@@ -671,7 +671,7 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 }
 
 /// CR 707.10: put a prepared copy onto the stack. The copy-onto-stack
-/// authority stamps the CR 701.27f copy-creation generation and emits
+/// authority stamps the CR 701.27g copy-creation generation and emits
 /// `StackPushed`.
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {

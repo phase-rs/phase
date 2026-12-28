@@ -4642,7 +4642,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
         value((), tag("you search ")),
         value((), tag("you surveil ")),
         value((), tag("you get ")),
-        // CR 725.1: "There is no monarch in a game until an effect instructs a
+        // CR 726.1: "There is no monarch in a game until an effect instructs a
         // player to become the monarch" — becoming the monarch is its own
         // instruction, never a noun-phrase continuation of the conjunct before
         // it. CR 608.2c: the controller follows the printed instructions "in
@@ -20556,7 +20556,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: "… and you become <designation>" is a subject +
+    /// CR 726.1 + CR 608.2c: "… and you become <designation>" is a subject +
     /// predicate clause, never a noun-phrase continuation. The splitter arm is
     /// deliberately VERB-level (`"you become "`), not designation-level, so
     /// `build_become_clause` (subject.rs) stays the single authority over which
@@ -20590,7 +20590,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
+    /// CR 726.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
     /// off Heart-Shaped Herb's activated ability into its OWN chunk, and
     /// `push_clause_chunk`'s `trim_end_matches(['.', ','])` must strip the
     /// sentence-final period. The period is load-bearing: `build_become_clause`
