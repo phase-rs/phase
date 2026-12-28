@@ -10894,7 +10894,7 @@ mod tests {
                     sizes.contains(&0) && sizes.contains(&board_size),
                     "{mode:?} board={board_size}: must reserve empty and maximal selections, got {sizes:?}"
                 );
-                if board_size + 1 <= SELECTION_CANDIDATE_CAP {
+                if board_size < SELECTION_CANDIDATE_CAP {
                     for expected in 0..=board_size {
                         assert!(
                             sizes.contains(&expected),
