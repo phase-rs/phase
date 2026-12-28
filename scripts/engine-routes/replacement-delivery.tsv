@@ -22,7 +22,7 @@
 12c	crates/engine/src/game/sacrifice.rs	apply_sacrifice_after_replacement	ReplacementResult::Execute	2
 12c	crates/engine/src/game/sacrifice.rs	consult_graveyard_move	ReplacementResult::Execute	2
 12c	crates/engine/src/game/sacrifice.rs	consult_sacrifice_result	ReplacementResult::Execute	3
-12c	crates/engine/src/game/sacrifice.rs	sacrifice_permanent	ReplacementResult::Execute	1
+12c	crates/engine/src/game/sacrifice.rs	sacrifice_payment_member	ReplacementResult::Execute	1
 12c	crates/engine/src/game/sba.rs	perform_creature_deaths	ReplacementResult::Execute	6
 12c	crates/engine/src/game/zone_pipeline.rs	consult_staged_destroy_inner	ReplacementResult::Execute	1
 12c	crates/engine/src/game/zone_pipeline.rs	consult_staged_destroy_outer	ReplacementResult::Execute	1
