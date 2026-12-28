@@ -23,8 +23,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
 use engine::types::ability::{
-    AbilityTag, Effect, ManaProduction, PreventionAmount, QuantityModification,
-    RedirectionLifetime, ReplacementDefinition, ShieldKind, TargetRef,
+    AbilityTag, DamageTargetFilter, DamageTargetPlayerScope, Effect, ManaProduction,
+    PreventionAmount, QuantityModification, RedirectionLifetime, ReplacementDefinition, ShieldKind,
+    SourceExclusion, TargetFilter, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::PrintedCardRef;
@@ -4021,6 +4022,131 @@ fn true_excess_split_does_not_name_the_final_blow() {
     assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
     assert_eq!(left.life, Some(0));
     assert_eq!(hit_amounts(state, spill, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// CR 120.4a + CR 120.3a + CR 704.5a: Harm's Way ("The next 2 damage that a
+/// source of your choice would deal to you and/or permanents you control this
+/// turn is dealt to any target instead.") names P1's Prodigal Pyromancer
+/// ("{T}: This creature deals 1 damage to any target.") as its source and
+/// protects P0 and permanents P0 controls. The unspent finite redirect makes
+/// Flame Spill ("Flame Spill deals 4 damage to target creature. Excess damage
+/// is dealt to that creature's controller instead.") take the scheduled batch
+/// path, though the shield cannot match its source or protected set. The 1/1
+/// Pyromancer takes its lethal 1 and P1 takes the excess 3, falling from 3 life
+/// to 0 and losing; the true excess split names no final blow.
+#[test]
+fn scheduled_true_excess_split_does_not_name_the_final_blow() {
+    let mut scenario = duel();
+    let pyromancer = on_board(&mut scenario, P1, "Prodigal Pyromancer");
+    let harms_way = in_hand(&mut scenario, P0, "Harm's Way");
+    let spill = in_hand(&mut scenario, P0, "Flame Spill");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+    ready(&mut runner, P0, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P1).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P0, "P0 chooses the source of its own redirection");
+    assert!(
+        options.contains(&pyromancer),
+        "Prodigal Pyromancer is a legal redirection source: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: pyromancer })
+        .expect("P0 selects Prodigal Pyromancer for Harm's Way");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Harm's Way resolves"
+    );
+    assert_eq!(
+        runner.state().objects[&harms_way].zone,
+        Zone::Graveyard,
+        "reach guard: Harm's Way is in the graveyard"
+    );
+    let state = runner.state();
+    let shield = state
+        .pending_damage_replacements
+        .iter()
+        .find(|shield| {
+            !shield.is_consumed
+                && matches!(
+                    shield.shield_kind,
+                    ShieldKind::Redirection {
+                        amount: PreventionAmount::Next(2),
+                        lifetime: RedirectionLifetime::OneOpportunity,
+                        ..
+                    }
+                )
+        })
+        .expect("reach guard: an unspent finite redirect selects the batch scheduler");
+    assert_eq!(
+        shield.source_controller,
+        Some(P0),
+        "reach guard: Harm's Way protects its caster P0"
+    );
+    assert_eq!(
+        shield.damage_source_filter,
+        Some(TargetFilter::SpecificObject { id: pyromancer }),
+        "reach guard: the shield names Pyromancer, not the Flame Spill spell"
+    );
+    assert_eq!(
+        shield
+            .chosen_damage_source
+            .map(|chosen| (chosen.object_id, chosen.incarnation)),
+        Some((pyromancer, state.objects[&pyromancer].incarnation)),
+        "reach guard: the pinned source is the live Pyromancer incarnation"
+    );
+    assert_eq!(
+        shield.damage_target_filter,
+        Some(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+            player: DamageTargetPlayerScope::Controller,
+            permanent_type: None,
+            source_scope: SourceExclusion::Include,
+        }),
+        "reach guard: the shield protects P0 and permanents P0 controls"
+    );
+    assert_eq!(
+        shield.redirect_target,
+        Some(TargetFilter::SpecificPlayer { id: P1 }),
+        "reach guard: Harm's Way redirects to its target P1"
+    );
+    assert_eq!(
+        state.objects[&pyromancer].controller, P1,
+        "reach guard: Prodigal Pyromancer is outside P0's protected set"
+    );
+
+    ready(&mut runner, P0, &[RED, RED, RED]);
+    let outcome = runner.cast(spill).target_object(pyromancer).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::GameOver { .. }),
+        "reach guard: the damage resolved to the loss, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    let pyromancer_hits: Vec<u32> = state
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|hit| hit.source_id == spill && hit.target == TargetRef::Object(pyromancer))
+        .map(|hit| hit.amount)
+        .collect();
+    assert_eq!(
+        pyromancer_hits,
+        [1],
+        "CR 120.4a: the 1/1 Pyromancer takes its lethal 1"
+    );
+    assert_eq!(hit_amounts(state, spill, P1), [3]);
     assert_eq!(final_blow(state, P1), None);
 }
 
