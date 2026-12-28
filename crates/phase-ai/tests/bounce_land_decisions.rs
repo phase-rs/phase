@@ -1248,593 +1248,1237 @@ mod timing {
 
     fn setup(field: &[&str], hand: &[&str]) -> (GameScenario, Vec<ObjectId>, Vec<ObjectId>) {
         let mut s = board();
-        let permanents = field.iter().map(|n| add(&mut s,P0,n,Battlefield)).collect();
-        let cards = hand.iter().map(|n| add(&mut s,P0,n,Hand)).collect();
-        (s,permanents,cards)
+        let permanents = field
+            .iter()
+            .map(|n| add(&mut s, P0, n, Battlefield))
+            .collect();
+        let cards = hand.iter().map(|n| add(&mut s, P0, n, Hand)).collect();
+        (s, permanents, cards)
     }
 
-    fn libraries(s:&mut GameScenario) {
-        for p in [P0,P1] {
-            for _ in 0..10 { add(s,p,DRAGON,Library); }
+    fn libraries(s: &mut GameScenario) {
+        for p in [P0, P1] {
+            for _ in 0..10 {
+                add(s, p, DRAGON, Library);
+            }
         }
     }
 
-    fn issued(st:&GameState)->AiDecisionContract { AiDecisionContract::issue(st,P0) }
-    fn land(st:&GameState,id:ObjectId)->GameAction {
-        GameAction::PlayLand{object_id:id,card_id:st.objects[&id].card_id}
+    fn issued(st: &GameState) -> AiDecisionContract {
+        AiDecisionContract::issue(st, P0)
     }
-    fn cast(st:&GameState,id:ObjectId)->Option<GameAction> {
+    fn land(st: &GameState, id: ObjectId) -> GameAction {
+        GameAction::PlayLand {
+            object_id: id,
+            card_id: st.objects[&id].card_id,
+        }
+    }
+    fn cast(st: &GameState, id: ObjectId) -> Option<GameAction> {
         issued(st).candidates.into_iter().map(|c|c.action).find(|a|matches!(a,GameAction::CastSpell{object_id,card_id,..} if *object_id==id && *card_id==st.objects[&id].card_id))
     }
-    fn forecast(st:&GameState)->Option<LandAnalysis>{
-        analyze_land_plays(st,P0,&issued(st).candidates,LandAnalysisLimits{max_lands:7,max_spell_sources:16},Deadline::none())
+    fn forecast(st: &GameState) -> Option<LandAnalysis> {
+        analyze_land_plays(
+            st,
+            P0,
+            &issued(st).candidates,
+            LandAnalysisLimits {
+                max_lands: 7,
+                max_spell_sources: 16,
+            },
+            Deadline::none(),
+        )
     }
-    fn step(r:&mut GameRunner,session:&Arc<AiSession>,rng:&mut SmallRng)->GameAction{
-        phase_ai::auto_play::run_ai_action(r.state_mut(),&[P0].into(),&[(P0,config())].into(),rng,session).continue_value().expect("committed AI action").action
+    fn step(r: &mut GameRunner, session: &Arc<AiSession>, rng: &mut SmallRng) -> GameAction {
+        phase_ai::auto_play::run_ai_action(
+            r.state_mut(),
+            &[P0].into(),
+            &[(P0, config())].into(),
+            rng,
+            session,
+        )
+        .continue_value()
+        .expect("committed AI action")
+        .action
     }
-    fn first(st:&GameState)->GameAction {
-        choose_action(st,P0,&config(),&mut SmallRng::seed_from_u64(42)).unwrap()
+    fn first(st: &GameState) -> GameAction {
+        choose_action(st, P0, &config(), &mut SmallRng::seed_from_u64(42)).unwrap()
     }
-    fn held(st:&GameState,id:ObjectId) {
-        let play=land(st,id);
-        assert!(issued(st).contains_action(st,&play));
-        let scores=score_candidates(st,P0,&config());
-        assert!(!scores.is_empty() && scores.iter().all(|(a,_)| *a!=play),"{scores:?}");
+    fn held(st: &GameState, id: ObjectId) {
+        let play = land(st, id);
+        assert!(issued(st).contains_action(st, &play));
+        let scores = score_candidates(st, P0, &config());
+        assert!(
+            !scores.is_empty() && scores.iter().all(|(a, _)| *a != play),
+            "{scores:?}"
+        );
     }
 
     // Independent ordinary chooser reference. Keep both ordinal maps even for
     // equal payloads; an action-keyed map would collapse repeated occurrences.
-    fn restricted(c:&AiDecisionContract,remove:&[GameAction])->AiDecisionContract{
-        let mut copy=c.clone();
+    fn restricted(c: &AiDecisionContract, remove: &[GameAction]) -> AiDecisionContract {
+        let mut copy = c.clone();
         copy.candidates.clear();
-        let mut forward=vec![None;c.candidates.len()];
-        let mut reverse=vec![];
-        for (i,row) in c.candidates.iter().enumerate(){
-            if remove.contains(&row.action){continue}
-            forward[i]=Some(reverse.len());
+        let mut forward = vec![None; c.candidates.len()];
+        let mut reverse = vec![];
+        for (i, row) in c.candidates.iter().enumerate() {
+            if remove.contains(&row.action) {
+                continue;
+            }
+            forward[i] = Some(reverse.len());
             reverse.push(i);
             copy.candidates.push(row.clone());
         }
-        assert_eq!(reverse.len()+remove.len(),c.candidates.len());
-        for (j,&i) in reverse.iter().enumerate(){
-            assert_eq!(forward[i],Some(j));
-            assert_eq!(copy.candidates[j].action,c.candidates[i].action);
-            assert_eq!(format!("{:?}",copy.candidates[j].metadata),format!("{:?}",c.candidates[i].metadata));
+        assert_eq!(reverse.len() + remove.len(), c.candidates.len());
+        for (j, &i) in reverse.iter().enumerate() {
+            assert_eq!(forward[i], Some(j));
+            assert_eq!(copy.candidates[j].action, c.candidates[i].action);
+            let left = &copy.candidates[j].metadata;
+            let right = &c.candidates[i].metadata;
+            assert_eq!(
+                (left.actor, left.semantic_owner, left.tactical_class),
+                (right.actor, right.semantic_owner, right.tactical_class)
+            );
         }
         copy
     }
 
     #[test]
-    fn ordinary_reference(){
-        let mut differences=vec![];
-        for (field,hand) in [
-            (vec![F],vec![CHAMBER,ELVES]),
-            (vec![M,M],vec![CHAMBER,FORTUNE]),
-            (vec![M,M,M],vec![CHAMBER,"Stone Rain"]),
-            (vec![F],vec![CHAMBER,ISLAND,ELVES]),
-            (vec![F],vec![CHAMBER,ELVES,"Elvish Spirit Guide"]),
-            (vec![F,"Evolving Wilds"],vec![CHAMBER,ELVES]),
-            (vec![F,F],vec![CHAMBER,ELVES,ELVES]),
-            (vec![F],vec![CHAMBER,COMMONS,ELVES])
+    fn ordinary_reference() {
+        let mut differences = vec![];
+        for (field, hand) in [
+            (vec![F], vec![CHAMBER, ELVES]),
+            (vec![M, M], vec![CHAMBER, FORTUNE]),
+            (vec![M, M, M], vec![CHAMBER, "Stone Rain"]),
+            (vec![F], vec![CHAMBER, ISLAND, ELVES]),
+            (vec![F], vec![CHAMBER, ELVES, "Elvish Spirit Guide"]),
+            (vec![F, "Evolving Wilds"], vec![CHAMBER, ELVES]),
+            (vec![F, F], vec![CHAMBER, ELVES, ELVES]),
+            (vec![F], vec![CHAMBER, COMMONS, ELVES]),
         ] {
-            let (mut s,_,ids)=setup(&field,&hand);
-            add(&mut s,P0,ISLAND,Library);
+            let (mut s, _, ids) = setup(&field, &hand);
+            add(&mut s, P0, ISLAND, Library);
             libraries(&mut s);
-            let r=s.build();
-            let st=r.state();
-            let c=issued(st);
-            let remove:Vec<_>=hand.iter().zip(&ids).filter(|(n,_)|matches!(**n,CHAMBER|COMMONS)).map(|(_,&id)|land(st,id)).collect();
-            let reference=restricted(&c,&remove);
-            for enabled in [true,false]{
-                let mut cfg=config();
-                cfg.search.enabled=enabled;
-                let choose=|contract|{
-                    let mut rng=SmallRng::seed_from_u64(42);
-                    let decision=choose_action_with_session_diagnostic(st,&cfg,&mut rng,&AiSession::arc_from_game(st),contract);
-                    (decision.action.unwrap(),decision.receipt.unwrap(),rng.next_u64())
+            let r = s.build();
+            let st = r.state();
+            let c = issued(st);
+            let remove: Vec<_> = hand
+                .iter()
+                .zip(&ids)
+                .filter(|(n, _)| matches!(**n, CHAMBER | COMMONS))
+                .map(|(_, &id)| land(st, id))
+                .collect();
+            let reference = restricted(&c, &remove);
+            for enabled in [true, false] {
+                let mut cfg = config();
+                cfg.search.enabled = enabled;
+                let choose = |contract| {
+                    let mut rng = SmallRng::seed_from_u64(42);
+                    let decision = choose_action_with_session_diagnostic(
+                        st,
+                        &cfg,
+                        &mut rng,
+                        &AiSession::arc_from_game(st),
+                        contract,
+                    );
+                    (
+                        decision.action.unwrap(),
+                        decision.receipt.unwrap(),
+                        rng.next_u64(),
+                    )
                 };
-                let expected=choose(&reference);
-                let actual=choose(&c);
-                eprintln!("{hand:?} search={enabled} ordinary={:?} live={:?} support={:?}",expected.0,actual.0,expected.1.candidates.iter().map(|x|(&x.action,x.score)).collect::<Vec<_>>());
-                if hand.contains(&FORTUNE){assert_eq!(expected.0,GameAction::PassPriority);}
-                if actual.0!=expected.0 {differences.push((hand.clone(),enabled));continue;}
-                if actual.2!=expected.2{differences.push((hand.clone(),enabled));continue;}
-                if serde_json::to_vec(&actual.1).unwrap()!=serde_json::to_vec(&expected.1).unwrap(){differences.push((hand.clone(),enabled));}
+                let expected = choose(&reference);
+                let actual = choose(&c);
+                eprintln!(
+                    "{hand:?} search={enabled} ordinary={:?} live={:?} support={:?}",
+                    expected.0,
+                    actual.0,
+                    expected
+                        .1
+                        .candidates
+                        .iter()
+                        .map(|x| (&x.action, x.score))
+                        .collect::<Vec<_>>()
+                );
+                if hand.contains(&FORTUNE) {
+                    assert_eq!(expected.0, GameAction::PassPriority);
+                }
+                if actual.0 != expected.0 {
+                    differences.push((hand.clone(), enabled));
+                    continue;
+                }
+                if actual.2 != expected.2 {
+                    differences.push((hand.clone(), enabled));
+                    continue;
+                }
+                if serde_json::to_vec(&actual.1).unwrap()
+                    != serde_json::to_vec(&expected.1).unwrap()
+                {
+                    differences.push((hand.clone(), enabled));
+                }
             }
         }
-        assert!(differences.is_empty(),"{differences:?}");
+        assert!(differences.is_empty(), "{differences:?}");
     }
 
     #[test]
-    fn payments_then_return(){
-        let mut counts=vec![];
-        for (spell,n) in [(ELVES,1),("Garruk's Companion",2)]{
-            let mut spells=0;
-            let mut drops=0;
-            for reverse in [false,true]{
-                let hand=if reverse{[spell,CHAMBER]}else{[CHAMBER,spell]};
-                let (s,mut lands,h)=setup(&vec![F;n],&hand);
-                let (ch,creature)=(h[usize::from(reverse)],h[usize::from(!reverse)]);
-                if reverse{lands.reverse();}
-                let initial=s.build();
-                let st=initial.state();
-                let want=cast(st,creature).unwrap();
-                let play=land(st,ch);
-                assert!(issued(st).contains_action(st,&play));
-                let facts=forecast(st).unwrap();
-                assert_eq!(facts.work.entry_simulations,1);
-                assert_eq!(facts.lands[0].as_ref().unwrap().entry,EtbTapState::Tapped);
-                for seed in 0..64{
-                    let mut r=GameRunner::from_state(st.clone());
-                    let session=AiSession::arc_from_game(st);
-                    let mut rng=SmallRng::seed_from_u64(seed);
-                    let a=step(&mut r,&session,&mut rng);
-                    if a==want{
-                        spells+=1;
+    fn payments_then_return() {
+        let mut counts = vec![];
+        for (spell, n) in [(ELVES, 1), ("Garruk's Companion", 2)] {
+            let mut spells = 0;
+            let mut drops = 0;
+            for reverse in [false, true] {
+                let hand = if reverse {
+                    [spell, CHAMBER]
+                } else {
+                    [CHAMBER, spell]
+                };
+                let (s, mut lands, h) = setup(&vec![F; n], &hand);
+                let (ch, creature) = (h[usize::from(reverse)], h[usize::from(!reverse)]);
+                if reverse {
+                    lands.reverse();
+                }
+                let initial = s.build();
+                let st = initial.state();
+                let want = cast(st, creature).unwrap();
+                let play = land(st, ch);
+                assert!(issued(st).contains_action(st, &play));
+                let facts = forecast(st).unwrap();
+                assert_eq!(facts.work.entry_simulations, 1);
+                assert_eq!(facts.lands[0].as_ref().unwrap().entry, EtbTapState::Tapped);
+                for seed in 0..64 {
+                    let mut r = GameRunner::from_state(st.clone());
+                    let session = AiSession::arc_from_game(st);
+                    let mut rng = SmallRng::seed_from_u64(seed);
+                    let a = step(&mut r, &session, &mut rng);
+                    if a == want {
+                        spells += 1;
                         // CR 601.2h: the actual casting pipeline pays the creature cost.
-                        assert!(lands.iter().all(|id|r.state().objects[id].tapped));
-                        assert_eq!(r.state().stack.back().unwrap().source_id,creature);
+                        assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+                        assert_eq!(r.state().stack.back().unwrap().source_id, creature);
                         r.resolve_top();
                         done(&r);
-                        assert_eq!(r.state().objects[&creature].zone,Battlefield);
-                        assert_eq!(step(&mut r,&session,&mut rng),play);
-                    }else{
+                        assert_eq!(r.state().objects[&creature].zone, Battlefield);
+                        assert_eq!(step(&mut r, &session, &mut rng), play);
+                    } else {
                         eprintln!("{spell} reverse={reverse} seed={seed} first={a:?}");
-                        assert_eq!(a,play);
+                        assert_eq!(a, play);
                     }
                     // CR 305.1 + CR 603.6a: the play is committed before its trigger resolves.
-                    assert_eq!(r.state().lands_played_this_turn,1);
+                    assert_eq!(r.state().lands_played_this_turn, 1);
                     assert!(r.state().objects[&ch].tapped);
-                    assert_eq!(r.state().stack.back().unwrap().source_id,ch);
+                    assert_eq!(r.state().stack.back().unwrap().source_id, ch);
                     r.resolve_top();
-                    let mut pool=lands.clone();
+                    let mut pool = lands.clone();
                     pool.push(ch);
-                    contract(r.state(),P0,ch,&pool);
-                    let returned=*lands.iter().min().unwrap();
-                    assert_eq!(step(&mut r,&session,&mut rng),select(returned));
+                    contract(r.state(), P0, ch, &pool);
+                    let returned = *lands.iter().min().unwrap();
+                    assert_eq!(step(&mut r, &session, &mut rng), select(returned));
                     done(&r);
-                    assert_eq!(r.state().objects[&returned].zone,Hand);
-                    assert_eq!(r.state().objects[&ch].zone,Battlefield);
-                    drops+=1;
+                    assert_eq!(r.state().objects[&returned].zone, Hand);
+                    assert_eq!(r.state().objects[&ch].zone, Battlefield);
+                    drops += 1;
                 }
             }
             eprintln!("{spell} {spells}/128 spell first, {drops} drops");
             counts.push(spells);
         }
-        assert_eq!(counts,[128,128]);
+        assert_eq!(counts, [128, 128]);
     }
 
     #[test]
-    fn declined_spell(){
-        let (mut s,mut mountains,h)=setup(&[M,M],&[CHAMBER,FORTUNE]);
+    fn declined_spell() {
+        let (mut s, mut mountains, h) = setup(&[M, M], &[CHAMBER, FORTUNE]);
         libraries(&mut s);
-        let mut r=s.build();
-        let session=AiSession::arc_from_game(r.state());
-        let mut rng=SmallRng::seed_from_u64(42);
-        let spell=cast(r.state(),h[1]).unwrap();
-        let reference=restricted(&issued(r.state()),&[land(r.state(),h[0])]);
-        let mut cfg=config();
-        cfg.search.enabled=false;
-        let d=choose_action_with_session_diagnostic(r.state(),&cfg,&mut rng.clone(),&session,&reference);
-        eprintln!("Fortune reference {:?}",d.receipt);
-        assert_eq!(d.action,Some(GameAction::PassPriority));
-        assert_eq!(step(&mut r,&session,&mut rng),GameAction::PassPriority);
+        let mut r = s.build();
+        let session = AiSession::arc_from_game(r.state());
+        let mut rng = SmallRng::seed_from_u64(42);
+        let spell = cast(r.state(), h[1]).unwrap();
+        let reference = restricted(&issued(r.state()), &[land(r.state(), h[0])]);
+        let mut cfg = config();
+        cfg.search.enabled = false;
+        let d = choose_action_with_session_diagnostic(
+            r.state(),
+            &cfg,
+            &mut rng.clone(),
+            &session,
+            &reference,
+        );
+        eprintln!("Fortune reference {:?}", d.receipt);
+        assert_eq!(d.action, Some(GameAction::PassPriority));
+        assert_eq!(step(&mut r, &session, &mut rng), GameAction::PassPriority);
         // CR 117.4: passing on an empty stack advances the step or phase.
         for _ in 0..12 {
-            if r.state().phase==Phase::PostCombatMain{break}
-            eprintln!("combat {:?} {:?}",r.state().phase,r.state().waiting_for);
-            if matches!(r.state().waiting_for,WaitingFor::DeclareAttackers{..}){
-                assert!(matches!(step(&mut r,&session,&mut rng),GameAction::DeclareAttackers{attacks,..} if attacks.is_empty()));
-            }else{r.act(GameAction::PassPriority).unwrap();}
+            if r.state().phase == Phase::PostCombatMain {
+                break;
+            }
+            eprintln!("combat {:?} {:?}", r.state().phase, r.state().waiting_for);
+            if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                assert!(
+                    matches!(step(&mut r,&session,&mut rng),GameAction::DeclareAttackers{attacks,..} if attacks.is_empty())
+                );
+            } else {
+                r.act(GameAction::PassPriority).unwrap();
+            }
         }
-        assert_eq!(r.state().phase,Phase::PostCombatMain);
-        assert!(issued(r.state()).contains_action(r.state(),&spell));
-        let play=land(r.state(),h[0]);
-        assert_eq!(step(&mut r,&session,&mut rng),play);
+        assert_eq!(r.state().phase, Phase::PostCombatMain);
+        assert!(issued(r.state()).contains_action(r.state(), &spell));
+        let play = land(r.state(), h[0]);
+        assert_eq!(step(&mut r, &session, &mut rng), play);
         r.resolve_top();
         mountains.push(h[0]);
-        contract(r.state(),P0,h[0],&mountains);
-        assert_eq!(step(&mut r,&session,&mut rng),select(mountains[0]));
+        contract(r.state(), P0, h[0], &mountains);
+        assert_eq!(step(&mut r, &session, &mut rng), select(mountains[0]));
         done(&r);
-        assert_eq!(r.state().objects[&h[1]].zone,Hand);
+        assert_eq!(r.state().objects[&h[1]].zone, Hand);
     }
 
     #[test]
-    fn printed_admission_matrix(){
-        let mut mismatches=vec![];
-        for (field,spell) in [
-            (vec![F],ELVES),(vec![F,F],"Garruk's Companion"),(vec![F],DRAGON),
-            (vec![M,M],FORTUNE),(vec![M,M,M],"Stone Rain"),(vec![F,"Grizzly Bears"],"Giant Growth"),
-            (vec![ELVES,ISLAND],ELVES),(vec![F],THOPTER),(vec![F,"Omniscience"],"Grizzly Bears"),
-            (vec!["Ancient Ziggurat","Wastes","Wastes"],"Divination"),(vec![ISLAND,"Wastes","Wastes"],"Divination"),
-            (vec!["Ancient Ziggurat","Wastes","Wastes"],ELVES),(vec![ISLAND,ISLAND],"Gush"),
-            (vec![],"Walking Ballista"),(vec![F,F],"Walking Ballista"),
-            (vec![F],"Elvish Spirit Guide"),(vec![F,"Zaffai and the Tempests"],"Divination"),
-            (vec![F,"Lotus Cobra"],ELVES),(vec![F,"Amulet of Vigor"],ELVES),(vec![F,"Akoum Hellhound"],ELVES),
-            (vec![F,"Soul Warden"],ELVES),(vec![F,"Elvish Visionary"],ELVES),
-        ]{
-            let (mut s,_,h)=setup(&field,&[CHAMBER,spell]);
-            add(&mut s,P0,F,Library);
-            add(&mut s,P0,M,Library);
+    fn class_and_modal_face() {
+        for name in [
+            ARCH,
+            "Azorius Chancery",
+            "Boros Garrison",
+            "Dimir Aqueduct",
+            FARM,
+            TURF,
+            COMMONS,
+            "Izzet Boilerworks",
+            "Orzhov Basilica",
+            "Rakdos Carnarium",
+            SANCTUARY,
+            CHAMBER,
+            "Karoo",
+        ] {
+            let (s, _, h) = setup(&[F, "Plains"], &[name, ELVES]);
+            let r = s.build();
+            let st = r.state();
+            let defs = st.objects[&h[0]].trigger_definitions.as_slice();
+            assert!(!defs.is_empty());
+            assert_eq!(
+                defs.iter()
+                    .any(|e| engine::ai_support::is_mandatory_land_return_trigger(&e.definition)),
+                name != "Karoo"
+            );
+            if name != "Karoo" {
+                held(st, h[0]);
+            } else {
+                assert_eq!(first(st), land(st, h[0]));
+            }
+        }
+        let (s, _, h) = setup(&[F], &[CHAMBER, "Valakut Awakening", ELVES]);
+        let mut r = s.build();
+        let analysis = forecast(r.state()).unwrap();
+        assert_eq!(analysis.lands.len(), 2);
+        let modal = analysis
+            .lands
+            .iter()
+            .flatten()
+            .find(|f| f.land == h[1])
+            .unwrap();
+        assert_eq!(modal.entry, EtbTapState::Tapped);
+        assert!(modal.sole_return_trigger.is_none());
+        assert_eq!(first(r.state()), land(r.state(), h[1]));
+        play(&mut r, h[1]);
+        done(&r);
+        assert!(r.state().objects[&h[1]].tapped);
+    }
+
+    #[test]
+    fn printed_admission_matrix() {
+        let mut mismatches = vec![];
+        for (field, spell) in [
+            (vec![F], ELVES),
+            (vec![F, F], "Garruk's Companion"),
+            (vec![F], DRAGON),
+            (vec![M, M], FORTUNE),
+            (vec![M, M, M], "Stone Rain"),
+            (vec![F, "Grizzly Bears"], "Giant Growth"),
+            (vec![ELVES, ISLAND], ELVES),
+            (vec![F], THOPTER),
+            (vec![F, "Omniscience"], "Grizzly Bears"),
+            (vec!["Ancient Ziggurat", "Wastes", "Wastes"], "Divination"),
+            (vec![ISLAND, "Wastes", "Wastes"], "Divination"),
+            (vec!["Ancient Ziggurat", "Wastes", "Wastes"], ELVES),
+            (vec![ISLAND, ISLAND], "Gush"),
+            (vec![], "Walking Ballista"),
+            (vec![F, F], "Walking Ballista"),
+            (vec![F], "Elvish Spirit Guide"),
+            (vec![F, "Zaffai and the Tempests"], "Divination"),
+            (vec![F, "Lotus Cobra"], ELVES),
+            (vec![F, "Amulet of Vigor"], ELVES),
+            (vec![F, "Akoum Hellhound"], ELVES),
+            (vec![F, "Soul Warden"], ELVES),
+            (vec![F, "Elvish Visionary"], ELVES),
+        ] {
+            let (mut s, _, h) = setup(&field, &[CHAMBER, spell]);
+            add(&mut s, P0, F, Library);
+            add(&mut s, P0, M, Library);
             libraries(&mut s);
-            let r=s.build();
-            let st=r.state();
-            let announced=cast(st,h[1]).is_some();
-            let facts=forecast(st).unwrap();
-            let scores=score_candidates(st,P0,&config());
-            let retained=scores.iter().any(|(a,_)|a==&land(st,h[0]));
+            let r = s.build();
+            let st = r.state();
+            let announced = cast(st, h[1]).is_some();
+            let facts = forecast(st).unwrap();
+            let scores = score_candidates(st, P0, &config());
+            let retained = scores.iter().any(|(a, _)| a == &land(st, h[0]));
             eprintln!("{field:?} {spell} cast={announced} {facts:?} scores={scores:?}");
-            let expected=announced && spell!="Giant Growth" && !field.iter().any(|n| matches!(*n,"Lotus Cobra"|"Amulet of Vigor"|"Akoum Hellhound"));
-            if retained==expected{mismatches.push((field,spell));}
+            let expected = announced
+                && spell != "Giant Growth"
+                && !field
+                    .iter()
+                    .any(|n| matches!(*n, "Lotus Cobra" | "Amulet of Vigor" | "Akoum Hellhound"));
+            if retained == expected {
+                mismatches.push((field, spell));
+            }
         }
-        assert!(mismatches.is_empty(),"{mismatches:?}");
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[test]
-    fn payoff_and_worker(){
-        for (p,name,zone) in [(P1,"Ankh of Mishra",Battlefield),(P1,"Lotus Cobra",Battlefield),(P0,"Lotus Cobra",Zone::Graveyard),(P0,"Lotus Cobra",Battlefield),(P0,"Amulet of Vigor",Battlefield),(P0,"Akoum Hellhound",Battlefield)]{
-            let (mut s,_,h)=setup(&[F],&[CHAMBER,ELVES]);
-            let observer=add(&mut s,p,name,zone);
-            let mut r=s.build();
-            let facts=forecast(r.state()).unwrap();
-            let a=first(r.state());
-            play(&mut r,h[0]);
-            eprintln!("{p:?} {zone:?} {name} {facts:?} {a:?} {:?} stack={:?}",r.state().waiting_for,r.state().stack.iter().map(|e|e.source_id).collect::<Vec<_>>());
+    fn payoff_and_worker() {
+        for (p, name, zone) in [
+            (P1, "Ankh of Mishra", Battlefield),
+            (P1, "Lotus Cobra", Battlefield),
+            (P0, "Lotus Cobra", Zone::Graveyard),
+            (P0, "Lotus Cobra", Battlefield),
+            (P0, "Amulet of Vigor", Battlefield),
+            (P0, "Akoum Hellhound", Battlefield),
+        ] {
+            let (mut s, b, h) = setup(&[F], &[CHAMBER, ELVES]);
+            let observer = add(&mut s, p, name, zone);
+            let mut r = s.build();
+            let facts = forecast(r.state()).unwrap();
+            let a = first(r.state());
+            play(&mut r, h[0]);
+            eprintln!(
+                "{p:?} {zone:?} {name} {facts:?} {a:?} {:?} stack={:?}",
+                r.state().waiting_for,
+                r.state()
+                    .stack
+                    .iter()
+                    .map(|e| e.source_id)
+                    .collect::<Vec<_>>()
+            );
             // CR 603.3b: separate controllers put one trigger each on the stack in turn order.
-            if name=="Ankh of Mishra"{
-                assert_eq!(r.state().stack.iter().map(|e|e.source_id).collect::<Vec<_>>(),[h[0],observer]);
-                assert_eq!(facts.lands[0].as_ref().unwrap().enabled_now,Some(vec![]));
-                assert_eq!(a,land(r.state(),h[0]));
+            if name == "Ankh of Mishra" {
+                assert_eq!(
+                    r.state()
+                        .stack
+                        .iter()
+                        .map(|e| e.source_id)
+                        .collect::<Vec<_>>(),
+                    [h[0], observer]
+                );
+                assert_eq!(facts.lands[0].as_ref().unwrap().enabled_now, Some(vec![]));
+                assert!(facts.lands[0]
+                    .as_ref()
+                    .unwrap()
+                    .sole_return_trigger
+                    .is_none());
+                assert_eq!(a, land(r.state(), h[0]));
+                r.resolve_top();
+                assert_eq!(r.state().players[0].life, 18);
+            } else if p == P0 && zone == Battlefield {
+                assert!(facts.lands[0].is_none());
+                assert_eq!(a, land(r.state(), h[0]));
+                assert!(
+                    matches!(&r.state().waiting_for,WaitingFor::OrderTriggers{player:P0,triggers,..} if triggers.len()==2 && [observer,h[0]].iter().all(|id|triggers.iter().any(|t|t.source_id==*id)))
+                );
+                r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+                    .unwrap();
+                assert_eq!(r.state().stack.back().unwrap().source_id, observer);
+                r.resolve_top();
+                if name == "Lotus Cobra" {
+                    assert!(matches!(
+                        r.state().waiting_for,
+                        WaitingFor::ChooseManaColor { player: P0, .. }
+                    ));
+                    r.act(GameAction::ChooseManaColor {
+                        choice: engine::types::game_state::ManaChoice::SingleColor(Green),
+                        count: 1,
+                    })
+                    .unwrap();
+                    assert_eq!(r.state().players[0].mana_pool.count_color(Green), 1);
+                } else if name == "Amulet of Vigor" {
+                    assert!(!r.state().objects[&h[0]].tapped);
+                } else {
+                    use engine::game::object_reads::Reader;
+                    let hound = &r.state().objects[&observer];
+                    assert_eq!(
+                        (
+                            hound.power(Reader::Outside),
+                            hound.toughness(Reader::Outside)
+                        ),
+                        (Some(2), Some(3))
+                    );
+                }
+            } else {
+                assert_eq!(r.state().stack.len(), 1);
+                assert_eq!(
+                    facts.lands[0]
+                        .as_ref()
+                        .unwrap()
+                        .sole_return_trigger
+                        .as_ref()
+                        .unwrap()
+                        .source
+                        .object_id,
+                    h[0]
+                );
+                assert_ne!(a, land(r.state(), h[0]));
             }
+            assert_eq!(r.state().stack.back().unwrap().source_id, h[0]);
+            r.resolve_top();
+            contract(r.state(), P0, h[0], &[b[0], h[0]]);
+            r.act(select(b[0])).unwrap();
+            done(&r);
+            assert_eq!(r.state().objects[&b[0]].zone, Hand);
         }
-        let (mut s,_,h)=setup(&[F],&[CHAMBER,ISLAND,ELVES]);
-        add(&mut s,P1,"Ankh of Mishra",Battlefield);
-        let r=s.build();
-        let st=r.state();
-        for width in [5,0,1]{
-            let mut cfg=config();
-            cfg.search.max_branching=width;
-            let scores=score_candidates_for_parallel_worker(st,P0,&cfg,None);
+        let (mut s, _, h) = setup(&[F], &[CHAMBER, ISLAND, ELVES]);
+        add(&mut s, P1, "Ankh of Mishra", Battlefield);
+        let r = s.build();
+        let st = r.state();
+        for width in [5, 0, 1] {
+            let mut cfg = config();
+            cfg.search.max_branching = width;
+            let scores = score_candidates_for_parallel_worker(st, P0, &cfg, None);
             eprintln!("Ankh width={width}: {scores:?}");
-            assert_eq!(scores.is_empty(),width==0);
-            if width==5{assert!(scores.iter().any(|(a,_)|a==&land(st,h[0])));}
-        }
-    }
-
-    #[test]
-    fn ranking_alternatives(){
-        for other in [M,ISLAND,"Dimir Guildgate"]{
-            let (field,hand)=if other==M{(vec![F,F],[CHAMBER,ISLAND,M,ELVES,"Divination"])}else{(vec!["Reflecting Pool"],[CHAMBER,other,"Thriving Bluff",THOPTER,"Ponder"])};
-            let (mut s,_,h)=setup(&field,&hand);
-            add(&mut s,P0,F,Library);
-            add(&mut s,P0,M,Library);
-            libraries(&mut s);
-            let r=s.build();
-            let st=r.state();
-            let facts=forecast(st).unwrap();
-            eprintln!("{other}: {facts:?}, scores={:?}",score_candidates(st,P0,&config()));
-            assert!(facts.other_root_action.is_some());
-            let fact=|i:usize|facts.lands.iter().flatten().find(|x|x.land==h[i]).unwrap();
-            assert_eq!(fact(0).enabled_now,Some(vec![]));
-            assert_eq!(fact(1).enabled_now,Some(h[3..].to_vec()));
-            if other==M{assert_eq!(fact(2).enabled_now,Some(vec![h[3]]));continue}
-            assert_eq!(fact(2).enabled_now,None);
-            for color in ["White","Blue","Black","Green"]{
-                let mut branch=GameRunner::from_state(st.clone());
-                play(&mut branch,h[2]);
-                // CR 614.12a + CR 106.7: choose before entry, then Pool can produce that color.
-                assert!(matches!(&branch.state().waiting_for,WaitingFor::NamedChoice{player:P0,options,..} if options.len()==4 && options.iter().any(|x|x==color)));
-                branch.act(GameAction::ChooseOption{choice:color.into()}).unwrap();
-                done(&branch);
-                assert!(cast(branch.state(),h[3]).is_some());
-                assert_eq!(cast(branch.state(),h[4]).is_some(),color=="Blue");
+            assert_eq!(scores.is_empty(), width == 0);
+            if width == 5 {
+                assert!(scores.iter().any(|(a, _)| a == &land(st, h[0])));
             }
         }
     }
 
     #[test]
-    fn additional_drop(){
-        let (s,_,h)=setup(&["Exploration"],&[F,CHAMBER,ELVES]);
-        let mut r=s.build();
+    fn ranking_alternatives() {
+        for other in [M, ISLAND, "Dimir Guildgate"] {
+            let (field, hand) = if other == M {
+                (vec![F, F], [CHAMBER, ISLAND, M, ELVES, "Divination"])
+            } else {
+                (
+                    vec!["Reflecting Pool"],
+                    [CHAMBER, other, "Thriving Bluff", THOPTER, "Ponder"],
+                )
+            };
+            let (mut s, _, h) = setup(&field, &hand);
+            add(&mut s, P0, F, Library);
+            add(&mut s, P0, M, Library);
+            libraries(&mut s);
+            let r = s.build();
+            let st = r.state();
+            let facts = forecast(st).unwrap();
+            eprintln!(
+                "{other}: {facts:?}, scores={:?}",
+                score_candidates(st, P0, &config())
+            );
+            assert!(facts.other_root_action.is_some());
+            let fact = |i: usize| {
+                facts
+                    .lands
+                    .iter()
+                    .flatten()
+                    .find(|x| x.land == h[i])
+                    .unwrap()
+            };
+            assert_eq!(fact(0).enabled_now, Some(vec![]));
+            assert_eq!(fact(1).enabled_now, Some(h[3..].to_vec()));
+            if other == M {
+                assert_eq!(fact(2).enabled_now, Some(vec![h[3]]));
+                continue;
+            }
+            assert_eq!(fact(2).enabled_now, None);
+            for color in ["White", "Blue", "Black", "Green"] {
+                let mut branch = GameRunner::from_state(st.clone());
+                play(&mut branch, h[2]);
+                // CR 614.12a + CR 106.7: choose before entry, then Pool can produce that color.
+                assert!(
+                    matches!(&branch.state().waiting_for,WaitingFor::NamedChoice{player:P0,options,..} if options.len()==4 && options.iter().any(|x|x==color))
+                );
+                branch
+                    .act(GameAction::ChooseOption {
+                        choice: color.into(),
+                    })
+                    .unwrap();
+                done(&branch);
+                assert!(cast(branch.state(), h[3]).is_some());
+                assert_eq!(cast(branch.state(), h[4]).is_some(), color == "Blue");
+            }
+        }
+    }
+
+    #[test]
+    fn additional_drop() {
+        let (s, _, h) = setup(&["Exploration"], &[F, CHAMBER, ELVES]);
+        let mut r = s.build();
         assert!(forecast(r.state()).is_none());
-        eprintln!("Exploration first {:?}",first(r.state()));
-        play(&mut r,h[0]);
+        eprintln!("Exploration first {:?}", first(r.state()));
+        play(&mut r, h[0]);
         // CR 305.2a: the extra allowance leaves a second legal play.
-        assert!(issued(r.state()).contains_action(r.state(),&land(r.state(),h[1])));
-        let second=first(r.state());
+        assert!(issued(r.state()).contains_action(r.state(), &land(r.state(), h[1])));
+        let second = first(r.state());
         assert!(forecast(r.state()).is_some());
         r.cast(h[2]).resolve();
         done(&r);
-        let later=first(r.state());
+        let later = first(r.state());
         eprintln!("Exploration second {second:?} later {later:?}");
-        assert_ne!(second,land(r.state(),h[1]));
+        assert_ne!(second, land(r.state(), h[1]));
     }
 
     #[test]
-    fn pact_siblings(){
-        use engine::ai_support::{is_pact_payment_cast,certify_pact_plan};
-        let mut held_count=0;
-        for funded in [false,true]{
-            for independent in [false,true]{
-                let mut field=if funded{vec![M;5]}else{vec![]};
-                if independent||!funded{field.push(F)}
-                let (mut s,_,h)=setup(&field,&[CHAMBER,"Pact of the Titan"]);
-                if independent{add(&mut s,P0,ELVES,Hand);}
+    fn pact_siblings() {
+        use engine::ai_support::{certify_pact_plan, is_pact_payment_cast};
+        let mut held_count = 0;
+        for funded in [false, true] {
+            for independent in [false, true] {
+                let mut field = if funded { vec![M; 5] } else { vec![] };
+                if independent || !funded {
+                    field.push(F)
+                }
+                let (mut s, _, h) = setup(&field, &[CHAMBER, "Pact of the Titan"]);
+                if independent {
+                    add(&mut s, P0, ELVES, Hand);
+                }
                 libraries(&mut s);
-                let r=s.build();
-                let st=r.state();
-                let c=issued(st);
-                let titan=c.candidates.iter().find(|row|is_pact_payment_cast(st,&row.action)).unwrap();
-                assert_eq!(Some(titan.action.clone()),cast(st,h[1]));
-                let certified=certify_pact_plan(st,titan).is_some();
-                let scores=score_candidates(st,P0,&config());
-                let worker=score_candidates_for_parallel_worker(st,P0,&config(),None);
+                let r = s.build();
+                let st = r.state();
+                let c = issued(st);
+                let titan = c
+                    .candidates
+                    .iter()
+                    .find(|row| is_pact_payment_cast(st, &row.action))
+                    .unwrap();
+                assert_eq!(Some(titan.action.clone()), cast(st, h[1]));
+                let certified = certify_pact_plan(st, titan).is_some();
+                let scores = score_candidates(st, P0, &config());
+                let worker = score_candidates_for_parallel_worker(st, P0, &config(), None);
                 eprintln!("Titan funded={funded} independent={independent} certified={certified} scores={scores:?} worker={worker:?}");
-                if certified{assert!(worker.is_empty());}
-                if scores.iter().all(|(a,_)|a!=&land(st,h[0])){assert!(independent);held_count+=1;}
+                assert_eq!(certified, funded);
+                if certified {
+                    assert!(worker.is_empty());
+                }
+                if scores.iter().all(|(a, _)| a != &land(st, h[0])) {
+                    assert!(independent);
+                    held_count += 1;
+                }
             }
         }
-        assert_eq!(held_count,2);
+        assert_eq!(held_count, 2);
     }
 
     #[test]
-    fn worker_and_empty_fallback(){
-        let (s,_,h)=setup(&[F],&[CHAMBER,ELVES]);
-        let r=s.build();
-        let st=r.state();
-        let c=issued(st);
-        let session=AiSession::arc_from_game(st);
-        let mut cfg=config();
-        let mut rng=SmallRng::seed_from_u64(42);
-        let old=score_candidates_for_parallel_worker(st,P0,&expired(),None);
-        assert_eq!(old,vec![(land(st,h[0]),1.)]);
-        let current=score_candidates_for_parallel_worker(st,P0,&cfg,None);
-        cfg.search.max_branching=0;
-        let reference=restricted(&c,&[land(st,h[0])]);
-        let d=choose_action_with_session_diagnostic(st,&cfg,&mut rng,&session,&reference);
-        assert_eq!(d.action,Some(GameAction::PassPriority));
-        assert_eq!(d.receipt.unwrap().status,AiDecisionReceiptStatus::Direct);
-        for scores in [old.clone(),current.clone(),[old,current].concat(),vec![(GameAction::PassPriority,1.)]]{
-            for diagnostic in [true,false]{
-                let before=rng.clone().next_u64();
-                let d=select_from_worker_scores(st,&session,&c,scores.clone(),1.,&mut rng,diagnostic);
+    fn worker_and_empty_fallback() {
+        let (s, _, h) = setup(&[F], &[CHAMBER, ELVES]);
+        let r = s.build();
+        let st = r.state();
+        let c = issued(st);
+        let session = AiSession::arc_from_game(st);
+        let mut cfg = config();
+        let mut rng = SmallRng::seed_from_u64(42);
+        let old = score_candidates_for_parallel_worker(st, P0, &expired(), None);
+        assert_eq!(old, vec![(land(st, h[0]), 1.)]);
+        let current = score_candidates_for_parallel_worker(st, P0, &cfg, None);
+        cfg.search.max_branching = 0;
+        let reference = restricted(&c, &[land(st, h[0])]);
+        let d = choose_action_with_session_diagnostic(st, &cfg, &mut rng, &session, &reference);
+        assert_eq!(d.action, Some(GameAction::PassPriority));
+        assert_eq!(d.receipt.unwrap().status, AiDecisionReceiptStatus::Direct);
+        for scores in [
+            old.clone(),
+            current.clone(),
+            [old, current].concat(),
+            vec![(GameAction::PassPriority, 1.)],
+        ] {
+            for diagnostic in [true, false] {
+                let before = rng.clone().next_u64();
+                let d = select_from_worker_scores(
+                    st,
+                    &session,
+                    &c,
+                    scores.clone(),
+                    1.,
+                    &mut rng,
+                    diagnostic,
+                );
                 assert!(d.action.is_none() && d.receipt.is_none());
-                assert_eq!(before,rng.clone().next_u64());
+                assert_eq!(before, rng.clone().next_u64());
             }
         }
-        assert!(score_candidates(st,P0,&cfg).is_empty());
-        let d=choose_action_with_session_diagnostic(st,&cfg,&mut rng,&session,&c);
-        assert_eq!(d.action,Some(GameAction::PassPriority));
-        let receipt=d.receipt.unwrap();
-        assert_eq!(receipt.status,AiDecisionReceiptStatus::Direct);
-        assert_eq!(receipt.candidates.len(),reference.candidates.len());
-        assert!(receipt.candidates.iter().all(|row|row.action!=land(st,h[0])));
+        assert!(score_candidates(st, P0, &cfg).is_empty());
+        let d = choose_action_with_session_diagnostic(st, &cfg, &mut rng, &session, &c);
+        assert_eq!(d.action, Some(GameAction::PassPriority));
+        let receipt = d.receipt.unwrap();
+        assert_eq!(receipt.status, AiDecisionReceiptStatus::Direct);
+        assert_eq!(receipt.candidates.len(), reference.candidates.len());
+        assert!(receipt
+            .candidates
+            .iter()
+            .all(|row| row.action != land(st, h[0])));
     }
 
     #[test]
-    fn histories(){
-        let (mut s,_,h)=setup(&[M],&[CHAMBER,"Shock"]);
-        add(&mut s,P1,M,Battlefield);
-        let response=add(&mut s,P1,"Shock",Hand);
-        let mut r=s.build();
-        let session=AiSession::arc_from_game(r.state());
-        let spell=cast(r.state(),h[1]).unwrap();
-        let play=land(r.state(),h[0]);
+    fn worker_refusal_precedes_sampling_but_follows_live_issuance() {
+        for (field, spell, prospective) in [
+            (vec![F], ELVES, true),
+            (vec![F, "Grizzly Bears"], "Giant Growth", true),
+            (vec![F, "Lotus Cobra"], ELVES, true),
+            (vec![F, "Amulet of Vigor"], ELVES, true),
+            (vec![F], DRAGON, false),
+            (vec![F], "Pact of the Titan", false),
+        ] {
+            let (mut s, _, h) = setup(&field, &[CHAMBER, spell]);
+            // Avoid a terminal opposing draw before the delayed payment.
+            libraries(&mut s);
+            let r = s.build();
+            let st = r.state();
+            let c = issued(st);
+            let session = AiSession::arc_from_game(st);
+            let scores = score_candidates_for_parallel_worker(st, P0, &config(), None);
+            assert!(!scores.is_empty(), "{field:?} {spell}");
+            for diagnostics in [true, false] {
+                let mut rng = SmallRng::seed_from_u64(42);
+                let initial = rng.clone().next_u64();
+                let result = select_from_worker_scores(
+                    st,
+                    &session,
+                    &c,
+                    scores.clone(),
+                    config().temperature,
+                    &mut rng,
+                    diagnostics,
+                );
+                if prospective {
+                    assert!(result.action.is_none() && result.receipt.is_none());
+                    assert_eq!(rng.clone().next_u64(), initial);
+                    let action = if diagnostics {
+                        let recovery = choose_action_with_session_diagnostic(
+                            st,
+                            &config(),
+                            &mut rng,
+                            &session,
+                            &c,
+                        );
+                        assert_eq!(
+                            recovery.receipt.unwrap().selected_action,
+                            recovery.action.clone().unwrap()
+                        );
+                        recovery.action
+                    } else {
+                        choose_action_with_issued_contract(st, &config(), &mut rng, &session, &c)
+                    };
+                    assert_eq!(action, Some(first(st)));
+                } else {
+                    assert_eq!(result.action, Some(land(st, h[0])));
+                    assert_eq!(result.receipt.is_some(), diagnostics);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reissue_after_each_creature() {
+        for hand in [[CHAMBER, ELVES, ELVES], [CHAMBER, ELVES, COMMONS]] {
+            let (s, mut sources, h) = setup(&[F, F], &hand);
+            let mut r = s.build();
+            let session = AiSession::arc_from_game(r.state());
+            let mut rng = SmallRng::seed_from_u64(42);
+            let spells = hand.iter().filter(|&&n| n == ELVES).count();
+            for count in 1..=spells {
+                held(r.state(), h[0]);
+                let a = step(&mut r, &session, &mut rng);
+                let GameAction::CastSpell { object_id, .. } = a else {
+                    panic!("{a:?}")
+                };
+                assert!(h.contains(&object_id));
+                assert_eq!(
+                    sources
+                        .iter()
+                        .filter(|id| r.state().objects[id].tapped)
+                        .count(),
+                    count
+                );
+                r.resolve_top();
+                done(&r);
+                assert_eq!(r.state().objects[&object_id].zone, Battlefield);
+            }
+            let offered = issued(r.state());
+            assert_eq!(
+                offered
+                    .candidates
+                    .iter()
+                    .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                    .count(),
+                3 - spells
+            );
+            let a = step(&mut r, &session, &mut rng);
+            let GameAction::PlayLand { object_id, .. } = a else {
+                panic!("{a:?}")
+            };
+            assert_eq!(r.state().lands_played_this_turn, 1);
+            r.resolve_top();
+            let payer = *sources
+                .iter()
+                .filter(|id| r.state().objects[id].tapped)
+                .min()
+                .unwrap();
+            sources.push(object_id);
+            contract(r.state(), P0, object_id, &sources);
+            assert_eq!(step(&mut r, &session, &mut rng), select(payer));
+            done(&r);
+            assert_eq!(r.state().objects[&payer].zone, Hand);
+        }
+    }
+
+    #[test]
+    fn concealed_cards_do_not_supply_timing_evidence() {
+        for (field, spell) in [(vec![F], ELVES), (vec![ISLAND, F, F], "Divination")] {
+            let mut readings = vec![];
+            for top in [[F, M, ISLAND], [ISLAND, M, F]] {
+                let (mut s, _, h) = setup(&field, &[CHAMBER, spell]);
+                add(&mut s, P1, top[0], Hand);
+                let cards = top.map(|n| add(&mut s, P0, n, Library));
+                let mut r = s.build();
+                let st = r.state();
+                let c = issued(st);
+                let play = land(st, h[0]);
+                let cast_action = cast(st, h[1]).unwrap();
+                let reference = restricted(&c, std::slice::from_ref(&play));
+                let decision = |c| {
+                    choose_action_with_session_diagnostic(
+                        st,
+                        &config(),
+                        &mut SmallRng::seed_from_u64(42),
+                        &AiSession::arc_from_game(st),
+                        c,
+                    )
+                };
+                let expected = decision(&reference);
+                let actual = decision(&c);
+                assert_eq!(actual.action, expected.action);
+                assert_eq!(
+                    serde_json::to_vec(&actual.receipt).unwrap(),
+                    serde_json::to_vec(&expected.receipt).unwrap()
+                );
+                held(st, h[0]);
+                let facts = forecast(st).unwrap();
+                let reference = facts.lands[0]
+                    .as_ref()
+                    .unwrap()
+                    .sole_return_trigger
+                    .clone()
+                    .unwrap();
+                readings.push((play, cast_action, reference));
+                if spell == "Divination" {
+                    r.cast(h[1]).resolve();
+                    done(&r);
+                    assert_eq!(r.state().objects[&cards[0]].zone, Hand);
+                    assert_eq!(r.state().objects[&cards[2]].zone, Library);
+                }
+            }
+            assert_eq!(readings[0], readings[1]);
+        }
+    }
+
+    #[test]
+    fn histories() {
+        let (mut s, _, h) = setup(&[M], &[CHAMBER, "Shock"]);
+        add(&mut s, P1, M, Battlefield);
+        let response = add(&mut s, P1, "Shock", Hand);
+        let mut r = s.build();
+        let session = AiSession::arc_from_game(r.state());
+        let spell = cast(r.state(), h[1]).unwrap();
+        let play = land(r.state(), h[0]);
+        held(r.state(), h[0]);
         r.act(spell.clone()).unwrap();
-        assert!(matches!(r.state().waiting_for,WaitingFor::TargetSelection{..}));
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
         r.act(GameAction::CancelCast).unwrap();
         assert!(r.state().cancelled_casts.contains(&h[1]));
-        assert_eq!(cast(r.state(),h[1]),Some(spell.clone()));
-        let durable=|st:&GameState|choose_action_with_session(st,P0,&config(),&mut SmallRng::seed_from_u64(42),&session).unwrap();
-        assert_eq!(durable(r.state()),play);
+        assert_eq!(cast(r.state(), h[1]), Some(spell.clone()));
+        let durable = |st: &GameState| {
+            choose_action_with_session(
+                st,
+                P0,
+                &config(),
+                &mut SmallRng::seed_from_u64(42),
+                &session,
+            )
+            .unwrap()
+        };
+        assert_eq!(durable(r.state()), play);
         r.act(GameAction::PassPriority).unwrap();
         r.cast(response).target_player(P0).resolve();
         done(&r);
         assert!(!r.state().cancelled_casts.contains(&h[1]));
-        assert_eq!(cast(r.state(),h[1]),Some(spell));
-        assert_eq!(durable(r.state()),play);
-        held(r.state(),h[0]);
+        assert_eq!(cast(r.state(), h[1]), Some(spell));
+        assert_eq!(durable(r.state()), play);
+        let omitted = select_from_worker_scores(
+            r.state(),
+            &session,
+            &issued(r.state()),
+            vec![(GameAction::PassPriority, 1.)],
+            1.,
+            &mut SmallRng::seed_from_u64(42),
+            true,
+        );
+        assert!(omitted.action.is_none() && omitted.receipt.is_none());
+        held(r.state(), h[0]);
     }
 
     #[test]
-    fn repetition(){
-        let (s,_,h)=setup(&[],&[CHAMBER,THOPTER,THOPTER,THOPTER,THOPTER]);
-        let mut r=s.build();
-        for id in &h[1..3]{r.cast(*id).resolve();done(&r);}
-        let before=r.state().clone();
+    fn repetition() {
+        let (s, _, h) = setup(&[], &[CHAMBER, THOPTER, THOPTER, THOPTER, THOPTER]);
+        let mut r = s.build();
+        for id in &h[1..3] {
+            r.cast(*id).resolve();
+            done(&r);
+        }
+        let before = r.state().clone();
         r.cast(h[3]).resolve();
         done(&r);
-        assert_eq!(r.state().spells_cast_this_turn_by_player[&P0].len(),3);
-        assert!(cast(r.state(),h[4]).is_some());
-        assert_eq!(first(r.state()),land(r.state(),h[0]));
-        held(&before,h[0]);
+        assert_eq!(r.state().spells_cast_this_turn_by_player[&P0].len(), 3);
+        assert!(cast(r.state(), h[4]).is_some());
+        assert_eq!(first(r.state()), land(r.state(), h[0]));
+        held(&before, h[0]);
+        let (s, _, h) = setup(&[F], &[CHAMBER, THOPTER, THOPTER, THOPTER, THOPTER, ELVES]);
+        let mut r = s.build();
+        for id in &h[1..4] {
+            r.cast(*id).resolve();
+            done(&r);
+        }
+        assert_eq!(r.state().spells_cast_this_turn_by_player[&P0].len(), 3);
+        assert!(cast(r.state(), h[4]).is_some() && cast(r.state(), h[5]).is_some());
+        held(r.state(), h[0]);
     }
 
     #[test]
-    fn authorized_lands(){
-        for (grant,zone) in [("Crucible of Worlds",Zone::Graveyard),("Future Sight",Library)]{
-            for mixed in [false,true]{
-                let (mut s,_,_)=setup(&[F,grant],&[ELVES]);
-                let ch=add(&mut s,P0,CHAMBER,zone);
-                if mixed{add(&mut s,P0,ISLAND,Hand);}
-                let mut r=s.build();
-                assert!(issued(r.state()).contains_action(r.state(),&land(r.state(),ch)));
+    fn authorized_lands() {
+        for (grant, zone) in [
+            ("Crucible of Worlds", Zone::Graveyard),
+            ("Future Sight", Library),
+        ] {
+            let (mut s, _, _) = setup(&[F], &[ELVES]);
+            let denied = add(&mut s, P0, CHAMBER, zone);
+            let r = s.build();
+            assert!(!issued(r.state()).contains_action(r.state(), &land(r.state(), denied)));
+            for mixed in [false, true] {
+                let (mut s, _, _) = setup(&[F, grant], &[ELVES]);
+                let ch = add(&mut s, P0, CHAMBER, zone);
+                if mixed {
+                    add(&mut s, P0, ISLAND, Hand);
+                }
+                let mut r = s.build();
+                assert!(issued(r.state()).contains_action(r.state(), &land(r.state(), ch)));
                 assert!(forecast(r.state()).is_none());
-                assert!(score_candidates(r.state(),P0,&config()).iter().any(|(a,_)|a==&land(r.state(),ch)));
-                enter(&mut r,ch);
+                assert!(score_candidates(r.state(), P0, &config())
+                    .iter()
+                    .any(|(a, _)| a == &land(r.state(), ch)));
+                enter(&mut r, ch);
             }
         }
     }
 
     #[test]
-    fn impulse(){
-        for exiled in [CHAMBER,ELVES]{
-            let other=if exiled==CHAMBER{ELVES}else{CHAMBER};
-            let (mut s,b,h)=setup(&[M,M,F],&["Reckless Impulse",other]);
-            let id=add(&mut s,P0,exiled,Library);
-            let dragon=add(&mut s,P0,DRAGON,Library);
-            let unrelated=add(&mut s,P0,exiled,Zone::Exile);
+    fn impulse() {
+        for (exiled, mixed) in [(CHAMBER, false), (ELVES, false), (CHAMBER, true)] {
+            let other = if exiled == CHAMBER { ELVES } else { CHAMBER };
+            let (mut s, b, h) = setup(&[M, M, F], &["Reckless Impulse", other]);
+            let island = mixed.then(|| add(&mut s, P0, ISLAND, Hand));
+            let id = add(&mut s, P0, exiled, Library);
+            let dragon = add(&mut s, P0, DRAGON, Library);
+            let unrelated = add(&mut s, P0, exiled, Zone::Exile);
             libraries(&mut s);
-            let mut r=s.build();
+            let mut r = s.build();
             r.cast(h[0]).resolve();
             done(&r);
-            for card in [id,dragon]{assert_eq!(r.state().objects[&card].zone,Zone::Exile);}
+            for card in [id, dragon] {
+                assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+            }
             assert!(!r.state().objects[&b[2]].tapped);
-            let available=|st:&GameState,obj| if exiled==CHAMBER{issued(st).contains_action(st,&land(st,obj))}else{cast(st,obj).is_some()};
-            assert!(available(r.state(),id));
-            assert!(!available(r.state(),unrelated));
-            let mut expiry=GameRunner::from_state(r.state().clone());
-            next_main(&mut expiry,P0);
-            assert!(available(expiry.state(),id));
-            next_main(&mut expiry,P0);
-            assert!(!available(expiry.state(),id));
-            assert_eq!(expiry.state().objects[&id].zone,Zone::Exile);
-            if exiled==CHAMBER{
-                assert_eq!(first(r.state()),land(r.state(),id));
-                enter(&mut r,id);
-            }else{
-                let before=r.state().clone();
-                r.act(cast(&before,id).unwrap()).unwrap();
+            let available = |st: &GameState, obj| {
+                if exiled == CHAMBER {
+                    issued(st).contains_action(st, &land(st, obj))
+                } else {
+                    cast(st, obj).is_some()
+                }
+            };
+            assert!(available(r.state(), id));
+            assert!(!available(r.state(), unrelated));
+            let mut expiry = GameRunner::from_state(r.state().clone());
+            next_main(&mut expiry, P0);
+            assert!(available(expiry.state(), id));
+            next_main(&mut expiry, P0);
+            assert!(!available(expiry.state(), id));
+            assert_eq!(expiry.state().objects[&id].zone, Zone::Exile);
+            if exiled == CHAMBER {
+                if let Some(other) = island {
+                    let scores = score_candidates(r.state(), P0, &config());
+                    for obj in [other, id] {
+                        assert!(scores.iter().any(|(a, _)| *a == land(r.state(), obj)));
+                    }
+                } else {
+                    assert_eq!(first(r.state()), land(r.state(), id));
+                }
+                enter(&mut r, id);
+            } else {
+                let before = r.state().clone();
+                r.act(cast(&before, id).unwrap()).unwrap();
                 assert!(r.state().objects[&b[2]].tapped);
                 r.resolve_top();
                 done(&r);
-                assert_eq!(r.state().objects[&id].zone,Battlefield);
-                held(&before,h[1]);
+                assert_eq!(r.state().objects[&id].zone, Battlefield);
+                held(&before, h[1]);
             }
         }
     }
 
     #[test]
-    fn special_announcements(){
-        for special in ["Zaffai and the Tempests","Blazing Firesinger","Amazing Spider-Girl"]{
-            let (mut s,b,h)=if special=="Zaffai and the Tempests"{
-                setup(&[F,special],&[CHAMBER,"Divination"])
-            }else if special=="Blazing Firesinger"{
-                setup(&[M,M,M],&[CHAMBER,special])
-            }else{
-                setup(&["Plains","Plains","Plains",ELVES,THOPTER],&[CHAMBER,special])
+    fn ordinary_announcements_are_independent_of_special_windows() {
+        // CR 702.190a, CR 702.94a and CR 702.35a: no unblocked attacker,
+        // miracle reveal or discard offer at this precombat priority.
+        for (name, source, special, regular) in [
+            ("Donatello's Technique", ISLAND, 1, 3),
+            ("Temporal Mastery", ISLAND, 2, 7),
+            ("Fiery Temper", M, 1, 3),
+        ] {
+            for count in [special, regular] {
+                let (mut s, _, h) = setup(&vec![source; count], &[CHAMBER, name]);
+                libraries(&mut s);
+                let r = s.build();
+                let st = r.state();
+                done(&r);
+                assert_eq!(st.phase, Phase::PreCombatMain);
+                let c = issued(st);
+                assert!(c.contains_action(st, &land(st, h[0])));
+                assert!(!c
+                    .candidates
+                    .iter()
+                    .any(|row| matches!(row.action, GameAction::CastSpellAsSneak { .. })));
+                assert_eq!(cast(st, h[1]).is_some(), count == regular, "{name}");
+                if count == regular {
+                    held(st, h[0]);
+                } else {
+                    assert_eq!(first(st), land(st, h[0]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn special_announcements() {
+        for (special, independent) in [
+            "Zaffai and the Tempests",
+            "Blazing Firesinger",
+            "Amazing Spider-Girl",
+        ]
+        .into_iter()
+        .flat_map(|name| [(name, false), (name, true)])
+        {
+            let (mut s, b, h) = if special == "Zaffai and the Tempests" {
+                setup(&[F, special], &[CHAMBER, "Divination"])
+            } else if special == "Blazing Firesinger" {
+                setup(&[M, M, M], &[CHAMBER, special])
+            } else {
+                setup(
+                    &["Plains", "Plains", "Plains", ELVES, THOPTER],
+                    &[CHAMBER, special],
+                )
             };
+            let witness = independent.then(|| add(&mut s, P0, THOPTER, Hand));
+            if special == "Zaffai and the Tempests" {
+                add(&mut s, P0, "Divination", Library);
+            }
             libraries(&mut s);
-            let mut r=s.build();
-            if special=="Blazing Firesinger"{
+            let mut r = s.build();
+            if special == "Blazing Firesinger" {
                 r.cast(h[1]).resolve();
                 done(&r);
-                next_main(&mut r,P0);
-                // CR 722.3c: only the source-bound cast may consume the prepared copy.
-                let copy=engine::game::effects::prepare::linked_prepared_copy_id(r.state(),h[1]).unwrap();
-                assert!(cast(r.state(),copy).is_none());
+                next_main(&mut r, P0);
+                // CR 723.3c: only the source-bound cast may consume the prepared copy.
+                let copy = engine::game::effects::prepare::linked_prepared_copy_id(r.state(), h[1])
+                    .unwrap();
+                assert!(cast(r.state(), copy).is_none());
             }
-            if special=="Amazing Spider-Girl"{
-                for &id in &b[3..]{place_existing(&mut r,id,true);}
+            if special == "Amazing Spider-Girl" {
+                for &id in &b[3..] {
+                    place_existing(&mut r, id, true);
+                }
             }
-            let c=issued(r.state());
-            eprintln!("{special} {:?}",c.candidates);
+            let c = issued(r.state());
+            eprintln!("{special} {:?}", c.candidates);
             let a=c.candidates.iter().map(|row|&row.action).find(|a|
                 matches!(a,GameAction::CastSpellForFree{source_id,object_id,..} if *source_id==b[1] && *object_id==h[1]) ||
                 matches!(a,GameAction::CastPreparedCopy{source} if *source==h[1]) ||
                 matches!(a,GameAction::CastSpellAsWebSlinging{hand_object,creature_to_return,..} if *hand_object==h[1] && *creature_to_return==b[4])
             ).unwrap();
-            assert!(cast(r.state(),h[1]).is_none());
-            assert_eq!(first(r.state()),land(r.state(),h[0]));
+            assert!(cast(r.state(), h[1]).is_none());
+            if let Some(id) = witness {
+                assert!(cast(r.state(), id).is_some());
+                held(r.state(), h[0]);
+                let mut cfg = config();
+                cfg.search.enabled = false;
+                assert!(score_candidates(r.state(), P0, &cfg)
+                    .iter()
+                    .any(|(row, _)| row == a));
+            } else {
+                assert_eq!(first(r.state()), land(r.state(), h[0]));
+            }
             r.act(a.clone()).unwrap();
             assert!(!r.state().stack.is_empty());
-            if special=="Amazing Spider-Girl"{
+            if special == "Amazing Spider-Girl" {
                 // CR 702.188a: the chosen tapped creature is part of the alternative cost.
-                assert_eq!(r.state().objects[&b[4]].zone,Hand);
-                assert_eq!(r.state().objects[&b[3]].zone,Battlefield);
+                assert_eq!(r.state().objects[&b[4]].zone, Hand);
+                assert_eq!(r.state().objects[&b[3]].zone, Battlefield);
             }
             r.resolve_top();
+            if special == "Zaffai and the Tempests" {
+                assert!(!r.state().objects[&b[0]].tapped);
+                assert_eq!(
+                    r.state().players[0].hand.len(),
+                    3 + usize::from(independent)
+                );
+                assert!(!issued(r.state()).candidates.iter().any(|c|matches!(c.action,GameAction::CastSpellForFree{source_id,..} if source_id==b[1])));
+            } else if special == "Blazing Firesinger" {
+                assert_eq!(r.state().players[0].mana_pool.count_color(Red), 5);
+                assert!(
+                    engine::game::effects::prepare::linked_prepared_copy_id(r.state(), h[1])
+                        .is_none()
+                );
+            } else {
+                assert_eq!(r.state().objects[&h[1]].zone, Battlefield);
+                assert!(b[..3].iter().all(|id| r.state().objects[id].tapped));
+            }
             done(&r);
         }
     }
 
     #[test]
-    fn magus_known_lost_drop(){
-        let (mut s,_,h)=setup(&[F],&[CHAMBER,ELVES]);
-        let magus=add(&mut s,P1,"Magus of the Wheel",Battlefield);
-        let mountains=[add(&mut s,P1,M,Battlefield),add(&mut s,P1,M,Battlefield)];
+    fn magus_known_lost_drop() {
+        let (mut s, _, h) = setup(&[F], &[CHAMBER, ELVES]);
+        let magus = add(&mut s, P1, "Magus of the Wheel", Battlefield);
+        let mountains = [
+            add(&mut s, P1, M, Battlefield),
+            add(&mut s, P1, M, Battlefield),
+        ];
         libraries(&mut s);
-        let mut r=s.build();
-        let session=AiSession::arc_from_game(r.state());
-        let a=step(&mut r,&session,&mut SmallRng::seed_from_u64(42));
-        let drops=r.state().lands_played_this_turn;
+        let mut r = s.build();
+        let session = AiSession::arc_from_game(r.state());
+        let a = step(&mut r, &session, &mut SmallRng::seed_from_u64(42));
+        let drops = r.state().lands_played_this_turn;
         eprintln!("Magus {a:?}, committed before activation {drops}");
-        if r.state().priority_player==P0{r.act(GameAction::PassPriority).unwrap();}
-        assert!(matches!(r.state().waiting_for,WaitingFor::Priority{player:P1}));
-        r.activate(magus,0).resolve();
-        assert!(mountains.iter().all(|id|r.state().objects[id].tapped));
-        assert_eq!(r.state().objects[&magus].zone,Zone::Graveyard);
-        eprintln!("after Magus {:?} {:?}",r.state().objects[&h[0]].zone,r.state().waiting_for);
+        if r.state().priority_player == P0 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        r.activate(magus, 0).resolve();
+        assert!(mountains.iter().all(|id| r.state().objects[id].tapped));
+        assert_eq!(r.state().objects[&magus].zone, Zone::Graveyard);
+        eprintln!(
+            "after Magus {:?} {:?}",
+            r.state().objects[&h[0]].zone,
+            r.state().waiting_for
+        );
         // CR 701.9a: the still-held land is discarded before the seven draws.
-        assert_eq!(r.state().objects[&h[0]].zone,Zone::Graveyard);
-        assert_eq!(r.state().players[0].hand.len(),7);
-        assert_eq!(drops,0);
+        assert_eq!(r.state().objects[&h[0]].zone, Zone::Graveyard);
+        assert_eq!(r.state().players[0].hand.len(), 7);
+        assert_eq!(drops, 0);
         r.advance_to_phase(Phase::PostCombatMain);
-        assert_eq!(r.state().phase,Phase::PostCombatMain);
-        assert_eq!(r.state().lands_played_this_turn,0);
-        assert!(!issued(r.state()).candidates.iter().any(|c|matches!(c.action,GameAction::PlayLand{..})));
+        assert_eq!(r.state().phase, Phase::PostCombatMain);
+        assert_eq!(r.state().lands_played_this_turn, 0);
+        assert!(!issued(r.state())
+            .candidates
+            .iter()
+            .any(|c| matches!(c.action, GameAction::PlayLand { .. })));
     }
 
     #[test]
-    fn independent_payments(){
-        for (field,spell) in [(vec![F],THOPTER),(vec![F,"Omniscience"],"Grizzly Bears"),(vec!["Ancient Ziggurat","Wastes","Wastes"],ELVES),(vec![ISLAND,"Wastes","Wastes"],"Divination"),(vec![ISLAND,ISLAND],"Gush"),(vec![],"Walking Ballista"),(vec![F,F],"Walking Ballista"),(vec![ELVES,ISLAND],ELVES)]{
-            let (mut s,b,h)=setup(&field,&[CHAMBER,spell]);
-            let draws=[add(&mut s,P0,F,Library),add(&mut s,P0,M,Library)];
-            let mut r=s.build();
-            let action=cast(r.state(),h[1]).unwrap();
+    fn independent_payments() {
+        for (field, spell) in [
+            (vec![F], THOPTER),
+            (vec![F, "Omniscience"], "Grizzly Bears"),
+            (vec!["Ancient Ziggurat", "Wastes", "Wastes"], ELVES),
+            (vec![ISLAND, "Wastes", "Wastes"], "Divination"),
+            (vec![ISLAND, ISLAND], "Gush"),
+            (vec![], "Walking Ballista"),
+            (vec![F, F], "Walking Ballista"),
+            (vec![ELVES, ISLAND], ELVES),
+        ] {
+            let (mut s, b, h) = setup(&field, &[CHAMBER, spell]);
+            let draws = [add(&mut s, P0, F, Library), add(&mut s, P0, M, Library)];
+            let mut r = s.build();
+            let action = cast(r.state(), h[1]).unwrap();
             eprintln!("payment {field:?} {spell} {action:?}");
-            if spell=="Gush"{
+            if spell == "Gush" {
                 // CR 118.9: both Islands return as the alternative cost.
                 r.act(action).unwrap();
-                assert!(matches!(r.state().waiting_for,WaitingFor::OptionalCostChoice{..}));
-                r.act(GameAction::DecideOptionalCost{index:0}).unwrap();
-                assert!(matches!(r.state().waiting_for,WaitingFor::PayCost{count:2,..}));
-                r.act(GameAction::SelectCards{cards:b.clone()}).unwrap();
-                assert!(b.iter().all(|id|r.state().objects[id].zone==Hand));
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::OptionalCostChoice { .. }
+                ));
+                r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::PayCost { count: 2, .. }
+                ));
+                r.act(GameAction::SelectCards { cards: b.clone() }).unwrap();
+                assert!(b.iter().all(|id| r.state().objects[id].zone == Hand));
                 r.resolve_top();
-            }else if spell=="Walking Ballista"{
+            } else if spell == "Walking Ballista" {
                 // CR 107.3a: the caster announces X.
                 r.cast(h[1]).x(u32::from(!b.is_empty())).resolve();
-                assert_eq!(r.state().objects[&h[1]].zone,if b.is_empty(){Zone::Graveyard}else{Battlefield});
-            }else{
+                assert_eq!(
+                    r.state().objects[&h[1]].zone,
+                    if b.is_empty() {
+                        Zone::Graveyard
+                    } else {
+                        Battlefield
+                    }
+                );
+            } else {
                 r.cast(h[1]).resolve();
             }
             done(&r);
-            if matches!(spell,"Divination"|"Gush"){
-                assert!(draws.iter().all(|id|r.state().objects[id].zone==Hand));
+            if matches!(spell, "Divination" | "Gush") {
+                assert!(draws.iter().all(|id| r.state().objects[id].zone == Hand));
             }
-            if spell==ELVES{
+            if spell == ELVES {
                 assert!(r.state().objects[&b[0]].tapped);
                 assert!(!r.state().objects[&b[1]].tapped);
-            }else if matches!(spell,THOPTER|"Grizzly Bears"){
+            } else if matches!(spell, THOPTER | "Grizzly Bears") {
                 assert!(!r.state().objects[&b[0]].tapped);
-            }else if spell!="Gush"{
-                assert!(b.iter().all(|id|r.state().objects[id].tapped));
+            } else if spell != "Gush" {
+                assert!(b.iter().all(|id| r.state().objects[id].tapped));
             }
         }
     }
 
     #[test]
-    fn postcombat_and_no_cast(){
-        for spell in [ELVES,DRAGON,"Giant Growth"]{
-            let (mut s,b,h)=setup(&[F],&[CHAMBER,spell]);
-            if spell=="Giant Growth"{add(&mut s,P0,"Grizzly Bears",Battlefield);}
-            let mut r=s.build();
-            if spell==ELVES{
-                r.advance_to_phase(Phase::PostCombatMain);
-                assert_eq!(r.state().phase,Phase::PostCombatMain);
+    fn postcombat_and_no_cast() {
+        for spell in [ELVES, DRAGON, "Giant Growth"] {
+            let (mut s, b, h) = setup(&[F], &[CHAMBER, spell]);
+            if spell == "Giant Growth" {
+                add(&mut s, P0, "Grizzly Bears", Battlefield);
             }
-            assert_eq!(cast(r.state(),h[1]).is_some(),spell!=DRAGON);
-            let session=AiSession::arc_from_game(r.state());
-            let mut rng=SmallRng::seed_from_u64(42);
-            let play=land(r.state(),h[0]);
-            assert_eq!(step(&mut r,&session,&mut rng),play);
+            let mut r = s.build();
+            if spell == ELVES {
+                r.advance_to_phase(Phase::PostCombatMain);
+                assert_eq!(r.state().phase, Phase::PostCombatMain);
+            }
+            assert_eq!(cast(r.state(), h[1]).is_some(), spell != DRAGON);
+            let session = AiSession::arc_from_game(r.state());
+            let mut rng = SmallRng::seed_from_u64(42);
+            let play = land(r.state(), h[0]);
+            assert_eq!(step(&mut r, &session, &mut rng), play);
             assert!(!r.state().objects[&b[0]].tapped);
             r.resolve_top();
-            contract(r.state(),P0,h[0],&[b[0],h[0]]);
-            assert_eq!(step(&mut r,&session,&mut rng),select(b[0]));
+            contract(r.state(), P0, h[0], &[b[0], h[0]]);
+            assert_eq!(step(&mut r, &session, &mut rng), select(b[0]));
             done(&r);
-            assert_eq!(r.state().objects[&b[0]].zone,Hand);
+            assert_eq!(r.state().objects[&b[0]].zone, Hand);
         }
     }
 }

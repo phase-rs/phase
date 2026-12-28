@@ -26,7 +26,7 @@ use engine::types::game_state::{
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
     PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
-use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
+use engine::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -381,6 +381,14 @@ pub fn select_from_worker_scores(
             receipt: diagnostics
                 .then(|| crate::decision_receipt::direct_receipt(contract, action.clone())),
             action: Some(action),
+        };
+    }
+    // A merged union cannot distinguish a withheld land from a truncated
+    // beam or an expired sample. Let the live session make one canonical pick.
+    if prospective_land_timing(state, seat, &contract.candidates).is_some() {
+        return AiDecisionSelection {
+            action: None,
+            receipt: None,
         };
     }
     let admissible: Vec<(GameAction, f64)> = scored
@@ -807,7 +815,7 @@ fn choose_action_with_session_inner(
     else {
         // No valid candidates from search — fall back to a safe escape action
         // so the game never deadlocks waiting for the AI.
-        return direct(
+        let mut fallback = direct(
             fallback_with_deadline(state, config, contract, root_scoring.shared())
                 .filter(|action| root_action_is_allowed(state, ai_player, action))
                 .filter(|action| {
@@ -815,6 +823,10 @@ fn choose_action_with_session_inner(
                 })
                 .filter(in_contract),
         );
+        if let (Some(held), Some(receipt)) = (&root_scoring.held_lands, &mut fallback.receipt) {
+            receipt.candidates.retain(|row| !held.contains(&row.action));
+        }
+        return fallback;
     };
     let chosen = scored[index].0.clone();
     arm_certified_fetch_prompt(&chosen, ai_player, session);
@@ -3775,6 +3787,8 @@ fn decision_deadline(
 /// has no deadline either way (`PlannerServices::with_deadline`).
 #[derive(Debug, Default)]
 struct RootScoringContext {
+    // Some(empty) is a completed refusal. Never revisit a forecast on retry.
+    held_lands: Option<HeldLands>,
     deadline: Option<engine::util::Deadline>,
     land_selection: LandSelection,
     #[cfg(test)]
@@ -4376,6 +4390,12 @@ fn rank_root_payment_candidates(
             .unwrap_or(Ordering::Equal)
             .then_with(|| left.candidate.action.cmp_stable(&right.candidate.action))
     });
+    #[cfg(test)]
+    TIMING_BEAM.with_borrow_mut(|beam| {
+        if let Some(rows) = beam {
+            *rows = ranked.iter().map(|r| r.candidate.action.clone()).collect();
+        }
+    });
     ranked.truncate(max_branching);
     ranked
 }
@@ -4664,6 +4684,221 @@ fn root_issued_candidates(
     }
 }
 
+#[derive(Default, Debug)]
+struct HeldLands(Vec<(ObjectId, CardId)>);
+
+impl HeldLands {
+    fn contains(&self, action: &GameAction) -> bool {
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.views += self.0.len());
+        matches!(action, GameAction::PlayLand { object_id, card_id } if self.0.contains(&(*object_id, *card_id)))
+    }
+}
+
+// Reserve full lengths even for short-circuiting comparisons.
+#[cfg(test)]
+#[derive(Default, Debug)]
+struct TimingWork {
+    issued: usize,
+    membership: usize,
+    definitions: usize,
+    gated: usize,
+    sessions: usize,
+    joins: usize,
+    ranking: usize,
+    views: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TIMING_WORK: std::cell::RefCell<TimingWork> = Default::default();
+    static TIMING_BEAM: std::cell::RefCell<Option<Vec<GameAction>>> = const {std::cell::RefCell::new(None)};
+    static TIMING_CHECKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    static TIMING_PACT_WORK: std::cell::Cell<(usize,usize)> = const {std::cell::Cell::new((0,0))};
+}
+
+const MAX_TIMING_ACTIONS: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimingEvidence {
+    Land,
+    Cast,
+}
+
+/// Indexed by the original issued occurrence, never the compacted beam.
+struct ProspectiveTiming([Option<TimingEvidence>; MAX_TIMING_ACTIONS]);
+
+fn prospective_land_timing(
+    state: &GameState,
+    actor: PlayerId,
+    issued: &[engine::ai_support::CandidateAction],
+) -> Option<ProspectiveTiming> {
+    use crate::policies::context::{mandatory_return_face, LAND_LIMITS};
+    use engine::ai_support::{
+        classify_payment_continuation, pact_cast_work, PaymentContinuationState,
+    };
+    if state.phase != Phase::PreCombatMain
+        || !state.stack.is_empty()
+        || !matches!(state.waiting_for,WaitingFor::Priority{player} if player==actor)
+        || state.active_player != actor
+        || state.priority_player != actor
+        || issued.len() > MAX_TIMING_ACTIONS
+        || has_large_battlefield(state)
+        || state.format_config.topology().has_shared_team_turns()
+        || engine::game::turn_control::authorized_submitter_for_player(state, actor) != actor
+        || !matches!(
+            classify_payment_continuation(state),
+            PaymentContinuationState::NotAffiliated
+        )
+    {
+        return None;
+    }
+    let hand = &state.players.iter().find(|p| p.id == actor)?.hand;
+    if hand.len() > usize::from(LAND_LIMITS.max_spell_sources) {
+        return None;
+    }
+    #[cfg(test)]
+    TIMING_CHECKS.set(TIMING_CHECKS.get() + 1);
+    let mut evidence = [None; MAX_TIMING_ACTIONS];
+    let mut lands = LAND_LIMITS.max_lands;
+    let mut definitions = 128;
+    let mut qualifying_land = None;
+    let owned = |c: &engine::ai_support::CandidateAction| {
+        c.metadata.actor == Some(actor) && c.metadata.semantic_owner == Some(actor)
+    };
+    for (index, c) in issued.iter().enumerate() {
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.issued += 1);
+        let GameAction::PlayLand { object_id, card_id } = c.action else {
+            continue;
+        };
+        lands = lands.checked_sub(1)?;
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.membership += hand.len());
+        let obj = state.objects.get(&object_id)?;
+        if !owned(c)
+            || obj.card_id != card_id
+            || obj.zone != Zone::Hand
+            || !hand.contains(&object_id)
+        {
+            return None;
+        }
+        if mandatory_return_face(obj, &mut definitions)? {
+            qualifying_land = Some(index);
+            evidence[index] = Some(TimingEvidence::Land);
+        }
+    }
+    #[cfg(test)]
+    TIMING_WORK.with_borrow_mut(|w| w.definitions += 128 - definitions);
+    qualifying_land?;
+    let mut qualifying_cast = None;
+    // The structural scan and the existing predicate each get the same
+    // aggregate reservation. No certification or affordability probe here.
+    let mut remaining = 128;
+    for (index, c) in issued.iter().enumerate() {
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.issued += 1);
+        let GameAction::CastSpell {
+            object_id, card_id, ..
+        } = c.action
+        else {
+            continue;
+        };
+        let obj = state.objects.get(&object_id)?;
+        if !owned(c) || obj.card_id != card_id {
+            return None;
+        }
+        let charge = pact_cast_work(&obj.abilities, remaining)?;
+        remaining -= charge;
+        #[cfg(test)]
+        TIMING_PACT_WORK.set((
+            TIMING_PACT_WORK.get().0 + 1,
+            TIMING_PACT_WORK.get().1 + charge,
+        ));
+        if !is_pact_payment_cast(state, &c.action) {
+            qualifying_cast = Some(index);
+            evidence[index] = Some(TimingEvidence::Cast);
+        }
+    }
+    qualifying_cast.map(|_| ProspectiveTiming(evidence))
+}
+
+impl ProspectiveTiming {
+    fn admit(
+        self,
+        sweep: &mut PolicySweep<'_>,
+        gated: &[crate::tactical_gate::GatedCandidate],
+        services: &PlannerServices<'_>,
+        session: &AiSession,
+        ranking: LandAdmission,
+    ) -> HeldLands {
+        let actor = services.ai_player;
+        let mut lands = HeldLands::default();
+        let mut cast = None;
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.gated += gated.len());
+        for row in gated {
+            let action = &row.candidate.action;
+            match self.0[row.source_index] {
+                Some(TimingEvidence::Land) => {
+                    if let GameAction::PlayLand { object_id, card_id } = *action {
+                        lands.0.push((object_id, card_id));
+                    }
+                }
+                Some(TimingEvidence::Cast) => {
+                    #[cfg(test)]
+                    TIMING_WORK.with_borrow_mut(|w| w.sessions += usize::from(cast.is_none()));
+                    if cast.is_none() && !session.repeats_reversed_cast(sweep.state, actor, action)
+                    {
+                        cast = Some(row.source_index);
+                    }
+                }
+                None => {}
+            }
+        }
+        if lands.0.is_empty() || cast.is_none() {
+            if ranking == LandAdmission::Search {
+                sweep.admit_land_preference(actor, services.config, services.deadline);
+            }
+            return HeldLands::default();
+        }
+        if services.deadline.expired() {
+            return HeldLands::default();
+        }
+        let Some(mut analysis) = sweep.land_analysis(actor, services.deadline) else {
+            return HeldLands::default();
+        };
+        #[cfg(test)]
+        TIMING_WORK.with_borrow_mut(|w| w.joins += lands.0.len() * analysis.lands.len());
+        lands.0.retain(|(id, _)| {
+            analysis.lands.iter().flatten().any(|facts| {
+                facts.land == *id
+                    && facts.entry == engine::types::zones::EtbTapState::Tapped
+                    && facts.sole_return_trigger.is_some()
+            })
+        });
+        if services.deadline.expired() {
+            return HeldLands::default();
+        }
+        if ranking == LandAdmission::Search && analysis.lands.len() >= lands.0.len() + 2 {
+            // Keep the complete-hand outlook, but never normalize or rank
+            // against a land that is no longer offered.
+            #[cfg(test)]
+            TIMING_WORK.with_borrow_mut(|w| w.ranking += lands.0.len() * analysis.lands.len());
+            for slot in &mut analysis.lands {
+                if slot
+                    .as_ref()
+                    .is_some_and(|f| lands.0.iter().any(|(id, _)| *id == f.land))
+                {
+                    *slot = None;
+                }
+            }
+            sweep.install_land_preference(actor, &analysis);
+        }
+        lands
+    }
+}
+
 /// Which kind of root decision `score_candidates_core_for_root` is scoring. It selects how
 /// much the root's tactical score (policy verdicts + `should_play_now` + class adjustments
 /// + gate penalty) weighs against the beam's continuation value before softmax selection.
@@ -4908,8 +5143,25 @@ fn score_candidates_core_for_root(
         services.context.payment_surplus.seed(seeds);
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
+    let effective;
     let mut sweep = PolicySweep::new(state, &ctx);
-    if config.search.enabled && pass.lands == LandAdmission::Search {
+    let ranking = if config.search.enabled {
+        pass.lands
+    } else {
+        LandAdmission::Disabled
+    };
+    let prospective = if root_scoring.held_lands.is_none()
+        && config.search.determinization_samples == 0
+        && !services.deadline.expired()
+    {
+        prospective_land_timing(state, ai_player, &ctx.candidates)
+    } else {
+        None
+    };
+    if prospective.is_none()
+        && root_scoring.held_lands.is_none()
+        && ranking == LandAdmission::Search
+    {
         sweep.admit_land_preference(ai_player, config, services.deadline);
     }
     let gated = gate_prepared_candidates(
@@ -4926,6 +5178,26 @@ fn score_candidates_core_for_root(
             priority_action_is_allowed_by_loop_guards(state, ai_player, &candidate.candidate.action)
         })
         .collect();
+    if root_scoring.held_lands.is_none() {
+        root_scoring.held_lands = Some(
+            prospective
+                .map(|shape| shape.admit(&mut sweep, &gated, &services, session, ranking))
+                .unwrap_or_default(),
+        );
+    }
+    if let Some(held) = root_scoring.held_lands.as_ref().filter(|h| !h.0.is_empty()) {
+        gated.retain(|row| !held.contains(&row.candidate.action));
+        effective = engine::ai_support::AiDecisionContext {
+            waiting_for: ctx.waiting_for.clone(),
+            candidates: ctx
+                .candidates
+                .iter()
+                .filter(|c| !held.contains(&c.action))
+                .cloned()
+                .collect(),
+        };
+        sweep.decision = &effective;
+    }
     // Issue #4878: deterministic candidate order before scoring / search.
     gated.sort_by(|a, b| a.candidate.action.cmp_stable(&b.candidate.action));
 
@@ -33606,60 +33878,528 @@ mod land_root_tests {
 
     #[test]
     fn timing_ordinary_gate_and_occurrence_reference() {
-        let cfg = create_config_for_players(AiDifficulty::Hard,Platform::Native,2).into_measurement(42);
-        for (board,spell) in [
-            (vec!["Forest"],"Llanowar Elves"),
-            (vec!["Forest","Grizzly Bears"],"Giant Growth"),
-            (vec!["Mountain","Mountain"],"Final Fortune"),
-            (vec!["Mountain","Mountain","Mountain"],"Stone Rain"),
-            (vec!["Reflecting Pool"],"Ornithopter"),
+        let cfg =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        for (board, spell) in [
+            (vec!["Forest"], "Llanowar Elves"),
+            (vec!["Forest", "Grizzly Bears"], "Giant Growth"),
+            (vec!["Mountain", "Mountain"], "Final Fortune"),
+            (vec!["Mountain", "Mountain", "Mountain"], "Stone Rain"),
+            (vec!["Reflecting Pool"], "Ornithopter"),
         ] {
-            let mut s=GameScenario::new_n_player(2,42);
+            let mut s = GameScenario::new_n_player(2, 42);
             s.at_phase(Phase::PreCombatMain);
-            for name in board {s.add_real_card(P0,name,Zone::Battlefield,db());}
-            let land=s.add_real_card(P0,"Simic Growth Chamber",Zone::Hand,db());
-            let id=s.add_real_card(P0,spell,Zone::Hand,db());
-            let r=s.build();
-            let st=r.state();
-            let original=build_decision_context_for_semantic_owner(st,P0);
-            let mut compact=engine::ai_support::AiDecisionContext{waiting_for:st.waiting_for.clone(),candidates:vec![]};
-            let mut reverse=vec![];
-            for (i,row) in original.candidates.iter().enumerate(){
-                if !matches!(row.action, GameAction::PlayLand{object_id,..} if object_id==land){
+            for name in board {
+                s.add_real_card(P0, name, Zone::Battlefield, db());
+            }
+            let land = s.add_real_card(P0, "Simic Growth Chamber", Zone::Hand, db());
+            let id = s.add_real_card(P0, spell, Zone::Hand, db());
+            let r = s.build();
+            let st = r.state();
+            let original = build_decision_context_for_semantic_owner(st, P0);
+            let mut compact = engine::ai_support::AiDecisionContext {
+                waiting_for: st.waiting_for.clone(),
+                candidates: vec![],
+            };
+            let mut reverse = vec![];
+            for (i, row) in original.candidates.iter().enumerate() {
+                if !matches!(row.action, GameAction::PlayLand{object_id,..} if object_id==land) {
                     reverse.push(i);
                     compact.candidates.push(row.clone());
                 }
             }
-            let services=PlannerServices::with_deadline(P0,&cfg,PolicyRegistry::shared(),build_ai_context(st,P0,&cfg),Some(Deadline::none()));
-            let gate=|ctx:&engine::ai_support::AiDecisionContext|{
-                let prepared=services.validate_prepared_candidates(st,prepare_payment_candidates(st,ctx.candidates.clone()));
+            let services = PlannerServices::with_deadline(
+                P0,
+                &cfg,
+                PolicyRegistry::shared(),
+                build_ai_context(st, P0, &cfg),
+                Some(Deadline::none()),
+            );
+            let gate = |ctx: &engine::ai_support::AiDecisionContext| {
+                let prepared = services.validate_prepared_candidates(
+                    st,
+                    prepare_payment_candidates(st, ctx.candidates.clone()),
+                );
                 assert!(prepared.iter().any(|p|matches!(p.candidate.action,GameAction::CastSpell{object_id,..} if object_id==id)));
                 for p in &prepared {
-                    assert_eq!(p.candidate.action,ctx.candidates[p.source_index].action);
-                    assert!(p.payment_successor.is_none() && p.payment_step.is_none() && p.payment_trace.is_none());
+                    assert_eq!(p.candidate.action, ctx.candidates[p.source_index].action);
+                    assert!(
+                        p.payment_successor.is_none()
+                            && p.payment_step.is_none()
+                            && p.payment_trace.is_none()
+                    );
                 }
-                let mut sweep=PolicySweep::new(st,ctx);
-                gate_prepared_candidates(&mut sweep,prepared,P0,&cfg,&services.context)
+                let mut sweep = PolicySweep::new(st, ctx);
+                gate_prepared_candidates(&mut sweep, prepared, P0, &cfg, &services.context)
             };
-            let full=gate(&original);
-            let reduced=gate(&compact);
-            assert_eq!(full.len(),reduced.len()+1);
-            for g in &reduced{
-                let i=reverse[g.source_index];
-                let matching=full.iter().find(|row|row.source_index==i).unwrap();
-                assert_eq!(matching.candidate.action,g.candidate.action);
-                assert_eq!(matching.penalty,g.penalty);
-                assert!(priority_action_is_allowed_by_loop_guards(st,P0,&g.candidate.action));
-                if matches!(g.candidate.action,GameAction::CastSpell{..}){
-                    assert_ne!(i,g.source_index);
-                    let ctx=PolicyContext{state:st,decision:&compact,candidate:&g.candidate,ai_player:P0,config:&cfg,context:&services.context,cast_facts:cast_facts_for_action(st,&g.candidate.action,P0),search_depth:SearchDepth::Root};
-                    let verdicts=PolicyRegistry::shared().verdicts(&ctx);
+            let full = gate(&original);
+            let reduced = gate(&compact);
+            assert_eq!(full.len(), reduced.len() + 1);
+            for g in &reduced {
+                let i = reverse[g.source_index];
+                let matching = full.iter().find(|row| row.source_index == i).unwrap();
+                assert_eq!(matching.candidate.action, g.candidate.action);
+                assert_eq!(matching.penalty, g.penalty);
+                assert!(priority_action_is_allowed_by_loop_guards(
+                    st,
+                    P0,
+                    &g.candidate.action
+                ));
+                if matches!(g.candidate.action, GameAction::CastSpell { .. }) {
+                    assert_ne!(i, g.source_index);
+                    let ctx = PolicyContext {
+                        state: st,
+                        decision: &compact,
+                        candidate: &g.candidate,
+                        ai_player: P0,
+                        config: &cfg,
+                        context: &services.context,
+                        cast_facts: cast_facts_for_action(st, &g.candidate.action, P0),
+                        search_depth: SearchDepth::Root,
+                    };
+                    let verdicts = PolicyRegistry::shared().verdicts(&ctx);
                     assert_eq!(verdicts.iter().any(|(_,v)|matches!(v,PolicyVerdict::Reject{reason} if reason.kind=="anti_self_harm_extra_turn_self_loss")),spell=="Final Fortune");
                 }
             }
-            let survives=reduced.iter().any(|g|matches!(g.candidate.action,GameAction::CastSpell{..}));
+            let survives = reduced
+                .iter()
+                .any(|g| matches!(g.candidate.action, GameAction::CastSpell { .. }));
             eprintln!("{spell} validated, survives={survives}, ordinal map={reverse:?}");
-            assert_eq!(survives,spell!="Giant Growth");
+            assert_eq!(survives, spell != "Giant Growth");
+        }
+    }
+
+    const CHAMBER: &str = "Simic Growth Chamber";
+    const ELVES: &str = "Llanowar Elves";
+
+    #[test]
+    fn timing_does_not_restrict_planner_successors() {
+        let (st, lands, casts) = setup(
+            &["Forest", "Forest"],
+            &[CHAMBER],
+            &[ELVES, ELVES],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let cfg = hard();
+        let mut r = engine::game::scenario::GameRunner::from_state(st);
+        r.cast(casts[0]).resolve();
+        let st = r.state();
+        assert_eq!(st.objects[&casts[0]].zone, Zone::Battlefield);
+        let mut services = PlannerServices::with_deadline(
+            P0,
+            &cfg,
+            PolicyRegistry::shared(),
+            build_ai_context(st, P0, &cfg),
+            Some(Deadline::none()),
+        );
+        let ctx = services.build_decision_context(st);
+        let prepared = services.validate_prepared_candidates(
+            st,
+            prepare_payment_candidates(st, ctx.candidates.clone()),
+        );
+        let mut sweep = PolicySweep::new(st, &ctx);
+        let interior = gate_prepared_candidates(&mut sweep, prepared, P0, &cfg, &services.context);
+        assert!(interior.iter().any(|g| matches!(g.candidate.action,GameAction::PlayLand{object_id,..} if object_id==lands[0])));
+        let root = score_candidates(st, P0, &cfg);
+        assert!(root
+            .iter()
+            .any(|(a, _)| matches!(a,GameAction::CastSpell{object_id,..} if *object_id==casts[1])));
+        assert!(!root
+            .iter()
+            .any(|(a, _)| matches!(a, GameAction::PlayLand { .. })));
+    }
+
+    #[test]
+    fn timing_charge_bounds() {
+        use crate::policies::context::LAND_WORK;
+        for (lands, spells, analyses) in [
+            (vec!["Forest"], vec![ELVES], 0),
+            (vec!["Forest", "Island"], vec![ELVES], 1),
+            (vec![CHAMBER], vec![ELVES], 1),
+            (vec![CHAMBER, "Guildless Commons"], vec![ELVES], 1),
+            (
+                vec![CHAMBER, "Island", "Mountain"],
+                vec![ELVES, "Divination"],
+                1,
+            ),
+            (vec![CHAMBER], vec!["Pact of the Titan"], 0),
+            (vec![CHAMBER], vec!["Pact of the Titan", ELVES], 1),
+        ] {
+            let (st, _, _) = setup(
+                &["Forest", "Forest"],
+                &lands,
+                &spells,
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            TIMING_WORK.take();
+            TIMING_PACT_WORK.set((0, 0));
+            LAND_WORK.set(None);
+            LAND_ANALYSES.set(0);
+            let mut root = RootScoringContext::default();
+            let scores = score_candidates_core_for_root(
+                &RootPriorityDomain::new(&st, P0),
+                &hard(),
+                &AiSession::arc_from_game(&st),
+                None,
+                &mut root,
+                RootReuse::Fresh,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+            );
+            assert!(!scores.is_empty());
+            assert_eq!(LAND_ANALYSES.get(), analyses);
+            let w = TIMING_WORK.take();
+            let pact = TIMING_PACT_WORK.get().1;
+            let forecast = LAND_WORK.get().unwrap_or_default();
+            let snapshots =
+                (forecast.entry_simulations + forecast.continuation_submissions) as usize;
+            let definitions = w.definitions + 2 * pact + 128 * snapshots;
+            let screening = w.issued + w.membership + w.definitions + 2 * pact;
+            let total =
+                screening + w.gated + w.sessions + 129 * snapshots + w.joins + w.ranking + w.views;
+            eprintln!("{lands:?} {spells:?} {w:?} {forecast:?} pact={pact} reserved={total} definitions={definitions}");
+            assert!(w.issued <= 128 && w.membership <= 112 && w.definitions <= 128 && pact <= 128);
+            assert!(w.gated <= 64 && w.sessions <= 64 && snapshots <= 35);
+            assert!(w.joins <= 49 && w.ranking <= 49 && w.views <= 1792 + 448);
+            assert!(definitions <= 4864 && total <= 7605);
+            if lands[0] == "Forest" {
+                assert!(screening <= 304);
+                assert_eq!((pact, w.gated, w.sessions, w.views), (0, 0, 0, 0));
+            } else if analyses == 0 {
+                assert!(screening <= 624 && pact > 0);
+                assert_eq!((w.gated, w.sessions, w.views), (0, 0, 0));
+            } else {
+                assert!(w.sessions > 0 && w.joins > 0 && w.views > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn timing_shape_limits_and_pact_reservations() {
+        use crate::policies::context::mandatory_return_face;
+        use engine::ai_support::pact_cast_work;
+        for (land_count, hand_count, field_count, expected) in [
+            (1, 16, 1, true),
+            (1, 17, 1, false),
+            (7, 8, 1, true),
+            (8, 9, 1, false),
+            (1, 2, 127, true),
+            (1, 2, 128, false),
+        ] {
+            let mut field = vec!["Forest"];
+            field.resize(field_count, "Island");
+            let mut spells = vec![ELVES];
+            spells.resize(hand_count - land_count, "Shivan Dragon");
+            let (st, ids, _) = setup(
+                &field,
+                &vec![CHAMBER; land_count],
+                &spells,
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let c = AiDecisionContract::issue(&st, P0);
+            assert_eq!(
+                c.candidates
+                    .iter()
+                    .filter(|row| matches!(row.action, GameAction::PlayLand { .. }))
+                    .count(),
+                ids.len()
+            );
+            assert!(c
+                .candidates
+                .iter()
+                .any(|row| matches!(row.action, GameAction::CastSpell { .. })));
+            assert_eq!(
+                prospective_land_timing(&st, P0, &c.candidates).is_some(),
+                expected,
+                "{land_count}/{hand_count}/{field_count}"
+            );
+        }
+        let (team, _, _) = setup(
+            &["Forest"],
+            &[CHAMBER],
+            &[ELVES],
+            Phase::PreCombatMain,
+            FormatConfig::two_headed_giant(),
+        );
+        let issued = AiDecisionContract::issue(&team, P0);
+        assert!(issued
+            .candidates
+            .iter()
+            .any(|row| matches!(row.action, GameAction::PlayLand { .. })));
+        assert!(issued
+            .candidates
+            .iter()
+            .any(|row| matches!(row.action, GameAction::CastSpell { .. })));
+        assert!(prospective_land_timing(&team, P0, &issued.candidates).is_none());
+        let (st, ids, spells) = setup(
+            &["Forest"],
+            &[CHAMBER, "Arid Archway", "Karoo"],
+            &[ELVES, "Pact of the Titan"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut remaining = 1;
+        assert_eq!(
+            mandatory_return_face(&st.objects[&ids[0]], &mut remaining),
+            Some(true)
+        );
+        assert_eq!(
+            mandatory_return_face(&st.objects[&ids[1]], &mut remaining),
+            None
+        );
+        assert_eq!(
+            mandatory_return_face(&st.objects[&ids[1]], &mut 1),
+            Some(true)
+        );
+        assert_eq!(
+            mandatory_return_face(&st.objects[&ids[2]], &mut 128),
+            Some(false)
+        );
+        let titan = &st.objects[&spells[1]].abilities;
+        let charge = pact_cast_work(titan, 128).unwrap();
+        assert!(charge > titan.len() + 2);
+        assert_eq!(pact_cast_work(titan, charge), Some(charge));
+        for budget in 0..charge {
+            assert_eq!(pact_cast_work(titan, budget), None);
+        }
+        let mut rows = AiDecisionContract::issue(&st, P0).candidates;
+        let pact = rows
+            .iter()
+            .find(|row| is_pact_payment_cast(&st, &row.action))
+            .unwrap()
+            .clone();
+        let pass = rows
+            .iter()
+            .find(|row| row.action == GameAction::PassPriority)
+            .unwrap()
+            .clone();
+        rows.resize(64, pass.clone());
+        TIMING_PACT_WORK.set((0, 0));
+        assert!(prospective_land_timing(&st, P0, &rows).is_some());
+        let reserved = TIMING_PACT_WORK.get();
+        assert_eq!(
+            reserved,
+            (
+                2,
+                charge + pact_cast_work(&st.objects[&spells[0]].abilities, 128).unwrap()
+            )
+        );
+        rows.push(pass);
+        assert!(prospective_land_timing(&st, P0, &rows).is_none());
+        assert_eq!(TIMING_PACT_WORK.get(), reserved);
+        // Structural aggregate overflow: repeat a real issued payload.
+        rows.truncate(64);
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.action == GameAction::PassPriority)
+        {
+            *row = pact.clone();
+        }
+        TIMING_PACT_WORK.set((0, 0));
+        assert!(prospective_land_timing(&st, P0, &rows).is_none());
+        let (calls, total) = TIMING_PACT_WORK.get();
+        assert!(calls > 2 && total <= 128 && total + charge > 128);
+    }
+
+    #[test]
+    fn timing_offered_keys_and_retry() {
+        use crate::policies::context::NORMALIZED_LANDS;
+        use std::cmp::Reverse;
+        for alternative in ["Mountain", "Island", "Dimir Guildgate"] {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            let (first, second, cast, other) = if alternative == "Mountain" {
+                for _ in 0..2 {
+                    s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+                }
+                ("Island", alternative, ELVES, "Divination")
+            } else {
+                s.add_real_card(P0, "Reflecting Pool", Zone::Battlefield, db());
+                (alternative, "Thriving Bluff", "Ornithopter", "Ponder")
+            };
+            let [held, a, b, _, _] = [CHAMBER, first, second, cast, other]
+                .map(|name| s.add_real_card(P0, name, Zone::Hand, db()));
+            for name in ["Forest", "Mountain", "Island", "Forest"] {
+                s.add_real_card(P0, name, Zone::Library, db());
+            }
+            let runner = s.build();
+            let st = runner.state();
+            let score = |cfg: &AiConfig, root: &mut RootScoringContext| {
+                LAND_ANALYSES.set(0);
+                TIMING_CHECKS.set(0);
+                TIMING_PACT_WORK.set((0, 0));
+                NORMALIZED_LANDS.with_borrow_mut(Vec::clear);
+                let scores = score_candidates_core_for_root(
+                    &RootPriorityDomain::new(st, P0),
+                    cfg,
+                    &AiSession::arc_from_game(st),
+                    None,
+                    root,
+                    RootReuse::Fresh,
+                    RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+                );
+                assert_eq!(LAND_ANALYSES.get(), 1);
+                assert_eq!(TIMING_CHECKS.get(), 1);
+                assert_eq!(TIMING_PACT_WORK.get().0, 1);
+                assert_eq!(
+                    root.held_lands.as_ref().unwrap().0,
+                    [(held, st.objects[&held].card_id)]
+                );
+                assert_eq!(
+                    land_ids(&scores.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>()),
+                    [a, b]
+                );
+                scores
+            };
+            let cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, 2);
+            let mut root = RootScoringContext::default();
+            let measurement = cfg.clone().into_measurement(42);
+            let scores = score(&measurement, &mut root);
+            let tied = LandKey {
+                tapped_left_behind: Reverse(2),
+                ..UNKNOWN_T
+            };
+            let keys = if alternative == "Mountain" {
+                [
+                    LandKey {
+                        enabled_now: Some(2),
+                        ..LEFT
+                    },
+                    ENABLE_LEFT,
+                ]
+            } else if alternative == "Island" {
+                [
+                    LandKey {
+                        entry: LandEntry::Untapped,
+                        ..tied
+                    },
+                    LandKey {
+                        tapped_left_behind: Reverse(1),
+                        ..UNKNOWN_T
+                    },
+                ]
+            } else {
+                [tied, tied]
+            };
+            NORMALIZED_LANDS.with_borrow(|seen| assert_eq!(*seen, [(a, keys[0]), (b, keys[1])]));
+            assert_eq!(
+                root.land_selection,
+                if alternative == "Island" {
+                    LandSelection::Ordinary
+                } else {
+                    LandSelection::PreferHighest(vec![a, b])
+                }
+            );
+            assert!(root.accepted_depths[0].is_some());
+            // Independently compact the issued reference and restrict a complete
+            // forecast by the known fixture identity before ranking.
+            let mut ctx = build_decision_context_for_semantic_owner(st, P0);
+            let mut analysis = engine::ai_support::analyze_land_plays(
+                st,
+                P0,
+                &ctx.candidates,
+                crate::policies::context::LAND_LIMITS,
+                Deadline::none(),
+            )
+            .unwrap();
+            analysis
+                .lands
+                .retain(|slot| slot.as_ref().unwrap().land != held);
+            ctx.candidates.retain(
+                |c| !matches!(c.action,GameAction::PlayLand{object_id,..} if object_id==held),
+            );
+            let mut services = PlannerServices::with_deadline(
+                P0,
+                &measurement,
+                PolicyRegistry::shared(),
+                build_ai_context(st, P0, &measurement),
+                Some(Deadline::none()),
+            );
+            let mut sweep = PolicySweep::new(st, &ctx);
+            sweep.install_land_preference(P0, &analysis);
+            if alternative == "Island" {
+                assert!(sweep.land_preference.is_none());
+            } else {
+                sweep.assert_land_verdicts(
+                    &services.context,
+                    &measurement,
+                    &[a, b],
+                    &keys,
+                    alternative,
+                );
+            }
+            let prepared = services.validate_prepared_candidates(
+                st,
+                prepare_payment_candidates(st, ctx.candidates.clone()),
+            );
+            let gated = gate_prepared_candidates(
+                &mut sweep,
+                prepared.clone(),
+                P0,
+                &measurement,
+                &services.context,
+            );
+            let ranked = rank_root_payment_candidates(
+                &mut sweep,
+                &prepared,
+                &gated,
+                &[],
+                &services,
+                measurement.search.max_branching as usize,
+            );
+            let result = run_iterative_deepening(
+                st,
+                ranked,
+                RootDecisionContext::classify(st, P0).tactical_weight(),
+                &measurement,
+                &mut services,
+            )
+            .ok()
+            .unwrap();
+            assert_eq!(result.scores, scores);
+            assert_eq!(root.accepted_depths, [result.accepted_depth]);
+            if alternative == "Mountain" {
+                let mut late = RootScoringContext {
+                    before_rung: Some(Deadline::after(0)),
+                    ..Default::default()
+                };
+                score(&cfg, &mut late);
+                assert_eq!(late.accepted_depths, [None, None]);
+                assert_eq!(late.land_selection, LandSelection::Ordinary);
+                assert!(late.shared().unwrap().expired());
+            }
+        }
+    }
+
+    #[test]
+    fn timing_worker_truncation() {
+        use engine::game::scenario::P1;
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        s.add_real_card(P1, "Ankh of Mishra", Zone::Battlefield, db());
+        let [ch, island, _] =
+            [CHAMBER, "Island", ELVES].map(|n| s.add_real_card(P0, n, Zone::Hand, db()));
+        let r = s.build();
+        let st = r.state();
+        for width in [0, 1, 5] {
+            let mut cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, 2)
+                .into_measurement(42);
+            cfg.search.max_branching = width;
+            TIMING_BEAM.with_borrow_mut(|rows| *rows = Some(vec![]));
+            let output = score_candidates_for_parallel_worker(st, P0, &cfg, None);
+            let before = TIMING_BEAM.take().unwrap();
+            assert_eq!(land_ids(&before), [ch, island]);
+            assert!(matches!(before[0], GameAction::CastSpell { .. }));
+            assert_eq!(output.len().min(1), usize::from(width > 0));
+            assert_eq!(
+                output
+                    .iter()
+                    .any(|(a, _)| matches!(a,GameAction::PlayLand{object_id,..} if *object_id==ch)),
+                width == 5
+            );
         }
     }
 

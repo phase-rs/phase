@@ -280,6 +280,18 @@ fn land_face(obj: &GameObject) -> Option<LandFace<'_>> {
         })
 }
 
+/// Charge the elected face before inspecting even its first definition.
+/// Missing faces and exhausted budgets both decline timing for the root.
+pub(super) fn mandatory_return_face(obj: &GameObject, remaining: &mut usize) -> Option<bool> {
+    let triggers = land_face(obj)?.triggers;
+    let count = match &triggers {
+        TriggerDefs::Live(entries) => entries.len(),
+        TriggerDefs::Face(defs) => defs.len(),
+    };
+    *remaining = remaining.checked_sub(count)?;
+    Some(triggers.any(engine::ai_support::is_mandatory_land_return_trigger))
+}
+
 /// True when the face has an ETB trigger that returns a land YOU control to hand
 /// (the Ravnica/MOM bounce-land / "Karoo" cycle). Structural, not name-matched.
 fn is_self_bounce_land(face: &LandFace<'_>) -> bool {
@@ -515,6 +527,8 @@ pub(super) fn land_preference(
         }
     }
     let best = keys.iter().map(|&(_, key)| key).max()?;
+    #[cfg(test)]
+    super::context::NORMALIZED_LANDS.with_borrow_mut(|seen| seen.clone_from(&keys));
     if analysis.other_root_action.is_some()
         && best.entry == LandEntry::Tapped
         && keys.iter().any(|(_, k)| k.entry == LandEntry::Untapped)

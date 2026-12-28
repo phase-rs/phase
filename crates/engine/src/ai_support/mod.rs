@@ -85,7 +85,10 @@ pub use land_development::analyze_land_plays_with_work;
 pub use land_development::{
     analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
 };
-pub use land_return::{mandatory_land_return_prompt, LandReturnOption, LandReturnPrompt};
+pub use land_return::{
+    is_mandatory_land_return_trigger, mandatory_land_return_prompt, LandReturnOption,
+    LandReturnPrompt,
+};
 pub use payment_continuation::{
     classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
     witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
@@ -112,6 +115,47 @@ pub use prospective_mana::{
     is_pact_payment_cast, CertifiedFetchFollowUp, CertifiedFetchPrompt, CertifiedPactPlan,
     PactPlanState,
 };
+
+/// Structural upper bound for one call to `is_pact_payment_cast`. Reserve
+/// the whole slice before iteration, then each possible descent before
+/// following it. Only the existing predicate interprets payment semantics.
+pub fn pact_cast_work(
+    abilities: &[crate::types::ability::AbilityDefinition],
+    budget: usize,
+) -> Option<usize> {
+    use crate::types::ability::{AbilityCost, Effect};
+    let mut left = budget.checked_sub(abilities.len())?;
+    for root in abilities.iter().filter(|a| a.kind == AbilityKind::Spell) {
+        let mut node = root;
+        loop {
+            left = left.checked_sub(1)?;
+            if let Effect::CreateDelayedTrigger { effect, .. } = node.effect.as_ref() {
+                left = left.checked_sub(1)?;
+                if effect.sub_ability.is_some() {
+                    left = left.checked_sub(1)?;
+                }
+                if let Effect::PayCost {
+                    cost:
+                        AbilityCost::Mana {
+                            cost: ManaCost::Cost { shards, .. },
+                        },
+                    ..
+                } = effect.effect.as_ref()
+                {
+                    left = left.checked_sub(shards.len())?;
+                }
+            }
+            let Some(child) = node.sub_ability.as_deref() else {
+                break;
+            };
+            // The authority guards a child before visiting it recursively.
+            left = left.checked_sub(1)?;
+            node = child;
+        }
+    }
+    Some(budget - left)
+}
+
 pub use swarm::{
     adversarial_swarm_witness, SwarmCombatWitness, SwarmWitnessIndeterminate, SwarmWitnessResult,
     SWARM_WITNESS_MAX_DECLARATIONS,

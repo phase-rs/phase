@@ -6,12 +6,13 @@ use crate::game::{
         apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
     },
     functioning_abilities::active_static_definitions_indexed,
-    game_object::GameObject,
+    game_object::{GameObject, ObjectIncarnationRefExt},
     replacement,
     static_abilities::land_allowance_reached,
     turn_control,
 };
 use crate::types::{
+    ability::TriggerDefinitionRef,
     actions::GameAction,
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, WaitingFor},
@@ -41,6 +42,8 @@ fn supports_entry(face: &GameObject) -> bool {
 pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
+    /// Only when every supported entry branch left this exact return alone on the stack.
+    pub sole_return_trigger: Option<TriggerDefinitionRef>,
     /// Hand and command-zone sources castable at empty-stack priority.
     /// Empty for the land's own pending trigger, unknown (None) for other
     /// pending triggers or when entry choices lack a known common result.
@@ -227,21 +230,31 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
-        let enabled_now = if let Some(alternatives) = alternatives {
+        let (enabled_now, sole_return_trigger) = if let Some(alternatives) = alternatives {
             let mut common = scan.enabled_now(&next, land)?;
+            let mut sole = sole_return(&next, actor, land);
             for alternative in alternatives {
-                if common.is_none() {
+                if common.is_none() && sole.is_none() {
                     break;
                 }
-                if scan.enabled_now(&alternative, land)? != common {
+                if common.is_some() && scan.enabled_now(&alternative, land)? != common {
                     common = None;
                 }
+                if sole.is_some() && sole_return(&alternative, actor, land) != sole {
+                    sole = None;
+                }
             }
-            common
+            (common, sole)
         } else {
-            None
+            (None, None)
         };
-        facts.push(Some((land, entry, enabled_now, outlook)));
+        facts.push(Some((
+            land,
+            entry,
+            enabled_now,
+            sole_return_trigger,
+            outlook,
+        )));
     }
     // Compare the same lands in every outlook. A land whose entry we couldn't
     // simulate or forecast must not invalidate the other plays.
@@ -250,7 +263,7 @@ pub fn analyze_land_plays_with_work(
         .flatten()
         .map(|f| f.0)
         .filter(|land| {
-            facts.iter().flatten().all(|(_, _, _, outlook)| {
+            facts.iter().flatten().all(|(_, _, _, _, outlook)| {
                 outlook.iter().all(|(other, tap)| {
                     other != land
                         || matches!(tap, Some(EtbTapState::Tapped | EtbTapState::Untapped))
@@ -261,7 +274,7 @@ pub fn analyze_land_plays_with_work(
     let lands = facts
         .into_iter()
         .map(|slot| {
-            let (land, entry, enabled_now, outlook) = slot?;
+            let (land, entry, enabled_now, sole_return_trigger, outlook) = slot?;
             let tapped_left_behind = forecastable.contains(&land).then(|| {
                 outlook
                     .iter()
@@ -274,6 +287,7 @@ pub fn analyze_land_plays_with_work(
                 land,
                 entry,
                 enabled_now,
+                sole_return_trigger,
                 tapped_left_behind,
             })
         })
@@ -303,6 +317,19 @@ struct Entry {
     entry: EtbTapState,
     /// None when the named choice exceeds the simulation limit.
     alternatives: Option<Vec<GameState>>,
+}
+
+// CR 400.7 + CR 603.6a: authenticate the entering incarnation independently
+// of the earlier hand face. Its snapshot can include additional definitions.
+fn sole_return(state: &GameState, actor: PlayerId, land: ObjectId) -> Option<TriggerDefinitionRef> {
+    if state.stack.len() != 1 {
+        return None;
+    }
+    let reference = super::land_return::return_occurrence(state.stack.front()?, actor, land, 128)?;
+    reference
+        .source
+        .is_current(state)
+        .then(|| reference.clone())
 }
 
 impl Forecast<'_> {
@@ -340,6 +367,8 @@ impl Forecast<'_> {
     ) -> Option<Option<Entry>> {
         count(self.deadline, &mut self.work.entry_simulations)?;
         let mut next = state.clone();
+        // CR 117.3c: observe priority after the special action, before an automated pass.
+        crate::game::priority::clear_pass_automation_for_probe(&mut next);
         let actor = self.actor;
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
@@ -454,23 +483,127 @@ mod tests {
     };
 
     #[test]
+    fn sole_return_authenticates_the_entered_snapshot() {
+        use crate::types::{ability::TriggerDefinitionOccurrenceRef, game_state::StackEntryKind};
+        let db = crate::test_support::shared_card_db();
+        for name in ["Simic Growth Chamber", "Arid Archway"] {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            s.add_real_card(P0, "Forest", Zone::Battlefield, db);
+            let land = s.add_real_card(P0, name, Zone::Hand, db);
+            let mut r = s.build();
+            let st = r.state();
+            let analysis = analyze_land_plays(
+                st,
+                P0,
+                &candidate_actions(st),
+                LandAnalysisLimits {
+                    max_lands: 7,
+                    max_spell_sources: 16,
+                },
+                Deadline::none(),
+            )
+            .unwrap();
+            assert_eq!(
+                analysis.work,
+                LandAnalysisWork {
+                    entry_simulations: 1,
+                    ..Default::default()
+                }
+            );
+            let facts = analysis.lands[0].as_ref().unwrap();
+            assert_eq!(facts.entry, EtbTapState::Tapped);
+            assert_eq!(facts.enabled_now, Some(vec![]));
+            let reference = facts.sole_return_trigger.as_ref().unwrap();
+            assert!(!reference.source.is_current(st));
+            r.act(GameAction::PlayLand {
+                object_id: land,
+                card_id: st.objects[&land].card_id,
+            })
+            .unwrap();
+            let st = r.state();
+            assert_eq!(sole_return(st, P0, land).as_ref(), Some(reference));
+            let mut entry = st.stack.front().unwrap().clone();
+            let lookup = |e: &crate::types::game_state::StackEntry, limit| {
+                super::super::land_return::return_occurrence(e, P0, land, limit).cloned()
+            };
+            assert_eq!(lookup(&entry, 1).as_ref(), Some(reference));
+            assert_eq!(lookup(&entry, 0), None);
+            // Structural boundary only. Keep the real occurrence last, then
+            // exceed the independent snapshot budget by one definition.
+            let StackEntryKind::TriggeredAbility { ability, .. } = &mut entry.kind else {
+                panic!()
+            };
+            let entries = &mut ability.trigger_source.as_mut().unwrap().trigger_entries;
+            let mut different = entries[0].clone();
+            let TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } =
+                &mut different.occurrence
+            else {
+                panic!()
+            };
+            *printed_index += 1;
+            entries.splice(0..0, std::iter::repeat_n(different.clone(), 127));
+            assert_eq!(
+                entries
+                    .iter()
+                    .position(|e| e.occurrence == reference.occurrence),
+                Some(127)
+            );
+            assert_eq!(lookup(&entry, 128).as_ref(), Some(reference));
+            let StackEntryKind::TriggeredAbility { ability, .. } = &mut entry.kind else {
+                panic!()
+            };
+            ability
+                .trigger_source
+                .as_mut()
+                .unwrap()
+                .trigger_entries
+                .push(different);
+            assert_eq!(lookup(&entry, 128), None);
+            assert_eq!(lookup(&entry, 129).as_ref(), Some(reference));
+        }
+    }
+
+    #[test]
     fn forecast_ignores_standing_pass() {
         use crate::types::game_state::PriorityPassingMode;
         let db = crate::test_support::shared_card_db();
         for name in ["Forest", "Island", "Simic Growth Chamber"] {
-            let mut s = GameScenario::new_n_player(2,42);
+            let mut s = GameScenario::new_n_player(2, 42);
             s.at_phase(Phase::PreCombatMain);
-            s.add_real_card(P0,name,Zone::Hand,db);
-            let mut r=s.build();
-            let probe=|state:&GameState|analyze_land_plays(state,P0,&candidate_actions(state),LandAnalysisLimits{max_lands:7,max_spell_sources:16},Deadline::none()).unwrap();
-            let control=probe(r.state());
+            s.add_real_card(P0, name, Zone::Hand, db);
+            let mut r = s.build();
+            let probe = |state: &GameState| {
+                analyze_land_plays(
+                    state,
+                    P0,
+                    &candidate_actions(state),
+                    LandAnalysisLimits {
+                        max_lands: 7,
+                        max_spell_sources: 16,
+                    },
+                    Deadline::none(),
+                )
+                .unwrap()
+            };
+            let control = probe(r.state());
             assert!(control.lands[0].is_some());
-            r.act(GameAction::SetPriorityPassingMode{mode:PriorityPassingMode::AutoPass,boundary:Some(r.state().auto_pass_boundary(P0))}).unwrap();
-            assert_eq!(r.state().priority_passing_mode(P0),PriorityPassingMode::AutoPass);
-            let automated=probe(r.state());
-            assert_eq!(r.state().priority_passing_mode(P0),PriorityPassingMode::AutoPass);
-            assert_eq!(automated.lands,control.lands,"{name}");
-            assert_eq!(automated.work,control.work);
+            r.act(GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(r.state().auto_pass_boundary(P0)),
+            })
+            .unwrap();
+            assert_eq!(
+                r.state().priority_passing_mode(P0),
+                PriorityPassingMode::AutoPass
+            );
+            let automated = probe(r.state());
+            assert_eq!(
+                r.state().priority_passing_mode(P0),
+                PriorityPassingMode::AutoPass
+            );
+            assert_eq!(automated.lands, control.lands, "{name}");
+            assert_eq!(automated.work, control.work);
         }
     }
 
