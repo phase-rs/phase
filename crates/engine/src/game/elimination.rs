@@ -1755,6 +1755,24 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 707.2 + CR 800.4a: an object that left with its owner can't be copied any more
+        // (Clone). The prompt has no answer for "nothing", so if none is left it stays as it is,
+        // and naming the departed object copies nothing.
+        if let WaitingFor::CopyTargetChoice { valid_targets, .. } = &state.waiting_for {
+            let left: Vec<_> = valid_targets
+                .iter()
+                .copied()
+                .filter(|id| state.objects.contains_key(id))
+                .collect();
+            if !left.is_empty() && left != *valid_targets {
+                state.edit_waiting_for(|waiting| {
+                    if let WaitingFor::CopyTargetChoice { valid_targets, .. } = waiting {
+                        *valid_targets = left;
+                    }
+                });
+            }
+        }
+
         // CR 118.3 + CR 800.4a: an open choice of what to sacrifice or return for an unless
         // cost loses the permanents that left with their owner.
         let unless_selection =

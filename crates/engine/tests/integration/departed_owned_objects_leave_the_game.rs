@@ -1910,3 +1910,52 @@ fn p0_agrees_to_pay(runner: &mut GameRunner) {
         runner.act(action).expect("the answer is legal");
     }
 }
+
+/// Clone: "You may have this creature enter as a copy of any creature on the battlefield." P1 leaves
+/// while P0 chooses the creature. P1's is no longer offered if there is another. If it was the only
+/// one, there is nothing to copy.
+#[test]
+fn a_departed_players_creature_is_no_longer_offered_to_clone() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    for another in [true, false] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let taken = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Battlefield, db);
+        let left =
+            another.then(|| scenario.add_real_card(P2, "Serra Angel", Zone::Battlefield, db));
+        let mut runner = scenario.build();
+        announce(&mut runner, clone, CastPaymentMode::Auto);
+        for _ in 0..8 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+                _ => break,
+            };
+            runner.act(action).expect("the answer is legal");
+        }
+        let offered = |state: &GameState| match &state.waiting_for {
+            WaitingFor::CopyTargetChoice { valid_targets, .. } => valid_targets.clone(),
+            other => panic!("P0 chooses a creature to copy: {other:?}"),
+        };
+        assert!(offered(runner.state()).contains(&taken), "reach");
+        p1_leaves(&mut runner);
+        let answer = left.unwrap_or(taken);
+        assert_eq!(offered(runner.state()), [answer]);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(answer)),
+            })
+            .expect("P0 answers");
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        if another {
+            assert_eq!(state.objects[&clone].name, "Serra Angel");
+        } else {
+            assert_eq!(state.objects[&clone].zone, Zone::Graveyard, "a 0/0 dies");
+        }
+    }
+}

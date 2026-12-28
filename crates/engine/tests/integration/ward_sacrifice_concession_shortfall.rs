@@ -14,12 +14,9 @@
 //!
 //! * Concession row: P2 concedes before P0 selects. CR 800.4a removes the
 //!   P2-owned Mountain, so the pool no longer covers the two owed sacrifices.
-//!   Selecting the Agent settles the Ward unpaid: Lightning Bolt is countered
-//!   (Ulamog takes nothing), the Agent survives (no surviving permanent is
-//!   sacrificed), and the game reaches an answerable Priority. Pre-fix the
-//!   shortfall guard returned `ActionNotAllowed`, the public boundary
-//!   restored the same unpayable choice, and the payer had no way out — the
-//!   revert-flip is the answer erroring instead of settling.
+//!   The departure settles the Ward unpaid (CR 118.3): Lightning Bolt is
+//!   countered (Ulamog takes nothing), the Agent survives (no surviving
+//!   permanent is sacrificed), and the game reaches an answerable Priority.
 //! * Payable control: no concession. Selecting the Agent re-prompts with the
 //!   Mountain alone (`remaining: 1`); selecting it pays the Ward in full and
 //!   Lightning Bolt resolves for 3 to Ulamog — the payment path the
@@ -201,19 +198,20 @@ fn drive_to_quiet(runner: &mut GameRunner) -> Vec<GameEvent> {
 }
 
 /// Concession row: P2 concedes while the Ward sacrifice prompt is parked.
-/// The stolen Mountain leaves under CR 800.4a, so selecting the Agent — the
-/// only surviving candidate — settles the Ward unpaid: Bolt is countered,
-/// the Agent survives, and Priority is answerable.
+/// The stolen Mountain leaves under CR 800.4a, and the Agent alone can't pay,
+/// so the Ward settles unpaid at once: Bolt is countered, the Agent survives,
+/// and Priority is answerable.
 #[test]
 fn conceded_mountain_shortfall_settles_ward_unpaid() {
     let mut fixture = setup();
     assert_post_steal_split(&fixture);
     drive_bolt_to_ward_prompt(&mut fixture);
 
-    fixture
+    let mut events = fixture
         .runner
         .act(GameAction::Concede { player_id: P2 })
-        .expect("P2 concedes");
+        .expect("P2 concedes")
+        .events;
     assert!(
         !fixture
             .runner
@@ -222,24 +220,6 @@ fn conceded_mountain_shortfall_settles_ward_unpaid() {
             .contains(&fixture.mountain),
         "reach-guard: the P2-owned Mountain must leave with P2 (CR 800.4a)"
     );
-    assert!(
-        matches!(
-            fixture.runner.state().waiting_for,
-            WaitingFor::WardSacrificeChoice { .. }
-        ),
-        "the sacrifice prompt must survive for its answerer P0, got {:?}",
-        fixture.runner.state().waiting_for
-    );
-
-    // Pre-fix this answer errored (`ActionNotAllowed`) and the boundary
-    // restored the same unpayable choice — the revert-flip.
-    let result = fixture
-        .runner
-        .act(GameAction::SelectCards {
-            cards: vec![fixture.agent],
-        })
-        .expect("the shortfall answer must settle, not strand");
-    let mut events = result.events;
     events.extend(drive_to_quiet(&mut fixture.runner));
 
     assert_eq!(
@@ -352,7 +332,7 @@ fn payable_ward_sacrifices_both_and_bolt_resolves() {
 
 /// Post-spend sequel: P0 sacrifices the Agent (committed), the prompt
 /// re-offers the Mountain alone (`remaining: 1`), then P2 concedes. The
-/// departed selection settles the Ward unpaid — the committed Agent stays
+/// departure settles the Ward unpaid — the committed Agent stays
 /// sacrificed (paper cannot un-sacrifice), Bolt is countered, and Priority
 /// is answerable.
 #[test]
@@ -387,13 +367,6 @@ fn conceded_mountain_after_first_sacrifice_settles_with_spend_standing() {
             .contains(&fixture.mountain),
         "reach-guard: the P2-owned Mountain must leave with P2 (CR 800.4a)"
     );
-
-    fixture
-        .runner
-        .act(GameAction::SelectCards {
-            cards: vec![fixture.mountain],
-        })
-        .expect("the departed selection must settle, not strand");
     drive_to_quiet(&mut fixture.runner);
 
     assert_eq!(
