@@ -626,8 +626,9 @@ fn a_creature_required_to_attack_a_planeswalker_turned_land_had_to_attack() {
     assert_eq!(payoffs(&runner, firkraag), 1);
 }
 
-/// CR 506.7: Gideon Jura is in his owner's hand when attackers are declared, so nothing
-/// requires the Bears to attack. The two tests above are the positives.
+/// Gideon Jura is in his owner's hand when attackers are declared. CR 506.7 does not say
+/// whether his requirement still counts; the engine reads it as requiring nothing. The two
+/// tests above are the positives.
 #[test]
 fn a_requirement_to_attack_a_planeswalker_that_left_does_not_count() {
     let (mut runner, firkraag, gideon, bears) =

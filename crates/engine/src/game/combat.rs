@@ -8614,8 +8614,10 @@ impl ResolvedRequiredDefender {
         }
     }
 
-    /// CR 506.7: whether something the directive names is still in the game, so that
-    /// it still requires an attack. Whether that can be attacked does not matter here.
+    /// Whether something the directive names is still there. For CR 506.7's "had to
+    /// attack", a directive naming only missing defenders is read as requiring nothing.
+    /// The rule does not address that case, so this is the engine's reading. Whether a
+    /// defender that is there can be attacked does not matter here.
     fn names_something_present(&self, state: &GameState) -> bool {
         match self {
             // Resolving the directive already dropped a permanent that is gone.
@@ -9857,7 +9859,8 @@ fn attack_requirements_for_creature(
 /// paid (CR 508.1h-j). Whether the declaration obeys a requirement, or could, does not
 /// matter: Gideon Jura's +2 ("creatures that player controls attack Gideon Jura if
 /// able") still applies to that player's creatures after they gain control of him or
-/// turn him into a land. A requirement to attack something that is gone does not count.
+/// turn him into a land. CR 506.7 does not say whether a requirement still counts once
+/// its defender is gone; `names_something_present` reads it as not counting.
 pub(super) fn required_attackers(
     state: &GameState,
     attacks: &[(ObjectId, AttackTarget)],
@@ -29119,9 +29122,9 @@ mod tests {
     }
 
     /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to. A
-    /// requirement naming only a player who has left the game required nothing (Alluring
-    /// Siren, "Target creature an opponent controls attacks you this turn if able.", whose
-    /// controller then left). Galactus's names a class of players, and one of them is
+    /// requirement naming only a player who has left the game is read as requiring nothing
+    /// (Alluring Siren, "Target creature an opponent controls attacks you this turn if
+    /// able.", whose controller then left); CR 506.7 does not address it. Galactus's names a class of players, and one of them is
     /// there ("Galactus attacks an opponent with the most life among your opponents each
     /// combat if able").
     #[test]
