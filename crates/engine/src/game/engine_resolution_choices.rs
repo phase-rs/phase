@@ -10456,6 +10456,10 @@ pub(super) fn handle_resolution_choice(
                     let logical_group_event_start = events.len();
                     let legacy_members: &[crate::types::game_state::ChangeZoneMemberEntry] =
                         if staged_settled { &[] } else { &members };
+                    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                        state,
+                        legacy_members.iter().map(|member| member.object_id),
+                    );
                     for (i, member) in legacy_members.iter().enumerate() {
                         let entrants = entrants.get_or_insert_with(|| {
                             crate::game::zone_pipeline::SimultaneousEntrants::of(
@@ -10527,6 +10531,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {
@@ -11106,6 +11111,10 @@ pub(super) fn handle_resolution_choice(
                         &logical_zone_change_group,
                     );
                     let logical_group_event_start = events.len();
+                    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                        state,
+                        members.iter().map(|member| member.object_id),
+                    );
                     for (i, member) in members.iter().enumerate() {
                         let card_id = &member.object_id;
                         let anticipated_pause =
@@ -11129,6 +11138,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {

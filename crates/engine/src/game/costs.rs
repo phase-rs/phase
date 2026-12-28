@@ -1249,8 +1249,12 @@ pub(crate) fn resume_replacement_may_cost_move(
 
     record_delivered_cost_exile(state, current, source_id);
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        remaining.iter().copied(),
+    );
     for (index, &object_id) in remaining.iter().enumerate() {
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(object_id, Zone::Exile, source_id),
             events,
@@ -2605,8 +2609,12 @@ fn pay_ability_cost_inner(
                     }
                 )
             {
+                crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                    state,
+                    eligible.iter().copied(),
+                );
                 for (index, &card_id) in eligible.iter().enumerate() {
-                    match zone_pipeline::move_object(
+                    match zone_pipeline::move_object_with_prepared_exit_layers(
                         state,
                         ZoneMoveRequest::cost(card_id, Zone::Exile, source_id),
                         events,
@@ -3414,8 +3422,12 @@ fn pay_ability_cost_inner(
                     "not enough cards in library to exile for cost",
                 ));
             }
+            crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                state,
+                top.iter().copied(),
+            );
             for (index, &card_id) in top.iter().enumerate() {
-                match zone_pipeline::move_object(
+                match zone_pipeline::move_object_with_prepared_exit_layers(
                     state,
                     ZoneMoveRequest::cost(card_id, Zone::Exile, source_id),
                     events,

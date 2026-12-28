@@ -2,12 +2,12 @@ use engine::game::casting::spell_has_effective_keywords;
 use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
-use engine::game::functioning_abilities::static_kind_present;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::game::restrictions::spell_confined_to_sorcery_timing;
 use engine::game::stack::stack_object_controller;
+use engine::game::static_abilities::static_kind_in_force;
 use engine::types::ability::{
     is_mana_ability, AbilityDefinition, Effect, QuantityExpr, ResolvedAbility,
     SpellStackToGraveyardReplacement, TargetRef,
@@ -563,7 +563,7 @@ impl<'a> CounterForecast<'a> {
                 StaticModeKind::ModifyCost,
             ]
             .into_iter()
-            .any(|kind| static_kind_present(self.state, kind))
+            .any(|kind| static_kind_in_force(self.state, kind))
             && ((matches!(
                 self.state.phase,
                 Phase::PreCombatMain | Phase::PostCombatMain
@@ -4695,6 +4695,55 @@ mod tests {
             CounterWorth::Stops(0.0),
             "a plain counter does stop it"
         );
+    }
+
+    /// CR 601.2f: a cost change the player holds, with no such static on the
+    /// battlefield, is as much a reason not to call a recast free as a printed
+    /// one.
+    /// The effect is built by hand: no supported card makes a player-held increase.
+    /// The nearest printed one is Academy Loremaster ("spells they cast this turn
+    /// cost {2} more to cast").
+    #[test]
+    fn a_player_held_cost_change_stops_a_recast_looking_free() {
+        use engine::types::ability::{ContinuousModification, Duration, StaticDefinition};
+        use engine::types::mana::ManaCost;
+        use engine::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+
+        let (mut runner, _, mox) = mox_and_remand(|_| {});
+        let forecast = |runner: &engine::game::scenario::GameRunner| {
+            CounterForecast::new(&mut StackForecast::new(runner.state()), P1, None)
+                .worth(mox, Some(&SpellStackToGraveyardReplacement::Hand))
+        };
+        assert_eq!(
+            forecast(&runner),
+            CounterWorth::NoGain,
+            "reach guard: without the effect the recast looks free"
+        );
+
+        runner.state_mut().add_transient_continuous_effect(
+            mox,
+            P0,
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: P0 },
+            vec![ContinuousModification::GrantStaticAbility {
+                definition: Box::new(StaticDefinition::new(StaticMode::ModifyCost {
+                    mode: CostModifyMode::Raise,
+                    amount: ManaCost::generic(1),
+                    spell_filter: None,
+                    dynamic_count: None,
+                    reach: CostReductionReach::SpillsToGeneric,
+                })),
+            }],
+            None,
+        );
+        assert!(
+            !engine::game::functioning_abilities::static_kind_present(
+                runner.state(),
+                StaticModeKind::ModifyCost
+            ),
+            "reach guard: no object carries the cost change"
+        );
+        assert_ne!(forecast(&runner), CounterWorth::NoGain);
     }
 
     #[test]

@@ -7748,7 +7748,8 @@ pub enum ControllerRef {
     /// CR 603.2 + CR 109.4: Filter controller is the player identified by the
     /// triggering event (the drawer, life-gainer, attacker, etc.). Resolved
     /// against `state.current_trigger_event` via `extract_player_from_event`.
-    /// Mirrors `PlayerFilter::TriggeringPlayer` and `TargetFilter::TriggeringPlayer`.
+    /// Reads the representative event only, unlike `PlayerFilter::TriggeringPlayer`,
+    /// which names every player of the event batch.
     /// Used by control-relative trigger restrictions
     /// ("an opponent who controls F draws a card").
     TriggeringPlayer,
@@ -11075,7 +11076,8 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|inner| filter_grammar_any(inner, visit)),
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
@@ -11151,7 +11153,6 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -11927,7 +11928,8 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => {
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => {
             filter.as_mut().into_iter().for_each(|inner| {
                 rewrite_filter_props(
                     inner,
@@ -12036,7 +12038,6 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -14576,7 +14577,6 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -14588,6 +14588,12 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { player, filter } => {
             player_scope_is_selected_dependent(player)
                 || target_filter_has_unsupported_selected_ref(filter, true)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_is_selected_dependent(player)
+                || source
+                    .as_ref()
+                    .is_some_and(|member| target_filter_has_unsupported_selected_ref(member, true))
         }
         QuantityRef::Power { scope, target_slot } => {
             object_scope_is_selected_dependent(scope)
@@ -16375,13 +16381,19 @@ pub enum QuantityRef {
     /// CR 603.4: Whether the controller descended this turn (permanent card entered graveyard).
     DescendedThisTurn,
     /// CR 606.1 + CR 603.4: Number of loyalty abilities the scoped player has
-    /// activated this turn (counts per CR 606.3 activations, summed across every
-    /// planeswalker they controlled at activation time). Used for "if you
-    /// activated a loyalty ability of a planeswalker this turn" intervening-if
-    /// triggers (The Chain Veil class). Backed by
-    /// `GameState::loyalty_abilities_activated_this_turn` and incremented in
-    /// `finalize_loyalty_activation`.
-    LoyaltyAbilitiesActivatedThisTurn { player: PlayerScope },
+    /// activated this turn. `source: None` is the unlimited count ("a loyalty
+    /// ability"), read from
+    /// `GameState::loyalty_abilities_activated_this_turn`. `source: Some(_)`
+    /// ("a loyalty ability of a planeswalker", The Chain Veil) counts the
+    /// activation journal's loyalty rows whose source matched the filter as it
+    /// was at the activation (CR 608.2h), plus the counted activations that
+    /// have no journal row (saves from older releases, where only planeswalkers
+    /// could activate loyalty abilities).
+    LoyaltyAbilitiesActivatedThisTurn {
+        player: PlayerScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<TargetFilter>,
+    },
     /// CR 117.1 + CR 601.2: Number of spells cast this game by players in
     /// `scope`, optionally filtered by spell characteristics (mirrors
     /// `SpellsCast`).
@@ -16667,7 +16679,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -16821,7 +16833,8 @@ impl QuantityRef {
             | QuantityRef::AttackedThisTurn { filter, .. }
             | QuantityRef::SpellsCast { filter, .. }
             | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
-            | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+            | QuantityRef::SpellsCastThisGame { filter, .. }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
                 .as_ref()
                 .is_some_and(TargetFilter::references_cost_paid_object),
 
@@ -16908,7 +16921,6 @@ impl QuantityRef {
             | QuantityRef::NotedNumber
             | QuantityRef::DescendedThisTurn
             | QuantityRef::CardsCycled { .. }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
             | QuantityRef::CardsDiscardedThisTurn { .. }
@@ -16960,7 +16972,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -17591,9 +17603,14 @@ pub enum PlayerFilter {
     /// Each owner of a card currently exiled with the ability's source.
     /// Used by linked-exile follow-ups like Skyclave Apparition's leaves trigger.
     OwnersOfCardsExiledBySource,
-    /// CR 113.3c + CR 603.2: The player identified by `state.current_trigger_event`. Used to route
-    /// "they [verb]" effects on triggers whose subject is a player (e.g. Firemane
-    /// Commando's "another player ... they draw a card").
+    /// CR 113.3c + CR 603.2c: Every player the triggering event names. A
+    /// single-event trigger names one: it routes "they [verb]" effects on triggers
+    /// whose subject is a player (e.g. Firemane Commando's "another player ... they
+    /// draw a card"). A "one or more" trigger's event batch
+    /// (`state.current_trigger_events`) may name several ("each of those opponents",
+    /// Breeches, Brazen Plunderer). As a player scope, recipient or count it names
+    /// all of them; `TriggerCondition::DuringPlayersTurn` ("that player's turn")
+    /// reads the representative event only.
     TriggeringPlayer,
     /// CR 109.4 + CR 608.2h + CR 608.2k: the controller of the object the
     /// trigger event carries — "that creature's controller" after "whenever a
@@ -25978,6 +25995,22 @@ impl From<QuantityExpr> for SacrificeSelection {
     }
 }
 
+/// Distinguishes a rules emblem from a continuous effect carried by an engine emblem object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmblemCreationKind {
+    /// CR 114.2: The effect explicitly grants an emblem.
+    #[default]
+    RulesEmblem,
+    /// CR 611.2: A resolving spell or ability creates a continuous effect.
+    ContinuousEffectCarrier,
+}
+
+impl EmblemCreationKind {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(tag = "type")]
@@ -28387,6 +28420,8 @@ pub enum Effect {
     /// be removed. Per CR 114.4 their abilities (statics AND triggers)
     /// function in the command zone.
     CreateEmblem {
+        #[serde(default, skip_serializing_if = "EmblemCreationKind::is_default")]
+        kind: EmblemCreationKind,
         #[serde(default)]
         statics: Vec<StaticDefinition>,
         /// CR 113.1c + CR 114.4: Triggered abilities hosted on the emblem.
@@ -32371,7 +32406,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::TokensCreatedThisTurn { player, .. }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -60293,6 +60328,7 @@ mod monarch_subject_axis_tests {
             },
             QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
                 player: player.clone(),
+                source: None,
             },
             QuantityRef::CardsDiscardedThisTurn {
                 player: player.clone(),

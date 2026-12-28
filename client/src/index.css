@@ -3859,3 +3859,25 @@ html:root [data-density="5"] .two-mains-step-slot[data-wrap] {
 /* The count chip that holds the mana pips at the tightest fit reads at full size (its digit is 11px) and keeps a 44px touch target. */
 html:root [data-density="5"] [data-testid="bar-folded-mana"] { zoom: var(--k); position: relative; }
 html:root [data-density="5"] [data-testid="bar-folded-mana"]::after { content: ""; position: absolute; inset: -10px; }
+
+@property --library-riffle-progress { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+@keyframes library-riffle-spread { to { --library-riffle-progress: 1; } }
+
+@keyframes library-riffle-bump {
+  0%, 80%, 100% { scale: 1; }
+  90% { scale: 1.06; }
+}
+
+[data-library-riffle] {
+  animation: library-riffle-spread var(--riffle-length) ease-in-out both,
+    library-riffle-bump var(--riffle-length) linear both;
+}
+
+[data-library-riffle] > div {
+  /* Spread for 30%, hold until this back drops, return over 24%. */
+  --travel: clamp(0, min(calc(var(--library-riffle-progress) / .3),
+    calc((var(--riffle-drop) + .24 - var(--library-riffle-progress)) / .24)), 1);
+  transform: translate(calc(var(--riffle-x) * var(--travel)), calc(var(--riffle-y) * var(--travel)))
+    rotate(calc(var(--riffle-angle) * var(--travel)));
+}
