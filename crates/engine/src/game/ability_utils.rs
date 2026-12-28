@@ -29721,16 +29721,15 @@ mod tests {
 
         // CR 115.1 + CR 109.4: TargetPlayer damage-history → an Opponent-rewritten
         // slot (enumerable); the "your opponents" non-targeted class → no slot.
+        let targeted_recipient = TargetFilter::And {
+            filters: vec![
+                TargetFilter::Player,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::TargetPlayer)),
+            ],
+        };
         let targeted_damage = QuantityRef::DamageDealtThisTurn {
             source: Box::new(TargetFilter::Any),
-            target: Box::new(TargetFilter::And {
-                filters: vec![
-                    TargetFilter::Player,
-                    TargetFilter::Typed(
-                        TypedFilter::default().controller(ControllerRef::TargetPlayer),
-                    ),
-                ],
-            }),
+            target: Box::new(targeted_recipient.clone()),
             aggregate: AggregateFunction::Sum,
             group_by: None,
             damage_kind: DamageKindFilter::Any,
@@ -29768,6 +29767,17 @@ mod tests {
             quantity_ref_target_slot_spec(&opponents_damage),
             None,
             "non-targeted 'your opponents' DamageDealtThisTurn must surface NO slot",
+        );
+
+        let targeted_count: QuantityRef = serde_json::from_value(serde_json::json!({
+            "type": "DamageSourceCountThisTurn",
+            "source": {"type": "Any"},
+            "target": targeted_recipient,
+        }))
+        .unwrap();
+        assert_eq!(
+            quantity_ref_target_slot_spec(&targeted_count).map(|derivation| derivation.filter),
+            Some(spec),
         );
 
         // CR 115.1 + CR 402.1: a zone count bound to the ability's

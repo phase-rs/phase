@@ -438,6 +438,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::AttackedThisTurn { .. }
         | QuantityRef::CounterAddedThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::PropertyAggregate(..)
         | QuantityRef::DistinctCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. }

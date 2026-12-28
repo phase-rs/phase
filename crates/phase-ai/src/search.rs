@@ -6984,6 +6984,7 @@ mod tests {
         ActionMetadata, AiDecisionContext, CandidateAction, CertifiedPactPlan, TacticalClass,
     };
     use engine::database::card_db::CardDatabase;
+    use engine::game::combat::AttackTarget;
     use engine::game::deck_loading::{
         load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
     };
@@ -7032,6 +7033,87 @@ mod tests {
     use crate::policies::{DecisionKind, PolicyReason, TacticalPolicy};
     use crate::session::SessionCache;
     use crate::test_support::{context_with_plans, default_deck_plan, ramp_deck_plan};
+
+    #[test]
+    fn excess_simulation_counts_a_dead_attacker() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let split = scenario.add_real_card(P0, "Indulge", Zone::Graveyard, &db);
+        let blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, &db);
+        let attacker = scenario.add_vanilla(P0, 2, 2);
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .unwrap();
+        for _ in 0..32 {
+            if matches!(
+                runner.state().phase,
+                Phase::EndCombat | Phase::PostCombatMain
+            ) {
+                break;
+            }
+            match runner.state().waiting_for {
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).unwrap();
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.act(GameAction::PassPriority).unwrap();
+                }
+                ref prompt => panic!("unexpected combat prompt {prompt:?}"),
+            }
+        }
+        assert_eq!(runner.life(P1), 18);
+        runner.advance_to_phase(Phase::PostCombatMain);
+        for kind in [
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ] {
+            runner
+                .state_mut()
+                .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]));
+        }
+        runner
+            .cast(blade)
+            .target_object(attacker)
+            .resolve()
+            .assert_zone(&[attacker], Zone::Graveyard);
+        let cast = runner
+            .cast(split)
+            .modal_face(true)
+            .casting_variant(CastingVariant::Aftermath)
+            .commit();
+        assert_eq!(cast.state().objects[&split].name, "Excess");
+
+        let mut simulated = Box::new(cast.state().clone());
+        for _ in 0..8 {
+            if simulated.stack.is_empty() {
+                break;
+            }
+            simulated = simulated_successor(&simulated, GameAction::PassPriority)
+                .expect("AI can pass on Excess");
+        }
+        assert!(simulated.stack.is_empty());
+        assert_eq!(simulated.objects[&split].zone, Zone::Exile);
+        let real = cast.resolve();
+        real.assert_zone(&[split], Zone::Exile);
+        let count = |state: &GameState| {
+            state
+                .objects
+                .values()
+                .filter(|object| {
+                    object.is_token && object.name == "Treasure" && object.zone == Zone::Battlefield
+                })
+                .count()
+        };
+        assert_eq!(count(&simulated), count(real.state()));
+        assert_eq!(count(&simulated), 1);
+    }
 
     #[test]
     fn comply_leaves_the_ai_a_legal_lethal_spell() {

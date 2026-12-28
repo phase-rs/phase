@@ -2387,6 +2387,22 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 fmt_target(target)
             )
         }
+        QuantityRef::DamageSourceCountThisTurn {
+            source,
+            target,
+            damage_kind,
+        } => {
+            let kind = match damage_kind {
+                crate::types::ability::DamageKindFilter::Any => "",
+                crate::types::ability::DamageKindFilter::CombatOnly => " combat",
+                crate::types::ability::DamageKindFilter::NoncombatOnly => " noncombat",
+            };
+            format!(
+                "sources that dealt{kind} damage this turn ({} -> {})",
+                fmt_target(source),
+                fmt_target(target)
+            )
+        }
         QuantityRef::TurnsTaken => "turns taken".into(),
         QuantityRef::ChosenNumber => "chosen number".into(),
         QuantityRef::NotedNumber => "noted number".into(),
@@ -12745,13 +12761,14 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
-/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
-/// remain `Unhandled`. Other attrs are unchanged.
+/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`,
+/// `DamageDealtThisTurn` (both windows), and `DamageSourceCountThisTurn` fail
+/// closed in that reader and must remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::CardsCycled { .. }
+        QuantityRef::DamageSourceCountThisTurn { .. }
+        | QuantityRef::CardsCycled { .. }
         | QuantityRef::DamageDealtThisTurn {
             source: _,
             target: _,
@@ -13462,6 +13479,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
             ..
         } => ("DamageDealtLastTurn", Handled),
+        QuantityRef::DamageSourceCountThisTurn { .. } => ("DamageSourceCountThisTurn", Handled),
         // CR 500 + CR 805.4: the player's or shared-turn team's turn count. Resolver (game/quantity.rs)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -33256,6 +33274,23 @@ mod swallow_provenance_tests {
             label.contains("card types ge 2"),
             "unexpected filter label: {label}"
         );
+    }
+
+    #[test]
+    fn damage_source_count_coverage_and_label() {
+        let count = serde_json::from_value(serde_json::json!({
+            "type": "DamageSourceCountThisTurn",
+            "source": {"type": "Any"},
+            "target": {"type": "Player"},
+            "damage_kind": "CombatOnly",
+        }))
+        .unwrap();
+        assert_eq!(
+            quantity_ref_feature(&count),
+            ("DamageSourceCountThisTurn", FeatureSupport::Handled)
+        );
+        assert_eq!(window_attr_support(&count), FeatureSupport::Unhandled);
+        assert!(fmt_quantity_ref(&count).contains("sources that dealt combat damage this turn"));
     }
 
     #[test]

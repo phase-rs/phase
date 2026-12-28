@@ -6228,6 +6228,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::TurnsTaken
         | Q::ZoneChangeCountThisTurn { .. }
         | Q::ZoneChangeAggregateThisTurn { .. }
+        | Q::DamageSourceCountThisTurn { .. }
         | Q::AttackedThisTurn { .. }
         | Q::DescendedThisTurn
         | Q::LoyaltyAbilitiesActivatedThisTurn { .. }

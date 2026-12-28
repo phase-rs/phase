@@ -19271,6 +19271,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::ChosenNumber
         | QuantityRef::NotedNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -29034,6 +29035,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::ZoneChangeCountThisTurn { .. }
             | QuantityRef::ZoneChangeAggregateThisTurn { .. }
             | QuantityRef::DamageDealtThisTurn { .. }
+            | QuantityRef::DamageSourceCountThisTurn { .. }
             | QuantityRef::NotedNumber
             | QuantityRef::ChosenNumber
             | QuantityRef::PlayerChosenNumber { .. }

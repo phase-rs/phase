@@ -5471,6 +5471,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::CostXPaid
         | QuantityRef::CounterAddedThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::DescendedThisTurn
         | QuantityRef::DungeonsCompleted
         | QuantityRef::KickerCount
@@ -5816,7 +5817,8 @@ fn quantity_ref_reads_player_state(
 
         // CR 120.1 + CR 120.9: damage-history read routes BOTH legs — the source
         // filter AND the recipient filter — never just one.
-        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. }
+        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
             target_filter_reads_player_state(source, dimension)
                 || target_filter_reads_player_state(target, dimension)
         }
