@@ -4078,10 +4078,8 @@ impl VoteRoundState {
 /// [`advance_vote_round`], which either advances to the same voter's next vote
 /// (CR 701.38d), the next voter still in the game (CR 101.4), or — once every
 /// voter has voted — fans out the per-choice sub-effects via
-/// `vote::resolve_tally_step` ([`finalize_vote`]). When an outcome parked a player's choice (the
-/// tally is `Waiting`), the choice still live after dispatch is returned (a
-/// later outcome in the same tally can still replace an earlier outcome's
-/// unanswered prompt, as with Capital Punishment); otherwise priority is granted
+/// `vote::resolve_tally_step` ([`finalize_vote`]). A waiting per-vote outcome
+/// parks the remaining tally behind its choice. Otherwise priority is granted
 /// and the post-vote continuation drains. On either arm the tally action's
 /// observer triggers are parked once when the action does not end at priority.
 ///
@@ -13762,7 +13760,9 @@ pub(crate) fn paused_payment_x_announcement(
             ..
         } => match mode {
             TapCreaturesSelectionMode::VariableX => Some(ContinuationXAnnouncement::TappedCount),
-            TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::Aggregate(_) => None,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::AnyNumber
+            | TapCreaturesSelectionMode::Aggregate(_) => None,
         },
         WaitingFor::PayAmountChoice {
             resource,
@@ -19618,7 +19618,6 @@ mod tests {
 
         // A kind that names no "<verb>ed this way" action records nothing.
         for kind in [
-            EffectKind::Tap,
             EffectKind::Untap,
             EffectKind::PutAtLibraryPosition,
             EffectKind::CastFromZone,
@@ -19640,6 +19639,12 @@ mod tests {
             causes.is_empty(),
             "a library destination names no \"this way\" action"
         );
+
+        // CR 701.26a: a tap names its own action without a destination (Devout
+        // Invocation's "for each creature tapped this way").
+        let (members, causes) = publish(EffectKind::Tap, None);
+        assert_eq!(members.len(), 1, "a tap must publish its selection");
+        assert_eq!(causes, vec![ThisWayCause::Tapped]);
 
         // CR 701.13a: the same call with a destination whose action exists
         // records it — the live control, so no leg above can pass by the

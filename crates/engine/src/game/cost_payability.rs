@@ -585,7 +585,8 @@ enum ObjectLegDemand {
     /// other legs: the joint assignment reserves exactly the minimum. Once X is
     /// announced the leg is [`Self::Exactly`]. The activation overlap policy
     /// still fails closed when such a leg shares a candidate, since its prompt
-    /// isn't narrowed to a joint completion.
+    /// isn't narrowed to a joint completion. A "sacrifice all" leg also has a
+    /// minimum of zero: it takes whatever the other legs leave.
     ChosenAtLeast(usize),
     /// CR 701.59a: cards with total mana value at least this much (collect
     /// evidence). It takes no slot.
@@ -829,9 +830,10 @@ fn object_leg_demand_and_candidates(
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::AtLeast { count },
                 } => ObjectLegDemand::ChosenAtLeast(*count as usize),
-                SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
-                    ObjectLegDemand::Unmodeled
-                }
+                // CR 601.2h: costs can be paid in any order, so "sacrifice all"
+                // can be paid with whatever the other legs leave, even nothing.
+                SacrificeRequirement::All => ObjectLegDemand::ChosenAtLeast(0),
+                SacrificeRequirement::Aggregate { .. } => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
         }
@@ -1588,6 +1590,7 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Behold { .. }
         | PayCostKind::ExileAggregate { .. } => return waiting_for,
@@ -2575,8 +2578,20 @@ impl AbilityCostLegPayability for AbilityCost {
             // effect-cost the recipient view does not recognize has no payer, so
             // it is never offered (CR 601.2h: unpayable costs can't be paid). A
             // cost that puts chosen cards into the library needs that many
-            // eligible cards.
+            // eligible cards, and one that puts counters on a chosen permanent
+            // needs a permanent that can get them.
             AbilityCost::EffectCost { effect } => {
+                if let Some(leg) = self.counters_on_chosen_permanent_cost() {
+                    return super::effects::counters::counter_cost_recipients(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        leg,
+                    )
+                    .next()
+                    .is_some();
+                }
                 if let Some(leg) = self.chosen_cards_to_library_cost() {
                     return super::casting::find_eligible_exile_for_cost_targets(
                         state,
@@ -2773,6 +2788,8 @@ fn has_enough_tap_creatures(
         TapCreaturesRequirement::Count { count } => eligible.len() >= *count as usize,
         // CR 107.3a + CR 601.2b: the offer precedes the announcement.
         TapCreaturesRequirement::AnnouncedX => true,
+        // CR 107.1c: "any number" includes zero, so no board refuses it.
+        TapCreaturesRequirement::AnyNumber => true,
         TapCreaturesRequirement::ResolutionX => false,
         TapCreaturesRequirement::Aggregate {
             stat: TapCreaturesAggregateStat::TotalPower,
@@ -4044,6 +4061,24 @@ mod tests {
             &[&one_or_more, &two],
             None
         ));
+        // Soulblast's "sacrifice all creatures you control" beside casualty takes
+        // the creatures the other sacrifice leaves, which may be none.
+        let all = sacrifice(SacrificeRequirement::All);
+        let three = sacrifice(SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count: 3 },
+        });
+        for (fixed, payable) in [(&one, true), (&two, true), (&three, false)] {
+            assert_eq!(
+                spell_costs_have_disjoint_object_assignment(
+                    &state,
+                    P0,
+                    source,
+                    &[&all, fixed],
+                    None
+                ),
+                payable
+            );
+        }
     }
 
     /// CR 118.3 + CR 601.2h + CR 701.59a: no printed spell pairs collect

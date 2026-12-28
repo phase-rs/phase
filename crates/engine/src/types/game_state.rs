@@ -55,9 +55,9 @@ use super::display_only::{
 };
 use super::events::PreventedHit;
 use super::events::{
-    DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
-    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, LifeChangePosition,
-    PlayerActionKind, Targeter,
+    AbilityTargeter, DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot,
+    EventObjectHistorySnapshot, EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent,
+    LifeChangePosition, PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
@@ -3805,9 +3805,9 @@ impl LinkedExileSnapshot {
 }
 
 /// CR 400.7 + CR 607.2a + CR 607.2b + CR 113.7a: The linked exiles a source had
-/// when it left the battlefield, bounded to the object that left (`departed`) and
-/// the object it became in its new zone (`successor`). A later incarnation under
-/// the same id is a new object with no cards exiled with it.
+/// when it left the battlefield (or, for a spell, the stack), bounded to the object
+/// that left (`departed`) and the object it became in its new zone (`successor`). A
+/// later incarnation under the same id is a new object with no cards exiled with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedExileLki {
     pub departed: u64,
@@ -4093,7 +4093,7 @@ impl<'a> IntoIterator for &'a DeferredTriggerQueue {
 
 /// CR 603.2: a queued context's trigger event, its events and its cause record, a second copy
 /// of the firing's events.
-fn pending_trigger_context_events_mut(
+pub(crate) fn pending_trigger_context_events_mut(
     context: &mut crate::game::triggers::PendingTriggerContext,
     f: &mut impl FnMut(&mut GameEvent),
 ) {
@@ -10253,10 +10253,8 @@ pub struct PendingPerCategoryZoneChoice {
     pub remaining_member_filters: Vec<crate::types::ability::TargetFilter>,
 }
 
-/// CR 701.38d + CR 608.2c: Stores the remaining voters whose per-ballot
-/// interactive body has not yet been resolved. Created when the first
-/// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
-/// after each choice resolves until all voters are processed.
+/// CR 701.38d + CR 608.2c: Resume a paused vote outcome after its child
+/// chain finishes, first within its slot and then in printed slot order.
 ///
 /// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
 /// frame exists, so `remaining_voters` lists ballots already cast, not players
@@ -10275,11 +10273,16 @@ pub struct PendingVoteBallotIteration {
     pub ability_template: Box<AbilityDefinition>,
     /// The voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
-    /// for this voter. `None` only in a journaled frame written before this was
-    /// recorded: a save that still has such a ballot open is refused
-    /// ([`reject_legacy_open_vote`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// for this voter. An aggregate or player-scoped dispatch records an
+    /// explicit null, distinct from an older save missing the field entirely.
+    #[serde(default)]
     pub current_voter: Option<PlayerId>,
+    /// Original ledger for VoteCount and voter-scoped filters.
+    #[serde(default)]
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    /// Later nonzero slots, retaining their original ballot indices.
+    #[serde(default)]
+    pub remaining_slots: Vec<(u32, Box<AbilityDefinition>)>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -15362,6 +15365,11 @@ pub(crate) struct SpellCastReversal {
     /// CR 734.1: independent inverse back to the closed mana window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment: Option<Box<SpellPaymentInverse>>,
+    /// CR 616.1 + CR 734.1: undoing the cast takes back every payment for it. Not so if the inverse
+    /// begins while a payment waits for a choice, or after one that went on as a player left the
+    /// game. An older save doesn't say.
+    #[serde(default)]
+    pub undoes_every_payment: bool,
 }
 
 impl SpellCastReversal {
@@ -15377,6 +15385,7 @@ impl SpellCastReversal {
             cost_mutations: false,
             library_undo_forbidden: false,
             payment: None,
+            undoes_every_payment: true,
         }
     }
 }
@@ -15397,6 +15406,7 @@ impl PartialEq for SpellCastReversal {
             cost_mutations,
             library_undo_forbidden,
             payment,
+            undoes_every_payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
@@ -15404,6 +15414,7 @@ impl PartialEq for SpellCastReversal {
             && *cost_mutations == other.cost_mutations
             && *payment == other.payment
             && *library_undo_forbidden == other.library_undo_forbidden
+            && *undoes_every_payment == other.undoes_every_payment
             && match (comparison_undo, &other.comparison_undo) {
                 (Some(mine), Some(theirs)) => mine == theirs,
                 (None, None) => *undo == other.undo,
@@ -15813,7 +15824,9 @@ pub struct PendingCast {
     /// rollback-able announcement choice.
     #[serde(default)]
     pub activation_cost_committed: bool,
-    /// The exact recipient of a Blight payment staged for replacement.
+    /// The exact recipient of a counter-placement payment staged for
+    /// replacement: a Blight cost, or a cost that puts counters on a chosen
+    /// permanent (`PayCostKind::PutCounters`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blight_in_flight: Option<ObjectIncarnationRef>,
     /// CR 118.9 + CR 601.2b: When this cast is offered a once-per-turn
@@ -19623,6 +19636,13 @@ pub enum CombatTaxPending {
         /// `band_id` via `commit_attack_declaration_from_snapshot` and groups the
         /// band for blocking (CR 702.22h).
         bands: Vec<Vec<crate::types::identifiers::ObjectIncarnationRef>>,
+        /// CR 506.7: which of the attackers had to attack, as answered when they were
+        /// declared. Carried, not recomputed: paying the cost can remove the effect
+        /// that required the attack. Written even when empty, so a save from a release
+        /// that did not record the answer can be told apart
+        /// (`attack_cost_lacks_requirement_answer`).
+        #[serde(default)]
+        required_attackers: Vec<ObjectIncarnationRef>,
     },
     /// CR 400.7 + CR 509.1d: Both sides of each proposed block pair are
     /// snapshotted. A blocker or attacker that leaves and re-enters during the
@@ -21005,6 +21025,15 @@ pub enum PayCostKind {
         zone: ExileCostSourceZone,
         position: LibraryPosition,
     },
+    /// CR 118.3 + CR 122.1: Put `count` `counter_type` counters on the one
+    /// permanent the payer chooses (Lethal Sting's "put a -1/-1 counter on a
+    /// creature you control"). `WaitingFor::PayCost.count` stays 1, the number of
+    /// permanents chosen. Separate from `WaitingFor::BlightChoice`: paying this
+    /// cost is not blighting (CR 701.68a).
+    PutCounters {
+        counter_type: CounterType,
+        count: u32,
+    },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
     /// the dual-zone `TargetFilter` the choices were drawn from; the handler
@@ -21911,6 +21940,86 @@ fn flag_legacy_unrecorded_damage_last_turn(value: &mut serde_json::Value) {
             "legacy_unrecorded_damage_last_turn".into(),
             serde_json::Value::Bool(true),
         );
+    }
+}
+
+/// CR 506.7 + CR 508.1h: whether the save holds an attack declaration paused on its
+/// cost without the answer to which attackers had to attack. The current writer
+/// always emits it. The declaration sits in the prompt or in a mana ability's resume,
+/// so it is found by shape. Journal records are past prompts and are not read.
+fn attack_cost_lacks_requirement_answer(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            let unanswered = object.get("type").and_then(serde_json::Value::as_str)
+                == Some("Attack")
+                && object
+                    .get("data")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|data| {
+                        data.contains_key("attacks")
+                            && data.contains_key("bands")
+                            && !data.contains_key("required_attackers")
+                    });
+            unanswered
+                || object.iter().any(|(key, child)| {
+                    key != "resolved_rules_journal" && attack_cost_lacks_requirement_answer(child)
+                })
+        }
+        serde_json::Value::Array(values) => values.iter().any(attack_cost_lacks_requirement_answer),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod unrecorded_attack_requirement_tests {
+    use super::*;
+
+    /// CR 508.1h + CR 508.1i: the paused declaration is found in the prompt and in a
+    /// mana ability's resume, and an empty answer is an answer.
+    #[test]
+    fn an_unanswered_attack_cost_is_found_in_every_carrier_but_the_journal() {
+        let pending = CombatTaxPending::Attack {
+            attacks: Vec::new(),
+            bands: Vec::new(),
+            required_attackers: Vec::new(),
+        };
+        let prompt = WaitingFor::CombatTaxPayment {
+            player: PlayerId(0),
+            context: CombatTaxContext::Attacking,
+            total_cost: ManaCost::NoCost,
+            per_creature: Vec::new(),
+            pending: pending.clone(),
+        };
+        let resume = ManaAbilityResume::CombatTaxPayment {
+            player: PlayerId(0),
+            context: CombatTaxContext::Attacking,
+            total_cost: ManaCost::NoCost,
+            per_creature: Vec::new(),
+            pending,
+        };
+        let carriers = [
+            (serde_json::to_value(prompt).unwrap(), "/data/pending/data"),
+            (
+                serde_json::to_value(resume).unwrap(),
+                "/CombatTaxPayment/pending/data",
+            ),
+        ];
+        for (mut carrier, declaration) in carriers {
+            assert!(!attack_cost_lacks_requirement_answer(&carrier));
+            carrier
+                .pointer_mut(declaration)
+                .and_then(serde_json::Value::as_object_mut)
+                .expect("reach guard: the carrier holds the declaration")
+                .remove("required_attackers")
+                .expect("an empty answer is written");
+            assert!(attack_cost_lacks_requirement_answer(&carrier));
+            assert!(!attack_cost_lacks_requirement_answer(
+                &serde_json::json!({ "resolved_rules_journal": [carrier] })
+            ));
+        }
     }
 }
 
@@ -27672,13 +27781,17 @@ impl GameState {
                             placement: super::proposed_event::CounterPlacement::Object {
                                 actor,
                                 object_id,
-                                counter_type: CounterType::Minus1Minus1,
+                                ref counter_type,
                                 ..
                             },
                             count,
                             ref applied,
                         } if actor == payer
                             && object_id == recipient.object_id
+                            // A cast or activation can pay with other counters
+                            // (`PayCostKind::PutCounters`); an unless Blight can't.
+                            && (expected_count.is_none()
+                                || *counter_type == CounterType::Minus1Minus1)
                             && (!applied.is_empty() || expected_count.is_none_or(|expected| expected == count))
                     )
                 })
@@ -27690,7 +27803,7 @@ impl GameState {
         if cast_in_flight
             .is_some_and(|(payer, recipient)| !in_flight_placement_matches(payer, recipient, None))
         {
-            return Err("parked cast Blight does not own its counter placement".to_string());
+            return Err("parked cast counter cost does not own its counter placement".to_string());
         }
         if let WaitingFor::UnlessBlightChoice {
             player,
@@ -28187,6 +28300,284 @@ impl GameState {
             ));
         }
         Ok(())
+    }
+
+    /// CR 702.21a + CR 113.7a: refuse a save from before `BecomesTarget` recorded
+    /// which stack entry targeted when a trigger that counters "that spell or
+    /// ability" (ward) is waiting and the save does not prove which entry it
+    /// means. What counts as proof depends on `history`, so the wire decoder,
+    /// which alone knows the version that wrote the save, runs this with
+    /// [`DepartureHistory::Partial`] for the versions that need it.
+    pub(crate) fn refuse_unproven_legacy_targeting_events(
+        &self,
+        history: DepartureHistory,
+    ) -> Result<(), PersistedRestoreError> {
+        let ambiguous = |ability: &ResolvedAbility, event: Option<&GameEvent>| {
+            counters_the_targeting_entry(ability)
+                && event.is_some_and(|event| {
+                    self.legacy_targeting_entry(event, history) == LegacyTargetingEntry::Ambiguous
+                })
+        };
+        let on_stack = self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .filter_map(StackEntry::triggered_ability_and_event);
+        let pending = self
+            .pending_trigger
+            .iter()
+            .map(|trigger| (trigger.ability.as_ref(), trigger.trigger_event.as_ref()));
+        let queued = self
+            .deferred_triggers
+            .iter()
+            .chain(
+                self.pending_trigger_order
+                    .iter()
+                    .flat_map(|order| &order.groups)
+                    .flat_map(|group| &group.triggers),
+            )
+            .map(|trigger| {
+                (
+                    trigger.pending.ability.as_ref(),
+                    trigger.pending.trigger_event.as_ref(),
+                )
+            });
+        let mut refused = on_stack
+            .chain(pending)
+            .chain(queued)
+            .any(|(ability, event)| ambiguous(ability, event));
+        let current = self.current_trigger_event.as_ref();
+        let suspended = visit_suspended_chains(self, &mut |instruction, event| {
+            let event = match event {
+                SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => current,
+                SuspendedChainEvent::Bound(event) | SuspendedChainEvent::Captured(event, _) => {
+                    event
+                }
+                // CR 602.2b: an activation's own triggers wait for its placement,
+                // which names the entry (`bind_activation_targeting`).
+                SuspendedChainEvent::Unplaced(event, _) => {
+                    event.filter(|event| !self.names_an_announced_activation(event))
+                }
+                SuspendedChainEvent::Context(context) => context.event.as_ref(),
+                SuspendedChainEvent::Announcement => None,
+            };
+            refused |= ambiguous(instruction.ability(), event);
+            Ok(())
+        });
+        if refused || suspended.is_err() {
+            return Err(PersistedRestoreError::UnsupportedStackObject(
+                "a trigger that counters the spell or ability that targeted a permanent was saved by an older version that did not record which one it was",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Name the stack entry in each `BecomesTarget` event of an older save, or
+    /// refuse the save. See [`Self::refuse_unproven_legacy_targeting_events`].
+    fn restore_or_refuse_legacy_targeting_events(&mut self) -> Result<(), PersistedRestoreError> {
+        // The decoder already refused a save whose version recorded departures
+        // only in part and which does not prove the entry without them.
+        let history = DepartureHistory::Complete;
+        self.refuse_unproven_legacy_targeting_events(history)?;
+
+        let mut unnamed = Vec::new();
+        let mut collect = |event: &GameEvent| {
+            if !unnamed.contains(event) && is_unnamed_targeting_event(event) {
+                unnamed.push(event.clone());
+            }
+        };
+        self.for_each_trigger_event_carrier(&mut collect);
+        let named: Vec<(GameEvent, Targeter)> = unnamed
+            .into_iter()
+            .filter_map(|event| match self.legacy_targeting_entry(&event, history) {
+                LegacyTargetingEntry::Ability(ability) => Some((event, Targeter::Ability(ability))),
+                LegacyTargetingEntry::AsRecorded | LegacyTargetingEntry::Ambiguous => None,
+            })
+            .collect();
+        if named.is_empty() {
+            return Ok(());
+        }
+        let mut name = |event: &mut GameEvent| {
+            let Some((_, found)) = named.iter().find(|(unnamed, _)| unnamed == event) else {
+                return;
+            };
+            if let GameEvent::BecomesTarget { targeter, .. } = event {
+                *targeter = Some(*found);
+            }
+        };
+        self.for_each_trigger_event_carrier_mut_with(&mut name, |queue, name| {
+            for context in queue.contexts_mut() {
+                pending_trigger_context_events_mut(context, name);
+            }
+        });
+        // A prompt holds its own copy of the resolving trigger's event.
+        let mut prompt = self.waiting_for.clone();
+        prompt.for_each_prompt_trigger_event_mut(&mut name);
+        self.set_waiting_for(prompt);
+        for parked in self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|order| order.resume_after_ordering.as_deref_mut())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref_mut()
+                    .map(|transaction| &mut transaction.base_waiting_for),
+            )
+        {
+            parked.for_each_prompt_trigger_event_mut(&mut name);
+        }
+        Ok(())
+    }
+
+    /// Whether `event` came from a pending activation whose engine `StackEntry`
+    /// has yet to be committed.
+    fn names_an_announced_activation(&self, event: &GameEvent) -> bool {
+        let GameEvent::BecomesTarget { source_id, .. } = event else {
+            return false;
+        };
+        PendingCastOwner::ALL.into_iter().any(|owner| {
+            self.pending_cast_at(owner).is_some_and(|pending| {
+                pending.activation_ability_index.is_some() && pending.object_id == *source_id
+            })
+        })
+    }
+
+    /// Whether an object id was minted that names neither an object nor a stack
+    /// entry any more, as an ability's does once it has left the stack.
+    fn has_lost_a_minted_id(&self) -> bool {
+        (1..self.next_object_id).map(ObjectId).any(|id| {
+            !self.objects.contains_key(&id)
+                && !self
+                    .stack
+                    .iter()
+                    .chain(&self.resolving_stack_entry)
+                    .any(|entry| entry.id == id)
+        })
+    }
+
+    /// What the saved stack says about the entry that targeted, for a
+    /// `BecomesTarget` event that does not name it. See
+    /// [`Self::restore_or_refuse_legacy_targeting_events`].
+    fn legacy_targeting_entry(
+        &self,
+        event: &GameEvent,
+        history: DepartureHistory,
+    ) -> LegacyTargetingEntry {
+        use crate::game::ability_utils::declared_targets_in_chain;
+        if !is_unnamed_targeting_event(event) {
+            return LegacyTargetingEntry::AsRecorded;
+        }
+        let GameEvent::BecomesTarget {
+            target,
+            source_id,
+            targeter,
+            ..
+        } = event
+        else {
+            return LegacyTargetingEntry::AsRecorded;
+        };
+        // The engine has yet to commit the pending activation's stack entry.
+        // Existing entries from that source belong to other activations.
+        if self.names_an_announced_activation(event) {
+            return LegacyTargetingEntry::Ambiguous;
+        }
+        let declared = |entry: &StackEntry| {
+            entry
+                .ability()
+                .map(declared_targets_in_chain)
+                .unwrap_or_default()
+        };
+        // CR 601.2c: only a spell or ability with targets can have targeted.
+        let is_candidate = |entry: &StackEntry| {
+            let kind_matches = match targeter {
+                Some(Targeter::Ability(ability)) => {
+                    entry.kind.matches_stack_ability_kind(Some(&ability.kind))
+                }
+                Some(Targeter::Spell(_)) | None => true,
+            };
+            kind_matches
+                && crate::game::targeting::is_targeting_entry(self, entry, *source_id, *targeter)
+                && !declared(entry).is_empty()
+        };
+        let mut candidates = self
+            .stack
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| is_candidate(entry));
+        let (position, entry) = match (candidates.next(), candidates.next()) {
+            // It already left the stack: the counter does nothing (CR 701.6a).
+            (None, _) => return LegacyTargetingEntry::AsRecorded,
+            (Some(only), None) => only,
+            (Some(_), Some(_)) => return LegacyTargetingEntry::Ambiguous,
+        };
+        // `entry` targeted unless another origin has left the stack. That origin
+        // was below its ward trigger, which still waits, so it did not resolve:
+        // it was countered or left with its controller. A complete history
+        // records it, and the record counts whatever it declares, because its
+        // target can have changed since it targeted (CR 115.7a).
+        // A partial history can lack it, and what `entry` declares now proves
+        // nothing, because its target can have changed too. But every ability
+        // entry has an id of its own, so an origin that left also left an id
+        // that nothing in the save holds. Only a save without such an id shows
+        // that no ability has left.
+        // A spell keeps its card's id and needs no such check: the one printed
+        // spell with both a target and a targeting cast trigger, Supernatural
+        // Rescue, targets its caster's own creature, so it does not declare an
+        // opponent's.
+        let mut contradicted = !declared(entry).contains(target)
+            || self
+                .departed_activated_abilities
+                .values()
+                .chain(self.departed_triggered_abilities.values())
+                .any(is_candidate)
+            || match history {
+                DepartureHistory::Complete => false,
+                DepartureHistory::Partial => {
+                    !matches!(entry.kind, StackEntryKind::Spell { .. })
+                        && self.has_lost_a_minted_id()
+                }
+            };
+        // CR 603.3: a trigger is put on the stack above what caused it, so an
+        // entry above the trigger is a later one, and two triggers of one
+        // permanent can stand for two abilities, one of which has left.
+        let mut readers = Vec::new();
+        for (index, reader) in self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .enumerate()
+        {
+            if reader
+                .triggered_ability_and_event()
+                .is_some_and(|(ability, cause)| {
+                    cause == Some(event) && counters_the_targeting_entry(ability)
+                })
+            {
+                contradicted |= index < position || readers.contains(&reader.source_id);
+                readers.push(reader.source_id);
+            }
+        }
+        match &entry.kind {
+            _ if contradicted => LegacyTargetingEntry::Ambiguous,
+            StackEntryKind::Spell { .. } => LegacyTargetingEntry::AsRecorded,
+            StackEntryKind::ActivatedAbility { .. } => {
+                LegacyTargetingEntry::Ability(AbilityTargeter {
+                    kind: super::ability::StackAbilityKind::Activated,
+                    stack_entry: Some(entry.id),
+                })
+            }
+            StackEntryKind::TriggeredAbility { .. } => {
+                LegacyTargetingEntry::Ability(AbilityTargeter {
+                    kind: super::ability::StackAbilityKind::Triggered,
+                    stack_entry: Some(entry.id),
+                })
+            }
+            // Neither holds an ability, so neither declares a target above.
+            StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => {
+                LegacyTargetingEntry::Ambiguous
+            }
+        }
     }
 
     /// CR 608.2b: v0.147.1 saved targeted TurnFaceUp nodes with no recorded
@@ -29497,6 +29888,14 @@ pub enum PersistedRestoreError {
     /// a manual mana undo.
     #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability in this game, or a card it can bring in, may need that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
+    /// CR 506.7 + CR 508.1d: a save written before attack declarations recorded which
+    /// attackers had to attack, with such a declaration made or waiting on its cost.
+    /// The effects that required the attack may be gone, so the answer cannot be
+    /// rebuilt from the board. Refused only when an ability in the game, or on a card
+    /// the game can bring in, may ask; a random card pool counts
+    /// (`combat::validate_legacy_attack_requirements`).
+    #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
+    LegacyAttackRequirementsNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -29683,7 +30082,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Discard | PayCostKind::Reveal { .. } => &[Zone::Hand],
         // CR 701.21a + CR 701.26a: sacrificed and tapped permanents (and the
         // returned, exiled and unattached ones, and those counters are removed
-        // from) are on the battlefield. Eligibility beyond the zone (an untapped
+        // from or put on) are on the battlefield. Eligibility beyond the zone (an untapped
         // creature, a matching filter) is fixed by the cost authority when it
         // builds the prompt; a departure, the one action that can change it
         // while the prompt is parked, drops the checkpoint instead
@@ -29693,6 +30092,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. } => &[Zone::Battlefield],
         // CR 701.4a: a card in hand or a permanent on the battlefield.
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
@@ -29934,6 +30334,19 @@ impl PreparedPersistedGameState {
                 Some(outside),
             )?;
         }
+        // CR 506.7: like the tap counts, decided on both boards once the callback
+        // has brought in any reader the saved definitions lacked.
+        crate::game::combat::validate_legacy_attack_requirements(&mut state, outside)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            crate::game::combat::validate_legacy_attack_requirements(
+                &mut checkpoint.state,
+                outside,
+            )?;
+        }
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -30084,7 +30497,18 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
         .into_iter()
         .flatten()
         .filter(|frame| frame["type"] == "VoteBallot")
-        .any(|frame| missing(&frame["data"], "current_voter"));
+        .any(|frame| {
+            let data = &frame["data"];
+            // Bare saves have no declared version. Only the aggregate frame
+            // with its ledger and later slots can resume with a null voter.
+            match data.get("current_voter") {
+                None => true,
+                Some(serde_json::Value::Null) => {
+                    missing(data, "ballots") || missing(data, "remaining_slots")
+                }
+                Some(_) => false,
+            }
+        });
 
     if prompt_is_legacy || ballot_is_legacy {
         return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
@@ -30380,6 +30804,7 @@ impl PersistedGameState {
         state.refuse_unresolvable_persisted_stack()?;
         state.refuse_legacy_untagged_modular_trigger()?;
         state.refuse_unbound_crew_or_saddle_events()?;
+        state.restore_or_refuse_legacy_targeting_events()?;
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
@@ -30398,6 +30823,9 @@ impl PersistedGameState {
                         "recovery checkpoint: {error}"
                     ))
                 })?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_targeting_events()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_give_control_recipients()?;
@@ -37193,6 +37621,21 @@ impl StackEntry {
         }
     }
 
+    /// The ability and trigger event of a triggered ability's entry.
+    fn triggered_ability_and_event(&self) -> Option<(&ResolvedAbility, Option<&GameEvent>)> {
+        match &self.kind {
+            StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                ..
+            } => Some((ability, trigger_event.as_ref())),
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
+        }
+    }
+
     /// Access the resolved ability for this stack entry (mutable).
     /// Returns `None` for permanent spells with no spell-level effect, for
     /// `KeywordAction` entries which carry a typed payload instead of a
@@ -42510,14 +42953,16 @@ declare_game_state! {
 
     /// CR 607.2a + CR 607.2b + CR 113.7a: Last-known "cards exiled with [source]" linkage,
     /// captured when a source with `TrackedBySource` exile links leaves the
-    /// battlefield. The live `exile_links` are pruned on battlefield exit
-    /// (CR 400.7), but an ability that sacrifices its own source as a cost and
-    /// then refers to "cards exiled with this permanent" (Rod of Absorption)
+    /// battlefield, or leaves the stack as a spell that does not become a
+    /// permanent. The live `exile_links` are pruned on battlefield exit, and when a
+    /// spell's card is cast again (CR 400.7), but an ability that sacrifices its own
+    /// source as a cost and then refers to "cards exiled with this permanent" (Rod
+    /// of Absorption), or a spell's pending reflexive trigger (Espers to Magicite),
     /// must still see those cards at resolution. `linked_exile_cards_for_source`
     /// consults this as its final fallback, filtered to cards still in exile as
     /// the object the entry captured (CR 400.7), so a card that left exile
     /// contributes nothing, even if it was exiled again.
-    /// One entry per battlefield departure (a source can leave more than once in
+    /// One entry per departure (a source can leave more than once in
     /// a step), each bounded to that departure's incarnations, so a later
     /// incarnation of the same id never reads it (CR 400.7).
     /// Cleared on phase/step transitions via `advance_phase()`.
@@ -42677,6 +43122,11 @@ declare_game_state! {
     /// Never admit a serialized marker as authority for field presence.
     #[serde(skip)]
     pub(crate) missing_player_damage_history: bool,
+    /// Decode-only evidence, consumed after printed faces are restored: attackers were
+    /// declared, or their attack cost was pending, and the save did not record which
+    /// of them had to attack (CR 506.7).
+    #[serde(skip)]
+    pub(crate) legacy_unrecorded_attack_requirements: bool,
 
     /// CR 601.2c + CR 601.2i: a spell announcement's trigger carrier, held here
     /// for the duration of ONE reducer action and returned to whichever
@@ -45163,6 +45613,58 @@ fn validate_restored_attack_authority(
     visit_suspended_chains(state, &mut suspended)
 }
 
+/// Whether the version that wrote a save recorded every ability that left the
+/// stack without resolving (`departed_activated_abilities` and
+/// `departed_triggered_abilities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DepartureHistory {
+    Complete,
+    /// It recorded none, or only activated abilities.
+    Partial,
+}
+
+/// What a save says about the stack entry an unnamed `BecomesTarget` event
+/// refers to (`GameState::legacy_targeting_entry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTargetingEntry {
+    /// The event needs no name: it already has one, a spell targeted and the
+    /// event's `source_id` is that spell, or the entry has left the stack.
+    AsRecorded,
+    Ability(AbilityTargeter),
+    /// More than one entry fits, or the one that fits may not be the one that
+    /// targeted.
+    Ambiguous,
+}
+
+/// A targeting event that names neither the spell nor the ability entry.
+fn is_unnamed_targeting_event(event: &GameEvent) -> bool {
+    matches!(
+        event,
+        GameEvent::BecomesTarget {
+            targeter: None
+                | Some(Targeter::Ability(AbilityTargeter {
+                    stack_entry: None,
+                    ..
+                })),
+            ..
+        }
+    )
+}
+
+/// CR 608.2k: whether `ability` counters the "that spell or ability" its
+/// trigger event names.
+fn counters_the_targeting_entry(ability: &ResolvedAbility) -> bool {
+    crate::game::ability_utils::chain_any(ability, &|node| {
+        matches!(
+            node.effect,
+            super::ability::Effect::Counter {
+                target: TargetFilter::TriggeringSource | TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    })
+}
+
 fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedRestoreError> {
     use crate::game::effects::token_copy::lacks_departed_copy_observation;
 
@@ -45787,6 +46289,13 @@ impl GameStateDecode {
         // Defaults must not turn unknown old attack authority into a recorded
         // ended relation. Preserve these input-presence facts through decoding.
         let missing_player_damage_history = value.get("player_damage_history").is_none();
+        let attack_requirements_absent = value
+            .get("combat")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|combat| {
+                !combat.contains_key("required_attacker_incarnations_this_combat")
+            });
+        let attack_cost_unanswered = attack_cost_lacks_requirement_answer(&value);
         let attack_map_present = value
             .get("combat")
             .is_none_or(|combat| combat.is_null() || combat.get("attacked_permanents").is_some());
@@ -45805,6 +46314,13 @@ impl GameStateDecode {
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
+        // `attackers` answers for a save older than the declaration ledger.
+        state.legacy_unrecorded_attack_requirements = attack_cost_unanswered
+            || (attack_requirements_absent
+                && state.combat.as_ref().is_some_and(|combat| {
+                    !combat.attacking_incarnations_this_combat.is_empty()
+                        || !combat.attackers.is_empty()
+                }));
         state.validate_restored_life_setup()?;
         Self::restore_life_change_positions(&mut state)?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
@@ -54087,6 +54603,7 @@ impl GameState {
             legacy_unmarked_placement_queue: false,
             legacy_unrecorded_damage_last_turn: false,
             missing_player_damage_history: false,
+            legacy_unrecorded_attack_requirements: false,
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
@@ -57901,6 +58418,8 @@ impl GameState {
         }
         // CR 400.7 + CR 104.4b: bounded participant ledgers. The full damage
         // journal above also needs ranking for its joins, despite its growth.
+        // CR 506.7: `required_attacker_incarnations_this_combat` adds no incarnation;
+        // it is a subset of the attack ledger read here.
         if let Some(combat) = self.combat.as_ref() {
             for reference in combat
                 .attacking_incarnations_this_combat
@@ -58318,6 +58837,10 @@ impl GameState {
         if let Some(combat) = self.combat.as_mut() {
             combat.attacking_incarnations_this_combat = rank_hash_set(
                 std::mem::take(&mut combat.attacking_incarnations_this_combat),
+                &mut |reference| rank_incarnation(reference),
+            );
+            combat.required_attacker_incarnations_this_combat = rank_hash_set(
+                std::mem::take(&mut combat.required_attacker_incarnations_this_combat),
                 &mut |reference| rank_incarnation(reference),
             );
             for reference in combat.attacked_permanents.values_mut() {
@@ -58969,6 +59492,7 @@ impl GameState {
             legacy_unmarked_placement_queue: _,
             legacy_unrecorded_damage_last_turn: _,
             missing_player_damage_history: _,
+            legacy_unrecorded_attack_requirements: _,
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
@@ -59052,6 +59576,7 @@ impl GameState {
             let crate::game::combat::CombatState {
                 // RANKED:
                 attacking_incarnations_this_combat: _,
+                required_attacker_incarnations_this_combat: _,
                 attacked_permanents: _,
                 creature_blocked_attackers_this_combat: _,
                 removed_attacker_defenders: _,
@@ -60537,6 +61062,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         legacy_unmarked_placement_queue: _,
         legacy_unrecorded_damage_last_turn: _,
         missing_player_damage_history: _,
+        legacy_unrecorded_attack_requirements: _,
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
@@ -73797,7 +74323,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.next_spell_announcement = 12;
         for targeter in [
             Targeter::Spell(SpellAnnouncement(12)),
-            Targeter::Ability(crate::types::ability::StackAbilityKind::Triggered),
+            Targeter::Ability(crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Triggered,
+                stack_entry: Some(ObjectId(701)),
+            }),
         ] {
             state.current_trigger_event = Some(GameEvent::BecomesTarget {
                 target: crate::types::ability::TargetRef::Object(ObjectId(1)),
@@ -76803,6 +77332,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             CarrierKind::Attacking => {
                 state.combat = Some(CombatState {
                     attacking_incarnations_this_combat: HashSet::from([reference]),
+                    required_attacker_incarnations_this_combat: HashSet::from([reference]),
                     ..CombatState::default()
                 });
             }
@@ -84703,6 +85233,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
+            kind: PayCostKind::PutCounters {
+                counter_type: CounterType::Minus1Minus1,
+                count: 1,
+            },
+            choices: vec![ObjectId(1)],
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell {
+                spell: dummy_pending(),
+            },
+        }));
+        variants.push(Box::new(WaitingFor::PayCost {
+            player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
             choices: vec![ObjectId(1)],
             count: 1,
@@ -84814,7 +85357,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 45);
+        assert_eq!(variants.len(), 46);
     }
 
     #[test]
