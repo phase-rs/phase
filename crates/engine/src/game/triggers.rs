@@ -7008,6 +7008,27 @@ pub(super) fn resolve_tap_mana_triggers_inline(
             );
         }
         for (definition, ability) in coupled {
+            // CR 605.1b + CR 106.4: this trigger fires for the tap, so its mana
+            // would also go with an undo of another recorded tap that drains its
+            // source (Mana Flare for a second Forest).
+            if let GameEvent::TappedForMana {
+                player_id,
+                source_id,
+                ..
+            }
+            | GameEvent::ManaAbilityProduced {
+                player_id,
+                source_id,
+                ..
+            } = &tap_event
+            {
+                super::mana_sources::revoke_undo_for_triggered_mana(
+                    state,
+                    *player_id,
+                    *source_id,
+                    definition.source.object_id,
+                );
+            }
             // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
             // that asked for a color (Birds of Paradise) was recorded before it produced any.
             if state.command_zone.contains(&definition.source.object_id) {
@@ -18648,10 +18669,13 @@ fn settle_collected_mana_action_triggers(
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
 /// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
-/// already recorded for this source, and for a land sharing a coupled trigger
-/// source (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// already recorded whose drained objects include this activation's source:
+/// the source itself, or an object whose tap has it as a coupled trigger source
+/// (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
 /// replacement-paused activation reaches this boundary only on resume): that
-/// undo would also remove this activation's mana.
+/// undo would also remove this activation's mana. A record that meets this
+/// tap only at one of the tap's coupled trigger sources is withdrawn when that
+/// trigger fires for the tap (`resolve_tap_mana_triggers_inline`).
 /// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,

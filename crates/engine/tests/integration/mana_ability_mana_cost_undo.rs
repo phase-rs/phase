@@ -38,6 +38,17 @@
 //!   in a random order."
 //! - Cryptolith Rite: "Creatures you control have "{T}: Add one mana of any
 //!   color.""
+//! - Forsaken Monument: "Colorless creatures you control get +2/+2.\nWhenever
+//!   you tap a permanent for {C}, add an additional {C}.\nWhenever you cast a
+//!   colorless spell, you gain 2 life."
+//! - Ultima, Origin of Oblivion: "Flying\nWhenever Ultima attacks, put a blight
+//!   counter on target land. For as long as that land has a blight counter on
+//!   it, it loses all land types and abilities and has "{T}: Add {C}."\nWhenever
+//!   you tap a land for {C}, add an additional {C}."
+//! - Regal Behemoth: "Trample\nWhen this creature enters, you become the
+//!   monarch.\nWhenever you tap a land for mana while you're the monarch, add an
+//!   additional one mana of any color."
+//! - Wastes: "{T}: Add {C}."
 //!
 //! https://github.com/phase-rs/phase/issues/12750
 //! https://github.com/phase-rs/phase/issues/10798
@@ -1031,4 +1042,150 @@ fn kinnan_bonus_for_elves_withdraws_kinnan_undo() {
 #[test]
 fn kinnan_tap_withdraws_elves_undo() {
     kinnan_shared_trigger_source(false);
+}
+
+// ---------------------------------------------------------------------------
+// A coupled trigger source that doesn't fire (PR #12992 review round 2)
+// ---------------------------------------------------------------------------
+
+/// Forsaken Monument's verbatim Oracle text (it is not in the integration
+/// fixture, so the parser builds it from this text).
+const FORSAKEN_MONUMENT: &str = "Colorless creatures you control get +2/+2.\nWhenever you tap a permanent for {C}, add an additional {C}.\nWhenever you cast a colorless spell, you gain 2 life.";
+
+/// Like [`board`], with Forsaken Monument (built from its Oracle text) first.
+fn board_with_monument(names: &[&str]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let monument = scenario
+        .add_artifact_from_oracle(P0, "Forsaken Monument", FORSAKEN_MONUMENT)
+        .id();
+    let ids: Vec<ObjectId> = names
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    (runner, monument, ids)
+}
+
+/// Taps `land` through its first offered `TapLandForMana` row (Regal
+/// Behemoth's bonus adds a row per color, offered even while no one is the
+/// monarch).
+fn tap_land(runner: &mut GameRunner, land: ObjectId, context: &str) {
+    let tap = offered_taps(runner, land)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{context}: reach guard, a tap of the land is offered"));
+    act(runner, tap);
+    assert_completed(runner, context);
+    assert!(tapped(runner, land), "{context}: tapped");
+}
+
+/// Two Forests under a coupled trigger source whose trigger fires for neither
+/// tap. CR 605.1b + CR 106.4: the second tap adds no mana from that source, so
+/// the first Forest's undo still removes only its own {G}.
+fn untriggered_source_keeps_first_undo(
+    mut runner: GameRunner,
+    forest_a: ObjectId,
+    forest_b: ObjectId,
+    context: &str,
+) {
+    tap_land(&mut runner, forest_a, context);
+    assert_eq!(pool(&runner), mana(&[(G, 1)]), "{context}: reach, no bonus");
+    tap_land(&mut runner, forest_b, context);
+    assert_eq!(pool(&runner), mana(&[(G, 2)]), "{context}: reach, no bonus");
+    let offered = published_undos(&runner, P0);
+    assert!(
+        offered.contains(&forest_a) && offered.contains(&forest_b),
+        "{context}: both Forests stay undoable: {offered:?}"
+    );
+    assert!(undo(&mut runner, forest_a), "{context}: undo A accepted");
+    assert!(!tapped(&runner, forest_a), "{context}: A untapped");
+    assert!(tapped(&runner, forest_b), "{context}: B stays tapped");
+    assert_eq!(pool(&runner), mana(&[(G, 1)]), "{context}: B's {{G}} stays");
+}
+
+/// R9 (review round 2): Forsaken Monument "Whenever you tap a permanent for
+/// {C}, add an additional {C}." doesn't trigger for a Forest's {G}, so tapping
+/// a second Forest leaves the first Forest's undo offered and exact.
+#[test]
+fn forsaken_monument_untriggered_second_forest_keeps_first_undo() {
+    let (runner, _, ids) = board_with_monument(&["Forest", "Forest"]);
+    let [forest_a, forest_b] = ids[..] else {
+        unreachable!()
+    };
+    untriggered_source_keeps_first_undo(runner, forest_a, forest_b, "Monument");
+}
+
+/// R9 siblings: Ultima, Origin of Oblivion's "Whenever you tap a land for {C},
+/// add an additional {C}." and Regal Behemoth's "Whenever you tap a land for
+/// mana while you're the monarch, add an additional one mana of any color."
+/// (no one is the monarch) don't trigger for a Forest either.
+#[test]
+fn untriggered_land_bonus_sources_keep_first_forest_undo() {
+    for source in ["Ultima, Origin of Oblivion", "Regal Behemoth"] {
+        let (runner, ids) = board(&[source, "Forest", "Forest"]);
+        assert_eq!(runner.state().monarch, None, "{source}: no monarch");
+        let [_, forest_a, forest_b] = ids[..] else {
+            unreachable!()
+        };
+        untriggered_source_keeps_first_undo(runner, forest_a, forest_b, source);
+    }
+}
+
+/// R10 (review round 2): Forsaken Monument does trigger for Wastes' {C}. CR
+/// 605.1b + CR 106.4: undoing the Forest would also remove Monument's {C} made
+/// for Wastes, so the Forest's undo is withdrawn, in either order. The Wastes
+/// undo stays exact (its {C} and Monument's {C}) when the Forest's {G} is all
+/// that is left.
+fn monument_colorless_tap_case(forest_first: bool) {
+    let order = if forest_first {
+        "Forest first"
+    } else {
+        "Wastes first"
+    };
+    let (mut runner, _, ids) = board_with_monument(&["Forest", "Wastes"]);
+    let [forest, wastes] = ids[..] else {
+        unreachable!()
+    };
+    if forest_first {
+        tap_land(&mut runner, forest, order);
+        assert!(
+            published_undos(&runner, P0).contains(&forest),
+            "{order}: the Forest alone is undoable"
+        );
+        tap_land(&mut runner, wastes, order);
+    } else {
+        tap_land(&mut runner, wastes, order);
+        assert_eq!(
+            pool(&runner),
+            mana(&[(C, 2)]),
+            "{order}: reach, bonus {{C}}"
+        );
+        tap_land(&mut runner, forest, order);
+    }
+    let all = mana(&[(C, 2), (G, 1)]);
+    assert_undo_withdrawn(&mut runner, forest, &all, order);
+    assert!(
+        published_undos(&runner, P0).contains(&wastes),
+        "{order}: the Wastes tap is undoable"
+    );
+    assert!(undo(&mut runner, wastes), "{order}: undo Wastes accepted");
+    assert_eq!(
+        pool(&runner),
+        mana(&[(G, 1)]),
+        "{order}: the Forest's {{G}} stays"
+    );
+    assert!(!tapped(&runner, wastes), "{order}: Wastes untapped");
+}
+
+#[test]
+fn forsaken_monument_colorless_tap_withdraws_forest_undo() {
+    monument_colorless_tap_case(true);
+}
+
+#[test]
+fn forsaken_monument_bonus_floating_refuses_forest_undo() {
+    monument_colorless_tap_case(false);
 }

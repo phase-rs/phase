@@ -1623,9 +1623,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// of that mana is what this activation added ([`pool_holds_only_mana_from`]):
 /// mana another activation of the source made (Skyshroud Elf's "{1}: Add {R}
 /// or {W}."), or that a shared trigger source made for another land (Mana
-/// Flare), refuses the undo. A later activation whose undo would drain any
-/// object this undo drains (the source itself included) withdraws the record
-/// at its activation boundary ([`revoke_undo_for_new_activation`]).
+/// Flare), refuses the undo. Later mana from an object this undo drains
+/// withdraws the record: a new activation of that object, at its activation
+/// boundary ([`revoke_undo_for_new_activation`]), or that object's triggered
+/// mana ability firing for another tap ([`revoke_undo_for_triggered_mana`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first; the
 /// cost axis is decided here from the bound activation cost.
 pub(crate) fn record_undoable_mana_tap(
@@ -1725,17 +1726,50 @@ fn pool_holds_only_mana_from(
     floating <= produced
 }
 
-/// CR 106.4 + CR 605.3b + CR 605.1b: withdraw every undo recorded for `player`
-/// that would remove mana a new activation of `source_id` makes: any record
-/// whose drained objects ([`undo_removed_mana_sources`], the object itself
-/// included) overlap the new tap's — the record of `source_id` itself, of a
-/// land sharing a trigger source coupled to its tap, of the new tap's coupled
-/// trigger source, and of an object whose tap has the new source as its
-/// coupled trigger source (Kinnan, Bonder Prodigy, either way round).
+/// CR 106.4 + CR 605.3b + CR 605.1b: at a new activation of `source_id`,
+/// withdraw every undo recorded for `player` whose drained objects
+/// ([`undo_removed_mana_sources`]) include `source_id`: the activation adds
+/// mana from `source_id`, which that undo would also remove. That is the
+/// record of `source_id` itself, and of an object whose tap has `source_id`
+/// as its coupled trigger source (Llanowar Elves, when Kinnan, Bonder Prodigy
+/// is tapped next). A record that meets the new tap only at one of the tap's
+/// coupled trigger sources is withdrawn when that trigger fires for the tap
+/// ([`revoke_undo_for_triggered_mana`]).
 pub(crate) fn revoke_undo_for_new_activation(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
+) {
+    revoke_undo_draining(state, player, source_id, None);
+}
+
+/// CR 605.1b + CR 605.4a + CR 106.4: once a triggered mana ability of
+/// `trigger_source` fires for `player`'s tap of `tapped_source`, withdraw
+/// every other undo recorded for `player` whose drained objects
+/// ([`undo_removed_mana_sources`]) include `trigger_source`: the trigger adds
+/// mana from `trigger_source`, which that undo would also remove (Mana Flare
+/// for a second Forest; Kinnan, Bonder Prodigy for Llanowar Elves after
+/// Kinnan's own tap). The tapped source's own record stays: that mana is its
+/// activation's. A coupled trigger source whose trigger doesn't fire for the
+/// tap (Forsaken Monument for a Forest's {G}) adds nothing and withdraws
+/// nothing. The caller passes only abilities the inline coupling builder
+/// (`triggers::inline_tap_mana_trigger_abilities`) says fire.
+pub(crate) fn revoke_undo_for_triggered_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    tapped_source: ObjectId,
+    trigger_source: ObjectId,
+) {
+    revoke_undo_draining(state, player, trigger_source, Some(tapped_source));
+}
+
+/// Withdraw every undo recorded for `player`, other than `kept`'s, whose
+/// drained objects ([`undo_removed_mana_sources`]) include `drained`.
+fn revoke_undo_draining(
+    state: &mut GameState,
+    player: PlayerId,
+    drained: ObjectId,
+    kept: Option<ObjectId>,
 ) {
     let Some(recorded) = state.lands_tapped_for_mana.get(&player) else {
         return;
@@ -1744,15 +1778,16 @@ pub(crate) fn revoke_undo_for_new_activation(
         return;
     }
     let recorded = recorded.clone();
-    let new_sources = undo_removed_mana_sources(state, player, source_id);
     let stale: Vec<ObjectId> = recorded
         .into_iter()
         .filter(|recorded_id| {
-            undo_removed_mana_sources(state, player, *recorded_id)
-                .iter()
-                .any(|drained| new_sources.contains(drained))
+            Some(*recorded_id) != kept
+                && undo_removed_mana_sources(state, player, *recorded_id).contains(&drained)
         })
         .collect();
+    if stale.is_empty() {
+        return;
+    }
     if let Some(tapped) = state.lands_tapped_for_mana.get_mut(&player) {
         tapped.retain(|tapped_id| !stale.contains(tapped_id));
     }
