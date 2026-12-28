@@ -8122,6 +8122,10 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::DamageSourceChoice { .. }
             | WaitingFor::MultiTargetSelection { .. }
+            // CR 101.4c + CR 616.1 + CR 608.2c: choosing which simultaneous
+            // replacement decision to make first pauses the instruction even
+            // before the batch publishes an individual replacement choice.
+            | WaitingFor::ReplacementDecisionOrder { .. }
             | WaitingFor::ReplacementChoice { .. }
             | WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::UnlessPayment { .. }
@@ -8807,7 +8811,12 @@ fn frame_matches(frame: &ResolutionFrame, query: LaterInstructionQuery) -> bool 
                     .is_some_and(|chain| resolved_chain_matches(chain, query))
         }
         ResolutionFrame::VoteBallot(pending) => {
-            definition_chain_matches(&pending.ability_template, query)
+            (!pending.remaining_voters.is_empty()
+                && definition_chain_matches(&pending.ability_template, query))
+                || pending
+                    .remaining_slots
+                    .iter()
+                    .any(|(_, body)| definition_chain_matches(body, query))
         }
         ResolutionFrame::PerPlayerZoneChoice(pending) => {
             resolved_chain_matches(&pending.ability, query)

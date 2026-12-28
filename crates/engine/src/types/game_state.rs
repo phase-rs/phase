@@ -10253,10 +10253,8 @@ pub struct PendingPerCategoryZoneChoice {
     pub remaining_member_filters: Vec<crate::types::ability::TargetFilter>,
 }
 
-/// CR 701.38d + CR 608.2c: Stores the remaining voters whose per-ballot
-/// interactive body has not yet been resolved. Created when the first
-/// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
-/// after each choice resolves until all voters are processed.
+/// CR 701.38d + CR 608.2c: Resume a paused vote outcome after its child
+/// chain finishes, first within its slot and then in printed slot order.
 ///
 /// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
 /// frame exists, so `remaining_voters` lists ballots already cast, not players
@@ -10275,11 +10273,16 @@ pub struct PendingVoteBallotIteration {
     pub ability_template: Box<AbilityDefinition>,
     /// The voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
-    /// for this voter. `None` only in a journaled frame written before this was
-    /// recorded: a save that still has such a ballot open is refused
-    /// ([`reject_legacy_open_vote`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// for this voter. An aggregate or player-scoped dispatch records an
+    /// explicit null, distinct from an older save missing the field entirely.
+    #[serde(default)]
     pub current_voter: Option<PlayerId>,
+    /// Original ledger for VoteCount and voter-scoped filters.
+    #[serde(default)]
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    /// Later nonzero slots, retaining their original ballot indices.
+    #[serde(default)]
+    pub remaining_slots: Vec<(u32, Box<AbilityDefinition>)>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -30035,7 +30038,18 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
         .into_iter()
         .flatten()
         .filter(|frame| frame["type"] == "VoteBallot")
-        .any(|frame| missing(&frame["data"], "current_voter"));
+        .any(|frame| {
+            let data = &frame["data"];
+            // Bare saves have no declared version. Only the aggregate frame
+            // with its ledger and later slots can resume with a null voter.
+            match data.get("current_voter") {
+                None => true,
+                Some(serde_json::Value::Null) => {
+                    missing(data, "ballots") || missing(data, "remaining_slots")
+                }
+                Some(_) => false,
+            }
+        });
 
     if prompt_is_legacy || ballot_is_legacy {
         return Err(LEGACY_OPEN_VOTE_ERROR.to_string());

@@ -7018,7 +7018,13 @@ impl ResolutionStack {
 /// Version 33 keys an activated ability's resolution count by its announced usage key;
 /// an earlier writer's slot-keyed count that an activated ability could read is refused
 /// (`refuse_legacy_slot_keyed_activated_resolution_counts`).
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
+/// Version 34 records the ballot ledger and remaining result slots on a paused
+/// vote. Earlier readers would lose later results or refuse an aggregate slot's
+/// explicit null voter. Earlier individual ballots default both lists to empty.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
+
+/// The last writer whose vote frame carried only an individual ballot iteration.
+const LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
 
 /// The last writer that kept every ability's resolution count under its source and slot.
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 32;
@@ -8605,6 +8611,7 @@ impl ResolutionStateWire {
             | LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION
             | 31
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -14694,6 +14701,8 @@ mod tests {
                     Effect::NoOp,
                 )),
                 current_voter: Some(PlayerId(0)),
+                ballots: Default::default(),
+                remaining_slots: Vec::new(),
                 remaining_voters: Vec::new(),
                 source_id: ObjectId(132),
                 controller: PlayerId(0),
@@ -16287,7 +16296,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 33);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 34);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16310,6 +16319,7 @@ mod tests {
             LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION,
             31,
             LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16797,9 +16807,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [
-            17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-        ] {
+        for version in 17..=33 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16823,6 +16831,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(31, 30).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(32, 31).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(33, 32).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
