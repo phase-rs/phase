@@ -23956,14 +23956,15 @@ where
 {
     use serde::Deserialize as _;
     let raw = serde_json::Value::deserialize(d)?;
-    // Try the modern AbilityCost shape first.
-    if let Ok(cost) = serde_json::from_value::<AbilityCost>(raw.clone()) {
-        return Ok(cost);
+    // Try the modern AbilityCost shape first, then fall back to the legacy
+    // `PaymentCost` wrapper shape and translate. When neither decodes, the modern
+    // shape's error is reported: it can carry a `RESTORE_INCOMPATIBLE_*` code.
+    match serde_json::from_value::<AbilityCost>(raw.clone()) {
+        Ok(cost) => Ok(cost),
+        Err(current_err) => serde_json::from_value::<LegacyPaymentCost>(raw)
+            .map(LegacyPaymentCost::into_ability_cost)
+            .map_err(|_| serde::de::Error::custom(current_err)),
     }
-    // Fall back to the legacy `PaymentCost` wrapper shape and translate.
-    let legacy: LegacyPaymentCost =
-        serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
-    Ok(legacy.into_ability_cost())
 }
 
 // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
@@ -33207,25 +33208,21 @@ fn default_pt_factor() -> u32 {
 /// and the legacy bare-integer form (`"count": N`, routed here via the
 /// `#[serde(alias = "count")]` on the field). The legacy integer maps to
 /// `Count { count }`, preserving compatibility with pre-parameterization card
-/// data and fixtures.
+/// data and fixtures. The form is picked by the value's type, so a refusal of its
+/// content keeps its own message.
 fn deserialize_tap_creatures_requirement<'de, D>(
     deserializer: D,
 ) -> Result<TapCreaturesRequirement, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Repr {
-        Legacy(u32),
-        Tagged(TapCreaturesRequirement),
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    if raw.is_number() {
+        deserialize_fixed_tap_count(raw).map(TapCreaturesRequirement::count)
+    } else {
+        TapCreaturesRequirement::deserialize(raw)
     }
-    Ok(match Repr::deserialize(deserializer)? {
-        Repr::Legacy(count) => {
-            TapCreaturesRequirement::count(validate_fixed_tap_count::<D::Error>(count)?)
-        }
-        Repr::Tagged(req) => req,
-    })
+    .map_err(serde::de::Error::custom)
 }
 
 fn deserialize_fixed_tap_count<'de, D>(deserializer: D) -> Result<u32, D::Error>
@@ -33250,7 +33247,7 @@ where
 fn validate_fixed_tap_count<E: serde::de::Error>(count: u32) -> Result<u32, E> {
     if count == u32::MAX {
         return Err(E::custom(
-            "legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
+            "RESTORE_INCOMPATIBLE_TAP_X_COUNT: legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
         ));
     }
     Ok(count)
