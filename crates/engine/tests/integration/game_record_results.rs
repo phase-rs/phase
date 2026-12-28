@@ -5737,11 +5737,19 @@ fn lightning_rig_crew_names_both_opponents_it_kills_at_once() {
         "reach guard: Earthquake left every player at 1 life"
     );
     assert!(
-        runner.state().players.iter().all(|seat| !seat.is_eliminated),
+        runner
+            .state()
+            .players
+            .iter()
+            .all(|seat| !seat.is_eliminated),
         "reach guard: nobody has left the game after Earthquake"
     );
 
-    ready(&mut runner, P0, &[RED, ManaType::Colorless, ManaType::Colorless]);
+    ready(
+        &mut runner,
+        P0,
+        &[RED, ManaType::Colorless, ManaType::Colorless],
+    );
     runner.cast(crew).resolve();
     assert_eq!(
         runner.state().objects[&crew].zone,
