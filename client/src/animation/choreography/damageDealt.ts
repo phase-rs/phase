@@ -13,6 +13,8 @@ import { showsDamageNumber } from "../lifePop.ts";
 import { paintedPreEventSnapshot } from "./snapshots.ts";
 import { FIXED_SLAM } from "../combatStrike.ts";
 import { touchPoint } from "../swingPath.ts";
+import { showPreventionShield } from "./preventionShield.ts";
+import { burstForPreventedLead } from "./replyBurst.ts";
 
 /** Radius of a burst's bright core and ring while the number it changes is new. */
 const BURST_REACH_PX = 56;
@@ -27,12 +29,17 @@ const presentCombatDamage: Choreography = (effect, context) => {
   const { source_id, target, amount } = effect.event.data;
   const { classic, landings, presentationLifetime: signal, pace, stepEffects } = context;
   const band = effect.strikeBand ?? FIXED_SLAM;
+  // A fully prevented hit swings like any other, but at contact only its shield shows.
+  const hurts = amount > 0;
+  const shield = () => showPreventionShield(context, target, effect);
   const pos = classic.damageTargetPosition(target, true);
   // The returning half of an exchange follows its lead's landing and does not swing (the lead's blow is the exchange).
   const lead = landings.pairLead(effect, () => false);
   const paired = lead !== undefined;
   const still = context.reduceMotion === true || !(pace > 0);
   const cue = () => {
+    shield();
+    if (!hurts) return;
     audioManager.playSfx("DamageDealt");
     const at = classic.damageTargetPosition(target, true);
     if (at && showsDamageNumber(stepEffects, target)) classic.spawnFloat(at, -amount, "#ef4444");
@@ -58,7 +65,10 @@ const presentCombatDamage: Choreography = (effect, context) => {
   // Every presentation reports through the step's once-only landing, so changes waiting on this hit are released.
   const land = landings.registerHit(effect, () => {
     if (signal?.aborted || (targetNode && !targetNode.isConnected)) return;
-    if (paired) { cue(); return; }
+    if (landings.followsShake(lead)) { cue(); return; }
+    shield();
+    if (!hurts) return;
+    burstForPreventedLead(effect, lead, context);
     knockBack();
     const at = classic.damageTargetPosition(target, true);
     if (!at) { audioManager.playSfx("DamageDealt"); return; }
@@ -68,6 +78,8 @@ const presentCombatDamage: Choreography = (effect, context) => {
   // Minimal quality retains the immediate numeric-only combat presentation.
   if (context.vfxQuality === "minimal" && !still) {
     landings.registerHit(effect, () => {
+      shield();
+      if (!hurts) return;
       audioManager.playSfx("DamageDealt");
       if (pos && showsDamageNumber(stepEffects, target)) classic.spawnFloat(pos, -amount, "#ef4444");
     })();
@@ -86,6 +98,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
   const life = "Player" in target ? playerStruckRect(target.Player) : null;
   const hitAt = life && source && sourceAt ? touchPoint(sourceAt, life, BURST_REACH_PX, BURST_REACH_PX) : pos;
   let blow = () => {
+    if (!hurts) return;
     if ("Player" in target) classic.particles.playerDamage(hitAt.x, hitAt.y, amount);
     else classic.particles.slamImpact(pos.x, pos.y, amount);
   };
@@ -116,6 +129,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
     classic.scheduleStepTimeout(land, Math.max(0, band.flightMs * pace));
     return;
   }
+  if (!hurts) return;
 
   blow = context.cardVfx.presentBlow(
     { kind: "blow", sourceId: source_id, target, impactPosition: hitAt, ...slam },
@@ -148,6 +162,16 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // (for a player) vignette — and drops the swing, knockback, impact particles
   // and screen shake, as the forge does.
   const still = reduceMotion === true;
+  // A fully prevented hit still travels; at contact its shield shows and nothing is hurt.
+  const hurts = amount > 0;
+  const shield = () => showPreventionShield(context, target, effect);
+  /** The hit lands with nothing seen on its way, so a streak names the source. */
+  const landUnseen = () => {
+    showPreventionShield(context, target, effect, [source_id]);
+    if (!hurts) return;
+    audioManager.playSfx("DamageDealt");
+    if (pos && ("Object" in target || showNumber())) classic.spawnFloat(pos, -amount, "#ef4444");
+  };
   // A hit on a player whose life readout pops the amount draws no second number.
   const showNumber = () => showsDamageNumber(stepEffects, target);
 
@@ -160,6 +184,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
   // A still cue owns its actual timer; dependent totals do not predict it.
   const landStillHit = () => {
     const land = landings.registerHit(effect, () => {
+      shield();
+      if (!hurts) return;
       if (pos) classic.landDamageHit(pos, amount, "Player" in target, showNumber(), landings.exchangeAmount(effect));
       else audioManager.playSfx("DamageDealt");
     });
@@ -195,6 +221,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       }
     };
     const land = landings.registerHit(effect, () => {
+      shield();
+      if (!hurts) return;
       landBlow();
       knockBack();
       classic.landDamageHit(pos, amount, false, true, landings.exchangeAmount(effect));
@@ -216,7 +244,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       : false;
     // A card that stays still has its hit on the swing's beat, with the same blow and knockback.
     if (onStack) afterFlight(land);
-    if (slammed || onStack) {
+    if ((slammed || onStack) && hurts) {
       const impactDelayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
       const slam = { amount, pace, startMs: slamStartMs, impactDelayMs };
       landBlow = cardVfx.presentBlow(
@@ -240,10 +268,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
 
     if (!slammed && !onStack) {
       // No source card, or a representative already mid-slam.
-      landings.registerHit(effect, () => {
-        audioManager.playSfx("DamageDealt");
-        classic.spawnFloat(pos, -amount, "#ef4444");
-      })();
+      landings.registerHit(effect, landUnseen)();
     }
     return;
   }
@@ -260,6 +285,8 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     const hitAt = life && from && !onStack ? touchPoint(from, life, BURST_REACH_PX, BURST_REACH_PX) : pos;
     let landBlow = () => classic.particles.playerDamage(hitAt.x, hitAt.y, amount);
     const land = landings.registerHit(effect, () => {
+      shield();
+      if (!hurts) return;
       landBlow();
       classic.landDamageHit(pos, amount, "Player" in target, showNumber());
     });
@@ -279,7 +306,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       : false;
     // A card that stays still has its hit on the swing's beat, with the same blow and knockback.
     if (onStack) afterFlight(land);
-    if (slammed || onStack) {
+    if ((slammed || onStack) && hurts) {
       landBlow = cardVfx.presentBlow(
         {
           kind: "blow",
@@ -296,10 +323,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     }
 
     if (!slammed && !onStack) {
-      landings.registerHit(effect, () => {
-        audioManager.playSfx("DamageDealt");
-        if (showNumber()) classic.spawnFloat(pos, -amount, "#ef4444");
-      })();
+      landings.registerHit(effect, landUnseen)();
     }
   }
 };

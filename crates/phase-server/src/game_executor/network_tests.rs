@@ -192,7 +192,7 @@ impl NativeTable {
     }
 
     async fn connect(&self, player: PlayerId) -> ClientSocket {
-        self.dial(player, None).await
+        self.dial(player, None, Vec::new()).await
     }
 
     /// A seat whose socket takes frames of any size, as the desktop bridge's does.
@@ -200,20 +200,28 @@ impl NativeTable {
         let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(None)
             .max_frame_size(None);
-        self.dial(player, Some(config)).await
+        self.dial(player, Some(config), Vec::new()).await
     }
 
     /// A seat whose socket refuses frames over `cap`, as the desktop bridge's does.
     async fn connect_bridged(&self, player: PlayerId, cap: usize) -> ClientSocket {
-        self.dial(player, Some(bridge_config(cap))).await
+        self.dial(player, Some(bridge_config(cap)), Vec::new())
+            .await
+    }
+
+    /// [`Self::connect_bridged`] for a socket that negotiates chunked text frames.
+    async fn connect_bridged_chunked(&self, player: PlayerId, cap: usize) -> ClientSocket {
+        let chunked = vec![server_core::protocol::WireFormat::ChunkedTextV1];
+        self.dial(player, Some(bridge_config(cap)), chunked).await
     }
 
     async fn dial(
         &self,
         player: PlayerId,
         config: Option<tokio_tungstenite::tungstenite::protocol::WebSocketConfig>,
+        wire_formats: Vec<server_core::protocol::WireFormat>,
     ) -> ClientSocket {
-        let mut socket = connect_and_hello_with(self.url.clone(), config).await;
+        let mut socket = connect_and_hello_with(self.url.clone(), config, wire_formats).await;
         reconnect_started_game(
             &mut socket,
             &self.key.game_code,
@@ -5682,6 +5690,56 @@ mod oversized_publication {
         panic!("no loop shortcut offer: {:?}", runner.state().waiting_for);
     }
 
+    /// Sprout Swarm cast with buyback under Witherbloom, Chatterfang and Doubling Season, each
+    /// cast convoked by one untapped creature, until the engine offers a loop shortcut. Every
+    /// iteration creates tokens, so a take grows the state.
+    fn sprout_offer() -> GameState {
+        let db = card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            "Witherbloom, the Balancer",
+            "Chatterfang, Squirrel General",
+            "Doubling Season",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        let elf = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, &db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, &db);
+        }
+        for _ in 0..60 {
+            scenario.add_real_card(P0, "Forest", Zone::Library, &db);
+            scenario.add_real_card(P1, "Forest", Zone::Library, &db);
+        }
+        let sprout = scenario.add_real_card(P0, "Sprout Swarm", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let mut convoker = elf;
+        for _ in 0..40 {
+            runner
+                .cast(sprout)
+                .accept_optional()
+                .convoke_with(&[convoker])
+                .commit()
+                .resolve();
+            match &runner.state().waiting_for {
+                WaitingFor::LoopShortcut { .. } => return runner.state().clone(),
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                    let state = runner.state();
+                    convoker = state
+                        .battlefield
+                        .iter()
+                        .copied()
+                        .find(|id| state.objects[id].is_token && !state.objects[id].tapped)
+                        .expect("an untapped token to convoke with");
+                }
+                other => panic!("unexpected prompt before the shortcut offer: {other:?}"),
+            }
+        }
+        panic!("no loop shortcut offer: {:?}", runner.state().waiting_for);
+    }
+
     fn mana_ability(state: &GameState, id: ObjectId) -> usize {
         state.objects[&id]
             .abilities
@@ -6549,7 +6607,7 @@ mod oversized_publication {
         }
     }
 
-    /// CR 732.2a + CR 732.2c: P0 declares the take of `offer` at `count` and every human seat
+    /// CR 733.2a + CR 733.2c: P0 declares the take of `offer` at `count` and every human seat
     /// accepts it, while every connected seat reads its socket and pings each 5 s. During the
     /// command that runs the take (the declaration when no human answers it, else the last
     /// accept) P0 asks for an export and the holder sends a burst then a correlated action. The
@@ -6682,7 +6740,7 @@ mod oversized_publication {
         count
     }
 
-    /// CR 732.2a: the default count of the Smaug the Impenetrable + Mayhem Devil loop, 1000,
+    /// CR 733.2a: the default count of the Smaug the Impenetrable + Mayhem Devil loop, 1000,
     /// taken in full by a human accept over real sockets. Each repetition is Mayhem Devil's 1
     /// damage to Smaug (CR 120.3e), so Smaug's damage rises by 1000.
     /// Run: `cargo nextest run -p phase-server --cargo-profile server-release --run-ignored only
@@ -6729,9 +6787,9 @@ mod oversized_publication {
         });
     }
 
-    /// The frame bound the Smaug legs run at: the offer's frames fit under it, every frame of
-    /// the turn after the take does not.
-    const SMAUG_CAP: usize = 512 * 1024;
+    /// The frame bound the Sprout Swarm legs run at: the offer's frames fit under it, every
+    /// frame after the take does not, the next turns included.
+    const SPROUT_CAP: usize = 512 * 1024;
 
     async fn session_read<T: Send + 'static>(
         table: &NativeTable,
@@ -6754,8 +6812,15 @@ mod oversized_publication {
         session_read(table, |session| session.state_revision).await
     }
 
-    async fn server_smaug_damage(table: &NativeTable) -> u64 {
-        session_read(table, |session| smaug_damage_in(&session.state)).await
+    async fn server_spells_cast(table: &NativeTable) -> u32 {
+        session_read(table, |session| session.state.spells_cast_this_turn).await
+    }
+
+    fn spells_cast(update: &serde_json::Value) -> u32 {
+        update["data"]["state"]["spells_cast_this_turn"]
+            .as_u64()
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap()
     }
 
     async fn until_type(socket: &mut ClientSocket, kind: &str) -> serde_json::Value {
@@ -6867,18 +6932,18 @@ mod oversized_publication {
         assert_eq!(bears.len(), exiled);
     }
 
-    /// CR 732.2a + CR 732.2c: the take an accept runs, at a bound its frames exceed.
+    /// CR 733.2a + CR 733.2c: the take an accept runs, at a bound its frames exceed.
     async fn declare_and_accept_withheld(
         table: &NativeTable,
         declarer: &mut ClientSocket,
         accepter: &mut ClientSocket,
-        before: u64,
+        before: u32,
     ) -> u64 {
         declare(declarer).await;
         send_command_frame(accepter, &ACCEPT, 7).await;
         let revision = withheld_update(&completion(accepter, 7).await);
         assert_eq!(revision, server_revision(table).await);
-        assert_eq!(server_smaug_damage(table).await, before + u64::from(TAKE));
+        assert_eq!(server_spells_cast(table).await, before + TAKE);
         let seen = at_revision(declarer, "StateWithheld", revision).await;
         assert_eq!(withheld_update(&seen), revision);
         assert!(seen.get("command_id").is_none());
@@ -6928,6 +6993,104 @@ mod oversized_publication {
             .await;
             table.server.abort();
             outcome.expect("the over-bound export closed or stalled its socket");
+        });
+    }
+
+    /// The next application message of `kind`, reassembled from chunked text frames, with the
+    /// count and largest size of the frames that carried it.
+    async fn until_chunked(
+        socket: &mut ClientSocket,
+        kind: &str,
+    ) -> Result<(serde_json::Value, usize, usize), tokio_tungstenite::tungstenite::Error> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let (mut joined, mut frames, mut largest) = (String::new(), 0, 0);
+        loop {
+            match socket.next().await.expect("live socket")? {
+                Message::Text(text) => {
+                    frames += 1;
+                    largest = largest.max(text.len());
+                    if let Some(head) = text.strip_prefix(crate::wire::CHUNK_CONTINUES) {
+                        joined.push_str(head);
+                        continue;
+                    }
+                    joined.push_str(&text);
+                    let message: serde_json::Value = serde_json::from_str(&joined).unwrap();
+                    if message["type"] == kind {
+                        return Ok((message, frames, largest));
+                    }
+                    (joined, frames, largest) = (String::new(), 0, 0);
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                frame => panic!("expected text frames, got {frame:?}"),
+            }
+        }
+    }
+
+    /// CR 733.2c: takes the Smaug shortcut, then exports the board through 2 MiB readers.
+    async fn take_then_export_through_capped_readers(
+        chunked: bool,
+    ) -> (
+        Result<(serde_json::Value, usize, usize), tokio_tungstenite::tungstenite::Error>,
+        usize,
+    ) {
+        const CAP: usize = 2 * 1024 * 1024;
+        let table = NativeTable::duel().await;
+        install(&table, smaug_offer(), &[]).await;
+        session_read(&table, |session| {
+            session.set_hosting(server_core::session::HostingMode::SingleUser);
+        })
+        .await;
+        let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+            let (mut host, mut accepter) = if chunked {
+                (
+                    table.connect_bridged_chunked(P0, CAP).await,
+                    table.connect_bridged_chunked(P1, CAP).await,
+                )
+            } else {
+                (
+                    table.connect_bridged(P0, CAP).await,
+                    table.connect_bridged(P1, CAP).await,
+                )
+            };
+            declare(&mut host).await;
+            send_command_frame(&mut accepter, &ACCEPT, 7).await;
+            let accepted = completion(&mut accepter, 7).await;
+            assert_eq!(accepted["type"], "StateUpdate", "{accepted}");
+            assert_eq!(
+                accepted["data"]["state_revision"],
+                server_revision(&table).await
+            );
+            send_test_message(&mut host, &ClientMessage::ExportAuthoritativeState, false).await;
+            let answer = until_chunked(&mut host, "AuthoritativeStateExport").await;
+            if answer.is_ok() {
+                ping_pong(&mut host, 11).await;
+            }
+            let objects = session_read(&table, |session| session.state.objects.len()).await;
+            (answer, objects)
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("the export stalled")
+    }
+
+    #[test]
+    fn chunked_text_carries_an_export_over_the_reader_cap_whole() {
+        run_async_test(|| async {
+            let (answer, objects) = take_then_export_through_capped_readers(true).await;
+            let (answer, frames, largest) = answer.expect("chunks fit the reader");
+            assert_eq!(exported_state(&answer).objects.len(), objects);
+            assert!(frames >= 2, "{frames} frames");
+            assert!(largest <= crate::wire::MAX_CHUNKED_TEXT_FRAME_BYTES);
+
+            let (unchunked, _) = take_then_export_through_capped_readers(false).await;
+            assert!(
+                matches!(
+                    unchunked,
+                    Err(tokio_tungstenite::tungstenite::Error::Capacity(_))
+                ),
+                "{unchunked:?}"
+            );
         });
     }
 
@@ -7117,18 +7280,19 @@ mod oversized_publication {
     }
 
     #[test]
-    fn consecutive_over_bound_updates_are_withheld_until_the_turn_passes() {
+    fn consecutive_over_bound_updates_stay_withheld_across_the_turn_boundary() {
         run_async_test(|| async {
-            let offer = smaug_offer();
-            let before = smaug_damage_in(&offer);
-            let table = NativeTable::capped_duel(SMAUG_CAP).await;
+            let offer = sprout_offer();
+            let before = offer.spells_cast_this_turn;
+            let table = NativeTable::capped_duel(SPROUT_CAP).await;
             install(&table, offer, &[]).await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
-                let mut p0 = table.connect_bridged(P0, SMAUG_CAP).await;
-                let mut p1 = table.connect_bridged(P1, SMAUG_CAP).await;
+                let mut p0 = table.connect_bridged(P0, SPROUT_CAP).await;
+                let mut p1 = table.connect_bridged(P1, SPROUT_CAP).await;
                 let mut previous =
                     declare_and_accept_withheld(&table, &mut p0, &mut p1, before).await;
-                let start_turn = session_read(&table, |session| session.state.turn_number).await;
+                let turn = || session_read(&table, |session| session.state.turn_number);
+                let start_turn = turn().await;
                 let mut withheld = 0;
                 let mut timestamp = 30;
                 let mut sockets = [p0, p1];
@@ -7150,18 +7314,14 @@ mod oversized_publication {
                     let [s0, s1] = &mut sockets;
                     let (mine, other) = if actor == P0 { (s0, s1) } else { (s1, s0) };
                     send_command_frame(mine, &action, command).await;
-                    let answer = completion(mine, command).await;
-                    let revision = answer["data"]["state_revision"].as_u64().unwrap();
+                    let revision = withheld_update(&completion(mine, command).await);
                     assert_eq!(revision, server_revision(&table).await);
                     assert_eq!(revision, previous + 1);
                     previous = revision;
-                    if answer["type"] == "StateUpdate" {
-                        assert_eq!(answer["data"]["state"]["turn_number"], start_turn + 1);
-                        at_revision(other, "StateUpdate", revision).await;
+                    withheld_update(&at_revision(other, "StateWithheld", revision).await);
+                    if turn().await == start_turn + 1 {
                         break;
                     }
-                    withheld_update(&answer);
-                    withheld_update(&at_revision(other, "StateWithheld", revision).await);
                     withheld += 1;
                     if withheld <= 2 {
                         for socket in [&mut *mine, &mut *other] {
@@ -7170,27 +7330,34 @@ mod oversized_publication {
                         }
                     }
                 }
-                assert!(withheld >= 2, "only {withheld} withheld updates");
+                assert!(
+                    withheld >= 2,
+                    "only {withheld} withheld updates before the turn passed"
+                );
             })
             .await;
             table.server.abort();
-            outcome.expect("the withheld turn closed or stalled a socket");
+            outcome.expect("the withheld turns closed or stalled a socket");
         });
     }
 
     #[test]
     fn over_bound_reconnect_stays_attached_and_recovers_by_takeback() {
         run_async_test(|| async {
-            let offer = smaug_offer();
-            let before = smaug_damage_in(&offer);
-            let table = NativeTable::capped_duel(SMAUG_CAP).await;
+            let offer = sprout_offer();
+            let before = offer.spells_cast_this_turn;
+            let table = NativeTable::capped_duel(SPROUT_CAP).await;
             install(&table, offer, &[]).await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
-                let mut p0 = table.connect_bridged(P0, SMAUG_CAP).await;
-                let mut p1 = table.connect_bridged(P1, SMAUG_CAP).await;
+                let mut p0 = table.connect_bridged(P0, SPROUT_CAP).await;
+                let mut p1 = table.connect_bridged(P1, SPROUT_CAP).await;
                 declare_and_accept_withheld(&table, &mut p0, &mut p1, before).await;
-                let mut fresh =
-                    connect_and_hello_with(table.url.clone(), Some(bridge_config(SMAUG_CAP))).await;
+                let mut fresh = connect_and_hello_with(
+                    table.url.clone(),
+                    Some(bridge_config(SPROUT_CAP)),
+                    Vec::new(),
+                )
+                .await;
                 send_test_message(
                     &mut fresh,
                     &ClientMessage::Reconnect {
@@ -7229,8 +7396,8 @@ mod oversized_publication {
                     restored["data"]["state_revision"],
                     server_revision(&table).await
                 );
-                assert_eq!(smaug_damage(&restored), before);
-                assert_eq!(server_smaug_damage(&table).await, before);
+                assert_eq!(spells_cast(&restored), before);
+                assert_eq!(server_spells_cast(&table).await, before);
                 ping_pong(&mut fresh, 41).await;
                 drop(p0);
             })
@@ -7243,13 +7410,13 @@ mod oversized_publication {
     #[test]
     fn takeback_recovers_from_consecutive_withheld_updates() {
         run_async_test(|| async {
-            let offer = smaug_offer();
-            let pre = smaug_damage_in(&offer);
-            let table = NativeTable::capped_duel(SMAUG_CAP).await;
+            let offer = sprout_offer();
+            let pre = offer.spells_cast_this_turn;
+            let table = NativeTable::capped_duel(SPROUT_CAP).await;
             install(&table, offer, &[]).await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
-                let mut p0 = table.connect_bridged(P0, SMAUG_CAP).await;
-                let mut p1 = table.connect_bridged(P1, SMAUG_CAP).await;
+                let mut p0 = table.connect_bridged(P0, SPROUT_CAP).await;
+                let mut p1 = table.connect_bridged(P1, SPROUT_CAP).await;
                 declare_and_accept_withheld(&table, &mut p0, &mut p1, pre).await;
                 assert_eq!(
                     session_read(&table, |session| session.state.waiting_for.clone()).await,
@@ -7269,14 +7436,14 @@ mod oversized_publication {
                         restored["data"]["state_revision"],
                         server_revision(&table).await
                     );
-                    assert_eq!(smaug_damage(&restored), pre);
+                    assert_eq!(spells_cast(&restored), pre);
                     let resolved = until_type(socket, "TakebackResolved").await;
                     assert_eq!(
                         resolved["data"],
                         serde_json::json!({ "resolution": "approved", "resolved_by": 0 })
                     );
                 }
-                assert_eq!(server_smaug_damage(&table).await, pre);
+                assert_eq!(server_spells_cast(&table).await, pre);
                 ping_pong(&mut p0, 51).await;
                 ping_pong(&mut p1, 52).await;
 
@@ -7304,9 +7471,9 @@ mod oversized_publication {
                         restored["data"]["state_revision"],
                         server_revision(&table).await
                     );
-                    assert_eq!(smaug_damage(&restored), pre);
+                    assert_eq!(spells_cast(&restored), pre);
                 }
-                assert_eq!(server_smaug_damage(&table).await, pre);
+                assert_eq!(server_spells_cast(&table).await, pre);
             })
             .await;
             table.server.abort();
@@ -7317,13 +7484,13 @@ mod oversized_publication {
     #[test]
     fn awaited_seats_reach_a_player_whose_states_are_withheld() {
         run_async_test(|| async {
-            let offer = smaug_offer();
-            let before = smaug_damage_in(&offer);
-            let table = NativeTable::capped_duel(SMAUG_CAP).await;
+            let offer = sprout_offer();
+            let before = offer.spells_cast_this_turn;
+            let table = NativeTable::capped_duel(SPROUT_CAP).await;
             install(&table, offer, &[]).await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
-                let mut p0 = table.connect_bridged(P0, SMAUG_CAP).await;
-                let mut p1 = table.connect_bridged(P1, SMAUG_CAP).await;
+                let mut p0 = table.connect_bridged(P0, SPROUT_CAP).await;
+                let mut p1 = table.connect_bridged(P1, SPROUT_CAP).await;
                 declare_and_accept_withheld(&table, &mut p0, &mut p1, before).await;
                 drop(p1);
                 let awaited = until_type(&mut p0, "AwaitedSeats").await;
@@ -7334,8 +7501,12 @@ mod oversized_publication {
                 send_command_frame(&mut p0, &GameAction::PassPriority, 8).await;
                 withheld_update(&completion(&mut p0, 8).await);
 
-                let mut returned =
-                    connect_and_hello_with(table.url.clone(), Some(bridge_config(SMAUG_CAP))).await;
+                let mut returned = connect_and_hello_with(
+                    table.url.clone(),
+                    Some(bridge_config(SPROUT_CAP)),
+                    Vec::new(),
+                )
+                .await;
                 send_test_message(
                     &mut returned,
                     &ClientMessage::Reconnect {
@@ -9010,7 +9181,7 @@ mod oversized_publication {
             });
         }
 
-        /// Under turn control (CR 723.5 / Mindslaver), the controlling seat is the
+        /// Under turn control (CR 724.5 / Mindslaver), the controlling seat is the
         /// authorized submitter for the semantic payer. When the controller submits
         /// the first of two required sayings and then stops, authoritative expiry
         /// resolves the submitter under the session lease, drains the controlling seat's

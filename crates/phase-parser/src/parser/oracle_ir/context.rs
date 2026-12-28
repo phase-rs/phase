@@ -5,6 +5,7 @@
 
 use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
+use crate::parser::oracle_target::type_filter_admits_permanent_noun;
 use crate::types::ability::{
     AbilityCost, ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec,
     ObjectScope, OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
@@ -94,7 +95,8 @@ impl HeadWindowProbe {
     }
 }
 
-/// Event player admitted specifically for the “that opponent” spelling.
+/// Event players admitted for the “that opponent” spelling (`relative_opponent_scope`)
+/// and the “those opponents” spelling (`plural_opponent_antecedent`).
 /// Keep this binding compact because recursive parser branches copy the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelativeOpponent {
@@ -251,7 +253,9 @@ pub enum TokenPtFollowup {
 /// `SelfRef`) and the plural set "those creatures"/"any of those creatures" (→
 /// `ParentTarget`) — are recognized ONLY under `Delayed`, so a standalone printed
 /// trigger that happens to contain those words stays coverage-honest (`Unknown`)
-/// instead of binding its source to `Any`. A typed scope rather than a bare bool
+/// instead of binding its source to `Any`. The damage recipient "to that player"
+/// (→ `ParentTarget`) is read only under `Delayed` as well; a printed trigger with
+/// those words keeps no recipient filter. A typed scope rather than a bare bool
 /// per the codebase's "typed enum over bool" convention.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TriggerConditionScope {
@@ -433,6 +437,9 @@ pub enum PriorTriggerBodyTargets {
 pub enum DemonstrativeObjectPin {
     Object(TargetFilter),
     EventManaValue(Vec<TypeFilter>),
+    /// CR 608.2k: the permanent the trigger event happened to; only a noun
+    /// that can name a permanent takes it.
+    EventPermanent,
 }
 
 impl DemonstrativeObjectPin {
@@ -443,6 +450,26 @@ impl DemonstrativeObjectPin {
     pub(crate) fn object_filter(&self) -> Option<&TargetFilter> {
         match self {
             Self::Object(filter) => Some(filter),
+            Self::EventManaValue(_) | Self::EventPermanent => None,
+        }
+    }
+
+    /// The object a demonstrative with the parsed type phrase `noun` names.
+    pub(crate) fn object_named_by(&self, noun: &TargetFilter) -> Option<TargetFilter> {
+        match self {
+            Self::Object(filter) => Some(filter.clone()),
+            Self::EventPermanent => match noun {
+                TargetFilter::Typed(typed)
+                    if !typed.type_filters.is_empty()
+                        && typed
+                            .type_filters
+                            .iter()
+                            .all(type_filter_admits_permanent_noun) =>
+                {
+                    Some(TargetFilter::TriggeringSource)
+                }
+                _ => None,
+            },
             Self::EventManaValue(_) => None,
         }
     }
@@ -1053,6 +1080,10 @@ pub struct ParseContext {
     pub instructed_entry_controller: Option<ControllerRef>,
     /// Trigger-established scope for “that opponent” controller phrases.
     pub relative_opponent_scope: Option<RelativeOpponent>,
+    /// CR 603.2c + CR 608.2c: the opponents a "one or more" trigger head introduces
+    /// together, which "each of those opponents" names. Separate from
+    /// `relative_opponent_scope`, whose antecedent is one player. Never serialized.
+    pub plural_opponent_antecedent: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
     /// subject the clause cannot carry. Two writers:
     /// - `lower_subject_predicate_ast`, for a subject-predicate whose EFFECT
@@ -1635,13 +1666,11 @@ pub struct ParseContext {
     /// Seeded per chunk from the chain; `None` on every standalone parse and in a
     /// nested chain until its own builder holds such a clause. Never serialized.
     pub chain_prior_mass_tap_selection: Option<TargetFilter>,
-    /// True when the SAME chain's most recent producer was a self-library peek
-    /// (look at the top N cards of YOUR library without exiling/moving them).
-    /// The bare "from among them" cast anaphor that follows must route to the
-    /// one-shot during-resolution cast (CR 608.2g), not the exile-and-grant
-    /// lingering path. Mirrors `chain_prior_publishers`.
-    // CR 608.2g + CR 701.20e
-    pub chain_prior_self_library_peek: bool,
+    /// True when the SAME chain looked at the top cards of YOUR library, or the
+    /// clause right before this one revealed them, without moving them. The
+    /// batch cast that follows must route to the one-shot during-resolution
+    /// cast (CR 608.2g), not the exile-and-grant lingering path.
+    pub chain_prior_self_library_cast_batch: bool,
     /// CR 608.2c: the stop filter of the most recent earlier same-chain
     /// `ExileFromTopUntil { NextMatches }` loop. The loop ends on its last
     /// match, so the cards it exiled that match this filter are exactly the
@@ -1827,6 +1856,7 @@ impl ParseContext {
             life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
+            plural_opponent_antecedent: self.plural_opponent_antecedent,
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
@@ -1896,11 +1926,12 @@ impl ParseContext {
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
+            plural_opponent_antecedent: None,
             departure_subject_noun: None,
             demonstrative_object_ref: self
                 .demonstrative_object_ref
                 .as_ref()
-                .filter(|pin| matches!(pin.as_ref(), DemonstrativeObjectPin::Object(_)))
+                .filter(|pin| !matches!(pin.as_ref(), DemonstrativeObjectPin::EventManaValue(_)))
                 .cloned(),
             return_mana_value_comparand: None,
             ..self.clone()
@@ -1924,6 +1955,7 @@ impl ParseContext {
         self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
+        self.plural_opponent_antecedent = None;
         self.departure_subject_noun = None;
         if matches!(
             self.demonstrative_object_ref.as_deref(),

@@ -37,7 +37,7 @@ import type { CardHoverInfo } from "../../card/CardPreview";
 import { CardPoolBoard, type BoardMoveProps, type CrossZoneMove } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
-import { DraftPicksSummary } from "./DraftPicksSummary";
+import { DraftPicksInlineCurve, DraftPicksSummary } from "./DraftPicksSummary";
 import { LiftedDragCard } from "./LiftedDragCard";
 import { PoolFilterChips, PoolFilters, PoolSearchInput } from "./PoolFilters";
 import {
@@ -283,6 +283,10 @@ export interface DraftWorkspaceProps {
   mobileWorkspaceOpen?: boolean;
   onMobileWorkspaceOpenChange?(open: boolean): void;
   responsiveContext?: "draft" | "builder";
+  /** Pack card(s) hovered or selected before committing, for live curve/stats preview. */
+  candidateCards?: readonly DraftCardInstance[];
+  /** Instance IDs of activated draft-effect cards that their abilities return to the pack on commit. */
+  activatedEffectIds?: readonly string[];
 }
 
 export function DraftWorkspace({
@@ -325,6 +329,8 @@ export function DraftWorkspace({
   mobileWorkspaceOpen = false,
   onMobileWorkspaceOpenChange,
   responsiveContext = "draft",
+  candidateCards,
+  activatedEffectIds,
 }: DraftWorkspaceProps) {
   const { t } = useTranslation(["draft", "common"]);
   const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
@@ -1627,6 +1633,15 @@ export function DraftWorkspace({
         <div role="alert" className="shrink-0 px-3 py-1 text-sm text-amber-300">{t("limitedDeck.filterUnavailable")}</div>
       )}
       {!editableBuilder && poolFiltersPanel}
+      {responsiveContext === "draft" && !desktopDraft && (!mobileOverlayActive || mobileWorkspaceOpen) && (
+        <DraftPicksSummary
+          pool={pool}
+          colorCounts={poolGroups.color_counts}
+          candidateCards={candidateCards}
+          activatedEffectIds={activatedEffectIds}
+          presentation="compact"
+        />
+      )}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
       </div>
@@ -1642,7 +1657,12 @@ export function DraftWorkspace({
           >
             {poolSection}
             <div data-draft-deck-rail className="flex min-w-0 flex-col gap-2">
-              <DraftPicksSummary pool={pool} colorCounts={poolGroups.color_counts} />
+              <DraftPicksSummary
+                pool={pool}
+                colorCounts={poolGroups.color_counts}
+                candidateCards={candidateCards}
+                activatedEffectIds={activatedEffectIds}
+              />
               {deck}
             </div>
           </div>
@@ -1787,6 +1807,13 @@ export function DraftWorkspace({
         <span data-mobile-sideboard-count className="shrink-0">
           <strong className="text-fg">{t("workspace.zone.sideboard")}</strong> {counts.sideboard}
         </span>
+        {responsiveContext === "draft" && !mobileWorkspaceOpen && (
+          <DraftPicksInlineCurve
+            pool={pool}
+            candidateCards={candidateCards}
+            activatedEffectIds={activatedEffectIds}
+          />
+        )}
         <span className="flex-1" />
         <button
           type="button"

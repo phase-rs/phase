@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, TapOrigin};
 use crate::types::game_state::{ExtraPhase, GameState, TransientContinuousEffect};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -931,7 +931,7 @@ pub enum DamageTarget {
 
 /// CR 506.4: The exact combat roles one object held at a single moment.
 ///
-/// Recorded by the CR 733 removal command so a replay can verify it is pruning
+/// Recorded by the CR 734 removal command so a replay can verify it is pruning
 /// the same edges the live removal pruned. `damage_assignments` is carried
 /// explicitly because `CombatState`'s hand-written `PartialEq` does NOT compare
 /// that field — a check that leaned on whole-struct equality would be blind to
@@ -1066,7 +1066,7 @@ impl CombatParticipation {
     }
 }
 
-/// CR 733: Wire shape of [`CombatParticipation::blocking`].
+/// CR 734: Wire shape of [`CombatParticipation::blocking`].
 ///
 /// Journal records are persisted in `GameState::resolved_rules_journal`, and
 /// records written before the field became an `Option` hold a bare array in
@@ -1120,7 +1120,7 @@ mod blocking_wire {
 /// blocking membership.
 ///
 /// Single structural authority shared by the live `remove_object_from_combat`
-/// and the CR 733 replay applier, so a replayed prune cannot drift from the
+/// and the CR 734 replay applier, so a replayed prune cannot drift from the
 /// prune the game actually performed.
 pub(crate) fn prune_object_from_combat(state: &mut GameState, oid: ObjectId) -> bool {
     // CR 400.7: the exact incarnation being removed. Every zone-exit route runs
@@ -1376,7 +1376,7 @@ pub(crate) fn retire_incoming_attack_relations(
     retired
 }
 
-/// CR 506.4 + CR 733: [`retire_incoming_attack_relations`] as a journaled live
+/// CR 506.4 + CR 734: [`retire_incoming_attack_relations`] as a journaled live
 /// settlement, so a replay retires the same edges. Returns whether any edge ended.
 pub(crate) fn retire_incoming_attack_relations_journaled(
     state: &mut GameState,
@@ -1398,7 +1398,7 @@ pub(crate) fn retire_incoming_attack_relations_journaled(
     true
 }
 
-/// CR 733: Journals one settled combat-membership edit through its owning family.
+/// CR 734: Journals one settled combat-membership edit through its owning family.
 fn record_combat_membership_edit(
     state: &mut GameState,
     object: ObjectIncarnationRef,
@@ -1644,7 +1644,7 @@ pub fn enter_attacking_at_destination(
     }
 }
 
-/// CR 508.4 + CR 733: seat `object_id` as an attacking creature against an
+/// CR 508.4 + CR 734: seat `object_id` as an attacking creature against an
 /// already-decided defender and journal the settled pair.
 fn push_attacker_and_journal(
     state: &mut GameState,
@@ -1675,7 +1675,7 @@ fn push_attacker_and_journal(
         // CR 506.4: the new pin's kinds are the baseline for later type changes.
         record_attacked_kinds(state, object_id);
 
-        // CR 733 + CR 508.4: the defending player and attack target are a CHOICE
+        // CR 734 + CR 508.4: the defending player and attack target are a CHOICE
         // the rules assign to the controller; record the settled pair so replay
         // installs it instead of re-deriving from ambient state.
         if let Some(reference) = reference {
@@ -1804,7 +1804,7 @@ pub fn place_attacking_alongside(
     }
     // CR 702.49c + CR 702.190b + CR 506.4 + CR 613.1f: Ninjutsu/Sneak place a
     // creature already attacking; re-evaluate Layer 6 FilterProp::Attacking { defender: None }
-    // grants. CR 733: journals through the same attacker-seating authority as
+    // grants. CR 734: journals through the same attacker-seating authority as
     // `enter_attacking` — the caller already chose the defender, so the recorded
     // pair is its argument rather than an ambient derivation.
     push_attacker_and_journal(state, object_id, defending_player, attack_target);
@@ -2201,7 +2201,7 @@ pub fn place_blocking(
     // CR 506.4 + CR 613.1f: a new blocking creature can satisfy Layer 6
     // `FilterProp::Blocking` grants; re-evaluate continuous effects.
     state.layers_dirty.mark_full();
-    // CR 733: journal the settled block. Every write above follows structurally
+    // CR 734: journal the settled block. Every write above follows structurally
     // from this blocker/attacker pair, so the pair plus the prior blocked bit is
     // the whole receipt.
     record_combat_membership_edit(
@@ -2253,7 +2253,7 @@ pub fn mark_attacker_blocked(state: &mut GameState, oid: ObjectId) -> bool {
     info.blocked = true;
     // CR 613.1f: `FilterProp::Blocked` grants may now apply; re-evaluate layers.
     state.layers_dirty.mark_full();
-    // CR 733: journal only the false-to-true transition, so the applier can
+    // CR 734: journal only the false-to-true transition, so the applier can
     // require the bit is still clear before installing it.
     if let Some(reference) = reference.filter(|_| !already_blocked) {
         record_combat_membership_edit(state, reference, ResolvedCombatMembershipEdit::MarkBlocked);
@@ -3581,6 +3581,19 @@ fn blocker_can_block_shadow_gated(
     can_block_shadow_exists && blocker_can_block_shadow(state, blocker)
 }
 
+/// CR 509.1a + CR 609.4: whether `obj`'s tapped status bars it from being
+/// declared as a blocker. Single authority for that question; a
+/// `CanBlockWhileTapped` static lifts it for the creatures it affects. Attacking
+/// (CR 508.1a) and every other use of tapped status still read `tapped` directly.
+pub fn tapped_status_bars_block(state: &GameState, obj: &GameObject) -> bool {
+    obj.tapped
+        && !crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::CanBlockWhileTapped,
+            &static_target_ctx(obj.id),
+        )
+}
+
 /// CR 702.3b + CR 506.2 + CR 508.5:
 /// may `obj` attack despite `Keyword::Defender`?
 ///
@@ -3710,8 +3723,9 @@ fn must_block_sources_gated(
 /// requirement for `player` — the enforcement predicate from the generic-MustBlock
 /// loop in `validate_blockers_for_player` MINUS the "already assigned" check. It
 /// is true iff the creature has a generic `MustBlock` (local or remote-gated),
-/// is `player`'s, is untapped, is not decayed, is not detained, has no "can't
-/// block" static, and can legally block at least one attacker attacking `player`.
+/// is `player`'s, is not barred by tapped status (`tapped_status_bars_block`), is
+/// not decayed, is not detained, has no "can't block" static, and can legally
+/// block at least one attacker attacking `player`.
 /// The hoisted restriction slices + gate keep it O(N) when called per creature.
 #[allow(clippy::too_many_arguments)]
 fn creature_has_must_block_requirement(
@@ -3746,8 +3760,8 @@ fn creature_has_must_block_requirement(
     if !has_must_block {
         return false;
     }
-    // Tapped creatures can't block (CR 509.1a).
-    if obj.tapped {
+    // CR 509.1a: tapped creatures can't block unless a static permits it.
+    if tapped_status_bars_block(state, obj) {
         return false;
     }
     // CR 702.147a: Decayed creatures can't block.
@@ -7072,8 +7086,8 @@ fn validate_blockers_core_memo(
             return Err(format!("{:?} is phased out", blocker_id));
         }
 
-        // CR 509.1a + CR 802.4a: Only untapped creatures controlled by this
-        // defending player may block in this declaration.
+        // CR 509.1a + CR 802.4a: Only creatures controlled by this defending
+        // player may block in this declaration.
         if blocker.controller != player {
             return Err(format!(
                 "{:?} is not controlled by defending player {:?}",
@@ -7107,8 +7121,8 @@ fn validate_blockers_core_memo(
             }
         }
 
-        // Must not be tapped
-        if blocker.tapped {
+        // CR 509.1a: must be untapped unless a static permits otherwise.
+        if tapped_status_bars_block(state, blocker) {
             return Err(format!("{:?} is tapped", blocker_id));
         }
         // CR 702.147a: Decayed means "This creature can't block."
@@ -7367,8 +7381,9 @@ fn validate_blockers_core_memo(
     // after legality, it never retroactively engages a floor.
     let remaining_defenders: Vec<PlayerId> = remaining_defenders_after(state, player);
     // The supply a defending teammate yet to declare could still add for
-    // `members` — untapped creatures they control that could legally block
-    // at least one of them and are not already counted in `exclude`.
+    // `members` — creatures they control that tapped status doesn't bar, that
+    // could legally block at least one of them, and that are not already
+    // counted in `exclude`.
     let supply_pool = |members: &[ObjectId], exclude: &HashSet<ObjectId>| -> Vec<ObjectId> {
         let mut supply = Vec::new();
         for &obj_id in &state.battlefield {
@@ -7378,7 +7393,7 @@ fn validate_blockers_core_memo(
             if !remaining_defenders.contains(&obj.controller)
                 || exclude.contains(&obj_id)
                 || !obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.tapped
+                || tapped_status_bars_block(state, obj)
                 || !obj.is_phased_in()
                 || !obj.detained_by.is_empty()
             {
@@ -7539,7 +7554,8 @@ fn validate_blockers_core_memo(
     // player controls block it." If the attacker carries this static and has at
     // least one blocker assigned, then every creature the defending player
     // controls must be able to join the block and must be assigned to it; a
-    // tapped creature can't block, so its presence makes any block illegal.
+    // tapped creature can't block unless a static permits it, so its presence
+    // otherwise makes any block illegal.
     // Unblocked (zero blockers) is always legal — the restriction only fires when
     // at least one creature is declared as a blocker.
     //
@@ -7592,7 +7608,7 @@ fn validate_blockers_core_memo(
         // attacked player controls that exists for the declaration must
         // block it too. Creatures that COULD block but have not yet
         // leave scope unmet (deferrable); creatures that CANNOT ever
-        // block (tapped, Decayed, Detained, barred by static or
+        // block (barred by tapped status, Decayed, Detained, barred by static or
         // pairing) make the scope unmeetable — the attacker is
         // unblockable (Gatherer ruling 2/1/2014) and any declaration
         // blocking it is rejected without deferral.
@@ -7616,7 +7632,7 @@ fn validate_blockers_core_memo(
             // CR 702.147a (Decayed), CR 701.35a (Detained), CantBlock
             // statics, and pair legality decide whether this creature
             // could ever block the attacker.
-            let ever_blockable = !obj.tapped
+            let ever_blockable = !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
                 && obj.detained_by.is_empty()
                 && !blocker_has_cant_block_static_from_precomputed(
@@ -7760,9 +7776,177 @@ pub(crate) fn combat_tax_relevant_kinds(
         .map(|mode| mode.kind())
 }
 
+/// The source of one combat-tax definition: the object the static is on, or the
+/// resolved ability whose controller holds it.
+struct CombatTaxSource<'a> {
+    source_id: ObjectId,
+    controller: PlayerId,
+    owner: PlayerId,
+    filter_ctx: FilterContext<'a>,
+}
+
+/// Add what one mode-matched definition charges each creature to `per_creature`,
+/// which lists `creatures` in order.
+fn add_combat_tax(
+    state: &GameState,
+    def: &crate::types::ability::StaticDefinition,
+    source: &CombatTaxSource,
+    creatures: &[(ObjectId, Option<AttackTarget>)],
+    per_creature: &mut [(ObjectId, crate::types::mana::ManaCost)],
+) {
+    use crate::types::ability::UnlessPayScaling;
+    use crate::types::mana::ManaCost;
+
+    // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
+    // on `def.condition` (Ghostly Prison) or nested inside an
+    // `And { conditions }` paired with a gating predicate
+    // (Archangel of Tithes — `And { [Not(SourceIsTapped),
+    // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
+    // tree, returning `None` when no payload exists OR when a paired
+    // gating conjunct evaluates to `false` (the tax is dormant).
+    let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
+        extract_combat_tax_payload(cond, state, source.controller, source.source_id)
+    }) else {
+        return;
+    };
+
+    // For each declared creature, determine if this static's affected filter matches.
+    // CR 506.3 + CR 508.1d: When `defended` is set, also require the
+    // declared `AttackTarget` to match the filter, scoped to the
+    // static's source controller. This prevents Propaganda from taxing
+    // attacks made against players OTHER than its controller (#302),
+    // and allows Archangel of Tithes' "you or planeswalkers you
+    // control" to match attacks against either the defender or one
+    // of their planeswalkers.
+    let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
+    for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
+        if let Some(filter) = defended {
+            if !super::restrictions::attack_target_matches_defended_scope(
+                state,
+                source.source_id,
+                attack_target.as_ref(),
+                filter,
+                source.controller,
+                source.owner,
+            ) {
+                continue;
+            }
+        }
+        let creature_matches = match &def.affected {
+            Some(filter) => matches_target_filter(state, cid, filter, &source.filter_ctx),
+            // No affected filter — treat as "applies to all taxed creatures",
+            // matching the behavior of `check_static_ability` when `affected`
+            // is None.
+            None => true,
+        };
+        if !creature_matches {
+            continue;
+        }
+        affected_indices.push(index);
+    }
+    if affected_indices.is_empty() {
+        return;
+    }
+
+    // Compute per-creature contribution for this static.
+    let per_match_cost: ManaCost = match scaling {
+        UnlessPayScaling::Flat => {
+            // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
+            // affected creatures so the decline branch can drop individuals
+            // cleanly. Brainwash has exactly one affected creature by
+            // construction (the enchanted creature), so the distribution
+            // collapses to a single per-creature cost.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerAffectedCreature => {
+            // CR 508.1h: "pays {N} for each of those creatures" — every affected
+            // creature contributes base_cost. Distributed as base_cost per
+            // affected id so the decline branch can drop individuals cleanly.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerQuantityRef { quantity } => {
+            // CR 202.3e: X-style dynamic cost resolved once for the whole
+            // static (no per-affected multiplier). The full scaled cost is
+            // attributed to the first affected creature so the decline branch
+            // drops all affected creatures together (they share one logical
+            // tax).
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let total = base_cost.scaled(n.max(0) as u32);
+            if let Some(&first_idx) = affected_indices.first() {
+                let slot = &mut per_creature[first_idx].1;
+                *slot = slot.plus(&total);
+            }
+            return;
+        }
+        UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
+            // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
+            // those creatures, where X is the number of enchantments you
+            // control". Resolve X once, multiply base_cost, then attribute to
+            // each affected creature.
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let mut cost = base_cost.clone();
+            cost.concretize_x(n.max(0) as u32);
+            cost
+        }
+        UnlessPayScaling::PerAffectedWithRef { quantity } => {
+            // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
+            // where X is the number of counters on that creature". The
+            // scaling quantity is resolved per-affected-creature with that
+            // creature as the target, so each attacker pays base_cost times
+            // its own counter count. Attribute the resolved cost directly
+            // to each affected creature and return (skip the shared
+            // per_match_cost distribution below).
+            for &affected_idx in &affected_indices {
+                let aid = per_creature[affected_idx].0;
+                let n = crate::game::quantity::resolve_quantity_with_targets_slice(
+                    state,
+                    &crate::types::ability::QuantityExpr::Ref {
+                        qty: quantity.clone(),
+                    },
+                    source.controller,
+                    source.source_id,
+                    &[crate::types::ability::TargetRef::Object(aid)],
+                );
+                // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
+                // substituting the resolved per-attacker quantity. This yields
+                // a locked-in generic-mana amount; callers see a `mana_value()`
+                // equal to N (or N × X-shard-count), matching what the player
+                // actually owes at the decision point.
+                let mut cost = base_cost.clone();
+                cost.concretize_x(n.max(0) as u32);
+                if cost.mana_value() == 0 {
+                    continue;
+                }
+                let slot = &mut per_creature[affected_idx].1;
+                *slot = slot.plus(&cost);
+            }
+            return;
+        }
+    };
+
+    for &affected_idx in &affected_indices {
+        let slot = &mut per_creature[affected_idx].1;
+        *slot = slot.plus(&per_match_cost);
+    }
+}
+
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Walk every battlefield / command-zone
-/// static ability that imposes `CantAttack`/`CantAttackOrBlock` or `CantBlock`/
-/// `CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
+/// static ability, and every static a player holds from a resolved ability, that imposes
+/// `CantAttack`/`CantAttackOrBlock` or `CantBlock`/`CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
 /// per-creature cost that the taxed player owes for each declared attacker/blocker,
 /// and aggregate the locked-in total.
 ///
@@ -7783,7 +7967,6 @@ pub fn compute_combat_tax(
     crate::types::mana::ManaCost,
     Vec<(ObjectId, crate::types::mana::ManaCost)>,
 )> {
-    use crate::types::ability::UnlessPayScaling;
     use crate::types::mana::ManaCost;
 
     if creatures.is_empty() {
@@ -7825,9 +8008,13 @@ pub fn compute_combat_tax(
     // of them — 2N sweeps for the N single-attacker proposals plus the one
     // alpha-strike proposal, pinned by
     // `attack_candidate_enumeration_does_no_combat_tax_full_scans`.
+    //
+    // The index covers functioning objects only; `static_kind_in_force` also
+    // checks the player-held grants, separately. A board with neither does no
+    // full scan.
     if !combat_tax_relevant_kinds(&context)
         .iter()
-        .any(|&kind| static_kind_present(state, kind))
+        .any(|&kind| super::static_abilities::static_kind_in_force(state, kind))
     {
         return None;
     }
@@ -7840,7 +8027,6 @@ pub fn compute_combat_tax(
         .iter()
         .map(|&(id, _)| (id, ManaCost::zero()))
         .collect();
-    let mut any_tax = false;
 
     // CR 113.6b + CR 114.3/114.4: command-zone sources contribute their
     // statics when they're an emblem (function unconditionally) or when a
@@ -7888,160 +8074,39 @@ pub fn compute_combat_tax(
             if !combat_tax_mode_matches(&def.mode, &context) {
                 continue;
             }
-            // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
-            // on `def.condition` (Ghostly Prison) or nested inside an
-            // `And { conditions }` paired with a gating predicate
-            // (Archangel of Tithes — `And { [Not(SourceIsTapped),
-            // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
-            // tree, returning `None` when no payload exists OR when a paired
-            // gating conjunct evaluates to `false` (the tax is dormant).
-            let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
-                extract_combat_tax_payload(cond, state, source_obj.controller, source_id)
-            }) else {
-                continue;
+            let source = CombatTaxSource {
+                source_id,
+                controller: source_obj.controller,
+                owner: source_obj.owner,
+                filter_ctx: FilterContext::from_source(state, source_id),
             };
-
-            // For each declared creature, determine if this static's affected filter matches.
-            // CR 506.3 + CR 508.1d: When `defended` is set, also require the
-            // declared `AttackTarget` to match the filter, scoped to the
-            // static's source controller. This prevents Propaganda from taxing
-            // attacks made against players OTHER than its controller (#302),
-            // and allows Archangel of Tithes' "you or planeswalkers you
-            // control" to match attacks against either the defender or one
-            // of their planeswalkers.
-            let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
-            let ctx = FilterContext::from_source(state, source_id);
-            for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
-                if let Some(filter) = defended {
-                    if !super::restrictions::attack_target_matches_defended_scope(
-                        state,
-                        source_id,
-                        attack_target.as_ref(),
-                        filter,
-                        source_obj.controller,
-                        source_obj.owner,
-                    ) {
-                        continue;
-                    }
-                }
-                let creature_matches = match &def.affected {
-                    Some(filter) => matches_target_filter(state, cid, filter, &ctx),
-                    // No affected filter — treat as "applies to all taxed creatures",
-                    // matching the behavior of `check_static_ability` when `affected`
-                    // is None.
-                    None => true,
-                };
-                if !creature_matches {
-                    continue;
-                }
-                affected_indices.push(index);
-            }
-            if affected_indices.is_empty() {
-                continue;
-            }
-
-            // Compute per-creature contribution for this static.
-            let per_match_cost: ManaCost = match scaling {
-                UnlessPayScaling::Flat => {
-                    // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
-                    // affected creatures so the decline branch can drop individuals
-                    // cleanly. Brainwash has exactly one affected creature by
-                    // construction (the enchanted creature), so the distribution
-                    // collapses to a single per-creature cost.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerAffectedCreature => {
-                    // CR 508.1h: "pays {N} for each of those creatures" — every affected
-                    // creature contributes base_cost. Distributed as base_cost per
-                    // affected id so the decline branch can drop individuals cleanly.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerQuantityRef { quantity } => {
-                    // CR 202.3e: X-style dynamic cost resolved once for the whole
-                    // static (no per-affected multiplier). The full scaled cost is
-                    // attributed to the first affected creature so the decline branch
-                    // drops all affected creatures together (they share one logical
-                    // tax).
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let total = base_cost.scaled(n.max(0) as u32);
-                    if let Some(&first_idx) = affected_indices.first() {
-                        let slot = &mut per_creature[first_idx].1;
-                        *slot = slot.plus(&total);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-                UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
-                    // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
-                    // those creatures, where X is the number of enchantments you
-                    // control". Resolve X once, multiply base_cost, then attribute to
-                    // each affected creature.
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let mut cost = base_cost.clone();
-                    cost.concretize_x(n.max(0) as u32);
-                    cost
-                }
-                UnlessPayScaling::PerAffectedWithRef { quantity } => {
-                    // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
-                    // where X is the number of counters on that creature". The
-                    // scaling quantity is resolved per-affected-creature with that
-                    // creature as the target, so each attacker pays base_cost times
-                    // its own counter count. Attribute the resolved cost directly
-                    // to each affected creature and continue (skip the shared
-                    // per_match_cost distribution below).
-                    for &affected_idx in &affected_indices {
-                        let aid = per_creature[affected_idx].0;
-                        let n = crate::game::quantity::resolve_quantity_with_targets_slice(
-                            state,
-                            &crate::types::ability::QuantityExpr::Ref {
-                                qty: quantity.clone(),
-                            },
-                            source_obj.controller,
-                            source_id,
-                            &[crate::types::ability::TargetRef::Object(aid)],
-                        );
-                        // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
-                        // substituting the resolved per-attacker quantity. This yields
-                        // a locked-in generic-mana amount; callers see a `mana_value()`
-                        // equal to N (or N × X-shard-count), matching what the player
-                        // actually owes at the decision point.
-                        let mut cost = base_cost.clone();
-                        cost.concretize_x(n.max(0) as u32);
-                        if cost.mana_value() == 0 {
-                            continue;
-                        }
-                        let slot = &mut per_creature[affected_idx].1;
-                        *slot = slot.plus(&cost);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-            };
-
-            for &affected_idx in &affected_indices {
-                let slot = &mut per_creature[affected_idx].1;
-                *slot = slot.plus(&per_match_cost);
-                any_tax = true;
-            }
+            add_combat_tax(state, def, &source, creatures, &mut per_creature);
         }
     }
 
-    if !any_tax {
-        return None;
+    // CR 611.2a + CR 113.7a + CR 109.5: a tax made by a resolved ability is held
+    // by that ability's controller, whatever became of its source.
+    for grant in super::static_abilities::player_held_grants(state, None) {
+        if !combat_tax_mode_matches(&grant.definition.mode, &context) {
+            continue;
+        }
+        let effect = grant.effect;
+        let source = CombatTaxSource {
+            source_id: effect.source_id,
+            controller: effect.controller,
+            owner: effect.controller,
+            filter_ctx: FilterContext::from_source_with_controller(
+                effect.source_id,
+                effect.controller,
+            ),
+        };
+        add_combat_tax(
+            state,
+            grant.definition,
+            &source,
+            creatures,
+            &mut per_creature,
+        );
     }
 
     // Drop creatures with no tax — the decline path uses this exact subset to
@@ -11330,11 +11395,11 @@ pub(super) fn commit_attack_declaration(
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
         // CR 702.20a: Vigilance prevents tapping on attack.
-        let Some(incarnation) = state
+        let Some((player, incarnation)) = state
             .objects
             .get(&id)
             .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
-            .map(|obj| obj.incarnation)
+            .map(|obj| (obj.controller, obj.incarnation))
         else {
             continue;
         };
@@ -11347,8 +11412,10 @@ pub(super) fn commit_attack_declaration(
         .expect("a present attacker accepts its attack tap");
         events.push(GameEvent::PermanentTapped {
             object_id: id,
+            player: Some(player),
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: Some(TapOrigin::AttackDeclaration),
         });
     }
 
@@ -12243,7 +12310,7 @@ pub(crate) fn land_block_declaration(
     // creature and each attacker it blocks a blocked creature, so Layer 6
     // `FilterProp::Blocking` / `Blocked` grants and `SourceIsBlocking` /
     // `SourceIsBlocked` gates must re-evaluate before the next priority window,
-    // exactly as `place_blocking` and the CR 733 Block replay do.
+    // exactly as `place_blocking` and the CR 734 Block replay do.
     if !assignments.is_empty() {
         state.layers_dirty.mark_full();
     }
@@ -14338,8 +14405,8 @@ pub fn unstaged_attacking_team_members(state: &GameState) -> Vec<PlayerId> {
 }
 
 /// Return the IDs of all creatures that could legally be assigned as blockers.
-/// A creature is a valid blocker if it's an untapped creature controlled by a defending player
-/// (any player being attacked in the current combat).
+/// A creature is a valid blocker if it's controlled by a defending player (any player being
+/// attacked in the current combat) and tapped status doesn't bar it (`tapped_status_bars_block`).
 pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
     // Collect all defending players from combat state (CR 805.10a: the whole
     // defending team on a shared team turn, via `defending_player_set`)
@@ -14370,7 +14437,7 @@ pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
             let obj = state.objects.get(id)?;
             if defending_players.contains(&obj.controller)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
             {
                 Some(*id)
@@ -15558,7 +15625,7 @@ mod tests {
         assert!(combat.attackers.iter().any(|info| info.object_id == source));
     }
 
-    /// CR 506.4 + CR 733: live retirement ends only the relations naming the exact
+    /// CR 506.4 + CR 734: live retirement ends only the relations naming the exact
     /// incarnation, as its replay requires, so a stale pin to another incarnation
     /// of the same object id is left for its own authority and the journaled
     /// retirement replays to the same relations.
@@ -15783,7 +15850,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&replay.combat).unwrap(), untouched);
     }
 
-    /// CR 506.4 + CR 733: a live type-loss retirement journals `RetireAttacked`, which
+    /// CR 506.4 + CR 734: a live type-loss retirement journals `RetireAttacked`, which
     /// replays onto the pre-retirement state, ends the same edge, and refuses to apply
     /// a second time.
     #[test]
@@ -23521,7 +23588,7 @@ mod tests {
         assert!(!declaration_pending_at_current_phase(runner.state()));
     }
 
-    /// CR 508.1d + CR 733.1: declining the attack tax reverses the declaration,
+    /// CR 508.1d + CR 734.1: declining the attack tax reverses the declaration,
     /// which stays pending until the player declares again.
     #[test]
     fn declaration_pending_at_current_phase_holds_through_a_declined_attack_tax() {
@@ -31037,7 +31104,7 @@ mod tests {
         );
     }
 
-    /// CR 509.1g + CR 733: the removal receipt distinguishes a blocking
+    /// CR 509.1g + CR 734: the removal receipt distinguishes a blocking
     /// creature with no attacker assigned (`Some([])`, holds a role) from an
     /// object that is not blocking at all (`None`, holds no role).
     #[test]
@@ -31370,7 +31437,7 @@ mod tests {
         }
     }
 
-    /// CR 733 + CR 506.4: an orphan's removal receipt replays (pruning its
+    /// CR 734 + CR 506.4: an orphan's removal receipt replays (pruning its
     /// key) and fails closed when re-applied or when its recorded assignment
     /// list disagrees with live state.
     #[test]
@@ -31422,7 +31489,7 @@ mod tests {
         );
     }
 
-    /// CR 733: a journal holding an orphan-only removal (`blocking: Some([])`,
+    /// CR 734: a journal holding an orphan-only removal (`blocking: Some([])`,
     /// nothing else) survives the serialized-authority validation, while an
     /// all-empty receipt is still rejected.
     #[test]
@@ -31468,7 +31535,7 @@ mod tests {
         assert!(error.to_string().contains("prunes no combat role"));
     }
 
-    /// CR 733: the `blocking` wire shape. Legacy bare arrays decode exactly
+    /// CR 734: the `blocking` wire shape. Legacy bare arrays decode exactly
     /// (`[]` = not blocking), `Some([])` is written as `null`, and `None` and
     /// `Some([])` never collide.
     #[test]

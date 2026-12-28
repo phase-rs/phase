@@ -1007,6 +1007,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             target,
             ..
         }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
     }
@@ -1039,7 +1043,8 @@ pub struct CostPaidObjectSnapshot {
     pub incarnation: u64,
     /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
     /// object without moving it. A battlefield choice reads the bound
-    /// incarnation at resolution; a hand reveal uses the captured information.
+    /// incarnation at resolution; a hand reveal is read live while that card stays
+    /// in hand, otherwise from the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
     /// CR 608.2k: the declaration whose payment bound the object.
@@ -2645,6 +2650,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Display identity retained by this node while its damage batch is paused.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
     /// instruction whose noncombat damage batch is still in flight. This is
     /// carried with a parked/resumed node instead of being re-derived from a
@@ -2746,7 +2757,7 @@ pub struct SpellContext {
     /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
     /// also clears the copies stamped on the chain's branches) to record
     /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
-    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 734.1: an
     /// announcement that is undone records and narrates nothing). A copy of a spell is created
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
@@ -2825,7 +2836,7 @@ pub struct SpellContext {
     /// into runtime resolution for keyword-specific events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_tag: Option<AbilityTag>,
-    /// CR 701.27f: The source permanent's transformation generation captured
+    /// CR 701.27g: The source permanent's transformation generation captured
     /// when an activated or triggered ability was put onto the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_transformation_count: Option<u32>,
@@ -3043,6 +3054,31 @@ impl SpellContext {
         {
             payment.objects_paid = payment.objects_paid.saturating_add(count);
         }
+    }
+
+    /// CR 702.33e + CR 702.33g: whether a cost an "instead" instruction can
+    /// name was paid. Casualty, offspring, squad, replicate and conspire link
+    /// only to their own keyword's ability.
+    pub fn replacing_cost_paid(&self) -> bool {
+        self.additional_cost_paid
+            && (!self.kickers_paid.is_empty()
+                // A record with no per-instance payments can't be narrowed.
+                || self.additional_cost_payments.is_empty()
+                || self.additional_cost_payments.iter().any(|payment| {
+                    match payment.origin {
+                        AdditionalCostOrigin::Casualty
+                        | AdditionalCostOrigin::Offspring
+                        | AdditionalCostOrigin::Squad
+                        | AdditionalCostOrigin::Replicate
+                        | AdditionalCostOrigin::Conspire => false,
+                        AdditionalCostOrigin::Kicker
+                        | AdditionalCostOrigin::Bargain
+                        | AdditionalCostOrigin::Teamwork
+                        | AdditionalCostOrigin::Gift
+                        | AdditionalCostOrigin::Printed
+                        | AdditionalCostOrigin::Other => true,
+                    }
+                }))
     }
 
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {
@@ -3432,7 +3468,8 @@ pub enum ParentTargetMissingReason {
     /// separate placement step. Thassa's Oracle now parses the placement
     /// into `Dig` itself.
     Dig,
-    /// CR 609.3: A `ChooseFromZone` had no cards to choose from. Consumers
+    /// CR 609.3: A `ChooseFromZone` had no cards to choose from, or a
+    /// single-card at-random `ChangeZone` zone pick had none. Consumers
     /// that name the missing choice through `ParentTarget` (e.g. a chained
     /// perpetual rider, `perpetual.rs`) must no-op instead of using the
     /// shared source fallback.
@@ -4551,16 +4588,14 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amassed_army_object: Option<CostPaidObjectSnapshot>,
     /// CR 608.2c: Index of the printed ability this resolution came from on the
-    /// source object's ability list. Identifies "this ability" for per-turn
-    /// ordinary-resolution-condition tracking (`AbilityCondition::AbilityUseCountThisTurn`),
-    /// not an intervening-if condition under CR 603.4. `None` ONLY for
+    /// source object's ability list; an ability without one has no
+    /// `AbilityCondition::AbilityUseCountThisTurn` count (CR 603.4 does not apply:
+    /// it is not an intervening-if condition). `None` ONLY for
     /// synthesized/runtime-only abilities (prowess, firebending), which have no
     /// printed `abilities[]` entry to index. Activated abilities ARE stamped:
     /// both paths that put one on the stack — `casting_costs::push_ability_entry`
     /// and `planeswalker::push_loyalty_ability_entry` — assign this field
-    /// immediately before `push_to_stack`, and each pairs that stamp with the
-    /// `restrictions::record_ability_activation` call that keys
-    /// `GameState::activated_abilities_this_turn` by the SAME index.
+    /// immediately before `push_to_stack`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6557,12 +6592,56 @@ impl ResolvedAbility {
         self.set_trigger_source_recursive(context);
     }
 
-    /// CR 701.27f: Propagate the source's captured transformation generation
+    /// CR 701.27g: Propagate the source's captured transformation generation
     /// through every branch of an activated or triggered ability.
     pub fn set_source_transformation_count_recursive(&mut self, count: Option<u32>) {
         self.context.source_transformation_count = count;
         for (_, child) in self.child_links_mut() {
             child.set_source_transformation_count_recursive(count);
+        }
+    }
+
+    /// CR 602.2a + CR 113.7a + CR 113.10: bind every "loses this ability"
+    /// removal in this chain to `announced`, the activated ability this chain
+    /// was announced from.
+    ///
+    /// CR 602.2a creates the ability on the stack at announcement with "the
+    /// text of the ability that created it", and CR 113.7a makes it independent
+    /// of its source from then on. So "this ability" is fixed here, while the
+    /// announced slot and the source's live `abilities` still agree. A response
+    /// that changes the source's ability list before resolution — Turn to Frog
+    /// removing every ability, Mirrorweave replacing them with a copied
+    /// creature's — cannot change which ability the removal names. The
+    /// binding rides the stack object itself, so a copy of the ability (CR
+    /// 707.10) and every continuation of the chain carry it unchanged.
+    ///
+    /// Only a removal the parser bound to the printed activated-ability track
+    /// (`ability_index: Some(_)`) is bound; `None` is the parser's "names no
+    /// activated ability" verdict and stays inert (CR 609.3). An existing
+    /// binding is never overwritten: the earliest announcement wins.
+    ///
+    /// CR 400.2: bound without its acquisition records, which the layer arm
+    /// ignores and which could name a card now in a hidden zone.
+    pub fn bind_source_ability_removal_recursive(&mut self, announced: &AbilityDefinition) {
+        if let Effect::GenericEffect {
+            static_abilities, ..
+        } = &mut self.effect
+        {
+            for modification in static_abilities
+                .iter_mut()
+                .flat_map(|static_def| static_def.modifications.iter_mut())
+            {
+                if let ContinuousModification::RemoveSourceAbility {
+                    ability_index: Some(_),
+                    ability: binding @ None,
+                } = modification
+                {
+                    *binding = Some(Box::new(announced.clone().without_acquisition()));
+                }
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.bind_source_ability_removal_recursive(announced);
         }
     }
 
@@ -7805,6 +7884,35 @@ impl ResolvedAbility {
         }
         if let Some(else_branch) = self.else_ability.as_mut() {
             else_branch.inherit_ability_index_recursive(index);
+        }
+    }
+
+    /// CR 608.2c: the announced usage key pair of [`Self::inherit_ability_index`]:
+    /// a sub-ability shares its parent's announced identity. Takes `parent_key`
+    /// unless this node already carries its own key, which is never clobbered.
+    pub fn inherit_announced_usage_key(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        if self.announced_usage_key.is_none() {
+            self.announced_usage_key = parent_key.cloned().map(Box::new);
+        }
+    }
+
+    /// CR 608.2c: [`Self::inherit_announced_usage_key`] applied down every
+    /// `sub_ability` / `else_ability` link, as
+    /// [`Self::inherit_ability_index_recursive`] applies the index.
+    pub fn inherit_announced_usage_key_recursive(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        self.inherit_announced_usage_key(parent_key);
+        let key = self.announced_usage_key.clone();
+        if let Some(sub) = self.sub_ability.as_mut() {
+            sub.inherit_announced_usage_key_recursive(key.as_deref());
+        }
+        if let Some(else_branch) = self.else_ability.as_mut() {
+            else_branch.inherit_announced_usage_key_recursive(key.as_deref());
         }
     }
 

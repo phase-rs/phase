@@ -46,14 +46,15 @@ use crate::parser::oracle_ir::effect_chain::{
 };
 use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
-    effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
-    AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
-    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
-    CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
-    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
-    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    effect_stack_target_declaration_matching, is_any_target_filter, payer_is_declared_target,
+    AbilityCondition, AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin,
+    AttachCardinality, AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid,
+    CoinFlipFilter, CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope,
+    DamageChannel, DieResultFilter, DieResultTally, DigSource, Duration, Effect,
+    EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectProperty, ObjectScope,
+    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
+    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -113,7 +114,7 @@ pub(crate) fn source_saddled_filter() -> TargetFilter {
     })
 }
 
-/// CR 722.3a: The runtime filter matching the prepared designation. Shared by
+/// CR 723.3a: The runtime filter matching the prepared designation. Shared by
 /// the `parse_source_is_prepared` leaf (oracle_nom/condition.rs) and the
 /// trigger-side bridge, so both compose the same `SourceMatchesFilter {
 /// Typed([Prepared]) }` shape.
@@ -168,6 +169,22 @@ fn type_filter_references_subtype(filter: &TypeFilter) -> bool {
         TypeFilter::Subtype(_) => true,
         TypeFilter::Non(inner) => type_filter_references_subtype(inner),
         TypeFilter::AnyOf(inners) => inners.iter().any(type_filter_references_subtype),
+        _ => false,
+    }
+}
+
+/// CR 205.3m: the whole-filter form of [`type_filter_references_subtype`]. A
+/// disjunction qualifies only when every leg names a subtype ("a Wolf or
+/// Werewolf"), so a mixed one ("a creature or Vehicle") does not.
+fn target_filter_references_subtype(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed
+            .type_filters
+            .iter()
+            .any(type_filter_references_subtype),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(target_filter_references_subtype)
+        }
         _ => false,
     }
 }
@@ -806,6 +823,47 @@ pub(super) fn strip_target_declaring_chosen_type_conditional(
     ))
 }
 
+/// CR 115.1a + CR 601.2c + CR 608.2c: A leading-if that DECLARES the target player
+/// and tests them, while the body names them only as "that player": "If target
+/// player has exactly 10 life, ~ deals 10 damage to that player" (Hidetsugu's
+/// Second Rite). The word "target" makes the ability targeted, but the life
+/// total is not part of the target's description, so it stays a condition read
+/// when the ability resolves. The declaring phrase is hoisted into the body's
+/// first "that player"; ordinary target parsing then declares the slot that the
+/// gate's `PlayerScope::Target` reads.
+///
+/// The player counterpart of [`strip_target_declaring_chosen_type_conditional`].
+/// Returns `None` when the body names no "that player" (Balance of Power) or
+/// when the condition is not understood. The condition grammar reads "target player" and
+/// "target opponent" only as `PlayerScope::Target` (`parse_that_player_has_conditions`), so
+/// every understood condition here reads the player the body then declares.
+pub(super) fn strip_target_declaring_player_conditional(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let (condition_fragment, body) = split_leading_conditional(text)?;
+    let condition_lower = condition_fragment.to_lowercase();
+    let predicate = parse_leading_conditional_prefix(&condition_lower)?;
+    let (_, declared) = recognize((
+        tag::<_, _, OracleError<'_>>("target "),
+        alt((tag("player"), tag("opponent"))),
+    ))
+    .parse(predicate)
+    .ok()?;
+    let body_lower = body.to_ascii_lowercase();
+    let (before, (), after) =
+        nom_primitives::scan_preceded(&body_lower, |i| parse_word_bounded(i, "that player"))?;
+    let hoisted = format!(
+        "{}{declared}{}",
+        &body[..before.len()],
+        &body[body.len() - after.len()..]
+    );
+    // The recognizers may bind context; a clause that is not this shape must
+    // leave the caller's context untouched.
+    let condition = try_nom_condition_as_ability_condition(predicate, &mut ctx.clone())?;
+    Some((condition, hoisted))
+}
+
 /// CR 602.2a + CR 608.2c + CR 113.7a + CR 400.7: An activated ability that opens
 /// with "If <this object> is <zone>, …" checks at resolution whether the object
 /// it was activated from is still there.
@@ -1276,8 +1334,10 @@ fn strip_this_way_head(
     if let Ok((after_clause, condition)) =
         nom_cond::parse_you_control_or_returned_this_way_condition(rest)
             .or_else(|_| nom_cond::parse_you_put_into_hand_this_way_condition(rest))
+            .or_else(|_| nom_cond::parse_you_return_to_hand_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_put_counters_on_type_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_draw_this_way_condition(rest))
+            .or_else(|_| nom_cond::parse_counters_moved_or_removed_this_way_condition(rest))
     {
         let body_lower = strip_reflexive_conditional_body_separator(after_clause);
         let offset = text.len() - body_lower.len();
@@ -1884,22 +1944,92 @@ pub(super) fn card_type_condition_as_entry_this_way(
     else {
         return None;
     };
-    let type_filter = match card_types.as_slice() {
-        [] => return None,
-        [core] => core_type_to_type_filter(*core),
-        types => TypeFilter::AnyOf(
+    Some(entered_this_way_gate(TargetFilter::Typed(
+        TypedFilter::new(card_types_type_filter(card_types)?),
+    )))
+}
+
+/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card", where "it" is the
+/// trigger's subject, describes the object that instruction acts on, not a revealed card.
+pub(super) fn card_type_condition_as_trigger_subject_match(
+    cond: &AbilityCondition,
+) -> Option<AbilityCondition> {
+    let AbilityCondition::RevealedHasCardType {
+        card_types,
+        additional_filter: None,
+        subtype_filter: None,
+    } = cond
+    else {
+        return None;
+    };
+    Some(referent_condition(
+        TargetFilter::Typed(TypedFilter::new(card_types_type_filter(card_types)?)),
+        ReferentTense::Present,
+        ObjectScope::Target,
+        None,
+    ))
+}
+
+fn card_types_type_filter(card_types: &[CoreType]) -> Option<TypeFilter> {
+    match card_types {
+        [] => None,
+        [core] => Some(core_type_to_type_filter(*core)),
+        types => Some(TypeFilter::AnyOf(
             types
                 .iter()
                 .copied()
                 .map(core_type_to_type_filter)
                 .collect(),
-        ),
-    };
-    Some(AbilityCondition::ZoneChangedThisWay {
-        filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+        )),
+    }
+}
+
+/// CR 400.7j + CR 608.2c: the gate over the permanents an earlier instruction of
+/// this resolution put onto the battlefield.
+fn entered_this_way_gate(filter: TargetFilter) -> AbilityCondition {
+    AbilityCondition::ZoneChangedThisWay {
+        filter,
         destination: Some(Zone::Battlefield),
         arrival_controller: None,
-    })
+    }
+}
+
+/// CR 205.2a + CR 205.3a: whether a gate's filter names a card type or subtype, on
+/// every leg of a disjunction.
+fn names_a_kind(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => !typed.type_filters.is_empty(),
+        TargetFilter::Or { filters } => !filters.is_empty() && filters.iter().all(names_a_kind),
+        _ => false,
+    }
+}
+
+/// CR 400.7j + CR 608.2c + CR 608.2d: with no announced object, "it" is the
+/// permanent the previous instruction put onto the battlefield. A negation moves
+/// inside the filter, so "it isn't a Wolf" stays false when nothing entered.
+/// `None` for any other condition, including a gate on another quality of the card
+/// (Turntimber Symbiosis: "If that card has mana value 3 or less").
+pub(super) fn referent_gate_as_entry_this_way(cond: &AbilityCondition) -> Option<AbilityCondition> {
+    match cond {
+        AbilityCondition::TargetMatchesFilter {
+            filter,
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::Target,
+        } if names_a_kind(filter) => Some(entered_this_way_gate(filter.clone())),
+        AbilityCondition::Not { condition } => match condition.as_ref() {
+            AbilityCondition::TargetMatchesFilter {
+                filter,
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            } if names_a_kind(filter) => Some(entered_this_way_gate(TargetFilter::Not {
+                filter: Box::new(filter.clone()),
+            })),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// CR 614.1c + CR 614.12: parse the distributive two-rider form whose second
@@ -2005,11 +2135,7 @@ pub(super) fn anaphoric_entry_counter_gate(
     if let Some((_, _, _, second_filter, _, _)) =
         parse_compound_anaphoric_entry_counter_body(cond, body)
     {
-        return Some(AbilityCondition::ZoneChangedThisWay {
-            filter: second_filter,
-            destination: Some(Zone::Battlefield),
-            arrival_controller: None,
-        });
+        return Some(entered_this_way_gate(second_filter));
     }
     nom_parse_lower(&body.trim().to_lowercase(), |i| {
         all_consuming(terminated(
@@ -2671,8 +2797,8 @@ pub(super) fn strip_coin_flip_conditional(text: &str) -> (Option<AbilityConditio
     }
 }
 
-/// CR 608.2c + CR 701.17a: Strip "if [N] cards that share a [quality] were
-/// milled this way," ahead of a "repeat this process" directive →
+/// CR 608.2c + CR 701.17a + CR 701.9a: Strip "if [N] cards that share a
+/// [quality] were milled/are discarded this way," →
 /// `QuantityCheck` over `ObjectCountBySharedQuality { LastZoneChanged, Max }`.
 pub(super) fn strip_milled_shared_quality_conditional(
     text: &str,
@@ -2687,17 +2813,35 @@ pub(super) fn strip_milled_shared_quality_conditional(
             map(nom_primitives::parse_number, |n| n as i32),
         ))
         .parse(i)?;
-        let (i, _) = tag(" cards that share a ").parse(i)?;
+        // A type word ("nonland") narrows which milled cards are compared.
+        let (i, type_filter) = alt((
+            value(None, tag(" cards that share a ")),
+            map(
+                delimited(
+                    tag(" "),
+                    nom_target::parse_type_phrase,
+                    tag(" cards that share a "),
+                ),
+                Some,
+            ),
+        ))
+        .parse(i)?;
         let (i, quality) = crate::parser::oracle_target::parse_shared_quality(i)?;
-        let (i, _) = tag(" were milled this way").parse(i)?;
+        let (i, _) = parse_moved_this_way_tail(i)?;
         let (i, _) = opt(alt((tag(","), tag(", ")))).parse(i)?;
-        Ok((i, (n, quality)))
+        Ok((i, (n, type_filter, quality)))
     }) {
-        Some(((n, quality), remainder)) => {
+        Some(((n, type_filter, quality), remainder)) => {
+            let filter = match type_filter {
+                Some(type_filter) => TargetFilter::And {
+                    filters: vec![TargetFilter::LastZoneChanged, type_filter],
+                },
+                None => TargetFilter::LastZoneChanged,
+            };
             let condition = AbilityCondition::QuantityCheck {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCountBySharedQuality {
-                        filter: TargetFilter::LastZoneChanged,
+                        filter,
                         quality,
                         aggregate: AggregateFunction::Max,
                     },
@@ -2709,6 +2853,19 @@ pub(super) fn strip_milled_shared_quality_conditional(
         }
         None => (None, text.to_string()),
     }
+}
+
+/// CR 608.2c: "were milled this way" / "are discarded this way".
+fn parse_moved_this_way_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag(" were "), tag(" are "))),
+            alt((tag("milled"), tag("discarded"))),
+            tag(" this way"),
+        ),
+    )
+    .parse(input)
 }
 
 pub(super) fn strip_card_type_conditional(text: &str) -> (Option<AbilityCondition>, String) {
@@ -2816,6 +2973,8 @@ fn parse_its_a_type_condition(
 ///   - tense: present (`is`/`'s`) vs. past (`was`, sets `use_lki`)
 ///   - polarity: positive (`is`/`was`) vs. negative (`isn't`/`wasn't`/`is not`/`was not`)
 ///
+/// The predicate is a named color or a color count ("all colors", CR 105.1).
+///
 /// The past-tense flag is a hint for event-record and legacy lookup paths;
 /// a pinned referent reads live or exit data by incarnation (CR 608.2h).
 fn parse_target_color_condition(
@@ -2824,22 +2983,27 @@ fn parse_target_color_condition(
     let (rest, _) = parse_target_anaphoric_subject(input)?;
     let (rest, (polarity, tense)) = parse_target_anaphoric_tense_polarity(rest)?;
     let (rest, _) = opt(tag("a ")).parse(rest)?;
-    let (rest, first_color) = nom_primitives::parse_color(rest)?;
+    let (rest, first) = parse_color_predicate_atom(rest)?;
     // CR 105.2: Disjunctive color condition — "white or blue" etc.
-    let (rest, second_color) =
-        opt(preceded(tag(" or "), nom_primitives::parse_color)).parse(rest)?;
+    let (rest, second) = opt(preceded(tag(" or "), parse_color_predicate_atom)).parse(rest)?;
     // CR 105.2 + CR 205.2a: "a green creature" combines a color predicate
-    // with the creature card type on the same anaphoric object.
-    let (rest, creature_only) =
-        map(opt(tag(" creature")), |suffix| suffix.is_some()).parse(rest)?;
-    let mut filters: Vec<_> = std::iter::once(first_color)
-        .chain(second_color)
-        .map(|color| {
+    // with the creature card type on the same anaphoric object. "a green card"
+    // tests only the color: the referent is already a card.
+    let (rest, noun) = opt(alt((
+        value(
+            Some(TypeFilter::Creature),
+            tag::<_, _, OracleError<'_>>(" creature"),
+        ),
+        value(None, tag(" card")),
+    )))
+    .parse(rest)?;
+    let type_filter = noun.flatten();
+    let mut filters: Vec<_> = std::iter::once(first)
+        .chain(second)
+        .map(|predicate| {
             let mut typed = TypedFilter::default();
-            if creature_only {
-                typed.type_filters.push(TypeFilter::Creature);
-            }
-            typed.properties.push(FilterProp::HasColor { color });
+            typed.type_filters.extend(type_filter.clone());
+            typed.properties.push(predicate);
             TargetFilter::Typed(typed)
         })
         .collect();
@@ -2984,6 +3148,57 @@ fn parse_type_phrase_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
         return Err(oracle_err(input));
     }
     Ok((remainder, filter))
+}
+
+/// CR 201.2a + CR 608.2c: "another <permanent> with the same name is on the
+/// battlefield" (Winnow), where the name is the declared target's. The caller
+/// must have checked that the gated instruction declares a target.
+fn parse_same_name_as_target_present(input: &str) -> OracleResult<'_, AbilityCondition> {
+    let (rest, noun) = preceded(tag("another "), take_until(" with the same name")).parse(input)?;
+    let (rest, _) = tag(" with the same name is on the battlefield").parse(rest)?;
+    let (_, filter) = all_consuming(parse_type_phrase_predicate).parse(noun)?;
+    let TargetFilter::Typed(mut typed) = filter else {
+        return Err(oracle_err(input));
+    };
+    typed.properties.extend([
+        FilterProp::SameNameAsParentTarget,
+        FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::ParentTarget),
+        },
+    ]);
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(typed),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        },
+    ))
+}
+
+/// CR 702.110b + CR 608.2h: "the exploited creature had <property>" (Henry Wu,
+/// InGen Geneticist), read from the exploit event's sacrificed creature as it
+/// last existed on the battlefield. Past tense only: the creature is gone.
+fn parse_exploited_creature_condition(input: &str) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("the exploited creature").parse(input)?;
+    let (rest, (polarity, tense)) = parse_target_anaphoric_tense_polarity(rest)?;
+    if !matches!(tense, ReferentTense::Past) {
+        return Err(oracle_err(input));
+    }
+    let (rest, property) = parse_reflexive_object_property(rest)?;
+    Ok((
+        rest,
+        lower_referent_filter(
+            TargetFilter::Typed(TypedFilter::default().properties(vec![property])),
+            polarity,
+            tense,
+            ObjectScope::EventTarget,
+        ),
+    ))
 }
 
 fn parse_target_type_membership_condition<'a>(
@@ -3331,6 +3546,17 @@ fn parse_copula_tense_polarity(input: &str) -> OracleResult<'_, (ReferentPolarit
     .parse(input)
 }
 
+/// CR 608.2c: the opening of a kind gate: "it" / "that card", then the copula,
+/// then an article.
+fn parse_kind_gate_head(input: &str) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
+    delimited(
+        alt((tag("it"), tag("that card"))),
+        parse_copula_tense_polarity,
+        nom_primitives::parse_article,
+    )
+    .parse(input)
+}
+
 fn parse_target_color_condition_text(text: &str) -> Option<AbilityCondition> {
     let lower = text.trim().trim_end_matches('.').to_ascii_lowercase();
     let parsed = all_consuming(preceded(opt(tag("if ")), parse_target_color_condition))
@@ -3545,6 +3771,8 @@ fn parse_reflexive_object_property(input: &str) -> OracleResult<'_, FilterProp> 
         ),
         // CR 509.1a: combat status (blocking sibling).
         value(FilterProp::Blocking, tag("blocking")),
+        // CR 702.112b: the renowned designation (Enshrouding Mist "it's renowned").
+        value(FilterProp::Renowned, tag("renowned")),
         // CR 202.3: "mana value N or less/greater" (Consuming Ashes).
         map(
             preceded(tag("mana value "), parse_or_threshold),
@@ -3599,8 +3827,11 @@ enum ReferentSurface {
     /// quality is a bare, optionally negated supertype adjective or an article-led type
     /// phrase; the noun's own matching axis is conjoined to it.
     PastNounQuality,
-    /// Bare pronoun "its power|toughness is <threshold>" (Ent's Fury) / "it has
-    /// power|toughness <threshold>" (Hog-Monkey Rampage).
+    /// A comparison of the gated instruction's referent's power or toughness: bare
+    /// possessive "its power|toughness is <threshold>" (Ent's Fury) or "it has
+    /// power|toughness <threshold>" (Hog-Monkey Rampage), where the threshold is a fixed
+    /// number, `X`, or a game value ("the revealed card's power"), and
+    /// "no other <type> has greater|less power|toughness".
     ItsStat,
     /// `that spell|permanent|card` + "'s mana value was N or less|greater" / " has mana value N
     /// or less|greater". The noun names the referent (see [`ReferentNoun`]). The present-tense
@@ -3763,7 +3994,7 @@ fn parse_referent_predicate(
             let (rest, _) =
                 alt((tag("its mana value is "), tag("it has mana value "))).parse(input)?;
             let (rest, comparator, qty) =
-                parse_dynamic_mana_value_threshold(rest).ok_or_else(|| oracle_err(input))?;
+                parse_dynamic_threshold(rest).ok_or_else(|| oracle_err(input))?;
             Ok((
                 rest,
                 ReferentClause::filter(
@@ -3879,27 +4110,10 @@ fn parse_referent_predicate(
             ))
         }
         ReferentSurface::ItsStat => {
-            // CR 208.1 + CR 608.2c: one stat comparison on the same pronoun, spelled with
-            // the copula or with "has".
-            let (rest, stat) = alt((
-                delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")),
-                preceded(tag("it has "), parse_reflexive_pt_stat),
-            ))
-            .parse(input)?;
-            let threshold = rest.trim_end_matches('.');
-            let (comparator, value) =
-                parse_comparison_suffix(threshold).ok_or_else(|| oracle_err(input))?;
-            let threshold = if tag::<_, _, OracleError<'_>>("x").parse(threshold).is_ok() {
-                QuantityExpr::Ref {
-                    qty: QuantityRef::Variable {
-                        name: "X".to_string(),
-                    },
-                }
-            } else {
-                QuantityExpr::Fixed { value }
-            };
+            let (rest, (stat, comparator, threshold)) =
+                alt((parse_its_stat_threshold, parse_no_other_stat_threshold)).parse(input)?;
             Ok((
-                "",
+                rest,
                 ReferentClause {
                     polarity: ReferentPolarity::Affirmative,
                     tense: ReferentTense::Present,
@@ -3913,6 +4127,49 @@ fn parse_referent_predicate(
             ))
         }
     }
+}
+
+/// CR 208.1 + CR 608.2c: "its power|toughness is <threshold>" or "it has power|toughness
+/// <threshold>". A fixed number or `X` consumes the whole clause; a game value returns its unconsumed remainder, so the caller's
+/// `all_consuming` rejects leftovers.
+fn parse_its_stat_threshold(input: &str) -> OracleResult<'_, (PtStat, Comparator, QuantityExpr)> {
+    let (rest, stat) = alt((
+        delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")),
+        preceded(tag("it has "), parse_reflexive_pt_stat),
+    ))
+    .parse(input)?;
+    let threshold = rest.trim_end_matches('.');
+    if let Some((comparator, value)) = parse_comparison_suffix(threshold) {
+        let threshold = if tag::<_, _, OracleError<'_>>("x").parse(threshold).is_ok() {
+            QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }
+        } else {
+            QuantityExpr::Fixed { value }
+        };
+        return Ok(("", (stat, comparator, threshold)));
+    }
+    let (rest, comparator, threshold) =
+        parse_dynamic_threshold(threshold).ok_or_else(|| oracle_err(input))?;
+    Ok((rest, (stat, comparator, threshold)))
+}
+
+/// CR 208.1 + CR 608.2c: "no other <type> has greater|less power|toughness" as a comparison
+/// of the referent's own stat with the group's extreme.
+fn parse_no_other_stat_threshold(
+    input: &str,
+) -> OracleResult<'_, (PtStat, Comparator, QuantityExpr)> {
+    let (rest, (property, comparator, threshold)) = nom_condition::parse_no_other_has_stat(input)?;
+    let stat = match property {
+        ObjectProperty::Power => PtStat::Power,
+        ObjectProperty::Toughness => PtStat::Toughness,
+        ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+            return Err(oracle_err(input))
+        }
+    };
+    Ok((rest, (stat, comparator, threshold)))
 }
 
 /// Who the bare pronoun of "its <stat>" / "it has <stat>" names, bound by [`bind_possessive_it`].
@@ -3929,15 +4186,21 @@ enum ItsReferent {
 }
 
 /// CR 115.1 + CR 608.2c + CR 208.1: when the gated instruction declares one object target,
-/// the "it" of "its <stat>" and "it has <stat>" refers to that target (Ent's Fury). Otherwise
-/// the source vs. catch-all rule applies (Amalia, Lily Bowen; Tribute to the World Tree,
-/// Hog-Monkey Rampage). The instruction is
+/// the "it" of "its <stat>" and "it has <stat>" refers to that target (Ent's Fury), in
+/// whatever zone the target is (Desperate Plea's creature card in a graveyard, read through
+/// [`stack_announced_roles`]). Otherwise the source vs. cost/trigger referent rule applies
+/// (Amalia, Lily Bowen; Tribute to the World Tree, Hog-Monkey Rampage). The instruction is
 /// parsed without its condition on a throwaway context; a multi-target or non-object
 /// instruction is not enough evidence to bind the anaphor to the first target slot.
 fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferent {
     let has_single_object_target =
         effect_target_filter(gated_instruction, ctx).is_some_and(|filter| {
             !filter.is_context_ref() && super::lower::target_filter_is_single_object_target(&filter)
+        }) || stack_announced_roles(gated_instruction, ctx).is_some_and(|roles| {
+            roles.descendants.is_empty()
+                && matches!(roles.head.as_slice(), [filter]
+                if nom_condition::filter_guarantees_object_controller(filter)
+                    || (filter.names_enumerable_population() && !is_any_target_filter(filter)))
         });
     if has_single_object_target {
         ItsReferent::Target
@@ -4020,13 +4283,26 @@ fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferen
 /// condition is a quantity comparison on the source, not a predicate on a declared, event or
 /// host object); B2 — a cost-paid referent whose threshold is written "X" (Welcome to the
 /// Fold's madness clause), which keeps the quantity form with the threshold as written (the
-/// variable `X`).
+/// variable `X`). B3 — a game-value threshold is accepted only for the instruction's own
+/// declared target: a source or cost/trigger referent declines it (Shelinda, Yevon Acolyte's
+/// "that creature" is the event object, which the event-object reader owns).
 fn lower_referent_stat(
     referent: ItsReferent,
     stat: PtStat,
     comparator: Comparator,
     threshold: QuantityExpr,
 ) -> Option<AbilityCondition> {
+    let is_game_value = !matches!(
+        threshold,
+        QuantityExpr::Fixed { .. }
+            | QuantityExpr::Ref {
+                qty: QuantityRef::Variable { .. }
+            }
+    );
+    match referent {
+        ItsReferent::Source | ItsReferent::CostPaid if is_game_value => return None,
+        ItsReferent::Target | ItsReferent::Source | ItsReferent::CostPaid => {}
+    }
     let scope = match referent {
         ItsReferent::Source => ObjectScope::Source,
         ItsReferent::CostPaid if !matches!(threshold, QuantityExpr::Fixed { .. }) => {
@@ -4306,7 +4582,7 @@ fn parse_source_pt_comparison_condition_text(text: &str) -> Option<AbilityCondit
 /// "that permanent" (Shelinda, Yevon Acolyte). A clause acting on a chosen
 /// target ("return target creature to its owner's hand if its power is less
 /// than ~'s power" — Sage-Eye Avengers) declines, because there "its" is the
-/// target, not the event object.
+/// target, not the event object; [`strip_property_conditional`] reads that one.
 fn parse_event_object_pt_vs_source_condition_text(
     effect_lower: &str,
     condition_text: &str,
@@ -5315,6 +5591,57 @@ pub(super) fn strip_same_quality_as_conditional(
     )
 }
 
+/// CR 201.2a + CR 608.2c: Strip a trailing "<move that card> if it has the same
+/// name as a permanent" rider (Retraced Image) into a name-match test on the
+/// moved card. The sibling of [`strip_same_quality_as_conditional`] for the
+/// existential reference "a permanent". The instruction must move the single
+/// card "that card" / "it" names: a pick from a set ("put one of those cards",
+/// Mitotic Manipulation) belongs to the look that offers the set.
+pub(super) fn strip_same_name_as_permanent_conditional(
+    text: &str,
+    ctx: &ParseContext,
+) -> (Option<AbilityCondition>, String) {
+    let lower = text.to_lowercase();
+    let Some(if_pos) = find_trailing_condition_start(&lower) else {
+        return (None, text.to_string());
+    };
+    let predicate: OracleResult<'_, _> = all_consuming((
+        |i| parse_word_bounded(i, "it"),
+        tag(" has the same name as a permanent"),
+        opt(tag(".")),
+        multispace0,
+    ))
+    .parse(&lower[if_pos + " if ".len()..]);
+    if predicate.is_err() {
+        return (None, text.to_string());
+    }
+    let body = text[..if_pos].trim();
+    let moves_one_card: OracleResult<'_, _> = preceded(
+        (opt(tag("then ")), tag("put ")),
+        alt((
+            |i| parse_word_bounded(i, "that card"),
+            |i| parse_word_bounded(i, "it"),
+        )),
+    )
+    .parse(&lower[..if_pos]);
+    if moves_one_card.is_err()
+        || trailing_rider_subject(body, ctx) != Some(TargetFilter::ParentTarget)
+    {
+        return (None, text.to_string());
+    }
+    (
+        Some(referent_condition(
+            TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::NameMatchesAnyPermanent { controller: None },
+            ])),
+            ReferentTense::Present,
+            ObjectScope::Target,
+            None,
+        )),
+        body.to_string(),
+    )
+}
+
 /// CR 608.2c + CR 202.3: "it has the same <quality> as <object>" — the
 /// predicate of a trailing same-quality rider.
 fn parse_same_quality_as_predicate<'a>(
@@ -5415,13 +5742,13 @@ fn trailing_rider_subject(effect_text: &str, ctx: &ParseContext) -> Option<Targe
     }
 }
 
-/// CR 202.3 + CR 608.2c: "<comparator> <quantity>" tail of a dynamic mana-value
-/// threshold ("less than the sacrificed permanent's mana value"). Returns the
+/// CR 202.3 + CR 208.1 + CR 608.2c: "<comparator> <quantity>" tail of a dynamic mana-value,
+/// power or toughness threshold ("less than the sacrificed permanent's mana value"). Returns the
 /// unconsumed remainder so the leading-"if" entry point can split the guard
 /// from the effect at the comma; the suffix entry point enforces full
 /// consumption itself (`all_consuming` in `parse_trailing_referent`), so both
 /// positions share this one tail.
-fn parse_dynamic_mana_value_threshold(text: &str) -> Option<(&str, Comparator, QuantityExpr)> {
+fn parse_dynamic_threshold(text: &str) -> Option<(&str, Comparator, QuantityExpr)> {
     // No trailing-period strip: the remainder is returned to the caller, so
     // stripping here would eat the effect sentence's final period in leading
     // position (and corrupt the caller's consumed-length arithmetic). The
@@ -5439,7 +5766,15 @@ fn parse_dynamic_mana_value_threshold(text: &str) -> Option<(&str, Comparator, Q
     ))
     .parse(text)
     .ok()?;
-    let (rest, qty) = nom_quantity::parse_quantity_ref.parse(rest).ok()?;
+    let (rest, qty) = alt((
+        preceded(
+            tag::<_, _, OracleError<'_>>("the number of "),
+            nom_quantity::parse_type_count_on_battlefield_clause,
+        ),
+        nom_quantity::parse_quantity_ref,
+    ))
+    .parse(rest)
+    .ok()?;
     Some((
         rest,
         comparator,
@@ -5933,6 +6268,16 @@ pub(super) fn strip_routed_suffix_conditional(
     }
 
     if let Some(cond) = parse_its_a_type_condition(condition_core, ctx) {
+        return (general(cond), effect_text);
+    }
+
+    // CR 201.2a: "the same name" is the declared target's name, so the clause
+    // needs a gated instruction that declares one.
+    if let Some(cond) = nom_parse_lower(condition_core, |input| {
+        all_consuming(parse_same_name_as_target_present).parse(input)
+    })
+    .filter(|_| effect_has_declared_target(effect_prefix, ctx))
+    {
         return (general(cond), effect_text);
     }
 
@@ -6737,6 +7082,15 @@ pub(super) fn parse_condition_text_in(text: &str, ctx: &ParseContext) -> Option<
             }
         }
     }
+    // CR 702.110b: only a triggered ability has an exploit event to read.
+    if ctx.in_trigger {
+        let lower = text.trim().trim_end_matches('.').to_lowercase();
+        if let Some(condition) = nom_parse_lower(&lower, |input| {
+            all_consuming(parse_exploited_creature_condition).parse(input)
+        }) {
+            return Some(condition);
+        }
+    }
     parse_condition_text(text)
         .filter(|condition| !(ctx.in_trigger && reads_cast_time_snapshot(condition)))
 }
@@ -7338,7 +7692,10 @@ fn parse_paid_x_condition_text(text: &str) -> Option<AbilityCondition> {
     let lower = text.to_ascii_lowercase();
     let (comparator, amount) = nom_parse_lower(&lower, |input| {
         all_consuming(|input| {
-            let (rest, _) = tag::<_, _, OracleError<'_>>("x is ").parse(input)?;
+            // CR 107.3a: X keeps its announced value while the spell is on the
+            // stack, so "was" (Delve too Deep) asks the same question as "is".
+            let (rest, _) =
+                alt((tag::<_, _, OracleError<'_>>("x is "), tag("x was "))).parse(input)?;
             let (rest, amount) = nom_primitives::parse_number(rest)?;
             let (rest, comparator) = alt((
                 value(Comparator::GE, tag::<_, _, OracleError<'_>>(" or more")),
@@ -7843,7 +8200,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         .or_else(|| parse_control_count_as_ability_condition(&cond_text))
         .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text));
 
-    if let ContinuationAst::DigFromAmongFilterUnreadable { fragment } = alt_continuation {
+    if let ContinuationAst::SelectionFilterUnreadable { fragment, .. } = alt_continuation {
         return Some(unreadable_dig_alternative(text, kind, fragment, condition));
     }
     let ContinuationAst::DigFromAmong {
@@ -8380,7 +8737,7 @@ pub(crate) fn static_condition_to_ability_condition(
                 variant: *variant,
             })
         }
-        // CR 725.1 + CR 109.5: only the controller-scoped monarch gate has an
+        // CR 726.1 + CR 109.5: only the controller-scoped monarch gate has an
         // `AbilityCondition` counterpart. `AbilityCondition` has no player axis,
         // so a scoped monarch gate must NOT be lowered — dropping the scope here
         // would silently rebind "that player is the monarch" to the ability's
@@ -8705,6 +9062,9 @@ pub(crate) fn static_condition_to_ability_condition(
         // (via `TriggerCondition::SourceIsHarnessed` / Layer 6), never an
         // effect-resolution-time `AbilityCondition` — mirror `SourceIsMonstrous`.
         | StaticCondition::SourceIsHarnessed
+        // CR 720.3b: the solved designation gates a Case's Solved static ability
+        // (CR 702.169b); it has no effect-resolution (`AbilityCondition`) form.
+        | StaticCondition::SourceIsSolved
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::RingLevelAtLeast { .. }
@@ -8717,7 +9077,7 @@ pub(crate) fn static_condition_to_ability_condition(
         // CR 702.166a: Bargain payment is a cost-determination predicate with no
         // effect-resolution (`AbilityCondition`) equivalent.
         | StaticCondition::AdditionalCostPaid
-        // CR 725.1: "there is no monarch" is a trigger-only intervening-if; no
+        // CR 726.1: "there is no monarch" is a trigger-only intervening-if; no
         // `AbilityCondition` monarch variant beyond `IsMonarch` exists.
         | StaticCondition::NoMonarch
         // CR 702.11b + CR 120.3: "has dealt damage since entering" is a static-only
@@ -8867,6 +9227,7 @@ fn source_zone_ability_condition(sc: &StaticCondition) -> Option<AbilityConditio
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }
@@ -9794,7 +10155,7 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
-    // CR 702.145d + CR 731.1: "it's neither day nor night" — Daybound/Nightbound ETB initialization.
+    // CR 702.145d + CR 732.1: "it's neither day nor night" — Daybound/Nightbound ETB initialization.
     if tag::<_, _, OracleError<'_>>("it's neither day nor night")
         .parse(lower.as_str())
         .is_ok()
@@ -10025,13 +10386,7 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // moved zones; check its last-known information via TargetMatchesFilter { use_lki }.
     // Distinct from present-tense "it's a [type]" which uses RevealedHasCardType.
     {
-        let mut lki_prefix = alt((
-            value(true, tag::<_, _, OracleError<'_>>("it was not a ")),
-            value(true, tag("it wasn't a ")),
-            value(false, tag("it was a ")),
-            value(false, tag("it was an ")),
-        ));
-        if let Ok((rest, negated_lki)) = lki_prefix.parse(lower.as_str()) {
+        if let Ok((rest, (polarity, ReferentTense::Past))) = parse_kind_gate_head(lower.as_str()) {
             // Strip trailing " card" / " card." before delegating to parse_type_phrase_folding.
             let type_text = rest
                 .trim_end_matches('.')
@@ -10044,9 +10399,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                     &mut ctx.clone_player_antecedents(),
                 );
             if !matches!(filter, TargetFilter::Any) && leftover.trim().is_empty() {
-                return Some(maybe_negate(
-                    referent_condition(filter, ReferentTense::Past, ObjectScope::Target, None),
-                    negated_lki,
+                return Some(lower_referent_filter(
+                    filter,
+                    polarity,
+                    ReferentTense::Past,
+                    ObjectScope::Target,
                 ));
             }
         }
@@ -10058,16 +10415,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // (e.g., Garna, Bloodfist of Keld: "draw a card if it was attacking").
     {
         let mut parse_status = (
-            alt((
-                value(
-                    true,
-                    alt((
-                        tag::<_, _, OracleError<'_>>("it wasn't "),
-                        tag("it was not "),
-                    )),
-                ),
-                value(false, tag("it was ")),
-            )),
+            preceded(
+                tag::<_, _, OracleError<'_>>("it"),
+                parse_past_copula_polarity,
+            ),
             alt((
                 value(
                     FilterProp::Attacking {
@@ -10079,53 +10430,27 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                 value(FilterProp::Blocking, tag("blocking")),
             )),
         );
-        if let Ok((rest, (negated, prop))) = parse_status.parse(lower.as_str()) {
+        if let Ok((rest, (polarity, prop))) = parse_status.parse(lower.as_str()) {
             if rest.trim().is_empty() {
-                let cond = referent_condition(
+                return Some(lower_referent_filter(
                     TargetFilter::Typed(TypedFilter {
                         properties: vec![prop],
                         ..Default::default()
                     }),
+                    polarity,
                     ReferentTense::Past,
                     ObjectScope::Target,
-                    None,
-                );
-                return Some(maybe_negate(cond, negated));
+                ));
             }
         }
     }
 
     // CR 608.2c + CR 205.3a: Article choice must not affect anaphoric subtype gates.
-    let (negated, rest_after_prefix) = if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("it's not a "),
-        tag("it's not an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (true, Some(rest))
-    } else if let Ok((rest, _)) =
-        alt((tag::<_, _, OracleError<'_>>("it's a "), tag("it's an "))).parse(lower.as_str())
-    {
-        (false, Some(rest))
-    } else if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("that card is a "),
-        tag("that card is an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (false, Some(rest))
-    } else if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("it isn't a "),
-        tag("it isn't an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (true, Some(rest))
-    } else {
-        (false, None)
-    };
-
-    if let Some(rest) = rest_after_prefix {
+    if let Ok((rest, (polarity, ReferentTense::Present))) = parse_kind_gate_head(lower.as_str()) {
+        let negated = match polarity {
+            ReferentPolarity::Affirmative => false,
+            ReferentPolarity::Negative => true,
+        };
         let rest = rest.trim_end_matches(" card").trim();
         // CR 608.2c: "permanent" is not a CoreType — gate on it via the existing
         // parse_type_phrase_folding building block + TargetMatchesFilter, keeping this handler
@@ -10137,9 +10462,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                     &mut ctx.clone_player_antecedents(),
                 );
             if !matches!(filter, TargetFilter::Any) && leftover.trim().is_empty() {
-                return Some(maybe_negate(
-                    referent_condition(filter, ReferentTense::Present, ObjectScope::Target, None),
-                    negated,
+                return Some(lower_referent_filter(
+                    filter,
+                    polarity,
+                    ReferentTense::Present,
+                    ObjectScope::Target,
                 ));
             }
         }
@@ -10206,9 +10533,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         // CR 608.2c + CR 205.3a: "it's a [subtype]" (Goblin, Aura, Equipment, ...).
         // The CoreType match above only covers card types; subtypes route through
         // the parse_type_phrase_folding building block + TargetMatchesFilter, exactly like
-        // the "permanent" arm. Subtype disjunctions ("Goblin or Orc") are handled by
-        // parse_type_phrase_folding's Or support; an unparseable remainder leaves non-empty
-        // leftover and falls through to parse_inner_condition.
+        // the "permanent" arm. A subtype disjunction ("Goblin or Orc") parses to an
+        // `Or` filter, taken here when every leg names a subtype; an unparseable
+        // remainder leaves non-empty leftover and falls through to
+        // parse_inner_condition.
         //
         // The `references_subtype` gate is load-bearing: parse_type_phrase_folding also
         // consumes CoreType phrases the explicit `match` above already owns
@@ -10220,27 +10548,22 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
             rest,
             &mut ctx.clone_player_antecedents(),
         );
-        if let TargetFilter::Typed(typed) = &filter {
-            if leftover.trim().is_empty()
-                && typed
-                    .type_filters
-                    .iter()
-                    .any(type_filter_references_subtype)
-            {
-                // CR 608.2h + CR 400.7 + CR 603.2: "it's a Saga spell" in a cast trigger
-                // names the spell the event names, so it binds the event object (read
-                // through the spell's last known information once it has left the stack,
-                // Dathon: a countered copy ceases to exist) rather than the live target.
-                let subject = if names_spell_phrase(rest) {
-                    spell_referent_scope(ctx)
-                } else {
-                    ObjectScope::Target
-                };
-                return Some(maybe_negate(
-                    referent_condition(filter.clone(), ReferentTense::Present, subject, None),
-                    negated,
-                ));
-            }
+        if leftover.trim().is_empty() && target_filter_references_subtype(&filter) {
+            // CR 608.2h + CR 400.7 + CR 603.2: "it's a Saga spell" in a cast trigger
+            // names the spell the event names, so it binds the event object (read
+            // through the spell's last known information once it has left the stack,
+            // Dathon: a countered copy ceases to exist) rather than the live target.
+            let subject = if names_spell_phrase(rest) {
+                spell_referent_scope(ctx)
+            } else {
+                ObjectScope::Target
+            };
+            return Some(lower_referent_filter(
+                filter,
+                polarity,
+                ReferentTense::Present,
+                subject,
+            ));
         }
     }
 
@@ -11193,7 +11516,8 @@ fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
         return Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: DieResultFilter::Exact(vec![face]),
+                    filter: Some(DieResultFilter::Exact(vec![face])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,
@@ -12056,6 +12380,220 @@ mod tests {
     use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
 
+    /// CR 608.2c: one reader for every subject, copula and article of a kind gate.
+    #[test]
+    fn kind_gate_head_reads_every_subject_copula_and_article() {
+        // (copula, negated, past)
+        let copulas = [
+            (" is ", false, false),
+            ("'s ", false, false),
+            (" isn't ", true, false),
+            (" is not ", true, false),
+            ("'s not ", true, false),
+            (" was ", false, true),
+            (" wasn't ", true, true),
+            (" was not ", true, true),
+        ];
+        for subject in ["it", "that card"] {
+            for (copula, negated, past) in copulas {
+                for article in ["a ", "an "] {
+                    let input = format!("{subject}{copula}{article}x");
+                    let (rest, (polarity, tense)) =
+                        parse_kind_gate_head(&input).expect("kind gate head");
+                    assert_eq!(rest, "x", "{input}");
+                    assert_eq!(
+                        matches!(polarity, ReferentPolarity::Negative),
+                        negated,
+                        "{input}"
+                    );
+                    assert_eq!(matches!(tense, ReferentTense::Past), past, "{input}");
+                }
+            }
+        }
+        assert!(parse_kind_gate_head("it's green").is_err());
+        assert!(parse_kind_gate_head("that creature is a ").is_err());
+    }
+
+    /// CR 205.3m: a disjunction of subtypes is one target gate over both legs.
+    #[test]
+    fn subtype_disjunction_gate_reads_both_legs() {
+        let condition = try_nom_condition_as_ability_condition(
+            "it's a Wolf or Werewolf",
+            &mut ParseContext::default(),
+        );
+        let Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Or { filters },
+            ..
+        }) = condition
+        else {
+            panic!("expected an Or target gate, got {condition:?}");
+        };
+        assert_eq!(filters.len(), 2);
+        assert!(filters.iter().all(target_filter_references_subtype));
+    }
+
+    /// CR 205.3m: a disjunction with a card-type leg is not the subtype arm's.
+    #[test]
+    fn mixed_disjunction_is_not_a_subtype_gate() {
+        let mixed = try_nom_condition_as_ability_condition(
+            "it's a creature or Vehicle",
+            &mut ParseContext::default(),
+        );
+        assert!(
+            !matches!(mixed, Some(AbilityCondition::TargetMatchesFilter { .. })),
+            "{mixed:?}"
+        );
+        let single =
+            try_nom_condition_as_ability_condition("it's a Vehicle", &mut ParseContext::default());
+        assert!(
+            matches!(single, Some(AbilityCondition::TargetMatchesFilter { .. })),
+            "{single:?}"
+        );
+    }
+
+    /// CR 105.2: "a green card" tests the color alone; only "a green creature"
+    /// adds the card type.
+    #[test]
+    fn color_gate_noun_adds_only_the_creature_type() {
+        for (text, type_filters) in [
+            ("it's a green card", vec![]),
+            ("it's green", vec![]),
+            ("it's a green creature", vec![TypeFilter::Creature]),
+        ] {
+            let condition = parse_target_color_condition_text(text);
+            let Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(filter),
+                ..
+            }) = condition
+            else {
+                panic!("expected a color gate for {text}, got {condition:?}");
+            };
+            assert_eq!(filter.type_filters, type_filters, "{text}");
+            assert_eq!(
+                filter.properties,
+                vec![FilterProp::HasColor {
+                    color: ManaColor::Green
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 400.7j + CR 608.2c: only a present-tense gate on the node's own target
+    /// converts to the entry gate, and a negation moves inside the filter.
+    #[test]
+    fn referent_gate_converts_to_the_entry_gate() {
+        let wolf = TargetFilter::Typed(TypedFilter::default().subtype("Wolf".to_string()));
+        let gate = |polarity, tense| {
+            lower_referent_filter(wolf.clone(), polarity, tense, ObjectScope::Target)
+        };
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Affirmative,
+                ReferentTense::Present
+            )),
+            Some(entered_this_way_gate(wolf.clone()))
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Negative,
+                ReferentTense::Present
+            )),
+            Some(entered_this_way_gate(TargetFilter::Not {
+                filter: Box::new(wolf.clone())
+            }))
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Affirmative,
+                ReferentTense::Past
+            )),
+            None
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&lower_referent_filter(
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }])),
+                ReferentPolarity::Affirmative,
+                ReferentTense::Present,
+                ObjectScope::Target,
+            )),
+            None,
+            "a mana value gate is not a kind gate"
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&AbilityCondition::RevealedHasCardType {
+                card_types: vec![CoreType::Creature],
+                additional_filter: None,
+                subtype_filter: None,
+            }),
+            None
+        );
+    }
+
+    /// The first gate on the ability's sub-ability chain.
+    fn first_chain_gate(head: &AbilityDefinition) -> Option<&AbilityCondition> {
+        std::iter::successors(Some(head), |def| def.sub_ability.as_deref())
+            .find_map(|def| def.condition.as_ref())
+    }
+
+    /// CR 608.2c: gates on an announced target, and the "this way" attach gate,
+    /// keep their referent. Defy Death also moves to the battlefield.
+    #[test]
+    fn announced_target_and_moved_card_gates_keep_their_referent() {
+        for (name, types, text) in [
+            (
+                "Defy Death",
+                "Sorcery",
+                "Return target creature card from your graveyard to the battlefield. If it's an Angel, put two +1/+1 counters on it.",
+            ),
+            (
+                "Rush the Room",
+                "Instant",
+                "Target creature gets +1/+0 and gains first strike until end of turn. If it's a Goblin or Orc, it also gains haste until end of turn.",
+            ),
+            (
+                "Cemetery Recruitment",
+                "Sorcery",
+                "Return target creature card from your graveyard to your hand. If it's a Zombie card, draw a card.",
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+            let gate = first_chain_gate(&parsed.abilities[0]);
+            assert!(
+                matches!(
+                    gate,
+                    Some(AbilityCondition::TargetMatchesFilter { use_lki: false, .. })
+                ),
+                "{name}: {gate:?}"
+            );
+        }
+        let parsed = parse_oracle_text(
+            "Flying, haste\nAt the beginning of combat on your turn, you may put an artifact card from your hand onto the battlefield. If it's an Equipment, attach it to The Invincible Iron Man.",
+            "The Invincible Iron Man",
+            &["Flying".to_string(), "Haste".to_string()],
+            &["Artifact".to_string(), "Creature".to_string()],
+            &["Human".to_string(), "Hero".to_string()],
+        );
+        let gate = parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .and_then(first_chain_gate);
+        assert!(
+            matches!(
+                gate,
+                Some(AbilityCondition::ZoneChangedThisWay {
+                    destination: None,
+                    ..
+                })
+            ),
+            "{gate:?}"
+        );
+    }
+
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
     #[test]
     fn additional_cost_instead_supertype_predicate_consumes_the_whole_property() {
@@ -12076,6 +12614,86 @@ mod tests {
             parse_cost_paid_object_matches_filter_condition("the sacrificed land was snowy")
                 .is_none()
         );
+    }
+
+    /// CR 115.1a + CR 608.2c: Hidetsugu's Second Rite targets the player its
+    /// condition names; the life total stays a check made on resolution.
+    #[test]
+    fn leading_target_player_condition_declares_the_target_and_gates_the_effect() {
+        let parsed = parse_oracle_text(
+            "If target player has exactly 10 life, Hidetsugu's Second Rite deals 10 damage to \
+             that player.",
+            "Hidetsugu's Second Rite",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability, got {:?}", parsed.abilities);
+        };
+        assert!(
+            matches!(
+                &*ability.effect,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 10 },
+                    target: TargetFilter::Player,
+                    ..
+                }
+            ),
+            "{:?}",
+            ability.effect
+        );
+        assert_eq!(
+            ability.condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Target,
+                    },
+                },
+                comparator: Comparator::EQ,
+                rhs: QuantityExpr::Fixed { value: 10 },
+            })
+        );
+        assert!(ability.sub_ability.is_none());
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    /// The hoist needs both halves: a condition that is understood and a body that names the
+    /// target player as "that player".
+    #[test]
+    fn target_player_condition_is_hoisted_only_into_that_player() {
+        let strip =
+            |text| strip_target_declaring_player_conditional(text, &ParseContext::default());
+        // Synthetic: no printed card has this "target opponent" body (nearest: Hidetsugu's
+        // Second Rite, "target player").
+        let (_, body) =
+            strip("If target opponent has exactly 10 life, ~ deals 10 damage to that player.")
+                .expect("a target opponent is declared the same way");
+        assert_eq!(body, "~ deals 10 damage to target opponent.");
+
+        for (reason, text) in [
+            (
+                "Balance of Power's body does not name the player",
+                "If target opponent has more cards in hand than you, draw cards equal to the \
+                 difference.",
+            ),
+            (
+                "Vraska, Betrayal's Sting's body says \"they\"",
+                "If target player has fewer than nine poison counters, they get a number of \
+                 poison counters equal to the difference.",
+            ),
+            (
+                "synthetic: a condition that is not understood stays in place",
+                "If target player has exactly 10 dreams, ~ deals 10 damage to that player.",
+            ),
+        ] {
+            assert!(strip(text).is_none(), "{reason}");
+        }
     }
 
     /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
@@ -12684,6 +13302,30 @@ mod tests {
     }
 
     #[test]
+    fn strip_milled_shared_quality_conditional_reads_discarded_card_types() {
+        let (cond, rest) = strip_milled_shared_quality_conditional(
+            "If two cards that share a card type are discarded this way, draw a card",
+        );
+        assert_eq!(rest, "draw a card");
+        assert!(
+            matches!(
+                cond,
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountBySharedQuality {
+                            quality: SharedQuality::CardType,
+                            ..
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 2 },
+                })
+            ),
+            "got {cond:?}"
+        );
+    }
+
+    #[test]
     fn strip_milled_shared_quality_conditional_maps_grindstone_gate() {
         let (cond, rest) = strip_milled_shared_quality_conditional(
             "if two cards that share a color were milled this way, repeat this process",
@@ -12708,6 +13350,40 @@ mod tests {
                 })
             ),
             "got {cond:?}"
+        );
+    }
+
+    /// SHAPE: a type word narrows the milled cards that are compared.
+    #[test]
+    fn strip_milled_shared_quality_conditional_keeps_the_type_word() {
+        let (cond, rest) = strip_milled_shared_quality_conditional(
+            "if two nonland cards that share a color were milled this way, repeat this process",
+        );
+        assert_eq!(rest, "repeat this process");
+        let Some(AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::ObjectCountBySharedQuality {
+                            filter: TargetFilter::And { filters },
+                            ..
+                        },
+                },
+            ..
+        }) = cond
+        else {
+            panic!("expected a filtered shared-quality check, got {cond:?}");
+        };
+        assert!(
+            matches!(
+                filters.as_slice(),
+                [TargetFilter::LastZoneChanged, TargetFilter::Typed(typed)]
+                    if matches!(
+                        typed.type_filters.as_slice(),
+                        [TypeFilter::Non(inner)] if **inner == TypeFilter::Land
+                    )
+            ),
+            "got {filters:?}"
         );
     }
 
@@ -12851,7 +13527,10 @@ mod tests {
             conditions.as_slice(),
             [
                 AbilityCondition::ControllerControlsMatching { .. },
-                AbilityCondition::ZoneChangedThisWay { .. }
+                AbilityCondition::ZoneChangedThisWay {
+                    destination: Some(Zone::Hand),
+                    ..
+                }
             ]
         ));
     }
@@ -12876,6 +13555,51 @@ mod tests {
             ),
             "got {cond:?}"
         );
+    }
+
+    /// CR 608.2c + CR 122.5: "counters are moved / removed this way" reads the
+    /// preceding move's or removal's total.
+    #[test]
+    fn counters_moved_or_removed_this_way_is_previous_effect_amount() {
+        for (head, expected_comparator, expected_value) in [
+            (
+                "one or more +1/+1 counters are moved this way",
+                Comparator::GE,
+                1,
+            ),
+            ("no counters were removed this way", Comparator::EQ, 0),
+            (
+                "three or more charge counters were removed this way",
+                Comparator::GE,
+                3,
+            ),
+            ("exactly one counter was moved this way", Comparator::EQ, 1),
+        ] {
+            let (cond, body) = strip_if_you_do_conditional(&format!("if {head}, draw a card"));
+            assert_eq!(body, "draw a card", "{head}");
+            assert!(
+                matches!(
+                    cond,
+                    Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::PreviousEffectAmount { .. }
+                        },
+                        comparator,
+                        rhs: QuantityExpr::Fixed { value },
+                    }) if comparator == expected_comparator && value == expected_value
+                ),
+                "{head}: got {cond:?}"
+            );
+        }
+        for head in [
+            "the last cage counter is removed this way",
+            "one or more counters are removed from ~ this way",
+            "one or more counters are put on ~ this way",
+            "one or more +1/+1 counters are moved",
+        ] {
+            let (cond, _) = strip_if_you_do_conditional(&format!("if {head}, draw a card"));
+            assert!(cond.is_none(), "{head}: got {cond:?}");
+        }
     }
 
     /// CR 102.2 / CR 102.3 + CR 603.2b + CR 608.2c: a leading
@@ -16321,6 +17045,36 @@ mod tests {
     }
 
     #[test]
+    fn leading_that_card_was_all_colors_counts_five_colors() {
+        let (condition, body) = strip_leading_general_conditional(
+            "If that card was all colors, draw a card and create two Treasure tokens.",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(body, "draw a card and create two Treasure tokens.");
+        let Some(AbilityCondition::TargetMatchesFilter {
+            filter,
+            use_lki,
+            subject,
+            ..
+        }) = condition
+        else {
+            panic!("expected TargetMatchesFilter, got {condition:?}");
+        };
+        assert!(use_lki);
+        assert_eq!(subject, ObjectScope::Target);
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("expected typed color filter");
+        };
+        assert_eq!(
+            filter.properties,
+            vec![FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            }]
+        );
+    }
+
+    #[test]
     fn leading_this_enchantment_isnt_creature_checks_source_type() {
         let (condition, body) = strip_leading_general_conditional(
             "If this enchantment isn't a creature, it becomes a 3/3 Angel creature with flying.",
@@ -16647,6 +17401,47 @@ mod tests {
             ))),
             "aggregate filter should be creatures on the battlefield, got {filter:?}"
         );
+    }
+
+    /// CR 201.2a + CR 608.2c: Retraced Image's trailing name check gates the
+    /// move of the revealed card. Mitotic Manipulation's pick from a looked-at
+    /// pile keeps its reading as the look's own filter.
+    #[test]
+    fn same_name_as_a_permanent_rider_gates_the_moved_card() {
+        let name_match = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::NameMatchesAnyPermanent { controller: None },
+        ]));
+        let retraced = parse_effect_chain(
+            "Reveal a card in your hand, then put that card onto the battlefield if it has the same name as a permanent.",
+            AbilityKind::Spell,
+        );
+        let moved = retraced
+            .sub_ability
+            .as_deref()
+            .and_then(|reveal| reveal.sub_ability.as_deref())
+            .expect("the move follows the pick and its reveal");
+        assert!(matches!(*moved.effect, Effect::ChangeZone { .. }));
+        assert_eq!(
+            moved.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: name_match.clone(),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            })
+        );
+
+        let mitotic = parse_effect_chain(
+            "Look at the top seven cards of your library. You may put one of those cards onto the battlefield if it has the same name as a permanent. Put the rest on the bottom of your library in any order.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(&*mitotic.effect, Effect::Dig { filter, .. } if *filter == name_match),
+            "{:?}",
+            mitotic.effect
+        );
+        assert_eq!(mitotic.condition, None);
+        assert!(mitotic.sub_ability.is_none());
     }
 
     /// CR 608.2c + CR 202.3 + CR 201.2a + CR 208.1: the trailing same-quality
@@ -19045,6 +19840,161 @@ mod tests {
         assert!(!use_lki, "present-tense 'isn't untapped' reads live state");
     }
 
+    /// CR 702.112b: Enshrouding Mist "it's renowned", and the negated past form.
+    #[test]
+    fn reflexive_renowned_reads_tense_and_polarity() {
+        let cond = parse_target_reflexive_property_condition_text("it's renowned").unwrap();
+        assert_eq!(single_prop(&cond), (&FilterProp::Renowned, false));
+
+        let cond = parse_target_reflexive_property_condition_text("that creature wasn't renowned")
+            .unwrap();
+        let AbilityCondition::Not { condition } = &cond else {
+            panic!("expected Not, got {cond:?}");
+        };
+        assert_eq!(single_prop(condition), (&FilterProp::Renowned, true));
+    }
+
+    /// CR 107.3a: "X was N or greater" (Delve too Deep) asks the announced X.
+    #[test]
+    fn paid_x_condition_reads_past_tense() {
+        for (text, comparator, value) in [
+            ("X was 7 or greater", Comparator::GE, 7),
+            ("X was 2 or fewer", Comparator::LE, 2),
+        ] {
+            assert_eq!(
+                parse_paid_x_condition_text(text),
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CostXPaid,
+                    },
+                    comparator,
+                    rhs: QuantityExpr::Fixed { value },
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 201.2a: Winnow's trailing condition counts other permanents that share
+    /// the declared target's name; without a declared target it isn't read.
+    #[test]
+    fn same_name_as_target_condition_needs_a_declared_target() {
+        let (condition, effect) = strip_suffix_conditional(
+            "Destroy target nonland permanent if another permanent with the same name is on the battlefield",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(effect, "Destroy target nonland permanent");
+        assert_eq!(
+            condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                            FilterProp::SameNameAsParentTarget,
+                            FilterProp::DistinctFrom {
+                                reference: Box::new(TargetFilter::ParentTarget),
+                            },
+                        ])),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
+
+        let (condition, _) = strip_suffix_conditional(
+            "counter it if another permanent with the same name is on the battlefield",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(condition, None);
+    }
+
+    /// CR 702.110b + CR 608.2h: Henry Wu's condition reads the exploit event's
+    /// creature as it last existed, and only a triggered ability has that event.
+    #[test]
+    fn exploited_creature_condition_reads_the_trigger_event() {
+        let text = "the exploited creature had power 3 or greater";
+        let ctx = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_condition_text_in(text, &ctx),
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::PtComparison {
+                        stat: PtStat::Power,
+                        scope: PtValueScope::Current,
+                        comparator: Comparator::GE,
+                        value: QuantityExpr::Fixed { value: 3 },
+                    },
+                ])),
+                use_lki: true,
+                subject_slot: None,
+                subject: ObjectScope::EventTarget,
+            })
+        );
+        assert_eq!(
+            parse_condition_text_in(text, &ParseContext::default()),
+            None
+        );
+    }
+
+    /// CR 207.2c: Wild Slash's "Ferocious" adds nothing to its printed "if". The
+    /// derived reading is one creature you control with power 4 or greater.
+    #[test]
+    fn ability_word_prevention_line_keeps_its_condition() {
+        let root_condition = |line: &str| {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                &format!("{line}\nWild Slash deals 2 damage to any target."),
+                "Wild Slash",
+                &[],
+                &["Instant".to_string()],
+                &[],
+            );
+            assert!(matches!(
+                parsed.abilities[0].effect.as_ref(),
+                Effect::AddRestriction { .. }
+            ));
+            parsed.abilities[0].condition.clone()
+        };
+        let printed = root_condition(
+            "Ferocious \u{2014} If you control a creature with power 4 or greater, damage can't be prevented this turn.",
+        );
+        assert_eq!(
+            printed,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .controller(ControllerRef::You)
+                                .properties(vec![
+                                    FilterProp::PtComparison {
+                                        stat: PtStat::Power,
+                                        scope: PtValueScope::Current,
+                                        comparator: Comparator::GE,
+                                        value: QuantityExpr::Fixed { value: 4 },
+                                    },
+                                    FilterProp::InZone {
+                                        zone: Zone::Battlefield,
+                                    },
+                                ]),
+                        ),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
+        assert_eq!(
+            printed,
+            root_condition(
+                "If you control a creature with power 4 or greater, damage can't be prevented this turn.",
+            )
+        );
+    }
+
     /// Sibling: negated present "that creature isn't attacking" → Not +
     /// use_lki:false. Proves the polarity AND tense axes are load-bearing on a
     /// runtime-supported predicate.
@@ -20977,7 +21927,8 @@ mod tests {
         let six_exactly_seven = Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: crate::types::ability::DieResultFilter::Exact(vec![6]),
+                    filter: Some(DieResultFilter::Exact(vec![6])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,
@@ -21733,6 +22684,131 @@ mod referent_owner_tests {
                 QuantityExpr::Fixed { value: 16 }
             )),
             "Lily Bowen (boundary B1)"
+        );
+
+        // A game-value threshold on the instruction's own declared target.
+        let against = |stat, comparator, threshold| {
+            referent_condition(
+                stat_threshold_filter(stat, comparator, threshold),
+                ReferentTense::Present,
+                ObjectScope::Target,
+                None,
+            )
+        };
+        let game = |qty| QuantityExpr::Ref { qty };
+        let cost_paid_power = || {
+            game(QuantityRef::Power {
+                scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            })
+        };
+        let greatest_creature_power = game(QuantityRef::PropertyAggregate(
+            crate::types::ability::PropertyAggregate::new(
+                crate::types::ability::AggregateFunction::Max,
+                ObjectProperty::Power,
+                crate::types::ability::CardTypeSetSource::Objects {
+                    filter: TargetFilter::Typed(TypedFilter::creature()),
+                },
+            )
+            .expect("object property aggregate is valid"),
+        ));
+        for (card, text, stat, comparator, threshold) in [
+            (
+                "Titan's Presence",
+                "Exile target creature if its power is less than or equal to the revealed card's power",
+                PtStat::Power,
+                Comparator::LE,
+                cost_paid_power(),
+            ),
+            (
+                "Getaway Glamer",
+                "Destroy target creature if no other creature has greater power",
+                PtStat::Power,
+                Comparator::GE,
+                greatest_creature_power,
+            ),
+            (
+                "Desperate Plea",
+                "Return target creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power",
+                PtStat::Power,
+                Comparator::LE,
+                cost_paid_power(),
+            ),
+            (
+                "Exert Influence",
+                "Gain control of target creature if its power is less than or equal to the number of colors of mana spent to cast this spell",
+                PtStat::Power,
+                Comparator::LE,
+                game(QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric: CastManaSpentMetric::DistinctColors,
+                }),
+            ),
+            (
+                "Ghastly Demise",
+                "Destroy target nonblack creature if its toughness is less than or equal to the number of cards in your graveyard",
+                PtStat::Toughness,
+                Comparator::LE,
+                game(QuantityRef::GraveyardSize {
+                    player: PlayerScope::Controller,
+                }),
+            ),
+            (
+                "Unified Strike",
+                "Exile target attacking creature if its power is less than or equal to the number of Soldiers on the battlefield",
+                PtStat::Power,
+                Comparator::LE,
+                game(QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::default()
+                            .subtype("Soldier".to_string())
+                            .properties(vec![FilterProp::InZone {
+                                zone: Zone::Battlefield,
+                            }]),
+                    ),
+                }),
+            ),
+            (
+                "Sage-Eye Avengers",
+                "Return target creature to its owner's hand if its power is less than this creature's power",
+                PtStat::Power,
+                Comparator::LT,
+                game(QuantityRef::Power {
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                }),
+            ),
+        ] {
+            let (condition, _) = strip_property_conditional(text, &target_ctx);
+            assert_eq!(
+                condition,
+                Some(against(stat, comparator, threshold)),
+                "{card}"
+            );
+        }
+    }
+
+    /// The binding of "its" for a target outside the battlefield (Desperate Plea). An
+    /// untargeted instruction announces no role and stays unstripped.
+    #[test]
+    fn property_conditional_binds_its_to_a_graveyard_card_target() {
+        let ctx = ParseContext::default();
+        let targeted = "Return target creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power";
+        let (condition, _) = strip_property_conditional(targeted, &ctx);
+        assert!(
+            matches!(
+                condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    ..
+                })
+            ),
+            "reach guard: {condition:?}"
+        );
+        let untargeted = "Return a creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power";
+        assert_eq!(
+            strip_property_conditional(untargeted, &ctx),
+            (None, untargeted.to_string())
         );
     }
 

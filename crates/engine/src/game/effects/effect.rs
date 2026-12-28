@@ -8,7 +8,7 @@ use crate::game::quantity::{
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
     EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
@@ -122,6 +122,7 @@ pub fn resolve(
                 // continuous effect for the rest of the turn (CR 611.2c).
                 if let ContinuousModification::GrantStaticAbility { definition } = modification {
                     snapshot_granted_cost_modifier(state, ability, definition);
+                    snapshot_granted_combat_tax(ability, definition);
                     // CR 611.2c + CR 608.2h: a granted graveyard cast
                     // permission modifies the rules of the game, so its
                     // card set stays live — but the information its filter
@@ -1342,7 +1343,7 @@ fn bind_transient_effect(
             }
         }
         // TriggeringSource is handled via early short-circuit to avoid target propagation bugs.
-        // CR 730.3c: the parent's chain set as its finder reads it: the members,
+        // CR 731.3c: the parent's chain set as its finder reads it: the members,
         // then the components this reader finds (D2, D7).
         Some(TargetFilter::ParentTarget) if ability.targets.is_empty() => {
             let tracked = state
@@ -2320,6 +2321,34 @@ fn snapshot_granted_cost_modifier(
     *amount = amount.scaled(multiplier);
 }
 
+/// CR 107.3a + CR 611.2d + CR 608.2h: a granted combat tax of {X} (War Tax,
+/// War Cadence) charges the X announced for the resolving ability. X is fixed
+/// here, once: the tax is read at later declarations, when neither the ability
+/// nor, necessarily, its source still exists.
+fn snapshot_granted_combat_tax(ability: &ResolvedAbility, definition: &mut StaticDefinition) {
+    if let (Some(x), Some(condition)) = (ability.chosen_x, definition.condition.as_mut()) {
+        concretize_combat_tax_x(condition, x);
+    }
+}
+
+fn concretize_combat_tax_x(condition: &mut StaticCondition, x: u32) {
+    match condition {
+        StaticCondition::UnlessPay { cost, scaling, .. } => match scaling {
+            UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => cost.concretize_x(x),
+            // CR 107.3c: the tax's own text defines X.
+            UnlessPayScaling::PerQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedAndQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedWithRef { .. } => {}
+        },
+        StaticCondition::And { conditions } => {
+            for condition in conditions {
+                concretize_combat_tax_x(condition, x);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn defended_scope_uses_source_controller_anchor(
     filter: &crate::types::triggers::AttackTargetFilter,
 ) -> bool {
@@ -3250,6 +3279,7 @@ mod tests {
             ..Default::default()
         });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -4227,6 +4257,7 @@ mod tests {
                 ..Default::default()
             });
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Object(recipient),
                 amount: 2,
@@ -6252,6 +6283,7 @@ mod tests {
     fn snapshot_replaces_event_context_amount_with_die_result() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: Default::default(),

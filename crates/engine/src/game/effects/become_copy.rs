@@ -11,10 +11,10 @@ use crate::game::layers::{remove_subtype_set, subtype_matches_core_types};
 use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
-    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
-    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetChoiceTiming, TargetFilter,
-    TargetRef, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerPrintedOrigin,
+    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient,
+    CostPaidObjectSnapshot, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
+    StaticDefinition, TargetChoiceTiming, TargetFilter, TargetRef, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
@@ -26,6 +26,32 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
+
+/// CR 400.7j + CR 608.2c: "that card" in a copy that follows a move is the one
+/// object the move put there. It becomes the copy step's own target, so an
+/// event referent can't stand in for it.
+pub(crate) fn bind_moved_pick(
+    chain: &mut ResolvedAbility,
+    source_id: ObjectId,
+    moved: &CostPaidObjectSnapshot,
+) {
+    if chain.source_id != source_id
+        || !chain.targets.is_empty()
+        || !matches!(
+            chain.effect,
+            Effect::BecomeCopy {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    {
+        return;
+    }
+    chain.replace_target_occurrences(vec![(
+        TargetRef::Object(moved.object_id),
+        Some(ObjectIncarnationRef::of(moved.object_id, moved.incarnation)),
+    )]);
+}
 
 /// CR 607.2a + CR 115.10a: "a card exiled with it" is an untargeted
 /// choice for the controller's optional self-copy. Once accepted, the
@@ -654,6 +680,9 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            // CR 613.1f: a layer-6 ability removal, not a copiable value — it
+            // is layered like `RemoveAllAbilities`, never folded into the copy.
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::RemoveType { .. }
             | ContinuousModification::RemoveSubtype { .. }
             | ContinuousModification::SetDynamicPower { .. }
@@ -1091,11 +1120,7 @@ fn granted_definition(
             });
         }
     }
-    definition.granting_object = None;
-    definition.grant_chain.clear();
-    definition.activated_ability_grant = None;
-    definition.activation_mana_spend_concession = None;
-    definition
+    definition.without_acquisition()
 }
 
 /// CR 707.2 + CR 400.7: an object's copiable values at one incarnation, read at
@@ -1181,8 +1206,19 @@ impl FoldableCopyException<'_> {
                 values.name = name.clone();
                 values.name_origin = crate::types::ability::CopiedNameOrigin::Exception;
             }
-            Self::SetPower { value } => values.power = Some(*value),
-            Self::SetToughness { value } => values.toughness = Some(*value),
+            // CR 208.4b: the exception also sets the base without a perpetual bonus.
+            Self::SetPower { value } => {
+                values.power = Some(*value);
+                if let Some((power, _)) = &mut values.perpetual_base_pt {
+                    *power = *value;
+                }
+            }
+            Self::SetToughness { value } => {
+                values.toughness = Some(*value);
+                if let Some((_, toughness)) = &mut values.perpetual_base_pt {
+                    *toughness = *value;
+                }
+            }
             Self::AddKeyword { keyword } => {
                 let added = !values.keywords.contains(keyword);
                 crate::game::keywords::grant_keyword_instance_into(
@@ -3978,6 +4014,31 @@ mod tests {
                 >= 1,
             "Persist copy must re-enter with a -1/-1 counter"
         );
+    }
+
+    /// CR 707.9b + CR 208.4b: an exception that sets power or toughness also sets that
+    /// half of the base without the perpetual bonus.
+    #[test]
+    fn a_folded_power_or_toughness_exception_sets_its_half_of_the_perpetual_base() {
+        let object = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Copy".to_string(),
+            Zone::Battlefield,
+        );
+        let mut values = crate::game::printed_cards::intrinsic_copiable_values(&object);
+        let mut fold = |perpetual_base_pt, exception: FoldableCopyException<'_>| {
+            values.perpetual_base_pt = perpetual_base_pt;
+            exception.apply(&mut values, None, &[]);
+            values.perpetual_base_pt
+        };
+        let power = FoldableCopyException::SetPower { value: &7 };
+        let toughness = FoldableCopyException::SetToughness { value: &8 };
+        assert_eq!(fold(Some((2, 3)), power), Some((7, 3)));
+        assert_eq!(fold(Some((2, 3)), toughness), Some((2, 8)));
+        assert_eq!(fold(None, power), None);
+        assert_eq!(fold(None, toughness), None);
     }
 
     /// CR 707.9a + CR 702.6a: the folded (copy effect) and stamped (copy token,

@@ -109,7 +109,7 @@ export function GameSetupPage() {
   const ceiling = useBestOfThreeCeiling(formatConfig?.format ?? null);
   const effectiveMatchType = cappedMatchType(matchType, ceiling);
   const bo3Disabled = playerCount !== 2 || ceiling !== "Bo3";
-  // CR 732.2a: combo (infinite-loop) detector opt-in, chosen here at creation and
+  // CR 733.2a: combo (infinite-loop) detector opt-in, chosen here at creation and
   // immutable once the game starts. Available at every player count.
   const loopDetection = usePreferencesStore((s) => s.lastLoopDetection);
   const setLoopDetection = usePreferencesStore((s) => s.setLastLoopDetection);
@@ -298,7 +298,7 @@ export function GameSetupPage() {
     const first = firstPlayer === "random" ? undefined : firstPlayer;
     const pileName = pileSourceParam(pile.source);
     const firstParam = first ? `&first=${first}` : "";
-    // CR 732.2a: carry the creation-time combo-detector opt-in into the game URL;
+    // CR 733.2a: carry the creation-time combo-detector opt-in into the game URL;
     // GamePage projects it onto the local MatchConfig. Omitted = Off (engine default).
     const loopMode = loopDetectionModeToQuery(loopDetection);
     const loopParam = loopMode ? `&loop=${loopMode}` : "";
@@ -719,7 +719,7 @@ export function GameSetupPage() {
                     </button>
                   </div>
 
-                  {/* CR 732.2a: combo (infinite-loop) detector opt-in, immutable once
+                  {/* CR 733.2a: combo (infinite-loop) detector opt-in, immutable once
                       the game starts. Offered at every player count (Commander infinites). */}
                   <label className="flex flex-col gap-1">
                     <span className="text-xs text-slate-400" title={t("common:comboDetector.title")}>

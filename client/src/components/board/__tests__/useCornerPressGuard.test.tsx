@@ -69,6 +69,26 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledTimes(2);
   });
 
+  it("takes a press over a picture that is in the second half of its fade", () => {
+    const { container } = render(<Panel press="endTurn" />);
+    const layer = document.createElement("div");
+    layer.className = "corner-action-fading";
+    const picture = document.createElement("div");
+    picture.style.opacity = "0.4";
+    picture.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 40 }) as DOMRect;
+    let progress = 0.49;
+    picture.getAnimations = () => [{ effect: { getComputedTiming: () => ({ progress }) } } as unknown as Animation];
+    layer.append(picture);
+    container.firstElementChild!.append(layer);
+    down();
+    click();
+    expect(act).not.toHaveBeenCalled();
+    progress = 0.5;
+    down();
+    click();
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
   it("drops a press that lands on a picture of an old button still fading out, and takes one once it has gone", () => {
     const { container } = render(<Panel press="endTurn" />);
     const layer = document.createElement("div");

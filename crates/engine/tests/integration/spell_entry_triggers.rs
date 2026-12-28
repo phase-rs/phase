@@ -36,7 +36,7 @@
 //!   this Siege enters, search your library for up to two basic land cards, put them onto
 //!   the battlefield tapped, then shuffle." // Awakened Skyclave: "Vigilance, haste\nAs
 //!   long as this creature is on the battlefield, it's a land in addition to its other
-//!   types.\n{T}: Add one mana of any color." (cast transformed, CR 712.8c + CR 712.13)
+//!   types.\n{T}: Add one mana of any color." (cast transformed, CR 712.6b + CR 712.10)
 //! - Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 
 use engine::database::card_db::CardDatabase;
@@ -516,7 +516,7 @@ fn e9_the_intervening_if_exclusion_is_per_definition() {
 #[test]
 fn e10_a_spell_cast_transformed_is_read_back_face_up() {
     // CR 310.12b + CR 120.3h: Lightning Bolt removes the Siege's last defense counter,
-    // and P0 casts it transformed. CR 712.8c + CR 712.13: it enters as Awakened
+    // and P0 casts it transformed. CR 712.6b + CR 712.10: it enters as Awakened
     // Skyclave, which has no triggered ability, so the front face's enters trigger
     // does not trigger.
     let db = db();

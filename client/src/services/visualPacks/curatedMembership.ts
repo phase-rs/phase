@@ -120,12 +120,14 @@ function orderedSourceContexts(sources: readonly SourcePrinting[]): SourcePrinti
   return [...sources].sort((left, right) => {
     const leftSet = left.setCode.toLowerCase();
     const rightSet = right.setCode.toLowerCase();
-    const leftCollector = left.collectorNumber.toLowerCase();
-    const rightCollector = right.collectorNumber.toLowerCase();
+    const leftNumber = left.collectorNumber ?? "";
+    const rightNumber = right.collectorNumber ?? "";
+    const leftCollector = leftNumber.toLowerCase();
+    const rightCollector = rightNumber.toLowerCase();
     return leftSet < rightSet ? -1 : leftSet > rightSet ? 1
       : leftCollector < rightCollector ? -1 : leftCollector > rightCollector ? 1
         : left.setCode < right.setCode ? -1 : left.setCode > right.setCode ? 1
-          : left.collectorNumber < right.collectorNumber ? -1 : left.collectorNumber > right.collectorNumber ? 1 : 0;
+          : leftNumber < rightNumber ? -1 : leftNumber > rightNumber ? 1 : 0;
   });
 }
 

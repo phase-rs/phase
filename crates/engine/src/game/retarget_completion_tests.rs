@@ -640,6 +640,172 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
     }
 }
 
+const JUDGMENT: &str =
+    "For any number of opponents, destroy target nonland permanent that player controls.";
+
+fn nth(player: u8) -> PlayerId {
+    PlayerId(player)
+}
+
+/// P1 casts Twincast on P0's `spell` and opens the copy's walk.
+fn twincast_by_p1(mut r: GameRunner, spell: ObjectId, twincast: ObjectId) -> GameRunner {
+    while !matches!(r.state().waiting_for, WaitingFor::Priority { player: P1 }) {
+        r.act(GameAction::PassPriority).expect("pass to P1");
+    }
+    r.cast(twincast).target_object(spell).commit();
+    drive_to_copy_walk(&mut r);
+    r
+}
+
+fn p1_twincast(s: &mut GameScenario) -> ObjectId {
+    s.add_spell_to_hand_from_oracle(P1, "Twincast", true, TWINCAST)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+/// P0's Windgrace's Judgment targets the first bear of each opponent of a table
+/// with `bears[i]` bears for player `i`; P1 has cast Twincast on it.
+fn judgment_walk(bears: &[usize]) -> (GameRunner, Vec<Vec<ObjectId>>) {
+    let mut s = GameScenario::new_n_player(bears.len() as u8, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let ids: Vec<Vec<ObjectId>> = bears
+        .iter()
+        .enumerate()
+        .map(|(player, &count)| {
+            (0..count)
+                .map(|_| {
+                    s.add_creature(nth(player as u8), "Grizzly Bears", 2, 2)
+                        .id()
+                })
+                .collect()
+        })
+        .collect();
+    let spell = free_spell(&mut s, "Windgrace's Judgment", JUDGMENT);
+    let twincast = p1_twincast(&mut s);
+    let mut r = s.build();
+    let targets: Vec<ObjectId> = ids[1..].iter().map(|own| own[0]).collect();
+    r.cast(spell).target_objects(&targets).commit();
+    (twincast_by_p1(r, spell, twincast), ids)
+}
+
+/// CR 115.7e + CR 102.3: the seats of a per-opponent spell are matched, not
+/// searched. With a free opponent every other opponent's permanent is offered;
+/// without one the first target can only stay, at two validator calls.
+#[test]
+fn per_opponent_seats_are_solved_by_matching() {
+    let (r, ids) = judgment_walk(&[5; 5]);
+    let state = r.state();
+    let (walk, _) = walk_of(&state.waiting_for).unwrap();
+    let search = search_of(state, &walk);
+    assert_eq!(search.len(), 4, "reach: one position per opponent");
+    assert_eq!(search.component_census(), (1, 1), "reach: one matched run");
+    let offered = search.offered(&[]);
+    let expected: BTreeSet<ObjectId> = [0, 2, 3, 4]
+        .iter()
+        .flat_map(|&player: &usize| ids[player].iter().copied())
+        .collect();
+    assert_eq!(object_set(&offered.alternatives), expected);
+    assert_eq!(offered.alternatives.len(), 20);
+    assert!(offered.can_keep);
+    assert!(
+        search.validator_calls() <= 42,
+        "{} validator calls",
+        search.validator_calls()
+    );
+
+    let (r, _) = judgment_walk(&[0, 5, 5, 5, 5]);
+    let state = r.state();
+    let (walk, _) = walk_of(&state.waiting_for).unwrap();
+    let search = search_of(state, &walk);
+    assert_eq!(
+        (search.len(), search.component_census()),
+        (4, (1, 1)),
+        "reach: the same matched run"
+    );
+    assert_eq!(search.slot_pools()[0].len(), 15, "reach: the pool is full");
+    let offered = search.offered(&[]);
+    assert_eq!(offered.alternatives, []);
+    assert!(offered.can_keep);
+    assert_eq!(search.validator_calls(), 2);
+}
+
+fn object_set(targets: &[TargetRef]) -> BTreeSet<ObjectId> {
+    targets
+        .iter()
+        .map(|target| match target {
+            TargetRef::Object(id) => *id,
+            TargetRef::Player(player) => panic!("{player:?} is not an object target"),
+        })
+        .collect()
+}
+
+/// CR 115.7e + CR 102.3: at every prefix the offered picks are exactly the ones
+/// some accepted one-per-opponent target set extends.
+#[test]
+fn per_opponent_seat_walk_matches_the_validator_at_every_prefix() {
+    let (r, _) = judgment_walk(&[2, 1, 2]);
+    let state = r.state();
+    let (walk, _) = walk_of(&state.waiting_for).unwrap();
+    assert_eq!(search_of(state, &walk).component_census(), (1, 1));
+    let checked = assert_walk_matches_brute_force(state);
+    assert!(checked > 4, "reach: the walk explored {checked} prefixes");
+}
+
+/// CR 115.3 + CR 115.7d: a target that changed controller keeps its announced
+/// opponent while it is kept, but would sit under its new controller where it is
+/// newly chosen. The seats alone can be matched, but the two are still one
+/// object, so the validator refuses that one matching and the search tries no
+/// other final set.
+#[test]
+fn a_kept_target_that_changed_controller_is_not_chosen_twice() {
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let [x, y, z, c] =
+        [1, 2, 3, 3].map(|player| s.add_creature(nth(player), "Grizzly Bears", 2, 2).id());
+    let spell = free_spell(&mut s, "Windgrace's Judgment", JUDGMENT);
+    let ray = free_spell(
+        &mut s,
+        "Ray of Command",
+        "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.",
+    );
+    let unsummon = free_spell(
+        &mut s,
+        "Unsummon",
+        "Return target creature to its owner's hand.",
+    );
+    let twincast = p1_twincast(&mut s);
+    let mut r = s.build();
+    r.cast(spell).target_objects(&[x, y, z]).commit();
+    for (response, target) in [(ray, x), (unsummon, y)] {
+        r.cast(response).target_object(target).commit();
+        while r.state().stack.iter().any(|entry| entry.id == response) {
+            r.act(GameAction::PassPriority).expect("resolve");
+        }
+    }
+    assert_eq!(r.state().objects[&x].controller, P0, "reach: x was stolen");
+    assert!(!r.state().battlefield.contains(&y), "reach: y left");
+    let r = twincast_by_p1(r, spell, twincast);
+    let state = r.state();
+    let (walk, _) = walk_of(&state.waiting_for).unwrap();
+    assert_walk_matches_brute_force(state);
+
+    let search = search_of(state, &walk);
+    assert_eq!((search.len(), search.component_census()), (3, (1, 1)));
+    assert_eq!(
+        object_set(&search.slot_pools()[1]),
+        BTreeSet::from([x, z, c]),
+        "reach: the pool of position 1"
+    );
+    assert!(
+        !search.admits(&[None], &Some(TargetRef::Object(c))),
+        "x would be both kept at position 0 and chosen at position 2"
+    );
+    assert_eq!(search.validator_calls(), 1);
+    let offered = search.offered(&[None]);
+    assert_eq!(offered.alternatives, []);
+    assert!(offered.can_keep);
+}
+
 /// Blatant Thievery's text.
 const BLATANT_THIEVERY: &str =
     "For each opponent, gain control of target permanent that player controls.";

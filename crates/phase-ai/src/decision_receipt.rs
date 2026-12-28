@@ -151,6 +151,64 @@ pub fn ranked_receipt(
     }
 }
 
+/// Map the entire softmax distribution through the same rule as the
+/// chooser. The realized draw affects only the explanation and selection.
+pub(crate) fn chooser_receipt(
+    contract: &AiDecisionContract,
+    scored: &[(GameAction, f64)],
+    sampled: usize,
+    selected: usize,
+    land_selection: &crate::search::LandSelection,
+    temperature: f64,
+    selected_action: GameAction,
+) -> AiDecisionDiagnosticReceipt {
+    let mut receipt = ranked_receipt(
+        contract,
+        scored,
+        Some(selected),
+        temperature,
+        selected_action,
+    );
+    if *land_selection == crate::search::LandSelection::Ordinary
+        || scored
+            .iter()
+            .filter(|(a, _)| matches!(a, GameAction::PlayLand { .. }))
+            .nth(1)
+            .is_none()
+    {
+        return receipt;
+    }
+    let rows = &mut receipt.candidates;
+    let Some(drawn) = rows[sampled].probability.map(|p| p * 100.0) else {
+        receipt.selection_explanation =
+            "Softmax weights were degenerate. Final land probabilities are unavailable.".into();
+        return receipt;
+    };
+    for index in 0..rows.len() {
+        let target = crate::search::preferred_land_index(scored, index, land_selection);
+        if target != index {
+            // Only maxima receive mass and they never transfer it onward.
+            if let Some(mass) = rows[index].probability {
+                rows[index].probability = Some(0.0);
+                rows[target].probability = rows[target].probability.map(|p| p + mass);
+            }
+        }
+    }
+    if sampled == selected && !land_selection.ranks(&scored[sampled].0) {
+        receipt.selection_explanation.push_str(
+            " Lower-scored ranked land draws are redistributed to a highest-scored ranked land.",
+        );
+        return receipt;
+    }
+    let committed = rows[selected].probability.expect("normalized distribution") * 100.0;
+    receipt.selection_explanation = if sampled != selected {
+        format!("Softmax sampled land rank {} ({drawn:.1}%) and redirected it to the highest-scored ranked land at rank {} ({committed:.1}% final probability).",rows[sampled].rank.unwrap(),rows[selected].rank.unwrap())
+    } else {
+        format!("Softmax sampled a highest-scored ranked land ({drawn:.1}%) and selected it directly ({committed:.1}% final probability).")
+    };
+    receipt
+}
+
 pub fn direct_receipt(
     contract: &AiDecisionContract,
     selected_action: GameAction,
@@ -251,6 +309,101 @@ mod tests {
         );
         assert_eq!(receipt.candidates[0].weight, Some(1.0));
         assert_eq!(receipt.candidates[0].probability, Some(0.5));
+    }
+
+    #[test]
+    fn final_land_probabilities_are_independent_of_the_draw() {
+        use engine::types::identifiers::{CardId, ObjectId};
+        let land = |id| GameAction::PlayLand {
+            object_id: ObjectId(id),
+            card_id: CardId(id),
+        };
+        let scored = [
+            (land(1), 3.0_f64.ln()),
+            (land(2), 3.0_f64.ln()),
+            (land(3), 2.0_f64.ln()),
+            (GameAction::PassPriority, 2.0_f64.ln()),
+        ];
+        let contract = contract(scored.iter().map(|(a, _)| a.clone()).collect());
+        let ranked = crate::search::LandSelection::PreferHighest(vec![
+            ObjectId(1),
+            ObjectId(2),
+            ObjectId(3),
+        ]);
+        for (sampled, selected) in [0, 1, 0, 3].into_iter().enumerate() {
+            let receipt = chooser_receipt(
+                &contract,
+                &scored,
+                sampled,
+                selected,
+                &ranked,
+                1.0,
+                scored[selected].0.clone(),
+            );
+            let ordinary = ranked_receipt(
+                &contract,
+                &scored,
+                Some(sampled),
+                1.0,
+                scored[sampled].0.clone(),
+            );
+            let inactive = chooser_receipt(
+                &contract,
+                &scored,
+                sampled,
+                sampled,
+                &crate::search::LandSelection::Ordinary,
+                1.0,
+                scored[sampled].0.clone(),
+            );
+            assert_eq!(
+                serde_json::to_vec(&ordinary).unwrap(),
+                serde_json::to_vec(&inactive).unwrap()
+            );
+            let mut sum = 0.0;
+            for (i, expected) in [0.5, 0.3, 0.0, 0.2].into_iter().enumerate() {
+                let row = &receipt.candidates[i];
+                let base = &ordinary.candidates[i];
+                assert_eq!(
+                    (row.rank, row.score, row.weight),
+                    (base.rank, base.score, base.weight)
+                );
+                assert_eq!(row.is_selected, i == selected);
+                let probability = row.probability.unwrap();
+                assert!((probability - expected).abs() < 1e-12);
+                sum += probability;
+            }
+            assert!((sum - 1.0).abs() < 1e-12);
+            let text = &receipt.selection_explanation;
+            match sampled {
+                2 => assert!(
+                    text.contains("redirected") && text.contains("20.0%") && text.contains("50.0%")
+                ),
+                3 => {
+                    assert!(text.starts_with(&ordinary.selection_explanation));
+                    assert!(text.contains("redistributed"));
+                }
+                _ => assert!(text.contains("directly") && text.contains("30.0%")),
+            }
+        }
+        for sampled in 0..scored.len() {
+            let selected = if sampled == 2 { 0 } else { sampled };
+            let receipt = chooser_receipt(
+                &contract,
+                &scored,
+                sampled,
+                selected,
+                &ranked,
+                0.0,
+                scored[selected].0.clone(),
+            );
+            assert!(receipt
+                .candidates
+                .iter()
+                .all(|row| row.probability.is_none()));
+            assert!(receipt.selection_explanation.contains("degenerate"));
+            assert!(!receipt.selection_explanation.contains('%'));
+        }
     }
 
     #[test]

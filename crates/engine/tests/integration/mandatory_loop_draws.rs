@@ -1,5 +1,5 @@
-//! CR 104.4b + CR 732.4: a loop of mandatory actions is a draw, whether the players pass
-//! through it or take the auto-pass shortcut over it (CR 732.1), and even when each cycle
+//! CR 104.4b + CR 733.4: a loop of mandatory actions is a draw, whether the players pass
+//! through it or take the auto-pass shortcut over it (CR 733.1), and even when each cycle
 //! only re-mints identities, discloses a card, or asks a choice with one legal option. A
 //! loop holding an optional action — a "may" answered or remembered, a remembered optional
 //! replacement, or a choice one of whose options ends it — is not; one holding an out or a
@@ -18,7 +18,8 @@ use engine::analysis::repetition_delta::{
     take_forced_group_refusal, RepetitionSlice,
 };
 use engine::analysis::resource::{
-    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+    functioning_comparator_seats_for_tests, ObjectGrowthVerdict, PeriodSignature, ResourceAxis,
+    SignatureScope,
 };
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::engine::{apply, EngineError};
@@ -43,8 +44,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_record::{DamageCount, FinishedGame};
 use engine::types::game_state::{
-    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
-    LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
+    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameRng,
+    GameState, LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
     PriorityPassingMode, RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
@@ -159,6 +160,8 @@ struct Board {
     p0_cards: &'static [&'static str],
     /// Real cards on P1's battlefield; Grief Tyrant enters with its four -1/-1 counters.
     p1_cards: &'static [&'static str],
+    /// Real cards in P1's hand.
+    p1_hand: &'static [&'static str],
     /// Creatures on P1's battlefield built from their verbatim Oracle text: name, power,
     /// toughness, text.
     p1_from_oracle: &'static [(&'static str, i32, i32, &'static str)],
@@ -401,6 +404,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         for &name in cards {
             scenario.add_real_card(seat, name, Zone::Battlefield, db);
         }
+    }
+    for &name in board.p1_hand {
+        scenario.add_real_card(P1, name, Zone::Hand, db);
     }
     for &(name, power, toughness, text) in board.p1_from_oracle {
         scenario.add_creature_from_oracle(P1, name, power, toughness, text);
@@ -852,6 +858,7 @@ const PLAIN: Board = Board {
     lumberknot: false,
     p0_cards: &[],
     p1_cards: &[],
+    p1_hand: &[],
     p1_from_oracle: &[],
     p1_token: None,
     p1_bears: false,
@@ -916,7 +923,7 @@ fn worldgorger_animate_dead_is_a_draw_on_every_drive() {
     }
 }
 
-/// CR 104.4b + CR 732.4: Thundermaw Hellkite ("When this creature enters, it deals 1 damage to
+/// CR 104.4b + CR 733.4: Thundermaw Hellkite ("When this creature enters, it deals 1 damage to
 /// each creature with flying your opponents control. Tap those creatures.") leaves and returns
 /// with everything Worldgorger Dragon ("When this creature enters, exile all other permanents you
 /// control.") exiles, and with no opposing flyer it changes nothing, so the loop is still a draw.
@@ -1016,7 +1023,7 @@ fn worldgorger_with_a_finite_player_prevention_shield_is_not_a_draw() {
     }
 }
 
-/// CR 603.3b + CR 732.4: Brain Maggot's forced reveal of P1's only nonland card repeats each
+/// CR 603.3b + CR 733.4: Brain Maggot's forced reveal of P1's only nonland card repeats each
 /// cycle with one legal option, and the saved order of Brain Maggot's and Animate Dead's
 /// triggers is no decision, since the loop continues under either order; so the loop is a draw.
 #[test]
@@ -1092,7 +1099,7 @@ fn a_finite_reanimation_settles_without_a_draw() {
     assert_eq!(bears.zone, Zone::Battlefield, "reach: the Bears returned");
 }
 
-/// CR 104.4b + CR 732.5: "Loops that contain an optional action don't result in a draw." P1
+/// CR 104.4b + CR 733.5: "Loops that contain an optional action don't result in a draw." P1
 /// can cast Lightning Bolt at any point and nobody is forced to, so P0 is offered a draw without
 /// end; Off runs on.
 #[test]
@@ -1106,7 +1113,7 @@ fn worldgorger_with_an_optional_action_is_not_a_draw() {
             return;
         };
         assert_out_offer(&run, &format!("{drive:?}"));
-        // CR 732.2a: one repetition returns every permanent it moves, so it states no change.
+        // CR 733.2a: one repetition returns every permanent it moves, so it states no change.
         let signature = offered_signature(run.state()).expect("the draw states its signature");
         assert_eq!(signature.scope, SignatureScope::Unbounded, "{drive:?}");
         assert!(signature.period.delta.is_zero(), "{drive:?}: {signature:?}");
@@ -1214,7 +1221,7 @@ fn snarecaster(may: May) -> Board {
 }
 
 /// Asserts the run stopped at `proposer`'s offer of its may loop as a finite proposal with no
-/// winner and no draw (CR 104.4b + CR 732.2a), and returns the offered board.
+/// winner and no draw (CR 104.4b + CR 733.2a), and returns the offered board.
 fn assert_may_offer<'a>(run: &'a Run, proposer: PlayerId, leg: &str) -> &'a GameState {
     assert_eq!(
         run.terminal,
@@ -1246,7 +1253,7 @@ fn assert_may_offer<'a>(run: &'a Run, proposer: PlayerId, leg: &str) -> &'a Game
     state
 }
 
-/// [`assert_may_offer`], and a smaller count the proposer names (CR 732.2a) is performed and the
+/// [`assert_may_offer`], and a smaller count the proposer names (CR 733.2a) is performed and the
 /// game goes on.
 fn assert_may_loop_offered(run: &Run, proposer: PlayerId, leg: &str) -> Vec<GameEvent> {
     let offered = assert_may_offer(run, proposer, leg);
@@ -1301,8 +1308,8 @@ fn assert_runs_on(run: &Run, leg: &str) {
 
 /// CR 104.4b + CR 603.5: Leonin Snarecaster's "you may tap" is answered every cycle, so the
 /// loop holds an optional action and is no draw, whichever way it is answered. Under Interactive
-/// it is offered with the answer pinned (CR 732.2a), and a responder holding a game choice may
-/// shorten it (CR 732.2b); Off runs on.
+/// it is offered with the answer pinned (CR 733.2a), and a responder holding a game choice may
+/// shorten it (CR 733.2b); Off runs on.
 #[test]
 fn a_may_answered_every_cycle_is_not_a_draw() {
     for accept in [true, false] {
@@ -1343,7 +1350,7 @@ fn a_may_answered_every_cycle_is_not_a_draw() {
                 let (shortened, _) = admitted(&proposed, P1, shorten_at(0), &leg);
                 assert!(
                     priority_to(&shortened, P1),
-                    "{leg}: CR 732.2b: the shortener holds priority; {:?}",
+                    "{leg}: CR 733.2b: the shortener holds priority; {:?}",
                     shortened.waiting_for
                 );
                 if accept {
@@ -1460,7 +1467,7 @@ fn remembered_prevention_runs_on(drive: Drive) {
 
 /// Asserts that, under each of `picks`, every drive at `board` stops at P0's offer of a draw
 /// without end after at least `choices` prompts of `prompt`, whose counted take is `take` (CR
-/// 732.2c), and returns the first drive's run.
+/// 733.2c), and returns the first drive's run.
 fn offered_on_every_drive(
     board: Board,
     picks: &[Pick],
@@ -1500,7 +1507,7 @@ const TREMORS_TWO_TARGETS: Board = Board {
     ..TWO_TARGETS
 };
 
-/// CR 601.2c + CR 732.2a: Banisher Priest's trigger chooses between two creatures each cycle,
+/// CR 601.2c + CR 733.2a: Banisher Priest's trigger chooses between two creatures each cycle,
 /// and the loop continues whichever is exiled, so P0 is offered a draw without end, and every
 /// player accepting it draws the game; Off runs on.
 #[test]
@@ -1523,7 +1530,7 @@ fn a_target_chosen_every_cycle_is_offered() {
     }
 }
 
-/// CR 601.2c + CR 732.2a: with Animate Dead's trigger first, the first cycle's one target choice
+/// CR 601.2c + CR 733.2a: with Animate Dead's trigger first, the first cycle's one target choice
 /// is the period read, and the loop continues whichever creature Banisher Priest exiles, so P0 is
 /// offered a draw without end.
 #[test]
@@ -1563,7 +1570,7 @@ const TWO_CARDS: Board = Board {
     ..PLAIN
 };
 
-/// CR 608.2d + CR 732.2a: Brain Maggot's trigger makes P0 choose between P1's Lightning Bolt and
+/// CR 608.2d + CR 733.2a: Brain Maggot's trigger makes P0 choose between P1's Lightning Bolt and
 /// Murder each cycle, and the loop continues whichever is exiled, so P0 is offered a draw without
 /// end, and every player accepting it draws the game; Off runs on.
 #[test]
@@ -1586,7 +1593,7 @@ fn a_card_chosen_every_cycle_is_offered() {
     }
 }
 
-/// CR 608.2d + CR 732.2a: P0 choosing P1's Lightning Bolt and Murder in turn at Brain Maggot's
+/// CR 608.2d + CR 733.2a: P0 choosing P1's Lightning Bolt and Murder in turn at Brain Maggot's
 /// trigger each cycle is offered a draw without end, since the loop continues whichever is exiled.
 #[test]
 fn a_card_chosen_in_turn_every_cycle_is_offered() {
@@ -1650,7 +1657,7 @@ fn a_choice_tree_past_the_budget_is_not_offered() {
     );
 }
 
-/// CR 603.3b + CR 608.2d + CR 732.4: with Animate Dead's trigger resolving first, the period's
+/// CR 603.3b + CR 608.2d + CR 733.4: with Animate Dead's trigger resolving first, the period's
 /// only decision is the saved trigger order, and under the other order Brain Maggot's choice
 /// between two revealed cards continues the loop whichever is chosen, so the loop is a draw.
 #[test]
@@ -1671,7 +1678,7 @@ fn worldgorger_choosing_between_two_revealed_cards_under_a_saved_order_is_a_draw
     }
 }
 
-/// CR 603.3b + CR 732.5: Soul Warden's trigger beside the Dragon's is an ordering point under
+/// CR 603.3b + CR 733.5: Soul Warden's trigger beside the Dragon's is an ordering point under
 /// which either order continues, so with P1's Bolt outside the loop P0 is offered a draw without
 /// end, and every player accepting it draws the game; Off runs on.
 #[test]
@@ -1714,7 +1721,7 @@ fn a_loop_whose_every_trigger_order_continues_beside_an_out_is_offered() {
     }
 }
 
-/// CR 104.4b + CR 732.5: P0 can cast Lightning Bolt whenever its Mountain is back on the
+/// CR 104.4b + CR 733.5: P0 can cast Lightning Bolt whenever its Mountain is back on the
 /// battlefield, so the loop holds an out and is no draw, even judged from a position where
 /// the Mountain is exiled: Interactive offers P0 a draw without end, Off runs on.
 #[test]
@@ -1753,7 +1760,7 @@ fn an_out_held_within_the_period_is_not_a_draw() {
     }
 }
 
-/// CR 104.4b + CR 732.5: P1 holds Murder with three untapped Swamps, and Murder has a target
+/// CR 104.4b + CR 733.5: P1 holds Murder with three untapped Swamps, and Murder has a target
 /// whenever Worldgorger Dragon is back on the battlefield, so the loop holds an out even read at a
 /// frame where the Dragon is in the graveyard and P1's hand is hidden from P0: P0 is offered a
 /// draw without end; Off runs on.
@@ -1798,7 +1805,7 @@ fn an_opponents_out_legal_only_mid_period_is_offered() {
     }
 }
 
-/// CR 117.3d + CR 732.5: P1 holds Stifle with an untapped Island, so the loop holds an out
+/// CR 117.3d + CR 733.5: P1 holds Stifle with an untapped Island, so the loop holds an out
 /// whether or not P1 stands on Auto-pass. On Auto-pass the engine passes P1's windows and P0 is
 /// still offered a draw without end; on Standard P1 holds those windows.
 #[test]
@@ -1909,7 +1916,7 @@ fn a_capped_auto_pass_drive_over_a_mandatory_loop_draws() {
     );
 }
 
-/// CR 732.2a: under Interactive, the may loop's offer interrupts the capped auto-pass drive.
+/// CR 733.2a: under Interactive, the may loop's offer interrupts the capped auto-pass drive.
 #[test]
 fn a_capped_auto_pass_action_returns_after_a_remembered_accept() {
     capped_drive_is_offered(snarecaster(May::Remembered { accept: true }));
@@ -1949,7 +1956,7 @@ fn full_yield_drive_returns<T>(board: Board, beats: usize, read: fn(Run) -> T) -
     .map(read)
 }
 
-/// CR 117.4 + CR 732.2a: a period confirmed on a frame where its holder stands on an auto-pass
+/// CR 117.4 + CR 733.2a: a period confirmed on a frame where its holder stands on an auto-pass
 /// is replayed one recorded pass at a time, so each triggered ability the replay resolves takes
 /// a pass from both players, each its own action.
 #[test]
@@ -1980,7 +1987,7 @@ const RAPTOR: Board = Board {
     ..PLAIN
 };
 
-/// CR 104.4b + CR 732.4: Marauding Raptor deals 2 damage to each Polyraptor copy as it enters,
+/// CR 104.4b + CR 733.4: Marauding Raptor deals 2 damage to each Polyraptor copy as it enters,
 /// and the copy's enrage makes another; nothing in the loop is optional, so it is a draw on every
 /// drive. Off declares nothing, and the battlefield keeps growing.
 #[test]
@@ -2025,7 +2032,7 @@ const LUMBERKNOT: Board = Board {
     ..PLAIN
 };
 
-/// CR 104.4b + CR 732.4: Lumberknot grows a +1/+1 counter at each Dragon death, and nothing in
+/// CR 104.4b + CR 733.4: Lumberknot grows a +1/+1 counter at each Dragon death, and nothing in
 /// the loop reads it, so the loop is still a draw.
 #[test]
 fn monotone_counter_growth_nothing_reads_is_a_draw() {
@@ -2230,7 +2237,7 @@ fn a_player_counter_nothing_in_the_loop_reads_is_a_draw() {
     }
 }
 
-/// CR 104.4b + CR 603.3b + CR 732.4: with Soul Warden, P0 orders Raptor's and Warden's triggers
+/// CR 104.4b + CR 603.3b + CR 733.4: with Soul Warden, P0 orders Raptor's and Warden's triggers
 /// each cycle, and the copies keep coming whichever resolves first, so the order is no decision
 /// and the growth loop is a draw.
 #[test]
@@ -2275,9 +2282,9 @@ fn a_shrinking_beat_inside_a_returning_window_is_still_drawn() {
     assert_eq!(run.terminal, Terminal::GameOver(None));
 }
 
-/// CR 732.2b: Poison-Tip Archer drains P0 at each Dragon death. With nothing P0 can do, P1 wins
+/// CR 733.2b: Poison-Tip Archer drains P0 at each Dragon death. With nothing P0 can do, P1 wins
 /// before the drain ends; with a Bolt P0 can cast while its Mountain is back, the drain is
-/// offered, and a counted take of it drives that many cycles (CR 732.2c).
+/// offered, and a counted take of it drives that many cycles (CR 733.2c).
 #[test]
 fn a_drain_with_an_out_outside_the_loop_is_offered_not_won() {
     let drain = Board {
@@ -2364,7 +2371,7 @@ fn a_drain_with_an_out_outside_the_loop_is_offered_not_won() {
 }
 
 /// CR 603.3d + CR 601.2c: Banisher Priest's trigger chooses between two Grizzly Bears each cycle,
-/// which the recorded period pins as a declared choice (CR 732.2a), while Impact Tremors drains P1
+/// which the recorded period pins as a declared choice (CR 733.2a), while Impact Tremors drains P1
 /// (CR 120.3a), so P0's winning loop is offered at the repetitions P1's life holds (CR 704.5a);
 /// Off plays it to P1's loss.
 #[test]
@@ -2382,7 +2389,7 @@ fn a_winning_loop_holding_a_target_choice_until_stack_empty_is_offered() {
     winning_choice_loop_is_offered(TREMORS_TWO_TARGETS, Drive::UntilStackEmpty);
 }
 
-/// CR 732.5: P0's Bolt is an out beside the target choice, and the winning loop is still offered.
+/// CR 733.5: P0's Bolt is an out beside the target choice, and the winning loop is still offered.
 #[test]
 fn a_winning_loop_holding_a_target_choice_beside_an_out_is_offered() {
     winning_choice_loop_is_offered(
@@ -2540,9 +2547,9 @@ fn forced_winning_loop_is_won(drive: Drive) {
     );
 }
 
-/// CR 732.2c: a restored winning offer whose take refuses one repetition refuses every counted
+/// CR 733.2c: a restored winning offer whose take refuses one repetition refuses every counted
 /// declaration with the board as it was, and the AI's only move is to decline, which leaves
-/// priority with the proposer (CR 732.2a: suggesting a shortcut is the priority holder's option).
+/// priority with the proposer (CR 733.2a: suggesting a shortcut is the priority holder's option).
 #[test]
 fn a_restored_winning_offer_over_a_choice_refuses_every_counted_declaration() {
     let choice = UnperformableCause::UncontainedChoice;
@@ -2612,8 +2619,8 @@ fn a_restored_winning_offer_over_a_choice_refuses_every_counted_declaration() {
     run_off(board, Drive::Pass, 60);
 }
 
-/// CR 117.3d + CR 732.2a: P1's untapped Prodigal Sorcerer is an out beside the mandatory loop
-/// (CR 732.5), so the priority holder at each recurrence is offered it; P0 declines each offer,
+/// CR 117.3d + CR 733.2a: P1's untapped Prodigal Sorcerer is an out beside the mandatory loop
+/// (CR 733.5), so the priority holder at each recurrence is offered it; P0 declines each offer,
 /// and P1 holds priority under its paused standing pass between them.
 #[test]
 fn a_mandatory_token_copy_loop_is_offered_to_its_holder_at_each_recurrence() {
@@ -2705,7 +2712,7 @@ fn buried_triggers(state: &GameState, source: &str) -> usize {
         .count()
 }
 
-/// CR 603.3b + CR 405.5 + CR 732.4: on P1's turn, P1's Soul Warden trigger goes on the stack
+/// CR 603.3b + CR 405.5 + CR 733.4: on P1's turn, P1's Soul Warden trigger goes on the stack
 /// before P0's trigger of the same event, so each cycle leaves P1's triggers beneath the loop. No
 /// player chooses anything, so the loop is a draw on every drive; with loop detection Off it runs
 /// on.
@@ -2765,7 +2772,7 @@ fn buried_spells(state: &GameState, name: &str) -> usize {
         .count()
 }
 
-/// CR 405.5 + CR 608.1 + CR 732.4: spells P1 cast before the loop began stay beneath it and never
+/// CR 405.5 + CR 608.1 + CR 733.4: spells P1 cast before the loop began stay beneath it and never
 /// resolve, so the loop is still a draw on every drive.
 #[test]
 fn a_loop_above_its_opponents_spells_is_a_draw() {
@@ -2801,7 +2808,7 @@ const BURIED_MAGGOT: Board = Board {
     ..ANCHOR
 };
 
-/// CR 405.5 + CR 603.3b + CR 732.4: with Animate Dead's trigger resolving first, the Dragon is
+/// CR 405.5 + CR 603.3b + CR 733.4: with Animate Dead's trigger resolving first, the Dragon is
 /// back before Brain Maggot's trigger resolves, so each cycle leaves one more Brain Maggot trigger
 /// beneath the loop. The loop continues under either order and the reveal has one option, so it
 /// is a draw on every drive; Off keeps burying.
@@ -2856,7 +2863,7 @@ fn banisher_priest_against_one_creature_until_stack_empty_is_a_draw_in_either_or
     banisher_priest_against_one_creature_is_a_draw(Drive::UntilStackEmpty);
 }
 
-/// CR 603.3b + CR 732.4: Banisher Priest's trigger against P1's only creature has one legal
+/// CR 603.3b + CR 733.4: Banisher Priest's trigger against P1's only creature has one legal
 /// target, and the loop continues whichever of its trigger and Animate Dead's resolves first,
 /// so it is a draw in either order; Off, passing, runs on.
 fn banisher_priest_against_one_creature_is_a_draw(drive: Drive) {
@@ -2982,7 +2989,7 @@ fn an_ordering_point_past_the_proof_budget_is_not_a_draw() {
     );
 }
 
-/// CR 603.6a + CR 603.3b + CR 732.4: Soul Warden returns with two Grizzly Bears, so it triggers
+/// CR 603.6a + CR 603.3b + CR 733.4: Soul Warden returns with two Grizzly Bears, so it triggers
 /// twice beside Animate Dead's trigger; every order of the three, its two triggers among
 /// themselves included, continues the loop, so it is a draw.
 #[test]
@@ -3062,7 +3069,7 @@ fn a_continuing_loop_past_the_proof_budget_is_not_a_draw() {
 /// CR 603.3b + CR 704.5c: Ichor Rats ("When this creature enters, each player gets a poison
 /// counter.") returns beside Animate Dead each cycle and its trigger, resolving first, gives each
 /// player a poison counter, so both players reach ten poison counters and lose together, as Off
-/// plays it. Poison is a loss axis the holder may shortcut (CR 732.2a): from one poison counter
+/// plays it. Poison is a loss axis the holder may shortcut (CR 733.2a): from one poison counter
 /// each, the offer is the 8 repetitions P0 survives and the bound is the 9th, whose counter is the
 /// tenth (CR 104.3d). The take of 8 ends nothing, so the offer names no win.
 fn mandatory_poison_loop_is_offered_short_of_ten_poison(drive: Drive) {
@@ -3128,7 +3135,7 @@ fn mandatory_poison_loop_is_offered_short_of_ten_poison(drive: Drive) {
     );
 }
 
-/// CR 704.5c + CR 732.2a: from seven poison counters P0 survives the Ichor Rats loop's first
+/// CR 704.5c + CR 733.2a: from seven poison counters P0 survives the Ichor Rats loop's first
 /// repetition and loses at its second; the proposer's own elimination is no repetition, so the
 /// offer is 1 and its bound and capacity 2, naming no winner.
 #[test]
@@ -3431,7 +3438,10 @@ fn a_caged_sun_land_retriggering_itself_is_a_draw_on_every_route() {
         );
         assert_eq!(
             run.runner.state().game_end,
-            Some(GameEnd { winner: None }),
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            }),
             "{route:?}"
         );
         assert_eq!(run.game_overs(), 1, "{route:?}");
@@ -3454,7 +3464,13 @@ fn two_caged_suns_end_the_game_once() {
         "reach: the Forest's mana ability produced"
     );
     assert_eq!(run.game_overs(), 1);
-    assert_eq!(run.runner.state().game_end, Some(GameEnd { winner: None }));
+    assert_eq!(
+        run.runner.state().game_end,
+        Some(GameEnd {
+            winner: None,
+            cause: GameEndCause::MandatoryLoop,
+        })
+    );
 }
 
 /// CR 605.1b: a Caged Sun that is not a land, or whose color the Forest does not add, does not
@@ -3618,7 +3634,7 @@ fn pass_on(runner: &mut GameRunner, beats: usize) -> WaitingFor {
 }
 
 /// P1 casts its Lightning Bolt at P0 and it resolves; the loop then has no out left and the
-/// players pass on to a draw (CR 104.4b + CR 732.4).
+/// players pass on to a draw (CR 104.4b + CR 733.4).
 fn bolt_p0_then_draw(runner: &mut GameRunner) {
     let state = runner.state();
     assert!(
@@ -3655,7 +3671,7 @@ const DECLARE_WITHOUT_END: GameAction = GameAction::DeclareShortcut {
     template: None,
 };
 
-/// CR 732.2a: the offer to drain P0 published no "without end", so declaring one is refused.
+/// CR 733.2a: the offer to drain P0 published no "without end", so declaring one is refused.
 #[test]
 fn a_proposal_without_end_is_refused_on_an_offer_that_did_not_publish_one() {
     let with_out = Board {
@@ -3703,14 +3719,14 @@ fn a_proposal_without_end_is_refused_on_an_offer_that_did_not_publish_one() {
         let state = run.state();
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { .. }),
-            "{drive:?}: CR 732.2a: a refused declaration performs nothing and play goes on: {:?}",
+            "{drive:?}: CR 733.2a: a refused declaration performs nothing and play goes on: {:?}",
             state.waiting_for
         );
         assert_eq!(state.stack.len(), stack, "{drive:?}");
     }
 }
 
-/// CR 104.4b + CR 732.4: once every player accepts a proposal to repeat this mandatory loop
+/// CR 104.4b + CR 733.4: once every player accepts a proposal to repeat this mandatory loop
 /// without end, the game is a draw and nothing the loop does is performed.
 #[test]
 fn a_proposal_without_end_every_player_accepts_is_a_draw() {
@@ -3757,7 +3773,7 @@ fn a_proposal_without_end_every_player_accepts_is_a_draw() {
     assert_eq!(bolts_in_hand(runner.state(), P1), 1);
 }
 
-/// CR 732.2b + CR 732.2c: shortened at the current place, the proposal takes nothing and the
+/// CR 733.2b + CR 733.2c: shortened at the current place, the proposal takes nothing and the
 /// shortener holds priority over the same stack.
 #[test]
 fn a_proposal_without_end_shortened_at_the_current_place_gives_the_shortener_priority() {
@@ -3791,7 +3807,7 @@ fn a_proposal_without_end_shortened_at_the_current_place_gives_the_shortener_pri
     bolt_p0_then_draw(&mut runner);
 }
 
-/// CR 732.2b + CR 732.2a: an unmeasured predecessor WithoutEnd offer (headroom Unmeasured, empty
+/// CR 733.2b + CR 733.2a: an unmeasured predecessor WithoutEnd offer (headroom Unmeasured, empty
 /// period, no per_cycle) stores deliverable_capacity Some(0) upon declaring WithoutEnd.
 /// That zero-capacity proposal round-trips through checked restore (persisted game state),
 /// permits immediate shortening at place 0 where the shortener (P1) receives priority and can
@@ -3867,7 +3883,7 @@ fn a_predecessor_without_end_proposal_round_trips_and_shortens_at_zero() {
     bolt_p0_then_draw(&mut restored_runner);
 }
 
-/// CR 732.2b + CR 732.2c: shortened at a later place, the proposal performs the loop up to it
+/// CR 733.2b + CR 733.2c: shortened at a later place, the proposal performs the loop up to it
 /// and the shortener holds priority there.
 #[test]
 fn a_proposal_without_end_shortened_at_a_later_place_drives_the_loop_to_it() {
@@ -3992,7 +4008,7 @@ fn repetitions(events: &[GameEvent]) -> u32 {
 }
 
 /// P0's `Fixed(n)` declaration at `offered`, accepted by P1: the board after the take and its
-/// events, after asserting the take performed `n` repetitions and gave P0 priority (CR 732.2a).
+/// events, after asserting the take performed `n` repetitions and gave P0 priority (CR 733.2a).
 pub(crate) fn accepted_take(offered: &GameState, n: u32, leg: &str) -> (GameState, Vec<GameEvent>) {
     assert_eq!(counted_take(offered), CountedTake::Performs, "{leg}");
     let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
@@ -4099,7 +4115,7 @@ fn assert_counted_take_performs(offered: &GameState, leg: &str) {
     assert_eq!(repetitions(&accepted), 3, "{leg}");
 }
 
-/// CR 732.2b + CR 732.2c: on the Lightning Bolt board, beside P0's Soul Warden with its trigger
+/// CR 733.2b + CR 733.2c: on the Lightning Bolt board, beside P0's Soul Warden with its trigger
 /// ordered first or not, and over Wood Elves' shuffle, a counted take performs on every drive.
 /// One test per board.
 fn a_counted_take_performs_on_every_drive(board: Board) {
@@ -4151,7 +4167,7 @@ fn a_without_end_offer_over_wood_elves_shuffle_takes_every_count() {
     });
 }
 
-/// CR 732.2a: a declined offer hands P0 priority; P1 may then use its out, after which the loop
+/// CR 733.2a: a declined offer hands P0 priority; P1 may then use its out, after which the loop
 /// is a draw, and a loop left alone is offered again.
 #[test]
 fn a_declined_offer_without_end_leaves_the_out_and_is_offered_again() {
@@ -4183,7 +4199,7 @@ fn a_declined_offer_without_end_leaves_the_out_and_is_offered_again() {
     );
 }
 
-/// CR 732.2a: a counted declaration past the offer's capacity is refused; P0 gets priority and
+/// CR 733.2a: a counted declaration past the offer's capacity is refused; P0 gets priority and
 /// the window does not offer the period again, while a loop left alone is offered again.
 #[test]
 fn a_refused_declaration_without_end_is_not_offered_again_at_its_window() {
@@ -4210,7 +4226,7 @@ fn a_refused_declaration_without_end_is_not_offered_again_at_its_window() {
     );
 }
 
-/// CR 732.2a + CR 732.2b: the interaction publishes the proposal's count, answers its
+/// CR 733.2a + CR 733.2b: the interaction publishes the proposal's count, answers its
 /// acceptance with the declaration, and offers the responder every place to shorten it.
 #[test]
 fn a_proposal_without_end_is_published_and_answered_through_the_interaction() {
@@ -4317,7 +4333,7 @@ const WOOD_ELVES: Board = Board {
 
 /// Terramorphic Expanse ("{T}, Sacrifice this land: Search your library for a basic land card, put
 /// it onto the battlefield tapped, then shuffle."), held from the start, so P1 has a game choice
-/// at every place it may name (CR 732.2b) that reaches only its own library.
+/// at every place it may name (CR 733.2b) that reaches only its own library.
 const P1_SHORTENER: &[&str] = &["Terramorphic Expanse"];
 
 /// Asserts every drive at `board` stops at P0's offer of a draw without end over its shuffled
@@ -4350,7 +4366,7 @@ fn a_shuffle_is_offered(board: Board) {
     }
 }
 
-/// CR 701.24a + CR 732.2a: Wood Elves' trigger finds no Forest and shuffles P0's library each
+/// CR 701.24a + CR 733.2a: Wood Elves' trigger finds no Forest and shuffles P0's library each
 /// cycle, and nothing reads the order, so the period differs only in randomness and is offered,
 /// never declared.
 #[test]
@@ -4358,7 +4374,7 @@ fn a_shuffle_no_player_observes_is_offered() {
     a_shuffle_is_offered(WOOD_ELVES);
 }
 
-/// CR 701.24a + CR 732.2a + CR 732.4: the same shuffle over damage history play wrote earlier
+/// CR 701.24a + CR 733.2a + CR 733.4: the same shuffle over damage history play wrote earlier
 /// in the turn: P0 cast Shock ("Shock deals 2 damage to any target.") at P1 twice before the
 /// loop began. The mandatory replay settles the same performing take, over a journal of real
 /// rows.
@@ -4379,7 +4395,7 @@ fn a_shuffle_over_real_damage_history_is_offered() {
     a_shuffle_is_offered(board);
 }
 
-/// CR 701.24a + CR 732.2a: P1's Lightning Bolt beside the shuffle is an out, so the period is
+/// CR 701.24a + CR 733.2a: P1's Lightning Bolt beside the shuffle is an out, so the period is
 /// offered.
 #[test]
 fn a_shuffle_beside_an_out_is_offered() {
@@ -4389,7 +4405,7 @@ fn a_shuffle_beside_an_out_is_offered() {
     });
 }
 
-/// CR 104.4b + CR 732.4: shuffling a one-card library draws no randomness, so the period repeats
+/// CR 104.4b + CR 733.4: shuffling a one-card library draws no randomness, so the period repeats
 /// exactly and is a draw; Off runs on.
 #[test]
 fn a_shuffle_of_a_one_card_library_is_a_draw() {
@@ -4501,7 +4517,7 @@ fn a_random_outcome_is_drawn(board: Board) {
     }
 }
 
-/// CR 104.4b + CR 732.4 + CR 705.1 + CR 400.7: Crazed Firecat ("When this creature enters, flip a
+/// CR 104.4b + CR 733.4 + CR 705.1 + CR 400.7: Crazed Firecat ("When this creature enters, flip a
 /// coin until you lose a flip. Put a +1/+1 counter on this creature for each flip you won.")
 /// returns with Worldgorger Dragon each cycle. The flips write only the Firecat's counters, which
 /// leave with it when the Dragon exiles it, and nothing else reads them, so with no out no flip is
@@ -4511,7 +4527,7 @@ fn a_coin_flip_no_player_can_stop_is_a_draw() {
     a_random_outcome_is_drawn(FIRECAT);
 }
 
-/// CR 705.1 + CR 732.5: beside P1's Lightning Bolt and untapped Mountain, an out, the coin-flip
+/// CR 705.1 + CR 733.5: beside P1's Lightning Bolt and untapped Mountain, an out, the coin-flip
 /// loop is offered.
 #[test]
 fn a_coin_flip_beside_an_out_is_offered() {
@@ -4525,7 +4541,7 @@ fn a_coin_flip_beside_an_out_is_offered() {
     );
 }
 
-/// CR 732.2a + CR 104.3a + CR 800.4a + CR 705.1: three seats. Animate Dead ("Return enchanted
+/// CR 733.2a + CR 104.3a + CR 800.4a + CR 705.1: three seats. Animate Dead ("Return enchanted
 /// creature card to the battlefield under your control and attach this Aura to it. When this Aura
 /// leaves the battlefield, that creature's controller sacrifices it.") returns Worldgorger Dragon
 /// ("When this creature enters, exile all other permanents you control. When this creature leaves
@@ -4607,7 +4623,7 @@ fn a_concession_withdraws_a_mandatory_offer_and_the_loop_is_offered_again() {
     );
 }
 
-/// CR 732.2a + CR 705.1: Crazed Firecat ("When this creature enters, flip a coin until you lose a
+/// CR 733.2a + CR 705.1: Crazed Firecat ("When this creature enters, flip a coin until you lose a
 /// flip. Put a +1/+1 counter on this creature for each flip you won.") beside Simic Ascendancy
 /// ("Whenever one or more +1/+1 counters are put on a creature you control, put that many growth
 /// counters on this enchantment.") acts in the next repetition only if its first flip is won, so
@@ -4651,7 +4667,7 @@ fn a_coin_flip_offer_states_nothing_the_next_flip_decides() {
     }
 }
 
-/// CR 104.4b + CR 732.4 + CR 706.1 + CR 111.7: Swarming Goblins rolls a d20 each cycle and makes
+/// CR 104.4b + CR 733.4 + CR 706.1 + CR 111.7: Swarming Goblins rolls a d20 each cycle and makes
 /// one to three Goblin tokens, which Worldgorger Dragon exiles, where they cease to exist, and
 /// nothing but the Dragon's exile reads them, so with no out no roll is a way to stop the loop and
 /// it is a draw.
@@ -4797,7 +4813,7 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
     a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
 }
 
-/// CR 706.1 + CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
+/// CR 706.1 + CR 733.5 + CR 733.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
 /// loop is offered, and on every drive P0's accepted `Fixed(3)` performs three cycles, each
 /// resolving Swarming Goblins' trigger once, so it rolls exactly three d20s.
 #[test]
@@ -4822,7 +4838,7 @@ fn a_die_roll_beside_an_out_is_offered() {
     }
 }
 
-/// CR 732.2a + CR 705.1: at the coin-flip loop's offer beside P1's Lightning Bolt on every drive,
+/// CR 733.2a + CR 705.1: at the coin-flip loop's offer beside P1's Lightning Bolt on every drive,
 /// P0's accepted `Fixed(3)` performs three cycles, each resolving the Firecat's trigger once, which
 /// flips until it loses one flip, so the take draws exactly the flips up to the third lost one.
 #[test]
@@ -4857,7 +4873,7 @@ const INSTIGATOR: Board = Board {
     ..PLAIN
 };
 
-/// CR 104.4b + CR 732.4 + CR 111.7: Goblin Instigator ("When this creature enters, create a 1/1
+/// CR 104.4b + CR 733.4 + CR 111.7: Goblin Instigator ("When this creature enters, create a 1/1
 /// red Goblin creature token.") returns with Worldgorger Dragon each cycle, and the Dragon exiles
 /// the token in the next cycle, where it ceases to exist, so with no out nothing grows and the
 /// loop is a draw on every drive, through no random outcome.
@@ -4876,7 +4892,7 @@ fn a_token_made_and_exiled_every_cycle_is_a_draw() {
     }
 }
 
-/// CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain, an out, the token loop
+/// CR 733.5 + CR 733.2a: beside P1's Lightning Bolt and untapped Mountain, an out, the token loop
 /// is offered with no predicted winner, and on every drive P0's accepted `Fixed(2)` performs two
 /// cycles, each resolving Goblin Instigator's trigger once, so it creates exactly two Goblins.
 #[test]
@@ -4966,7 +4982,310 @@ fn a_replacement_order_asked_every_cycle_whose_every_order_gains_life_is_a_draw(
     );
 }
 
-/// CR 732.2b + CR 701.24a: beside Wood Elves' shuffle, Poison-Tip Archer's drain is offered with
+/// How many `counter`s P1's permanent named `name` holds; `None` once it is gone.
+fn p1_counters(state: &GameState, name: &str, counter: &str) -> Option<u32> {
+    let object = (state.battlefield.iter())
+        .map(|id| &state.objects[id])
+        .find(|object| object.controller == P1 && object.name == name)?;
+    let kind = CounterType::Generic(counter.to_string());
+    Some((object.counters(Reader::Outside).get(&kind).copied()).unwrap_or(0))
+}
+
+/// P0's Gibbering Fiend, whose trigger P0 orders to resolve first, against P1's Nine Lives with no
+/// counters on it.
+const NINE_LIVES: Board = Board {
+    p0_cards: &["Gibbering Fiend"],
+    p1_cards: &["Nine Lives"],
+    first: Some("Gibbering Fiend"),
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 603.8: P1 controls Nine Lives ("If a source would deal damage to you, prevent
+/// that damage and put an incarnation counter on this enchantment. / When there are nine or more
+/// incarnation counters on this enchantment, exile it. / When this enchantment leaves the
+/// battlefield, you lose the game."), and Gibbering Fiend ("When this creature enters, it deals 1
+/// damage to each opponent.") returns each cycle, putting one counter on Nine Lives. The ninth ends
+/// the loop, so it is never a draw, with loop detection on or off.
+#[test]
+fn a_loop_nine_lives_will_end_is_not_a_draw() {
+    for mode in MODES {
+        let mut most = 0;
+        let Some(run) = run_observed(NINE_LIVES, mode, Drive::Pass, 120, |state| {
+            most = most.max(p1_counters(state, "Nine Lives", "incarnation").unwrap_or(0));
+        }) else {
+            return;
+        };
+        assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
+        assert!(
+            most >= 8,
+            "{mode:?}: reach: Nine Lives grew to {most} counters"
+        );
+    }
+}
+
+/// CR 104.4b + CR 603.8: P1 controls Transcendence ("You don't lose the game for having 0 or less
+/// life. / When you have 20 or more life, you lose the game. / Whenever you lose life, you gain 2
+/// life for each 1 life you lost.") and Soul Warden. Twenty life ends the loop, so it is never a
+/// draw, with loop detection on or off.
+#[test]
+fn a_loop_transcendence_will_end_is_not_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_cards: &["Transcendence"],
+        p1_life: 15,
+        ..PLAIN
+    };
+    for mode in MODES {
+        let Some(run) = run(board, mode, Drive::Pass, 90) else {
+            return;
+        };
+        assert_ne!(run.terminal, Terminal::GameOver(None), "{mode:?}");
+        assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
+    }
+}
+
+/// P1's Soul Warden and Serra Ascendant beside the loop, P1 four life short of its threshold.
+const ASCENDANT: Board = Board {
+    soul_warden: Some(P1),
+    p1_cards: &["Serra Ascendant"],
+    p1_life: 26,
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 611.3a: P1's Serra Ascendant ("As long as you have 30 or more life, this creature
+/// gets +5/+5 and has flying.") switches as Soul Warden gains P1 life, and that ends nothing: the
+/// loop is a draw once P1 has 30 life.
+#[test]
+fn a_loop_past_a_harmless_threshold_is_a_draw() {
+    let Some(run) = run(ASCENDANT, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert!(run.life(P1) >= 30, "drawn at {} life", run.life(P1));
+    run_off(ASCENDANT, Drive::Pass, 60);
+}
+
+/// P1's Soul Warden and Prize Pig beside the loop.
+const PRIZE_PIG: Board = Board {
+    soul_warden: Some(P1),
+    p1_cards: &["Prize Pig"],
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 608.2c: P1's Prize Pig ("Whenever you gain life, put that many ribbon counters on
+/// this creature. Then if there are three or more ribbon counters on this creature, remove those
+/// counters and untap it.") nears three counters and is reset, over and over, so the loop is a
+/// draw.
+#[test]
+fn a_loop_whose_condition_keeps_resetting_is_a_draw() {
+    let mut ribbons: Vec<u32> = Vec::new();
+    let Some(run) = run_observed(
+        PRIZE_PIG,
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        130,
+        |state| ribbons.extend(p1_counters(state, "Prize Pig", "ribbon")),
+    ) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    let full = (ribbons.iter().position(|&held| held == 2)).expect("reach: two ribbon counters");
+    assert!(
+        ribbons[full..].contains(&0),
+        "reach: the counters were removed"
+    );
+    run_off(PRIZE_PIG, Drive::Pass, 60);
+}
+
+/// CR 104.4b + CR 614.1a: P1's Phial of Galadriel ("If you would gain life while you have 5 or less
+/// life, you gain twice that much life instead.") doubles Soul Warden's gains at 1, 3 and 5 life,
+/// and the loop is a draw once P1 is past its threshold, at 7.
+#[test]
+fn a_loop_past_a_replacements_threshold_is_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_cards: &["Phial of Galadriel"],
+        p1_life: 1,
+        ..PLAIN
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert_eq!(run.life(P1), 7);
+    run_off(board, Drive::Pass, 60);
+}
+
+/// CR 104.4b + CR 603.2b: Felidar Sovereign's ability triggers as P1's upkeep begins, which a loop
+/// inside P0's main phase never reaches, so P1's life rising toward 40 does not delay the draw.
+#[test]
+fn a_loop_an_upkeep_condition_cannot_end_is_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_from_oracle: &[(
+            "Felidar Sovereign",
+            4,
+            6,
+            "Vigilance (Attacking doesn't cause this creature to tap.)\nLifelink (Damage dealt by \
+             this creature also causes you to gain that much life.)\nAt the beginning of your \
+             upkeep, if you have 40 or more life, you win the game.",
+        )],
+        ..PLAIN
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert!(
+        (21..40).contains(&run.life(P1)),
+        "drawn at {} life",
+        run.life(P1)
+    );
+    let sovereign = owned_in(run.state(), P1, "Felidar Sovereign", Zone::Battlefield);
+    assert!(
+        functioning_comparator_seats_for_tests(run.state())
+            .iter()
+            .any(|(source, _)| *source == sovereign),
+        "reach: its condition is read"
+    );
+    run_off(board, Drive::Pass, 60);
+}
+
+/// CR 402.3 + CR 104.4b: P1 holds Avatar of Hope ("If you have 3 or less life, this spell costs {6}
+/// less to cast. / Flying / This creature can block any number of creatures.") or a Swamp, which P0
+/// can't tell apart. P1's life passing 3 changes only the Avatar's cost, and waiting for it would
+/// show P0 the card, so both loops are drawn at the same frame.
+#[test]
+fn a_threshold_on_a_card_in_hand_does_not_delay_the_draw() {
+    let leg = |hand: &'static [&'static str]| {
+        (
+            Board {
+                soul_warden: Some(P1),
+                p1_life: 1,
+                p1_hand: hand,
+                ..PLAIN
+            },
+            &no_setup as &dyn Fn(&mut GameState),
+        )
+    };
+    let Some(legs) = p0_frames([leg(&["Avatar of Hope"]), leg(&["Swamp"])]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, DRAWN);
+    let run = &legs[0].0;
+    assert_eq!(run.life(P1), 2, "drawn before P1's life passes 3");
+    let avatar = owned_in(run.state(), P1, "Avatar of Hope", Zone::Hand);
+    assert!(
+        functioning_comparator_seats_for_tests(run.state())
+            .iter()
+            .any(|(source, _)| *source == avatar),
+        "reach: its condition functions in hand"
+    );
+}
+
+/// Drives `board`, declining each offer, up to its first offer of a draw without end, and returns
+/// each offered board with the count it names.
+fn offers_until_without_end(board: Board) -> Option<Vec<(GameState, IterationCount)>> {
+    let mut runner = build(board, LoopDetectionMode::Interactive)?.runner;
+    let mut offers = Vec::new();
+    for _ in 0..20 {
+        let prompt = pass_on(&mut runner, 130);
+        assert!(
+            matches!(prompt, WaitingFor::LoopShortcut { .. }),
+            "after {} offers: {prompt:?}",
+            offers.len()
+        );
+        let count = offered_count(runner.state()).clone();
+        let last = count == IterationCount::WithoutEnd;
+        offers.push((runner.state().clone(), count));
+        if last {
+            return Some(offers);
+        }
+        runner.act(GameAction::DeclineShortcut).expect("decline");
+    }
+    panic!("no offer of a draw without end in {} offers", offers.len());
+}
+
+/// CR 733.2a + CR 611.3a: beside P0's out, the loop nearing Serra Ascendant's threshold is offered
+/// a finite count below 30 life, and a draw without end from 30 life on.
+#[test]
+fn an_offer_short_of_a_threshold_names_a_count() {
+    let Some(offers) = offers_until_without_end(Board {
+        p0_out: true,
+        ..ASCENDANT
+    }) else {
+        return;
+    };
+    assert!(offers.len() >= 2, "reach: an offer below the threshold");
+    for (state, count) in &offers {
+        let life = state.players[P1.0 as usize].life;
+        assert_eq!(
+            *count == IterationCount::WithoutEnd,
+            life >= 30,
+            "{count:?} at {life} life"
+        );
+    }
+}
+
+/// CR 733.2a: beside P0's out, the Prize Pig loop's first offer names a finite count. What the
+/// engine has seen of the counters outlives a declined offer, so a later one is a draw without end.
+#[test]
+fn a_declined_offer_keeps_how_near_the_loop_has_come() {
+    let Some(offers) = offers_until_without_end(Board {
+        p0_out: true,
+        ..PRIZE_PIG
+    }) else {
+        return;
+    };
+    assert!(
+        matches!(offers[0].1, IterationCount::Fixed(_)),
+        "{:?}",
+        offers[0].1
+    );
+}
+
+/// CR 733.2a + CR 603.8: beside P0's out, the Nine Lives loop is offered a finite count. A count of
+/// 12 runs past the ninth counter from any start, so its take stops with P1 still in the game, and
+/// playing on P1 loses.
+#[test]
+fn an_offer_before_nine_lives_ends_the_loop_is_no_draw() {
+    let board = Board {
+        p0_out: true,
+        ..NINE_LIVES
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert!(
+        matches!(run.terminal, Terminal::Offer { .. }),
+        "{:?}",
+        run.terminal
+    );
+    assert!(
+        matches!(offered_count(run.state()), IterationCount::Fixed(_)),
+        "{:?}",
+        offered_count(run.state())
+    );
+    let taken = halted_take(run.state(), "Nine Lives");
+    assert!(
+        p1_counters(&taken, "Nine Lives", "incarnation").is_some_and(|held| held < 9),
+        "the take stops with Nine Lives on the battlefield"
+    );
+    assert!(!taken.players[P1.0 as usize].is_eliminated);
+    let mut runner = GameRunner::from_state(taken);
+    let ended = (0..20)
+        .find_map(|_| match pass_on(&mut runner, 90) {
+            WaitingFor::LoopShortcut { .. } => {
+                runner.act(GameAction::DeclineShortcut).expect("decline");
+                None
+            }
+            prompt => Some(prompt),
+        })
+        .expect("the loop ends");
+    assert_eq!(ended, WaitingFor::GameOver { winner: Some(P0) });
+}
+
+/// CR 733.2b + CR 701.24a: beside Wood Elves' shuffle, Poison-Tip Archer's drain is offered with
 /// P1 as its predicted winner, not won outright.
 #[test]
 fn a_drain_beside_a_shuffle_is_offered_not_won() {
@@ -5066,7 +5385,7 @@ fn raptor_full_yields_are_offered(board: Board) {
     );
 }
 
-/// CR 732.5 + CR 732.2a: P1's Lightning Bolt kills Marauding Raptor (CR 704.5g), so the
+/// CR 733.5 + CR 733.2a: P1's Lightning Bolt kills Marauding Raptor (CR 704.5g), so the
 /// token-copy loop is offered to P0 on every drive and accepting it draws; Off runs on.
 #[test]
 fn a_token_copy_loop_beside_p1s_bolt_is_offered() {
@@ -5104,7 +5423,7 @@ fn a_token_copy_loop_beside_p1s_bolt_is_offered() {
     raptor_copies_keep_coming_off(board);
 }
 
-/// CR 732.5 + CR 732.2a: P0's Lightning Bolt kills Marauding Raptor (CR 704.5g), so the
+/// CR 733.5 + CR 733.2a: P0's Lightning Bolt kills Marauding Raptor (CR 704.5g), so the
 /// token-copy loop is offered to P0 on every drive, accepting it draws, and declining it lets P0
 /// end it by play; Off runs on.
 #[test]
@@ -5138,7 +5457,7 @@ fn a_token_copy_loop_beside_p0s_bolt_is_offered() {
     raptor_copies_keep_coming_off(board);
 }
 
-/// CR 732.5: beside P1's Bolt, the period without progress and the growth period are both
+/// CR 733.5: beside P1's Bolt, the period without progress and the growth period are both
 /// offered.
 #[test]
 fn a_period_without_progress_is_offered() {
@@ -5162,7 +5481,7 @@ fn a_period_without_progress_is_offered() {
     }
 }
 
-/// CR 701.24a + CR 732.2a: with no out held, the shuffle's period is offered; Marauding Raptor's
+/// CR 701.24a + CR 733.2a: with no out held, the shuffle's period is offered; Marauding Raptor's
 /// growth period with no out is replayed and declared.
 #[test]
 fn an_offered_shuffle_period_and_a_drawn_growth_period() {
@@ -5183,7 +5502,7 @@ fn an_offered_shuffle_period_and_a_drawn_growth_period() {
     }
 }
 
-/// CR 701.24a + CR 732.2a: Wood Elves' shuffle each cycle beside Lumberknot's +1/+1 counter at
+/// CR 701.24a + CR 733.2a: Wood Elves' shuffle each cycle beside Lumberknot's +1/+1 counter at
 /// each Dragon death, with no out held, is offered without end on every drive and accepting it
 /// draws; Off runs on.
 fn shuffle_beside_counter_growth_is_offered(drive: Drive) {
@@ -5229,7 +5548,7 @@ fn a_shuffle_beside_counter_growth_nothing_reads_until_stack_empty_is_offered() 
     shuffle_beside_counter_growth_is_offered(Drive::UntilStackEmpty);
 }
 
-/// CR 732.2a: Board B with an out on either seat is offered, and on every drive P0's accepted
+/// CR 733.2a: Board B with an out on either seat is offered, and on every drive P0's accepted
 /// `Fixed(3)` performs three cycles, each making one Polyraptor copy that Marauding Raptor's 2
 /// damage does not kill, so three more Polyraptors stand on the battlefield.
 #[test]
@@ -5271,7 +5590,7 @@ fn a_counted_take_of_a_token_copy_loop_beside_an_out_performs_its_count() {
     }
 }
 
-/// CR 732.2b: a counted proposal over Banisher Priest's choice reaches a response window only by a
+/// CR 733.2b: a counted proposal over Banisher Priest's choice reaches a response window only by a
 /// restore, since its declaration is refused; restored, it keeps the offer's counted take, a later
 /// place is refused with the window intact, and the current place gives P1 priority.
 #[test]
@@ -5324,14 +5643,14 @@ fn a_restored_counted_proposal_over_a_choice_refuses_a_later_place() {
     }
 }
 
-/// CR 701.24a + CR 732.2a: beside Soul Warden on either seat, the period the play trace names
+/// CR 701.24a + CR 733.2a: beside Soul Warden on either seat, the period the play trace names
 /// holds no shuffle while its replay shuffles P0's library, so the period is offered, never
 /// declared, and every player accepting it draws the game; Off runs on. The period is whole on
 /// both seats, so a count is taken beside either Soul Warden (CR 603.6a: P0's Warden returns beside
 /// Wood Elves each cycle and triggers twice per period). P0's accepted `Fixed(3)` performs three
 /// cycles, in each of which Wood Elves and Worldgorger Dragon enter, so Soul Warden's controller
 /// gains exactly 6 life (CR 603.2). P1's shortens are driven only where P1 holds Terramorphic
-/// Expanse, since a responder names only places at which it has a game choice (CR 732.2b).
+/// Expanse, since a responder names only places at which it has a game choice (CR 733.2b).
 fn shuffle_only_the_replay_draws_is_offered(drive: Drive) {
     for (seat, p1_cards) in [(P1, P1_SHORTENER), (P0, &[][..]), (P0, P1_SHORTENER)] {
         let board = Board {
@@ -5378,7 +5697,7 @@ fn a_shuffle_only_the_replay_draws_until_turn_boundary_is_offered() {
     shuffle_only_the_replay_draws_is_offered(Drive::UntilTurnBoundary);
 }
 
-/// CR 603.5 + CR 603.6a + CR 732.2a: Suture Priest ("Whenever another creature you control
+/// CR 603.5 + CR 603.6a + CR 733.2a: Suture Priest ("Whenever another creature you control
 /// enters, you may gain 1 life. Whenever a creature an opponent controls enters, you may have that
 /// player lose 1 life.") beside the Wood Elves loop triggers optionally on each creature entry,
 /// and each frame at which its trigger tops a stack of three names no `TriggerTop` span: its
@@ -5601,10 +5920,10 @@ fn archer_take(state: &GameState, proposer: PlayerId, count: u32) -> GameState {
     take
 }
 
-/// CR 732.2a: the holder may suggest a shortcut, so declining one lets play go on rather than
+/// CR 733.2a: the holder may suggest a shortcut, so declining one lets play go on rather than
 /// offering the same period again. P0's Dragon and Animate Dead leave with P0, so the drain stops
 /// there (CR 800.4a) and two players remain (CR 104.2a). P1's offer at P0 2 counts P0's
-/// elimination as its second repetition, and taken, it ends at P1's priority (CR 732.2c).
+/// elimination as its second repetition, and taken, it ends at P1's priority (CR 733.2c).
 #[test]
 fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     let Some(db) = shared_card_db() else { return };
@@ -5671,7 +5990,7 @@ fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     ));
 }
 
-/// CR 704.5a + CR 800.4a + CR 732.2a: from P0 at 3 the second repetition is one P0 leaves in, so
+/// CR 704.5a + CR 800.4a + CR 733.2a: from P0 at 3 the second repetition is one P0 leaves in, so
 /// the mandatory pass reads it and the offer is the one repetition P0 survives; taken, P0 is at 1
 /// with priority, and the drain then ends with P0 gone and no winner.
 #[test]
@@ -5770,7 +6089,7 @@ fn a_seat_leaving_beneath_a_drain_keeps_its_period_named() {
     );
 }
 
-/// CR 800.4a + CR 732.2a: the board above with a fourth seat at 20 and P0 at 6, every offer
+/// CR 800.4a + CR 733.2a: the board above with a fourth seat at 20 and P0 at 6, every offer
 /// declined by its proposer. A decline drops the proposer's plays from the window's trace, and
 /// the period started before P2 left stays named across it, so the offers run as at the first.
 #[test]
@@ -5838,7 +6157,7 @@ fn offer_schema(
     )
 }
 
-/// CR 732.2a: the offer's proposer, the priority holder it was minted at, and the other seat of
+/// CR 733.2a: the offer's proposer, the priority holder it was minted at, and the other seat of
 /// this two-player board, which answers it.
 fn offer_seats(state: &GameState) -> (PlayerId, PlayerId) {
     let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
@@ -5935,7 +6254,7 @@ fn assert_mill_loop_refused(board: Board, leg: &str) -> Option<Run> {
 /// empty library does nothing and loses no one, so once P1's library is empty the loop repeats
 /// with nothing changing: the mandatory loop is a draw on either library. Each repetition mills a
 /// card no player may look at (CR 401.2), so the engine rules the draw only once P1's library is
-/// milled out (CR 104.4b + CR 732.2a).
+/// milled out (CR 104.4b + CR 733.2a).
 #[test]
 fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -5965,7 +6284,7 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
 /// Brood mills. That gain moves no player toward losing, so the mandatory mill loop is a draw on
 /// either library, as it is without Glowing One. Each repetition mills a card no player may look at
 /// (CR 401.2), so the engine rules the draw only once P1's library is milled out (CR 104.4b +
-/// CR 732.2a).
+/// CR 733.2a).
 #[test]
 fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
     for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
@@ -6030,7 +6349,7 @@ fn an_out_a_milled_card_makes_is_offered_once_that_card_is_public() {
     );
 }
 
-/// CR 120.3a + CR 401.2 + CR 732.2a: with Impact Tremors ("Whenever a creature you control
+/// CR 120.3a + CR 401.2 + CR 733.2a: with Impact Tremors ("Whenever a creature you control
 /// enters, this enchantment deals 1 damage to each opponent.") under P0, P1 loses 1 life a
 /// repetition beside Glowing One's hidden gains, so when P1 reaches 0 is no predictable result.
 #[test]
@@ -6045,7 +6364,7 @@ fn a_relieved_mill_observer_beside_other_life_motion_is_refused() {
     );
 }
 
-/// CR 104.4b + CR 732.4: a mandatory loop is a draw only when it repeats a sequence of events
+/// CR 104.4b + CR 733.4: a mandatory loop is a draw only when it repeats a sequence of events
 /// with no way to stop. Slogurk, the Overslime ("Whenever a land card is put into your graveyard
 /// from anywhere, put a +1/+1 counter on Slogurk.") beside Shalai and Hallar ("Whenever one or more
 /// +1/+1 counters are put on a creature you control, Shalai and Hallar deals that much damage to
@@ -6131,7 +6450,7 @@ fn take_of_ten(offered: &GameState, writer: &str) -> (usize, usize, i32, u32) {
     )
 }
 
-/// CR 701.17a + CR 603.2c + CR 401.2 + CR 732.2a: Slogurk, the Overslime and Countryside Crusher
+/// CR 701.17a + CR 603.2c + CR 401.2 + CR 733.2a: Slogurk, the Overslime and Countryside Crusher
 /// ("Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter on
 /// [this creature].") under P1 grow by one for each land card Altar of the Brood mills, which
 /// writes nothing a player reads, so the loop is offered on either hidden library. Each repetition
@@ -6253,7 +6572,7 @@ const THREE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(3));
 const FIVE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(5));
 
 /// P0's `Fixed(n)` at `offered`, accepted by P1: the board after and the repetitions the take
-/// committed, after asserting it gave P0 priority (CR 732.2a).
+/// committed, after asserting it gave P0 priority (CR 733.2a).
 fn committed_take(offered: &GameState, n: u32, leg: &str) -> (GameState, u32) {
     let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
     let (taken, events) = admitted(
@@ -6299,7 +6618,7 @@ fn top_of_stack(state: &GameState) -> Option<&str> {
     Some(state.objects[&entry.source_id].name.as_str())
 }
 
-/// CR 732.2a + CR 401.2 + CR 603.2c: Slogurk, the Overslime ("Whenever a land card is put into
+/// CR 733.2a + CR 401.2 + CR 603.2c: Slogurk, the Overslime ("Whenever a land card is put into
 /// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P1 grows by one for each
 /// land card Altar of the Brood ("Whenever another permanent you control enters, each opponent
 /// mills a card.") mills, three a repetition. Shalai and Hallar ("Whenever one or more +1/+1
@@ -6363,7 +6682,7 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
         assert_eq!(public(offered), public(reference), "{name}");
     }
 
-    // (a′) CR 732.2a: a repetition that mills P1's hidden library has no predictable result past
+    // (a′) CR 733.2a: a repetition that mills P1's hidden library has no predictable result past
     // the card it shows, so the offer names a count and declaring "without end" is refused.
     for (name, offered) in &offers {
         assert!(
@@ -6381,7 +6700,7 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
         );
     }
 
-    // (e) CR 732.2b + CR 732.2c: a Shorten is decided on what P1 and P0 can see, which shows P1
+    // (e) CR 733.2b + CR 733.2c: a Shorten is decided on what P1 and P0 can see, which shows P1
     // no choice, and a refused one performs only the repetitions that decide it.
     let repetitions_run = |before: perf_counters::PeriodBatchCounters| {
         let ran = perf_counters::period_batch_counters().since(before);
@@ -6446,7 +6765,7 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
         );
     }
 
-    // (b) + (c) CR 732.2a: a take is performed up to P0's first priority after the card that
+    // (b) + (c) CR 733.2a: a take is performed up to P0's first priority after the card that
     // diverges it is public, and no further.
     let simic = offered_mill_loop(
         board(&["Slogurk, the Overslime", "Simic Ascendancy"]),
@@ -6623,7 +6942,7 @@ fn seats_differ(
         .collect()
 }
 
-/// CR 401.2 + CR 732.2a: Altar of the Brood ("Whenever another permanent you control enters, each
+/// CR 401.2 + CR 733.2a: Altar of the Brood ("Whenever another permanent you control enters, each
 /// opponent mills a card.") under P0 mills P1's library three a repetition; under P1, Slogurk, the
 /// Overslime ("Trample" / "Whenever a land card is put into your graveyard from anywhere, put a
 /// +1/+1 counter on Slogurk." / "Remove three +1/+1 counters from Slogurk: Return it to its
@@ -6723,7 +7042,7 @@ fn assert_one_life_offer_reads_no_hidden_card(out: Board, milled: usize) {
         assert_eq!(frames.len(), legs[0].1.len(), "{leg}, {bolts} Bolts");
     }
 
-    // CR 732.2a: P0 declares the offered count, P1 accepts, and the take stops at P0's priority
+    // CR 733.2a: P0 declares the offered count, P1 accepts, and the take stops at P0's priority
     // after the first Swamp is public.
     let mut declarations = Vec::new();
     for (bolts, _, run) in &legs {
@@ -6772,7 +7091,7 @@ fn assert_one_life_offer_reads_no_hidden_card(out: Board, milled: usize) {
     }
 }
 
-/// CR 732.2a: an offer's first repetition is its forecast's first cycle, so when Altar of the
+/// CR 733.2a: an offer's first repetition is its forecast's first cycle, so when Altar of the
 /// Brood ("Whenever another permanent you control enters, each opponent mills a card.") mills the
 /// last cards of P1's library in it, P0 is shown cards hidden at the offer and the offer names a
 /// count, and declaring "without end" is refused. Beside Slogurk, the Overslime ("Trample" /
@@ -6853,7 +7172,7 @@ fn an_offer_whose_first_repetition_mills_the_last_cards_names_a_count() {
     );
 }
 
-/// CR 732.1b + CR 401.2: Altar of the Brood ("Whenever another permanent you control enters, each
+/// CR 733.1b + CR 401.2: Altar of the Brood ("Whenever another permanent you control enters, each
 /// opponent mills a card.") mills P1's library of Swamps three a repetition, and Slogurk, the
 /// Overslime ("Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter
 /// on Slogurk.") grows by one for each. Every repetition that mills shows P0 a card, so it is
@@ -7023,7 +7342,7 @@ fn a_life_reader_beside_a_relieved_mill_observer_is_offered_and_taken() {
     assert_eq!((committed, keywords(&taken)), (10, (true, true)));
 }
 
-/// CR 732.2a + CR 119.3 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
+/// CR 733.2a + CR 119.3 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
 /// that much life.") beside Glowing One under P1 drains P0, the proposer, for each nonland card
 /// milled, so the offer is counted; with twelve Bolts on top the take stops in the first Swamp
 /// repetition, and a counted take that stops keeps its whole repetitions and performs the stopped
@@ -7174,7 +7493,7 @@ fn a_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
     }
 }
 
-/// CR 704.5a + CR 732.2a: the same board with P1 at 4 life is at 3 at the ask and dies in the
+/// CR 704.5a + CR 733.2a: the same board with P1 at 4 life is at 3 at the ask and dies in the
 /// second repetition, so the counted offer is 2, and its one repetition carries no P0 life.
 #[test]
 fn a_counted_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
@@ -7359,7 +7678,7 @@ fn draws_in(capture: &RepetitionCapture) -> u64 {
     capture.end.rng.outcome_draws() - capture.start.rng.outcome_draws()
 }
 
-/// CR 706.2 + CR 732.1b: Swarming Goblins ("When this creature enters, roll a d20. / 1—9 | Create a
+/// CR 706.2 + CR 733.1b: Swarming Goblins ("When this creature enters, roll a d20. / 1—9 | Create a
 /// 1/1 red Goblin creature token. / 10—19 | Create two of those tokens. / 20 | Create three of
 /// those tokens.") rolls one d20 a repetition; repetitions that rolled the same natural after the
 /// same predecessor are one group, so a take of 100 applies some of them, and the board equals the
@@ -7384,7 +7703,7 @@ fn a_swarming_goblins_take_batches_by_roll() {
     );
 }
 
-/// CR 706.2 + CR 732.1b: with P1's Soul Warden ("Whenever another creature enters, you gain 1
+/// CR 706.2 + CR 733.1b: with P1's Soul Warden ("Whenever another creature enters, you gain 1
 /// life.") each Goblins repetition raises P1's life by the tokens its natural makes, and a take of
 /// 30 still applies repetitions from their groups, P1's life as performing them leaves it.
 #[test]
@@ -7407,7 +7726,7 @@ fn a_swarming_goblins_take_beside_soul_warden_batches_by_roll() {
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
 }
 
-/// CR 705.1 + CR 732.1b: Crazed Firecat ("When this creature enters, flip a coin until you lose a
+/// CR 705.1 + CR 733.1b: Crazed Firecat ("When this creature enters, flip a coin until you lose a
 /// flip. Put a +1/+1 counter on this creature for each flip you won.") draws a different number of
 /// flips a repetition, and a take of 30 applies repetitions from their groups.
 #[test]
@@ -7429,7 +7748,7 @@ fn a_crazed_firecat_take_batches_by_flips() {
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
 }
 
-/// CR 706.2 + CR 400.7 + CR 732.1b: Mother Kangaroo ("When this creature enters, roll a six-sided
+/// CR 706.2 + CR 400.7 + CR 733.1b: Mother Kangaroo ("When this creature enters, roll a six-sided
 /// die. Put a number of +1/+1 counters on this creature equal to the result.") rolls one d6 a
 /// repetition; members with the same natural after predecessors that rolled differently re-base
 /// the predecessor's counters and characteristics, so a take of 30 applies repetitions.
@@ -7460,7 +7779,7 @@ fn a_mother_kangaroo_take_batches_by_roll() {
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
 }
 
-/// CR 704.5f + CR 732.1b: beside P0's Soul Warden ("Whenever another creature enters, you gain 1
+/// CR 704.5f + CR 733.1b: beside P0's Soul Warden ("Whenever another creature enters, you gain 1
 /// life."), each Goblins repetition starts with the Goblin tokens its predecessor made, and
 /// Worldgorger Dragon ("exile all other permanents you control") exiles them; a permanent its
 /// repetition moves away is no survival lapse, so a take of 100 still applies repetitions.
@@ -7487,7 +7806,7 @@ fn a_goblin_token_its_repetition_exiles_is_no_survival_lapse() {
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
 }
 
-/// CR 122.1 + CR 732.1b: beside P1's Lumberknot ("Whenever a creature dies, put a +1/+1 counter on
+/// CR 122.1 + CR 733.1b: beside P1's Lumberknot ("Whenever a creature dies, put a +1/+1 counter on
 /// this creature."), each Crazed Firecat repetition's Lumberknot trigger carries Lumberknot's last
 /// known counters, one more at each member's start; a re-based member reads them on its own
 /// start, so a take of 30 applies repetitions.
@@ -7573,7 +7892,7 @@ fn halts_before_a_four(offered: &GameState, leg: &str) -> GameState {
     take.taken
 }
 
-/// CR 732.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
+/// CR 733.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
 /// untap target artifact or creature." opens a prompt on the repetition that rolls a 4, which
 /// halts the take there; no group applies past it, so the batched take delivers what the
 /// performed one does. CR 104.4b + CR 603.5: that optional action makes the offer name a count.
@@ -7596,7 +7915,7 @@ fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
     halts_before_a_four(&offered, leg);
 }
 
-/// CR 104.4b + CR 603.5 + CR 732.2a: with no out, Dee Kay's "Whenever you roll a 4, you may tap
+/// CR 104.4b + CR 603.5 + CR 733.2a: with no out, Dee Kay's "Whenever you roll a 4, you may tap
 /// or untap target artifact or creature." and "Whenever you roll a 6, return target creature card
 /// from your graveyard to your hand." open choices on rolls the reading never drew, so the loop is
 /// offered with a count, not drawn. A take halts before the roll of a 4, and the choices that roll
@@ -7697,7 +8016,7 @@ fn a_die_roll_a_choiceless_trigger_reads_is_offered_without_end() {
     );
 }
 
-/// CR 104.4b + CR 603.5 + CR 732.2a: Goblin Blastronauts ("Whenever you roll a 6, you may copy the
+/// CR 104.4b + CR 603.5 + CR 733.2a: Goblin Blastronauts ("Whenever you roll a 6, you may copy the
 /// spell, ability, or Attraction visit that caused you to roll that die. You may choose new
 /// targets for the copy.") makes a 6 an optional action, so the loop is offered with a count.
 #[test]
@@ -8071,7 +8390,7 @@ fn a_die_roll_an_opponents_blastronauts_never_triggers_on_is_a_draw() {
     });
 }
 
-/// CR 705.1 + CR 732.1b + CR 732.2a: beside P1's Soul Warden and Serra Ascendant ("As long as you
+/// CR 705.1 + CR 733.1b + CR 733.2a: beside P1's Soul Warden and Serra Ascendant ("As long as you
 /// have 30 or more life, this creature gets +5/+5 and has flying."), from P1 at 4 life, the
 /// Firecat repetition across which P1's life reaches 30 is performed; no group measured before
 /// that crossing applies after it, and a key certifies again from members after it.
@@ -8228,7 +8547,7 @@ fn a_dragon_exit_slice_applied_prunes_the_links_the_live_exit_prunes() {
     assert!(exits > 0, "reach: the Dragon leaves the battlefield");
 }
 
-/// CR 732.1b + CR 732.2a: a group whose second member does not certify sends the rest of the take
+/// CR 733.1b + CR 733.2a: a group whose second member does not certify sends the rest of the take
 /// down the performed path: every repetition from the refusal on is performed, after repetitions
 /// before it were applied.
 #[test]
@@ -8390,7 +8709,7 @@ fn goblins_trigger(state: &GameState) -> (usize, u64) {
         .expect("Swarming Goblins' trigger on the stack")
 }
 
-/// CR 400.7 + CR 608.2h + CR 732.1b: a group's template re-based onto a later member of its key
+/// CR 400.7 + CR 608.2h + CR 733.1b: a group's template re-based onto a later member of its key
 /// is that member's performed slice: an index the template minted moves by the zone ledger's
 /// length difference, and the timestamp a pending trigger carries from before the template's
 /// predecessor takes the value the later member's start holds in its place.
@@ -8470,7 +8789,7 @@ fn a_grouped_rebase_refuses_a_carried_value_paired_with_two() {
     assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
 }
 
-/// CR 401.2 + CR 701.20e + CR 732.2a: Altar of the Brood under P0 mills P1's library, and P1 has
+/// CR 401.2 + CR 701.20e + CR 733.2a: Altar of the Brood under P0 mills P1's library, and P1 has
 /// a Swamp and Vizier of the Menagerie ("You may look at the top card of your library any time. /
 /// You may cast creature spells from the top of your library. / You can spend mana of any type to
 /// cast creature spells."). Coffin Purge ("Exile target card from a graveyard. / Flashback {B}")
@@ -8803,7 +9122,7 @@ fn a_foretold_card_its_owner_may_cast_is_an_out() {
     assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
 }
 
-/// CR 406.3a + CR 601.3 + CR 716.2a + CR 104.4b: Rogue Class at level 3 ("… exile the top card of
+/// CR 406.3a + CR 601.3 + CR 717.2a + CR 104.4b: Rogue Class at level 3 ("… exile the top card of
 /// that player's library face down. You may look at it for as long as it remains exiled. / … /
 /// You may play cards exiled with this Class, and you may spend mana as though it were mana of any
 /// color to cast those spells.") holds P1's top card exiled face down. A Lightning Bolt ("Lightning

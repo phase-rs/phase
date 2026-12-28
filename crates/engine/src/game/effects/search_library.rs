@@ -221,7 +221,7 @@ pub fn selection_satisfies_constraint(
     }
 }
 
-fn selection_matches_each_filter(
+pub(crate) fn selection_matches_each_filter(
     state: &GameState,
     chosen: &[crate::types::identifiers::ObjectId],
     filters: &[TargetFilter],
@@ -230,6 +230,8 @@ fn selection_matches_each_filter(
     // A short (or empty) selection is legal as long as every chosen card can
     // claim a distinct, matching, unused filter slot — leftover slots stay
     // unfilled. Over-selection (more cards than slots) is still illegal.
+    // For a non-search "and/or" choice the short set is legal because of the
+    // printed "and/or" (CR 608.2d), not CR 701.23b.
     if chosen.len() > filters.len() {
         return false;
     }
@@ -396,11 +398,17 @@ fn search_filter_has_stated_quality(filter: &TargetFilter) -> bool {
     }
 }
 
-// CR 701.23b: Hidden-zone searches with a stated quality can fail to find
-// some or all matching cards without converting the search filter into a
-// selection-time constraint.
-fn allows_hidden_zone_partial_find(filter: &TargetFilter, source_zones: &[Zone]) -> bool {
-    source_zones == [Zone::Library] && search_filter_has_stated_quality(filter)
+/// CR 701.23b: a search of a hidden zone for a stated quality needn't find a card there.
+/// CR 400.2: a graveyard is public, so a match in it must be found.
+/// One flag is enough because every multi-zone search that parses with a stated quality and an
+/// exact count has count 1 (Doomsday's five cards state no quality; Agency Outfitter prints two
+/// named cards but parses as one, and keeps its row).
+fn allows_partial_find(filter: &TargetFilter, zones: &[Zone], graveyard_match: bool) -> bool {
+    !graveyard_match
+        && zones
+            .iter()
+            .any(|zone| matches!(zone, Zone::Library | Zone::Hand))
+        && search_filter_has_stated_quality(filter)
 }
 
 #[derive(Clone)]
@@ -794,7 +802,7 @@ pub(crate) fn prepare_effective_search(
         all_ids.extend(zone_ids);
     }
     let context = FilterContext::from_ability(ability);
-    let candidates = all_ids
+    let candidates: Vec<_> = all_ids
         .into_iter()
         .filter(|id| matches_target_filter_in_owner_zone(state, *id, &filter, &context))
         .filter_map(|id| {
@@ -804,7 +812,13 @@ pub(crate) fn prepare_effective_search(
                 .map(ObjectIncarnationRef::from_object)
         })
         .collect();
-    // CR 723.1a + CR 723.5: choose the newest applicable player-control effect
+    let graveyard_match = candidates.iter().any(|candidate| {
+        state
+            .objects
+            .get(&candidate.object_id)
+            .is_some_and(|object| object.zone == Zone::Graveyard)
+    });
+    // CR 724.1a + CR 724.5: choose the newest applicable player-control effect
     // before exposing hidden information, then use the same snapshotted
     // controller for both audience and decision authority.
     let effective_library_owner = searched_library.then_some(searched_zone_owner);
@@ -841,7 +855,7 @@ pub(crate) fn prepare_effective_search(
         count,
         reveal,
         up_to,
-        allows_partial_find: allows_hidden_zone_partial_find(&filter, &effective_zones),
+        allows_partial_find: allows_partial_find(&filter, &effective_zones, graveyard_match),
         constraint,
         split,
         active_search,

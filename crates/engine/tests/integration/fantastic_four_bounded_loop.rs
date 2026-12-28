@@ -5,7 +5,7 @@
 //! `crates/engine/tests/fixtures/fantastic_four_bounded_loop_4p.json.gz`; it ships with its
 //! loader in the same change (a tracked fixture with no tracked loader is residue).
 //!
-//! # The board (CR 732.2a)
+//! # The board (CR 733.2a)
 //!
 //! Four Fantastic Four permanents, all P0-controlled, chained into one self-sustaining cycle:
 //!
@@ -48,7 +48,7 @@ use engine::types::player::PlayerId;
 
 use crate::loop_shortcut_drain_boards::rederive_live_offer_bound;
 
-/// CR 732.2a: the count the offer's published declaration (the observation) is stamped with —
+/// CR 733.2a: the count the offer's published declaration (the observation) is stamped with —
 /// the count it drives, which is not `iteration_count` once the offer publishes a suggestion.
 pub(crate) fn published_declaration_count(state: &GameState) -> u32 {
     use engine::analysis::decision_template::ReplayMode;
@@ -68,13 +68,13 @@ pub(crate) fn published_declaration_count(state: &GameState) -> u32 {
     }
 }
 
-/// CR 732.2a: the offer's suggested count — `iteration_count`'s `Fixed` value, which is what a
+/// CR 733.2a: the offer's suggested count — `iteration_count`'s `Fixed` value, which is what a
 /// declarer who overrides nothing names and what `template: None` resolves to. The count the
 /// published declaration itself drives is [`published_declaration_count`].
 ///
 /// NAMED ONCE, because the ceiling and the suggestion are two different numbers on this class. The
 /// ceiling (`deliverable_capacity`) is the widest count SOME legal declaration may specify —
-/// CR 732.2a's existential — and on a board whose charged slot can be re-aimed after the first
+/// CR 733.2a's existential — and on a board whose charged slot can be re-aimed after the first
 /// crossing that is strictly larger. Every row below whose claim is "this declaration commits its
 /// whole count" is about the suggestion; the rows about what the declare handler REFUSES are about
 /// the ceiling, and they say so by reading `deliverable_capacity` directly.
@@ -132,7 +132,7 @@ fn gunzip(gz: &[u8]) -> String {
 /// `GameSession::from_persisted` re-seeds afterwards, which zeroes the high-water, so the
 /// server deliberately DISCARDS the saved position instead of resuming it as `load_f4` does.
 ///
-/// The dump was captured with the detector OFF; every row here is about the CR 732.2a
+/// The dump was captured with the detector OFF; every row here is about the CR 733.2a
 /// interactive offer, so the mode is set to `Interactive` at load — the same thing the user's
 /// own toggle does.
 fn load_dump(gz: &[u8]) -> GameState {
@@ -226,7 +226,7 @@ fn commit_axes(state: &GameState) -> (Vec<i32>, Vec<usize>, u32, usize) {
     )
 }
 
-/// Every living opponent Accepts the CR 732.2c window, returning how many did. A zero return
+/// Every living opponent Accepts the CR 733.2c window, returning how many did. A zero return
 /// means the window never opened, which every caller turns into a loud failure.
 fn accept_all_opponents(state: &mut GameState) -> usize {
     use engine::analysis::loop_check::ShortcutResponse;
@@ -239,7 +239,7 @@ fn accept_all_opponents(state: &mut GameState) -> usize {
                 response: ShortcutResponse::Accept,
             },
         )
-        .expect("each living opponent accepts (CR 732.2c)");
+        .expect("each living opponent accepts (CR 733.2c)");
         responders += 1;
     }
     responders
@@ -294,7 +294,7 @@ fn f4_drive_one_beat_at(state: &mut GameState, seat: PlayerId) -> Result<(), Str
     // CR 117.3d: at a priority window this policy always passes, so dispatch the pass instead of
     // enumerating the whole per-viewer candidate set to find it. This reproduces both halves of the
     // enumerator's hatch — its structural predicate and the submitter identity it authorizes
-    // (CR 723.5) — so this arm stays inside the subset that hatch asserts equivalent to a
+    // (CR 724.5) — so this arm stays inside the subset that hatch asserts equivalent to a
     // simulated pass; every other shape falls through to the enumerating path below.
     if let WaitingFor::Priority { player } = state.waiting_for {
         if engine::game::priority::pass_priority_structurally_legal(state, player) {
@@ -342,7 +342,7 @@ fn f4_drive_one_beat_at(state: &mut GameState, seat: PlayerId) -> Result<(), Str
         .map_err(|e| format!("apply err ({action:?}): {e:?}"))
 }
 
-/// Drive the loaded dump until the ENGINE raises the CR 732.2a bounded offer, returning that
+/// Drive the loaded dump until the ENGINE raises the CR 733.2a bounded offer, returning that
 /// beat index. The beat is SEARCHED, never hardcoded — a hardcoded index is a fixture that
 /// drifts silently when the drive policy moves.
 fn drive_f4_to_offer(state: &mut GameState, cap: u32) -> Option<u32> {
@@ -392,7 +392,7 @@ fn offer_parts(
             schema,
             ..
         } => (*proposer, certificate, schema),
-        other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+        other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
     }
 }
 
@@ -627,7 +627,7 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 // R1 — the offer fires on the real dump, with an independently re-derived bound
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
-/// §6 R1 — the CR 732.2a bounded offer FIRES on the REAL 4-player F4 dump, driven through
+/// §6 R1 — the CR 733.2a bounded offer FIRES on the REAL 4-player F4 dump, driven through
 /// `apply()`, and its MEASURED threshold equals the bound re-derived by this row from the
 /// offer-beat board.
 ///
@@ -687,7 +687,7 @@ fn r1_the_bounded_offer_fires_on_the_real_f4_dump() {
 
     let walks = engine::game::perf_counters::defender_walk_runs();
     let beat = drive_f4_to_offer(&mut state, 400).expect(
-        "CR 732.2a: the bounded offer must FIRE on this real 4p board. A failure here is the \
+        "CR 733.2a: the bounded offer must FIRE on this real 4p board. A failure here is the \
          offer never being raised, not a fixture accident — the pre-5d baseline drove 400 \
          beats on this same dump and reached zero LoopShortcut beats",
     );
@@ -763,14 +763,14 @@ fn r1_the_bounded_offer_fires_on_the_real_f4_dump() {
     // observed this slot announce.
     // THE DECLARATION'S OWN COUNT, not the capacity: this mirror re-derives the FIRST crossing
     // under the aim the drive announced, which is exactly the count the offer's own published
-    // declaration drives. The capacity answers CR 732.2a's existential instead — the widest count SOME legal
+    // declaration drives. The capacity answers CR 733.2a's existential instead — the widest count SOME legal
     // declaration may specify — and on this board a declaration that re-aims the charged slot
     // after that crossing reaches further, which is asserted below rather than conflated here.
     let expected = rederive_live_offer_bound(&state, P1);
     assert_eq!(
         published_declaration_count(&state),
         expected,
-        "CR 732.2a + CR 704.5a: the count the published declaration is stamped with is the MIN \
+        "CR 733.2a + CR 704.5a: the count the published declaration is stamped with is the MIN \
          over every living seat's elimination headroom, divided by the per-period consumption \
          the certificate itself published PLUS the `victim_slot` magnitude charged to every seat \
          the slot reaches, LESS what the window saw that slot aim at each seat. Re-derived here \
@@ -783,7 +783,7 @@ fn r1_the_bounded_offer_fires_on_the_real_f4_dump() {
     );
     assert!(
         schema.deliverable_capacity >= published_declaration_count(&state),
-        "CR 732.2a: the ceiling is the widest count SOME legal declaration may specify, so it is \
+        "CR 733.2a: the ceiling is the widest count SOME legal declaration may specify, so it is \
          never below the count the offer's own declaration drives; got capacity {} vs declared \
          count {}",
         schema.deliverable_capacity,
@@ -793,7 +793,7 @@ fn r1_the_bounded_offer_fires_on_the_real_f4_dump() {
 
 /// **Row R2-a — REAL DUMP.** The MAINTAINED-INVARIANT row for the provenance split: after both
 /// TARGET-class producers moved to the ranked spelling, this real 4p board still fires its
-/// CR 732.2a bounded offer, still publishes a `Some` declaration, still carries the same bound —
+/// CR 733.2a bounded offer, still publishes a `Some` declaration, still carries the same bound —
 /// and Torch's `Targets` pin is now the CR 601.2c TARGET-class spelling.
 ///
 /// # The two halves, and why one without the other is worthless
@@ -1023,7 +1023,7 @@ fn r1b_the_published_point_set_is_exactly_what_the_retained_window_announces() {
 ///
 /// A `Fixed(n)` declaration carrying the FULL published pin set is ACCEPTED at declare
 /// (`predictability_gate` + `validate_pins` both pass — the published set is covered), every
-/// living opponent Accepts (CR 732.2c), and the drive then commits **exactly `n`** repetitions
+/// living opponent Accepts (CR 733.2c), and the drive then commits **exactly `n`** repetitions
 /// of the published per-cycle delta: cycle 0 answers Sue's `OptionalEffectChoice` from the pin,
 /// then Reed's from ITS pin, and the cycle
 /// closes at the published period boundary.
@@ -1096,7 +1096,7 @@ fn r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_ann
         assert!(
             matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
             "n={n}: the declaration carrying the FULL published pin set must be ACCEPTED and \
-             open the CR 732.2b APNAP window — a `Priority` here would mean the zero-commit \
+             open the CR 733.2b APNAP window — a `Priority` here would mean the zero-commit \
              below is a declare-time refusal, not the drive's abort. got {:?}",
             state.waiting_for
         );
@@ -1108,7 +1108,7 @@ fn r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_ann
                     response: ShortcutResponse::Accept,
                 },
             )
-            .expect("each living opponent accepts (CR 732.2c)");
+            .expect("each living opponent accepts (CR 733.2c)");
         }
 
         let life_after: Vec<i64> = state.players.iter().map(|p| p.life as i64).collect();
@@ -1138,7 +1138,7 @@ fn r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_ann
                 libs_before[0] as i64 - libs_after[0] as i64
             ),
             (life_rate * i64::from(n), lib_rate * i64::from(n)),
-            "n={n}: CR 732.2a — the accepted shortcut commits EXACTLY n repetitions of the \
+            "n={n}: CR 733.2a — the accepted shortcut commits EXACTLY n repetitions of the \
              published per-cycle delta ({:?} loses {life_rate} life and {:?}'s library loses \
              {lib_rate} card(s) per repetition). life {life_before:?} -> {life_after:?}, libs \
              {libs_before:?} -> {libs_after:?}",
@@ -1147,7 +1147,7 @@ fn r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_ann
         );
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { .. }),
-            "n={n}: CR 732.2a — the taken shortcut's ending point is a place where a player \
+            "n={n}: CR 733.2a — the taken shortcut's ending point is a place where a player \
              has priority, got {:?}",
             state.waiting_for
         );
@@ -1156,14 +1156,14 @@ fn r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_ann
     assert_ne!(
         committed_per_n[0], committed_per_n[1],
         "n=1 and n=3 must be DISTINGUISHABLE: the declared count is the whole content of a \
-         CR 732.2a `Fixed(n)` grant, so an instrument that cannot separate them would satisfy \
+         CR 733.2a `Fixed(n)` grant, so an instrument that cannot separate them would satisfy \
          the per-n assertions above vacuously. This is the discriminator \
          `bounded_fixed_count_commits_exactly_n_periods` uses, adopted here now that this \
          board actually grants"
     );
 }
 
-/// **R3-a** — the CR 732.2a EPISODE BOUNDARY, driven on the real dump: a completed drive
+/// **R3-a** — the CR 733.2a EPISODE BOUNDARY, driven on the real dump: a completed drive
 /// hands back at the priority point, and this same `apply()` does NOT re-offer.
 #[test]
 fn r3a_the_accepted_drive_ends_at_the_priority_point() {
@@ -1186,21 +1186,21 @@ fn r3a_the_accepted_drive_ends_at_the_priority_point() {
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
         "reach-guard: the declaration carrying the full published pin set must be accepted \
-         and open the CR 732.2b window, got {:?}",
+         and open the CR 733.2b window, got {:?}",
         state.waiting_for
     );
     let responders = accept_all_opponents(&mut state);
     assert!(
         responders > 0,
-        "reach-guard: the CR 732.2b response window must actually have opened and been \
+        "reach-guard: the CR 733.2b response window must actually have opened and been \
          answered — the shortcut is taken only once the last opponent has accepted \
-         (CR 732.2c) — else the drive never ran and no seam was reached"
+         (CR 733.2c) — else the drive never ran and no seam was reached"
     );
 
-    // ── THE CLAIM: the drive ended at the CR 732.2a ending point ──
+    // ── THE CLAIM: the drive ended at the CR 733.2a ending point ──
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: the ending point of the taken sequence is a place where a player has \
+        "CR 733.2a: the ending point of the taken sequence is a place where a player has \
          priority — and a `LoopShortcut` here would be a re-offer of the interrupted loop. \
          got {:?}",
         state.waiting_for
@@ -1216,7 +1216,7 @@ fn r3a_the_accepted_drive_ends_at_the_priority_point() {
 /// the seam — it calls `clear_ephemeral_trigger_order_templates()` directly — which pins WHICH
 /// CELL the predicate removes but says nothing about whether an accepted production drive ever
 /// reaches that predicate, or reaches it only once, or leaves the survivor intact afterwards.
-/// This row is that missing half: `DeclareShortcut` → the full CR 732.2b APNAP window →
+/// This row is that missing half: `DeclareShortcut` → the full CR 733.2b APNAP window →
 /// `apply_confirmed_shortcut` → `materialize_fixed_shortcut`, every beat through `apply()`.
 ///
 /// # Non-vacuity
@@ -1306,18 +1306,18 @@ fn r3b_driven_a_loop_choice_carrier_survives_a_whole_accepted_f4_drive() {
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
         "reach-guard: the declaration carrying the full published pin set must be accepted and \
-         open the CR 732.2b window, got {:?}",
+         open the CR 733.2b window, got {:?}",
         state.waiting_for
     );
     let responders = accept_all_opponents(&mut state);
     assert!(
         responders > 0,
-        "reach-guard: the CR 732.2b window must actually have opened and been answered \
-         (CR 732.2c), else no drive ran and no batch boundary was crossed"
+        "reach-guard: the CR 733.2b window must actually have opened and been answered \
+         (CR 733.2c), else no drive ran and no batch boundary was crossed"
     );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "reach-guard: the accepted drive ran to its CR 732.2a ending point, got {:?}",
+        "reach-guard: the accepted drive ran to its CR 733.2a ending point, got {:?}",
         state.waiting_for
     );
 
@@ -1327,7 +1327,7 @@ fn r3b_driven_a_loop_choice_carrier_survives_a_whole_accepted_f4_drive() {
             (DecisionKind::LoopChoice, true),
             (DecisionKind::TriggerOrdering, false),
         ],
-        "CR 732.2a + CR 603.3b: across a whole ACCEPTED drive the ephemeral `LoopChoice` \
+        "CR 733.2a + CR 603.3b: across a whole ACCEPTED drive the ephemeral `LoopChoice` \
          carrier SURVIVES — it is the cross-episode vehicle P4 rides — while the ephemeral \
          `TriggerOrdering` cell beside it is dropped at the batch boundary the drive crosses. \
          A missing `LoopChoice` means the retain predicate lost its KIND conjunct; a surviving \
@@ -1342,7 +1342,7 @@ fn offer_declaration(
 ) -> Option<engine::analysis::decision_template::DecisionTemplate> {
     match &state.waiting_for {
         WaitingFor::LoopShortcut { declaration, .. } => declaration.clone(),
-        other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+        other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
     }
 }
 
@@ -1404,7 +1404,7 @@ fn d1_the_bounded_offer_publishes_a_conformant_declaration_on_every_tracked_dump
         assert_eq!(
             declaration,
             f4_pin_template(&schema, proposer, published_declaration_count(&state)),
-            "[{label}] CR 732.2a: the published declaration must CONFORM to the shape this \
+            "[{label}] CR 733.2a: the published declaration must CONFORM to the shape this \
              suite's accepted declarations take — one pin per published point, owner == \
              proposer, `replay.count` == the count it drives"
         );
@@ -1477,7 +1477,7 @@ fn d1p_provenance_at_seat(aimed: PlayerId) {
     let mut state = load_f4();
     let beat = drive_f4_to_offer_at(&mut state, 400, aimed).expect(
         "reach-guard: a CONSTANT non-P1 target still certifies — it is the VARIATION between \
-         iterations, not the seat, that blocks the CR 732.2a offer",
+         iterations, not the seat, that blocks the CR 733.2a offer",
     );
     let (proposer, _certificate, schema) = offer_parts(&state);
     let schema = schema.clone();
@@ -1541,7 +1541,8 @@ fn d1p_provenance_at_seat(aimed: PlayerId) {
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
 /// **Row D6 — WIRE / POSITIVE.** At the real F4 bounded offer the AI candidate generator now
-/// emits `DeclareShortcut { Fixed(capacity), Some(declaration) }` beside the decline, and
+/// emits `DeclareShortcut { Fixed(n), Some(declaration) }` beside the decline, `n` being the
+/// suggestion less the card its next draw step takes, never above the suggestion, and
 /// the `template` it carries IS THE OFFER'S OWN published declaration — not one the AI built.
 ///
 /// ⚠ **THIS ROW'S PREVIOUS CLAIM WAS THE OPPOSITE, AND IT IS SUPERSEDED, NOT BROKEN.** As
@@ -1602,8 +1603,14 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
     let declaration = offer_declaration(&state).expect(
         "reach-guard: the offer PUBLISHES a declaration — that is the generator's new input",
     );
+    // CR 504.1: the dump stands in P0's draw step, so its next draw is its next turn's: buffer 1.
+    assert_eq!(state.library_of(P0).len(), 88);
+    assert_eq!(state.active_player, P0);
+    assert!(state.phase >= engine::types::phase::Phase::Draw);
+    assert_eq!(published_suggestion(&schema), 88);
+    let buffered = 87;
 
-    // CR 732.2a: the candidate declares the offer's suggestion, the witness over the observation.
+    // CR 733.2a: the candidate carries the offer's suggested declaration.
     let suggested = schema
         .suggestion(Some(&declaration))
         .cloned()
@@ -1615,17 +1622,16 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
         actions,
         vec![
             GameAction::DeclareShortcut {
-                // THE SUGGESTION, not the capacity. The candidate has to be an action the declare
-                // handler accepts AND the consumption seam's drivability gate then admits, and
-                // the gate re-derives the cascade under the declaration this candidate carries —
-                // the offer's own. A candidate at the capacity would open the CR 732.2b window and
-                // then commit zero cycles, i.e. the engine refusing its own candidate.
-                count: IterationCount::Fixed(published_suggestion(&schema)),
+                // The suggestion less the card its next draw step takes, never above the
+                // suggestion. The candidate has to be an action the declare handler accepts AND
+                // the consumption seam's drivability gate then admits, and the gate re-derives the
+                // cascade under the declaration this candidate carries — the offer's own.
+                count: IterationCount::Fixed(buffered),
                 template: Some(suggested.clone()),
             },
             GameAction::DeclineShortcut,
         ],
-        "CR 732.2a: exactly two candidates, and the `Fixed` declaration carries the ENGINE'S OWN \
+        "CR 733.2a: exactly two candidates, and the `Fixed` declaration carries the ENGINE'S OWN \
          pin set for the {} published point(s) at the count that declaration drives",
         schema.points.len()
     );
@@ -1638,7 +1644,7 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
             GameAction::DeclareShortcut {
                 count: IterationCount::Fixed(n),
                 template: Some(t),
-            } if *n == published_suggestion(&schema) && *t == suggested
+            } if *n == buffered && *t == suggested
         )),
         "the candidate's template is the offer's own declaration, VALUE-EQUAL — a fabricated \
          template of the same shape would fail here and pass an `is_some()` check"
@@ -1649,14 +1655,14 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
     );
 }
 
-/// §5 U6 (ii) — the generator's OWN candidate now opens the CR 732.2b window, and the two
+/// §5 U6 (ii) — the generator's OWN candidate now opens the CR 733.2b window, and the two
 /// declare drives that say why.
 ///
 /// ⚠ **THIS ROW'S PREVIOUS CLAIM WAS THAT THE CAPABILITY WAS ABSENT, AND IT IS SUPERSEDED, NOT
 /// BROKEN.** As `u6_no_declaration_the_generator_can_emit_opens_the_window_while_the_accepted_
 /// shape_is_one_it_never_builds` its candidate loop asserted that EVERY AI candidate lands on
 /// `WaitingFor::Priority` — *"a `RespondToShortcut` here would mean the AI CAN open the
-/// CR 732.2b window, which is the capability this row measures absent"*. That capability is
+/// CR 733.2b window, which is the capability this row measures absent"*. That capability is
 /// exactly what item-4 C2b adds, so the loop now asserts the complementary fact, still
 /// RE-DERIVED from the generator rather than hand-named: the declare candidate opens the window
 /// and the decline hands priority back.
@@ -1681,7 +1687,7 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
 /// | declaration | measured |
 /// |---|---|
 /// | `Fixed(declared)` + `None` | **ACCEPTED** ⇒ item-4 C2 resolves the `None` against the declaration this offer published, so the browser payload reaches the same window the AI's does |
-/// | `Fixed(declared)` + a conformant template | **ACCEPTED** ⇒ the CR 732.2b APNAP window opens |
+/// | `Fixed(declared)` + a conformant template | **ACCEPTED** ⇒ the CR 733.2b APNAP window opens |
 ///
 /// ⚠ This row deliberately does NOT assert what the accepted declaration then accomplishes —
 /// that is [`r2a_an_accepted_declaration_commits_exactly_n_cycles_because_reeds_may_is_announced`]'s
@@ -1693,7 +1699,7 @@ fn u6_the_generators_own_candidate_opens_the_window_and_the_accepted_shape_is_me
     drive_f4_to_offer(&mut state, 400).expect("the bounded offer fires (see R1)");
     let (proposer, _certificate, schema) = offer_parts(&state);
     let schema = schema.clone();
-    // CR 732.2a: the count these arms declare is the one the offer's published declaration is
+    // CR 733.2a: the count these arms declare is the one the offer's published declaration is
     // stamped with — the count it may legally specify, since `truncate_to_declared_seats` cuts it
     // at the repetition its own aim departs on. The published capacity is what
     // SOME legal declaration may specify, which is a different declaration, and none of this
@@ -1730,7 +1736,7 @@ fn u6_the_generators_own_candidate_opens_the_window_and_the_accepted_shape_is_me
                 opened_the_window += 1;
                 assert!(
                     matches!(probe.waiting_for, WaitingFor::RespondToShortcut { .. }),
-                    "CR 732.2b: the generator's own declare candidate {action:?} must OPEN the \
+                    "CR 733.2b: the generator's own declare candidate {action:?} must OPEN the \
                      accept-or-shorten window — it carries the engine's published declaration, \
                      which is the shape the accepted-control arm below proves the engine takes. \
                      A `Priority` here means the AI is enumerating an action the engine refuses. \
@@ -1740,11 +1746,11 @@ fn u6_the_generators_own_candidate_opens_the_window_and_the_accepted_shape_is_me
             }
             _ => assert!(
                 matches!(probe.waiting_for, WaitingFor::Priority { .. }),
-                // CR 732.2a: a shortcut is a SUGGESTION made by the player who already has
+                // CR 733.2a: a shortcut is a SUGGESTION made by the player who already has
                 // priority, so refusing it takes no game action and that player still has
                 // priority — `handle_decline_shortcut` re-seats `WaitingFor::Priority` and
                 // cites the same rule. (Not CR 800.4a, which is player-elimination.)
-                "CR 732.2a: the decline candidate {action:?} hands priority back, got {:?}",
+                "CR 733.2a: the decline candidate {action:?} hands priority back, got {:?}",
                 probe.waiting_for
             ),
         }
@@ -1848,7 +1854,7 @@ fn u6_the_declare_owner_firewall_holds_on_the_real_f4_offer() {
     assert_eq!(
         outcomes,
         vec![("RespondToShortcut", 0), ("Priority", 0)],
-        "CR 732.2a + CR 603.5: the declaration owned by the engine-issued proposer opens the \
+        "CR 733.2a + CR 603.5: the declaration owned by the engine-issued proposer opens the \
          APNAP window; the byte-identical declaration owned by {hostile:?} is refused into the \
          manual handback. `handle_declare_shortcut` pushes no events on either path, \
          so the event counts are exact rather than wildcards"
@@ -1862,7 +1868,7 @@ fn u6_the_declare_owner_firewall_holds_on_the_real_f4_offer() {
 /// §4 B5f — **the REACH term `seat_life_charges` puts in the DIVISOR binds it, and the binding is
 /// measured ONE LIFE POINT WIDE on the user's own board.**
 ///
-/// CR 704.5a (a seat at 0 or less life has lost) + CR 732.2a (a shortcut describes a sequence
+/// CR 704.5a (a seat at 0 or less life has lost) + CR 733.2a (a shortcut describes a sequence
 /// that "may be legally taken", so every legal declaration must fit the bound, not only the one
 /// the window watched). Once the recorded period announces Torch's CR 608.2b
 /// `Targets` entry, `victim_slot` is non-empty and EVERY seat that slot can be re-aimed onto is
@@ -2006,7 +2012,7 @@ fn b5f_the_declared_term_can_suppress_an_otherwise_legal_offer() {
         .expect("P2 is seated")
         .life as i64;
     // The cycle the reach term alone takes a seat with `life` across on: CR 704.5a is met the
-    // first time the charge has run past the seat's whole total, and CR 732.2a admits that
+    // first time the charge has run past the seat's whole total, and CR 733.2a admits that
     // crossing as the sequence's final iteration.
     let crossing_cycle = |life: i64| (life - 1) / declared + 1;
     assert_eq!(
@@ -2193,7 +2199,7 @@ fn accept_a_fixed_grant(
     label: &str,
 ) -> (u32, Vec<(String, &'static str)>, i64, i64) {
     let beat = drive_f4_to_offer(&mut state, 400).unwrap_or_else(|| {
-        panic!("[{label} n={n}] REACH-GUARD: the CR 732.2a bounded offer must FIRE on this capture")
+        panic!("[{label} n={n}] REACH-GUARD: the CR 733.2a bounded offer must FIRE on this capture")
     });
     let (proposer, certificate, schema) = offer_parts(&state);
     let per_cycle = certificate
@@ -2225,7 +2231,7 @@ fn accept_a_fixed_grant(
     .expect("the conformant declaration is dispatched");
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "[{label} n={n}] the declaration must be ACCEPTED and open the CR 732.2b APNAP window; \
+        "[{label} n={n}] the declaration must be ACCEPTED and open the CR 733.2b APNAP window; \
          a `Priority` here is a DECLARE-time refusal, a different defect entirely. got {:?}",
         state.waiting_for
     );
@@ -2233,7 +2239,7 @@ fn accept_a_fixed_grant(
     assert!(
         responders > 0,
         "[{label} n={n}] REACH-GUARD: at least one living opponent must have answered the \
-         CR 732.2c window, else the grant was never put to the table"
+         CR 733.2c window, else the grant was never put to the table"
     );
 
     let after = commit_axes(&state);
@@ -2266,7 +2272,7 @@ fn accept_a_fixed_grant(
         assert_eq!(
             i64::from(after.0[i]) - i64::from(before.0[i]),
             life_rate * i64::from(n),
-            "[{label} n={n}] CR 732.2a: seat {:?}'s life must move by EXACTLY {n} repetitions \
+            "[{label} n={n}] CR 733.2a: seat {:?}'s life must move by EXACTLY {n} repetitions \
              of the offer's own published per-cycle life delta ({life_rate}). \
              before={:?} after={:?}",
             player.id,
@@ -2282,7 +2288,7 @@ fn accept_a_fixed_grant(
         assert_eq!(
             after.1[i] as i64 - before.1[i] as i64,
             lib_rate * i64::from(n),
-            "[{label} n={n}] CR 732.2a: seat {:?}'s library must move by EXACTLY {n} \
+            "[{label} n={n}] CR 733.2a: seat {:?}'s library must move by EXACTLY {n} \
              repetitions of the published per-cycle library delta ({lib_rate}). \
              before={:?} after={:?}",
             player.id,
@@ -2291,7 +2297,7 @@ fn accept_a_fixed_grant(
         );
     }
     // ── THE COUNTER AXIS, EXACTLY (F4) ───────────────────────────────────────────────────
-    // CR 122.1 + CR 732.2a. Against the AGGREGATE accessor the certificate is minted from,
+    // CR 122.1 + CR 733.2a. Against the AGGREGATE accessor the certificate is minted from,
     // not against `commit_axes`'s single named object — that mismatch, not "the axis is
     // event-fed", is why this assertion was previously only a scaling arm.
     assert!(
@@ -2304,7 +2310,7 @@ fn accept_a_fixed_grant(
         assert_eq!(
             measured.counters.get(key).copied().unwrap_or(0),
             rate * i64::from(n),
-            "[{label} n={n}] CR 732.2a: the {key:?} counter axis must move by EXACTLY {n} \
+            "[{label} n={n}] CR 733.2a: the {key:?} counter axis must move by EXACTLY {n} \
              repetitions of the offer's own published per-cycle rate ({rate}). \
              measured = {:?}",
             measured.counters
@@ -2317,7 +2323,7 @@ fn accept_a_fixed_grant(
         if *moved != 0 {
             assert!(
                 per_cycle.delta.counters.contains_key(key),
-                "[{label} n={n}] CR 732.2a: {key:?} moved by {moved} but is absent from the \
+                "[{label} n={n}] CR 733.2a: {key:?} moved by {moved} but is absent from the \
                  published per-cycle signature {:?}",
                 per_cycle.delta.counters
             );
@@ -2326,7 +2332,7 @@ fn accept_a_fixed_grant(
 
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "[{label} n={n}] CR 732.2a: a taken shortcut's ending point is a place where a player \
+        "[{label} n={n}] CR 733.2a: a taken shortcut's ending point is a place where a player \
          has priority, got {:?}",
         state.waiting_for
     );
@@ -2354,7 +2360,7 @@ fn assert_axis_scales(label: &str, axis: &str, at_1: i64, at_3: i64) {
     assert_eq!(
         at_3,
         at_1 * 3,
-        "[{label}] CR 732.2a: three repetitions must move the {axis} axis exactly three times \
+        "[{label}] CR 733.2a: three repetitions must move the {axis} axis exactly three times \
          as far as one ({at_1}); a partial or saturating commit separates them"
     );
 }
@@ -2362,7 +2368,7 @@ fn assert_axis_scales(label: &str, axis: &str, at_1: i64, at_3: i64) {
 /// **M1 — the user's own capture that raised NO offer at all now offers, and the accepted
 /// grant COMMITS on every axis one cycle moves.**
 ///
-/// CR 732.2a + CR 603.5. MODE1's distinguishing field is a stored `may_trigger_auto_choices`
+/// CR 733.2a + CR 603.5. MODE1's distinguishing field is a stored `may_trigger_auto_choices`
 /// entry — the user's "always take" for Sue's `may`. Guard (b) of `entry_publishes_pin_slots`
 /// WITHHOLDS a pin slot the CR 603.5 gate can never spend, so Sue's `MayChoice` is deliberately
 /// absent from the published set; the gate is discharged instead by the auto-answer relief.
@@ -2422,7 +2428,7 @@ fn m1_the_users_stored_auto_choice_board_offers_and_the_grant_commits_on_every_a
 /// **A1 — the user's own capture where the accepted grant committed NOTHING now commits on
 /// every axis, and the declared count scales it.**
 ///
-/// CR 732.2a. This is the capture the user took after clearing the stored auto-choice as a
+/// CR 733.2a. This is the capture the user took after clearing the stored auto-choice as a
 /// workaround: the offer fired, the declaration was accepted, and the drive then rolled the
 /// whole cycle back and re-offered — because Reed's `may` resolves across a forced
 /// pre-priority window that the sampler then could not see, so the offer published a pin set
@@ -2469,7 +2475,7 @@ fn a1_the_users_accept_committed_nothing_board_now_commits_on_every_axis() {
     assert_axis_scales("MODE2", "token", tokens_1, tokens_3);
 }
 
-/// ITEM 2 (CR 732.2a) — the DECLARE seam: **on an offer that published no declaration of its
+/// ITEM 2 (CR 733.2a) — the DECLARE seam: **on an offer that published no declaration of its
 /// own**, a `template: None` declaration is admitted only when the offer carries the confirmed
 /// period its take replays.
 ///
@@ -2529,7 +2535,7 @@ fn a_template_free_declaration_is_admitted_only_by_the_proposers_own_period() {
                 }
                 *offered = period;
             }
-            other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+            other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
         }
         apply(
             &mut probe,
@@ -2546,14 +2552,14 @@ fn a_template_free_declaration_is_admitted_only_by_the_proposers_own_period() {
     assert_eq!(
         declare_with(Default::default(), false),
         "Priority",
-        "NO-period — CR 732.2a: with no confirmed period a pin-consuming drive would run with no \
+        "NO-period — CR 733.2a: with no confirmed period a pin-consuming drive would run with no \
          pins, so it fails closed into the manual-play handback"
     );
     assert_eq!(
         declare_with(crate::loop_shortcut::one_item_period(), false),
         "RespondToShortcut",
         "PERIOD: the offer's confirmed period is what the take replays, so the declaration opens \
-         the CR 732.2b window"
+         the CR 733.2b window"
     );
     assert_eq!(
         declare_with(Default::default(), true),
@@ -2664,7 +2670,7 @@ fn c2_r1_the_browsers_template_free_declaration_reaches_the_accepted_declaration
         "REACH-GUARD: the `or_else` resolves against THIS field — without it every arm \
                  below would be measuring site F's period test, not the repair",
     );
-    // CR 732.2a: `template: None` resolves to the offer's suggestion, else its declaration.
+    // CR 733.2a: `template: None` resolves to the offer's suggestion, else its declaration.
     let resolved = schema
         .suggestion(Some(&published))
         .cloned()
@@ -2785,7 +2791,7 @@ fn r3_placement_a_restored_foreign_owner_declaration_is_refused() {
                 suggested.owner = hostile;
             }
         }
-        other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+        other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
     }
     assert_eq!(
         offer_declaration(&tampered).map(|d| d.owner),
@@ -2831,7 +2837,7 @@ fn r3_placement_a_restored_foreign_owner_declaration_is_refused() {
 /// # Per-arm discrimination, stated rather than assumed
 ///
 /// **R5 is labelled a CONTROL.** The offer carries a confirmed period, so its take performs a
-/// declaration (CR 732.2c); with none published and none declared there is nothing to perform
+/// declaration (CR 733.2c); with none published and none declared there is nothing to perform
 /// and the declaration hands back. R4b/A, accepted on the same emptied schema, is what makes
 /// R4b/B's refusal attributable to the owner rather than to the emptied schema.
 ///
@@ -2844,7 +2850,7 @@ fn r3_placement_a_restored_foreign_owner_declaration_is_refused() {
 ///
 /// A points-empty offer carrying a restored declaration is reachable only through the restore
 /// ingress — no production mint emits that pair. The `or_else` needs no `!points.is_empty()`
-/// guard of its own, because the RESOLVED template is validated either way: CR 732.2a lets a
+/// guard of its own, because the RESOLVED template is validated either way: CR 733.2a lets a
 /// declaration pin only choices the offer published, so a SLOT-ADDRESSING pin naming an
 /// unexposed slot is refused on that axis whatever its owner, and a pin-free one leaves
 /// the owner as the single remaining gate — which is what these arms vary.
@@ -2863,7 +2869,7 @@ fn c2_r4b_a_points_empty_offer_is_gated_by_the_owner_firewall_alone() {
         offer_declaration(&state).expect("the untampered offer publishes a declaration");
 
     // One F4 offer, `schema.points` emptied, `declaration` set per arm. Nothing else differs.
-    // The declaration is stripped of its pins with the points: CR 732.2a lets a declaration pin
+    // The declaration is stripped of its pins with the points: CR 733.2a lets a declaration pin
     // only choices the offer published, so a SLOT-ADDRESSING pin naming an unexposed slot is
     // refused on the PIN axis and the owner axis this row varies would not be the operative one.
     let point_free_offer = |declaration: Option<PlayerId>| {
@@ -2883,7 +2889,7 @@ fn c2_r4b_a_points_empty_offer_is_gated_by_the_owner_firewall_alone() {
                     d
                 });
             }
-            other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+            other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
         }
         assert!(
             match &probe.waiting_for {
@@ -2949,7 +2955,7 @@ fn c2_r4b_a_points_empty_offer_is_gated_by_the_owner_firewall_alone() {
 /// **A SLOT-ADDRESSING pin may name only choices the offer published — measured on the shape
 /// where the published set is EMPTY and the charged set is not.**
 ///
-/// CR 732.2a: a shortcut proposal describes a sequence of choices that may legally be taken.
+/// CR 733.2a: a shortcut proposal describes a sequence of choices that may legally be taken.
 /// An offer publishing no decision point states no such choice, so a template naming one is not
 /// a legal answer to it. The title says SLOT-ADDRESSING because the fourth arm below carries a
 /// pin that addresses no slot at all: a CR 603.3b ordering pin, refused by `validate_pins` as
@@ -3025,7 +3031,7 @@ fn a_slot_addressing_pin_naming_a_slot_the_offer_never_published_is_refused() {
             schema.points.clear();
             *declaration = None;
         }
-        other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+        other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
     }
     let (staged_proposer, staged_certificate, staged_schema) = offer_parts(&staged);
     assert!(
@@ -3088,7 +3094,7 @@ fn a_slot_addressing_pin_naming_a_slot_the_offer_never_published_is_refused() {
             .waiting_for
             .variant_name(),
         "Priority",
-        "CR 732.2a: a pin naming a slot the offer published no point for is not a legal answer \
+        "CR 733.2a: a pin naming a slot the offer published no point for is not a legal answer \
          — the declaration hands back to manual play and no `ShortcutProposal` is built, so \
          nothing carries the fabricated pin into the drive"
     );
@@ -3119,7 +3125,7 @@ fn a_slot_addressing_pin_naming_a_slot_the_offer_never_published_is_refused() {
         .variant_name(),
         "Priority",
         "CR 603.3b: an ordering pin is a choice about the APNAP order triggered abilities are \
-         put on the stack in, not one of the CR 732.2a per-iteration choices a loop \
+         put on the stack in, not one of the CR 733.2a per-iteration choices a loop \
          declaration answers, so `validate_pins` refuses it as `NotALoopDecision` — on an \
          offer publishing nothing exactly as on one publishing a point"
     );
@@ -3128,7 +3134,7 @@ fn a_slot_addressing_pin_naming_a_slot_the_offer_never_published_is_refused() {
 /// **An `Order` pin is not an answer to the F4 offer's published choices — on the LIVE,
 /// NON-EMPTY schema.**
 ///
-/// CR 732.2a: a shortcut proposal describes the sequence of choices that will be taken.
+/// CR 733.2a: a shortcut proposal describes the sequence of choices that will be taken.
 /// CR 603.3b: an `Order` pin is a choice about the APNAP order simultaneously triggered
 /// abilities are put on the stack in — a different decision kind, which this offer publishes
 /// no point for and which the drive never reads.
@@ -3192,7 +3198,7 @@ fn an_order_pin_is_not_an_answer_to_the_f4_offers_published_choices() {
             .variant_name(),
         "RespondToShortcut",
         "PAIRED POSITIVE, same offer and same call: the conformant declaration still opens the \
-         CR 732.2b APNAP window, so the two refusals below are keyed to the ordering pin"
+         CR 733.2b APNAP window, so the two refusals below are keyed to the ordering pin"
     );
 
     let ordering = PinnedDecision::Order {
@@ -3220,7 +3226,7 @@ fn an_order_pin_is_not_an_answer_to_the_f4_offers_published_choices() {
     assert_eq!(
         declare(swapped).waiting_for.variant_name(),
         "Priority",
-        "CR 732.2a: an ordering pin covers no published targeting point, so that choice is \
+        "CR 733.2a: an ordering pin covers no published targeting point, so that choice is \
          unpinned, the declaration hands back to manual play and no `ShortcutProposal` is \
          built to carry the pin into the drive"
     );
@@ -3238,7 +3244,7 @@ fn an_order_pin_is_not_an_answer_to_the_f4_offers_published_choices() {
 /// **The recorded take performs the declaration's re-aim, whatever victim domain the offer
 /// publishes — driven on the real 4-player dump.**
 ///
-/// CR 732.2c: the take performs every game choice the proposal contains, so each repetition's
+/// CR 733.2c: the take performs every game choice the proposal contains, so each repetition's
 /// Torch trigger is announced at the seat the declaration names (CR 601.2c) and deals it 1
 /// damage. The two arms differ in EXACTLY `per_cycle.declarable_victims` — board, schema,
 /// declaration and count are identical — and the staged arm's out-of-domain singleton
@@ -3304,7 +3310,7 @@ fn u2_the_recorded_take_performs_its_re_aim_whatever_the_published_victim_domain
                     };
                     pc.declarable_victims = vec![proposer];
                 }
-                other => panic!("expected the CR 732.2a bounded offer, got {other:?}"),
+                other => panic!("expected the CR 733.2a bounded offer, got {other:?}"),
             }
         }
 
@@ -3332,7 +3338,7 @@ fn u2_the_recorded_take_performs_its_re_aim_whatever_the_published_victim_domain
         );
         assert!(
             accept_all_opponents(&mut state) > 0,
-            "the CR 732.2c window must actually take responses"
+            "the CR 733.2c window must actually take responses"
         );
 
         let life_after = life_by_seat(&state);
@@ -3374,7 +3380,7 @@ fn u2_the_recorded_take_performs_its_re_aim_whatever_the_published_victim_domain
 /// [`f4_pin_template`] with its single announced `Targets` pin re-aimed by a SCHEDULE. Every
 /// other pin the board publishes is left exactly as the conformant template builds it, so the
 /// only axis these rows vary is WHICH SEAT the announced slot names at each iteration
-/// (CR 601.2c + CR 732.2a: the choice is fixed by the declaration, not made per iteration).
+/// (CR 601.2c + CR 733.2a: the choice is fixed by the declaration, not made per iteration).
 fn f4_scheduled_template(
     schema: &engine::analysis::decision_template::ShortcutDecisionSchema,
     owner: PlayerId,
@@ -3445,7 +3451,7 @@ fn counter_class_total(
 /// **T1** — a VICTIM-CHANGING declaration commits its whole count, charges only the seats it
 /// declared, and moves the board by the published per-cycle magnitude.
 ///
-/// CR 732.2a lets one declaration specify a sequence of choices that aims an announced target
+/// CR 733.2a lets one declaration specify a sequence of choices that aims an announced target
 /// slot at a different seat in different iterations. At BASE the drive compared each committed
 /// cycle against the published signature by exact equality, so the first cycle whose life
 /// landed on a different seat than the certified period's diverged and the drive truncated
@@ -3537,14 +3543,14 @@ fn t1_a_victim_changing_declaration_commits_its_whole_count_on_the_seats_it_decl
     // declaration hands priority straight back and never opens the APNAP window.
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "the victim-changing declaration must be ACCEPTED and open the CR 732.2b APNAP window \
+        "the victim-changing declaration must be ACCEPTED and open the CR 733.2b APNAP window \
          — a `Priority` here would mean the shortfall below is a declare-time refusal rather \
          than the drive's behaviour. got {:?}",
         state.waiting_for
     );
     assert!(
         accept_all_opponents(&mut state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
 
     let life_after = life_by_seat(&state);
@@ -3552,7 +3558,7 @@ fn t1_a_victim_changing_declaration_commits_its_whole_count_on_the_seats_it_decl
     let loss = |seat: PlayerId| life_of(&life_before, seat) - life_of(&life_after, seat);
     let declared_losses: Vec<i64> = declared.iter().map(|seat| loss(*seat)).collect();
 
-    // (a) CR 732.2a: the whole declared count commits, spread across the declared seats.
+    // (a) CR 733.2a: the whole declared count commits, spread across the declared seats.
     assert_eq!(
         declared_losses.iter().sum::<i64>(),
         life_rate * i64::from(n),
@@ -3655,7 +3661,7 @@ fn t2_reach_guard_a_same_seat_schedule_shape_already_commits_its_whole_count() {
     );
     assert!(
         accept_all_opponents(&mut state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
 
     let life_after = life_by_seat(&state);
@@ -3818,7 +3824,7 @@ fn the_f4_offer_splits_each_published_count_over_its_announced_candidates() {
     for endpoint in [*min, *suggested, *max] {
         assert!(
             published.contains(&endpoint),
-            "CR 732.2a: the window's own {endpoint} must be published; got {published:?}"
+            "CR 733.2a: the window's own {endpoint} must be published; got {published:?}"
         );
     }
 
@@ -3828,7 +3834,7 @@ fn the_f4_offer_splits_each_published_count_over_its_announced_candidates() {
         "reach-guard: more than one count must be published, or a producer that ignores \
          `count` passes every leg below; got {published:?}"
     );
-    // CR 732.2a: every element is the offer's suggestion cut at its count — the witness's
+    // CR 733.2a: every element is the offer's suggestion cut at its count — the witness's
     // `Piecewise` segments, each seat taking the repetitions up to the next segment's start.
     let segments: Vec<(u32, PlayerId)> = schema
         .suggested_declaration
@@ -4094,7 +4100,7 @@ fn t3_the_published_token_rate_is_delivered_by_the_accepted_drive() {
     );
     assert!(
         accept_all_opponents(&mut state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
 
     let (_, _, _, tokens_after) = commit_axes(&state);
@@ -4211,7 +4217,7 @@ fn t8_the_token_axis_reaches_the_certificate_while_the_unbounded_channel_stays_c
             WaitingFor::LoopShortcut { period, certificate, .. }
                 if !period.is_empty() && certificate.per_cycle.is_some()
         ),
-        "CR 732.2c: the bounded offer carries a confirmed period and its per-period signature, \
+        "CR 733.2c: the bounded offer carries a confirmed period and its per-period signature, \
          so its take performs the period and the mark route is not live"
     );
     assert!(
@@ -4260,7 +4266,7 @@ fn t8_the_token_axis_reaches_the_certificate_while_the_unbounded_channel_stays_c
     );
     assert!(
         accept_all_opponents(&mut state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
 
     let life_after = life_by_seat(&state);
@@ -4292,7 +4298,7 @@ fn t8_the_token_axis_reaches_the_certificate_while_the_unbounded_channel_stays_c
 // rows can dispatch.
 // ═════════════════════════════════════════════════════════════════════════════════════════
 
-/// The published allocation surface of one CR 732.2a offer, read off the offer's own fields.
+/// The published allocation surface of one CR 733.2a offer, read off the offer's own fields.
 ///
 /// Nothing here is spelled: the legal victim set, the candidate ids, the count window, the
 /// per-cycle rate and the pre-announced seat all come from published state.
@@ -4318,7 +4324,7 @@ struct F4Allocation {
     /// published there, which the drive's first cycle resolves only where that trigger already sits
     /// on the offer's stack.
     preannounced: PlayerId,
-    /// CR 732.2a: the count the offer's published declaration is stamped with — the count it
+    /// CR 733.2a: the count the offer's published declaration is stamped with — the count it
     /// drives, which is what every allocation row below declares.
     ///
     /// NOT the window's `max`. That is the widest count SOME legal declaration may specify, and on
@@ -4587,19 +4593,19 @@ fn f4_declare_allocation(
     // declaration hands priority straight back and never opens the APNAP window.
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "the accepted declaration must open the CR 732.2b APNAP window, got {:?}",
+        "the accepted declaration must open the CR 733.2b APNAP window, got {:?}",
         state.waiting_for
     );
     action
 }
 
-/// Every living opponent accepts the open CR 732.2c window; returns the per-seat life LOSSES
+/// Every living opponent accepts the open CR 733.2c window; returns the per-seat life LOSSES
 /// positionally by `state.players`.
 fn f4_accept_window(state: &mut GameState) -> Vec<i64> {
     let before: Vec<i64> = state.players.iter().map(|p| p.life as i64).collect();
     assert!(
         accept_all_opponents(state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
     state
         .players
@@ -4674,7 +4680,7 @@ fn f4_loss(state: &GameState, losses: &[i64], seat: PlayerId) -> i64 {
     losses[index]
 }
 
-/// The announced target of the trigger still on the stack when a CR 732.2a drive hands back.
+/// The announced target of the trigger still on the stack when a CR 733.2a drive hands back.
 fn f4_pending_announcement(state: &GameState) -> Vec<TargetRef> {
     let entry = state
         .stack
@@ -4763,7 +4769,7 @@ fn an_allocation_of_the_published_suggestion_commits_its_whole_count() {
     for (seat, _) in &allocation {
         assert!(
             f4_loss(&state, &losses, *seat) > 0,
-            "CR 732.2a: every seat this allocation declares takes repetitions, so each strictly \
+            "CR 733.2a: every seat this allocation declares takes repetitions, so each strictly \
              decreases. {seat:?} losses={losses:?}"
         );
     }
@@ -4773,7 +4779,7 @@ fn an_allocation_of_the_published_suggestion_commits_its_whole_count() {
             .map(|(seat, _)| f4_loss(&state, &losses, *seat))
             .sum::<i64>(),
         offer.rate * i64::from(count),
-        "CR 732.2a: the accepted shortcut commits EXACTLY {count} repetitions of the published \
+        "CR 733.2a: the accepted shortcut commits EXACTLY {count} repetitions of the published \
          per-cycle charge, and with every legal victim declared the whole charge lands on them. \
          losses={losses:?} rate={}",
         offer.rate
@@ -4974,7 +4980,7 @@ fn p4_row_1b_an_authored_non_canonical_distribution_is_accepted() {
 /// A drive of `n` cycles commits `rate * n` in total. No target is announced before the drive
 /// begins, so template indices `0..n` govern its `n` cycles: a trailing segment of length 2
 /// (start `n-2`) realizes 2 cycles and one of length 1 (start `n-1`) realizes 1, and no
-/// announcement is left on the stack at the CR 732.2a handback. The two-segment form
+/// announcement is left on the stack at the CR 733.2a handback. The two-segment form
 /// reproduces the step independently.
 ///
 /// This is not a revert row for the ingress: it pins a shipped drive property. It reds if the
@@ -5044,7 +5050,7 @@ fn p4_row_1c_a_segment_starting_at_the_last_index_realizes_its_whole_length() {
         pending_len1,
         Vec::<TargetRef>::new(),
         "index n-1's announcement resolved inside the drive, so the entry left on the stack at \
-         the CR 732.2a handback announces no target"
+         the CR 733.2a handback announces no target"
     );
 
     // Arity 2 reproduces the step independently. Its long head skips the pre-announced seat:
@@ -5241,7 +5247,7 @@ fn p4_row_2_a_later_segment_that_went_illegal_refuses_the_whole_declaration() {
 // E — `DerivedViews::bounded_loop_max_repetitions`, the open window's own repetition ceiling
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
-/// **Rows E1 / E2 / E3.** CR 732.2a: a narrowed offer publishes the largest number of
+/// **Rows E1 / E2 / E3.** CR 733.2a: a narrowed offer publishes the largest number of
 /// repetitions its proposal may specify; the `∞` channel beside it is neither admitted nor
 /// withheld by that publication; and the channel is absent before the window opens and again
 /// after the accepted drive hands priority back.
@@ -5272,7 +5278,7 @@ fn e1_a_narrowed_offer_publishes_its_bound_beside_an_untouched_infinity_channel(
         assert_eq!(
             derive_views(&state, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: a board with no open shortcut window states no ceiling"
+            "[{label}] CR 733.2a: a board with no open shortcut window states no ceiling"
         );
 
         drive_f4_to_offer(&mut state, 400)
@@ -5294,7 +5300,7 @@ fn e1_a_narrowed_offer_publishes_its_bound_beside_an_untouched_infinity_channel(
         assert_eq!(
             views.bounded_loop_max_repetitions,
             Some(bound),
-            "[{label}] CR 732.2a: the open window's own ceiling, read off the live offer"
+            "[{label}] CR 733.2a: the open window's own ceiling, read off the live offer"
         );
 
         // ── E2, both directions on the same beat. The marked clone is the matched positive
@@ -5318,7 +5324,7 @@ fn e1_a_narrowed_offer_publishes_its_bound_beside_an_untouched_infinity_channel(
                 .map(|row| (row.player, row.axis))
                 .collect::<Vec<_>>(),
             vec![(proposer, ResourceAxis::TokensCreated)],
-            "[{label}] CR 732.2a: a marked `∞` row is published unchanged while the bounded \
+            "[{label}] CR 733.2a: a marked `∞` row is published unchanged while the bounded \
              window is open"
         );
         assert_eq!(
@@ -5342,19 +5348,19 @@ fn e1_a_narrowed_offer_publishes_its_bound_beside_an_untouched_infinity_channel(
         let responders = accept_all_opponents(&mut state);
         assert!(
             responders > 0,
-            "[{label}] reach-guard: the CR 732.2b window must have opened and been answered, \
+            "[{label}] reach-guard: the CR 733.2b window must have opened and been answered, \
              else no drive ran and no window was ever closed"
         );
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { .. }),
-            "[{label}] reach-guard: CR 732.2a's ending point is a place where a player has \
+            "[{label}] reach-guard: CR 733.2a's ending point is a place where a player has \
              priority; got {:?}",
             state.waiting_for
         );
         assert_eq!(
             derive_views(&state, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: the closed window states no ceiling — the channel is WITHDRAWN, \
+            "[{label}] CR 733.2a: the closed window states no ceiling — the channel is WITHDRAWN, \
              not merely never set"
         );
     }
@@ -5416,7 +5422,7 @@ fn e4_the_bounded_repetition_channel_is_additive_in_both_directions() {
     );
 }
 
-/// **Rows E5a / E5b / E6.** CR 732.2a: only a producer that NARROWED the bound has a ceiling to
+/// **Rows E5a / E5b / E6.** CR 733.2a: only a producer that NARROWED the bound has a ceiling to
 /// state. An unnarrowed offer publishes nothing, a legal `Fixed(n)` declaration made against
 /// that unnarrowed offer still publishes nothing, and neither does a respond window on a
 /// narrowed offer.
@@ -5466,7 +5472,7 @@ fn e5_an_unnarrowed_offer_and_every_respond_window_state_no_ceiling() {
             ..
         } = &mut unnarrowed.waiting_for
         else {
-            panic!("[{label}] the driven beat is the CR 732.2a offer");
+            panic!("[{label}] the driven beat is the CR 733.2a offer");
         };
         // Un-narrowing is the ABSENCE, not a budget-valued count: `is_bounded()` reads the
         // measured field, and the capacity is what the picker publishes.
@@ -5481,7 +5487,7 @@ fn e5_an_unnarrowed_offer_and_every_respond_window_state_no_ceiling() {
         assert_eq!(
             derive_views(&unnarrowed, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: a producer that never narrowed the bound has no ceiling to state"
+            "[{label}] CR 733.2a: a producer that never narrowed the bound has no ceiling to state"
         );
 
         // ── E5b: a LEGAL declaration against that unnarrowed offer still states nothing.
@@ -5500,7 +5506,7 @@ fn e5_an_unnarrowed_offer_and_every_respond_window_state_no_ceiling() {
         });
         let WaitingFor::RespondToShortcut { proposal, .. } = &unnarrowed.waiting_for else {
             panic!(
-                "[{label}] reach-guard: the declaration must open the CR 732.2b window, got {:?}",
+                "[{label}] reach-guard: the declaration must open the CR 733.2b window, got {:?}",
                 unnarrowed.waiting_for
             );
         };
@@ -5517,7 +5523,7 @@ fn e5_an_unnarrowed_offer_and_every_respond_window_state_no_ceiling() {
         assert_eq!(
             derive_views(&unnarrowed, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: a proposal carries no boundedness witness, so no respond window \
+            "[{label}] CR 733.2a: a proposal carries no boundedness witness, so no respond window \
              states a ceiling"
         );
 
@@ -5539,18 +5545,18 @@ fn e5_an_unnarrowed_offer_and_every_respond_window_state_no_ceiling() {
         .unwrap_or_else(|e| panic!("[{label}] the declaration is dispatched: {e:?}"));
         assert!(
             matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-            "[{label}] reach-guard: the CR 732.2b window is open, got {:?}",
+            "[{label}] reach-guard: the CR 733.2b window is open, got {:?}",
             state.waiting_for
         );
         assert_eq!(
             derive_views(&state, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: the respond surface is refused UNIFORMLY — narrowed offer or not"
+            "[{label}] CR 733.2a: the respond surface is refused UNIFORMLY — narrowed offer or not"
         );
     }
 }
 
-/// **Row E7.** CR 732.2a: the ceiling this channel states IS the ceiling the count picker
+/// **Row E7.** CR 733.2a: the ceiling this channel states IS the ceiling the count picker
 /// publishes for the same window — one number in the dialog, not two that could diverge.
 ///
 /// # Non-vacuity
@@ -5621,7 +5627,7 @@ fn e7_the_published_bound_is_the_count_pickers_own_ceiling() {
         assert_eq!(
             derive_views(&state, None).bounded_loop_max_repetitions,
             Some(published_ceiling(&state, proposer, label)),
-            "[{label}] CR 732.2a: the badge's number and the count picker's ceiling are the same \
+            "[{label}] CR 733.2a: the badge's number and the count picker's ceiling are the same \
              engine value"
         );
 
@@ -5633,7 +5639,7 @@ fn e7_the_published_bound_is_the_count_pickers_own_ceiling() {
             ..
         } = &mut unnarrowed.waiting_for
         else {
-            panic!("[{label}] the driven beat is the CR 732.2a offer");
+            panic!("[{label}] the driven beat is the CR 733.2a offer");
         };
         hostile_schema.repetition_bound =
             engine::analysis::decision_template::RepetitionBound::Unmeasured;
@@ -5646,14 +5652,14 @@ fn e7_the_published_bound_is_the_count_pickers_own_ceiling() {
         assert_eq!(
             derive_views(&unnarrowed, None).bounded_loop_max_repetitions,
             None,
-            "[{label}] CR 732.2a: and this channel states nothing there, so no number can \
+            "[{label}] CR 733.2a: and this channel states nothing there, so no number can \
              disagree with the picker beside it"
         );
     }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════════════════
-// CR 732.2b — WHAT THE RESPONDING OPPONENT ACTUALLY SEES
+// CR 733.2b — WHAT THE RESPONDING OPPONENT ACTUALLY SEES
 //
 // A responder reads the proposer's declaration here, not only the count. These tests drive the
 // tracked dump through the real ingress, open the accept-or-shorten window, and read the
@@ -5741,7 +5747,7 @@ fn f4_submission_with_answers(
     submission
 }
 
-/// Dispatch a declaration through the real ingress and STOP at the CR 732.2b window, rather
+/// Dispatch a declaration through the real ingress and STOP at the CR 733.2b window, rather
 /// than draining it the way [`f4_drive_allocation`] does.
 fn f4_open_respond_window(
     state: &mut GameState,
@@ -5757,7 +5763,7 @@ fn f4_open_respond_window(
     // declaration hands priority straight back and never opens the APNAP window.
     let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for else {
         panic!(
-            "the accepted declaration must open the CR 732.2b APNAP window, got {:?}",
+            "the accepted declaration must open the CR 733.2b APNAP window, got {:?}",
             state.waiting_for
         );
     };
@@ -5885,7 +5891,7 @@ fn shortcut_elements_agree_modulo_ids(
 /// **The responder reads the declared partition, each declared seat's own magnitude, and nothing
 /// that belongs to another seat.**
 ///
-/// CR 732.2b's right is to name a place where this player's choice will differ from what was
+/// CR 733.2b's right is to name a place where this player's choice will differ from what was
 /// proposed, so the responder is published the proposer's declaration and not only the count.
 ///
 /// # Non-vacuity, on a fixture that is cardinality-degenerate by default
@@ -5938,7 +5944,7 @@ fn the_responder_reads_the_declared_partition_and_its_per_seat_magnitudes() {
             assert_eq!(
                 (count, availability),
                 (0, InteractionAvailability::Waiting),
-                "CR 732.2a: the offer addresses the player with priority and nobody else \
+                "CR 733.2a: the offer addresses the player with priority and nobody else \
                  ({seat:?})"
             );
         }
@@ -5981,12 +5987,12 @@ fn the_responder_reads_the_declared_partition_and_its_per_seat_magnitudes() {
     for seat in &seats {
         let (count, availability) = f4_opportunity_count(&state, *seat);
         if *seat == responder {
-            assert_eq!(count, 1, "CR 732.2b addresses the current responder");
+            assert_eq!(count, 1, "CR 733.2b addresses the current responder");
         } else {
             assert_eq!(
                 (count, availability),
                 (0, InteractionAvailability::Waiting),
-                "CR 732.2b: neither the proposer nor a queued opponent is addressed yet \
+                "CR 733.2b: neither the proposer nor a queued opponent is addressed yet \
                  ({seat:?})"
             );
         }
@@ -6018,7 +6024,7 @@ fn the_responder_reads_the_declared_partition_and_its_per_seat_magnitudes() {
     let element = reply
         .declared
         .as_ref()
-        .expect("CR 732.2b: the responder is published the declaration they are judging");
+        .expect("CR 733.2b: the responder is published the declaration they are judging");
     assert_eq!(element.count, COUNT);
     assert_eq!(
         element
@@ -6114,7 +6120,7 @@ fn the_responder_reads_the_declared_partition_and_its_per_seat_magnitudes() {
         "the declaration is still published whole — only its magnitudes are unstated"
     );
     let unmeasured_element = unmeasured.declared.as_ref().expect(
-        "CR 732.2b: the responder judges the whole declaration, and its partition is the \
+        "CR 733.2b: the responder judges the whole declaration, and its partition is the \
          proposer's own whether or not a period was measured",
     );
     assert_eq!(
@@ -6132,7 +6138,7 @@ fn the_responder_reads_the_declared_partition_and_its_per_seat_magnitudes() {
     );
     assert!(
         unmeasured_element.entries.is_empty(),
-        "CR 732.2a: a magnitude is the period times the count, and there is no period to \
+        "CR 733.2a: a magnitude is the period times the count, and there is no period to \
          multiply. got {:?}",
         unmeasured_element.entries
     );
@@ -6227,7 +6233,7 @@ fn the_responders_element_agrees_with_the_producers_other_two_call_sites() {
             (published, &reply.candidates),
         ),
         Ok(()),
-        "CR 732.2a: one producer mints both, so the two call sites cannot disagree about what \
+        "CR 733.2a: one producer mints both, so the two call sites cannot disagree about what \
          this declaration does"
     );
 
@@ -6289,7 +6295,7 @@ fn the_responders_element_agrees_with_the_producers_other_two_call_sites() {
             (canonical_published, &canonical_reply.candidates),
         ),
         Ok(()),
-        "CR 732.2a: the offer's own published element for that count and the responder's \
+        "CR 733.2a: the offer's own published element for that count and the responder's \
          element for the same declaration are the same arithmetic"
     );
 
@@ -6369,7 +6375,7 @@ fn reply_interaction_id(
 
 /// **THE RECORDED OPTIONAL DECISIONS REACH THE RESPONDER, AND WHICH WAY EACH ONE WENT.**
 ///
-/// CR 732.2c makes every choice in the proposal actually taken on acceptance, so the answers are
+/// CR 733.2c makes every choice in the proposal actually taken on acceptance, so the answers are
 /// the rule's own object rather than decoration. The recorded period took both optional
 /// decisions, so the offer pins them read-only and each published statement point carries its own
 /// decision's SUBJECT then that decision's ANSWER.
@@ -6435,7 +6441,7 @@ fn both_answered_optional_decisions_reach_the_responder_with_their_own_answers()
             .map(|(_, answer, read_only)| (answer.as_str(), *read_only))
             .collect::<Vec<_>>(),
         vec![("take", true), ("take", true)],
-        "CR 732.2c: each published answer is the one its decision took in the recorded period"
+        "CR 733.2c: each published answer is the one its decision took in the recorded period"
     );
     assert!(
         reply.declared.is_some(),
@@ -6443,7 +6449,7 @@ fn both_answered_optional_decisions_reach_the_responder_with_their_own_answers()
     );
 }
 
-/// CR 732.2a + CR 601.2c: whether an authored split is an ADMISSIBLE declaration of `count`
+/// CR 733.2a + CR 601.2c: whether an authored split is an ADMISSIBLE declaration of `count`
 /// over the announced-target decision's own candidates, read in the canonical published order.
 ///
 /// Returns the conjunct that refused — the [`shortcut_elements_agree_modulo_ids`] idiom — so a
@@ -6546,14 +6552,14 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
     assert_eq!(
         derive_views(&state, None).bounded_loop_max_repetitions,
         Some(bound),
-        "CR 732.2a: the open window's ceiling is the schema's own bound {bound}"
+        "CR 733.2a: the open window's ceiling is the schema's own bound {bound}"
     );
     // CR 121.1 + CR 704.5b: the badge's ceiling and the picker's suggestion are both P0's
     // library at the offer, since the draw past it finds no card and no repetition completes.
     // Every leg below runs on the suggestion, whose element spreads over every published victim.
     assert_eq!(
         suggested, bound,
-        "CR 732.2a: the suggestion is the ceiling on this board"
+        "CR 733.2a: the suggestion is the ceiling on this board"
     );
     let count = suggested;
 
@@ -6674,7 +6680,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
             .iter()
             .map(|(seat, part)| (Some(*seat), *part))
             .collect::<Vec<_>>(),
-        "CR 732.2a: the returned element states the allocation the player AUTHORED, not the \
+        "CR 733.2a: the returned element states the allocation the player AUTHORED, not the \
          canonical one it was derived from. canonical={canonical:?}"
     );
     // CR 603.3d: no Torch trigger is in flight at the offer, so each seat takes its own part.
@@ -6689,7 +6695,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
             .zip(&realized_split)
             .map(|((seat, _), loss)| (seat.0, -*loss as i32))
             .collect::<Vec<_>>(),
-        "CR 732.2a: the per-victim lines are the RETURNED element's own entries — the \
+        "CR 733.2a: the per-victim lines are the RETURNED element's own entries — the \
          predictable result of the described sequence at the published rate {}",
         offer.rate
     );
@@ -6706,7 +6712,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
     let published = reply
         .declared
         .as_ref()
-        .expect("CR 732.2b: the responding seat is published the declaration it is judging");
+        .expect("CR 733.2b: the responding seat is published the declaration it is judging");
     assert!(
         published.allocation.len() > 1 && !published.entries.is_empty(),
         "reach-guard: an equality between two empty or single-segment elements cannot satisfy \
@@ -6733,7 +6739,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
             (published, &reply.candidates),
         ),
         Ok(()),
-        "CR 732.2c: the choices taken on acceptance are the ones this seat was SHOWN — the \
+        "CR 733.2c: the choices taken on acceptance are the ones this seat was SHOWN — the \
          round-tripped element and the published one agree modulo the ids that rotate across \
          the beat"
     );
@@ -6741,7 +6747,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
     // ── (g) THE COMMIT.
     assert!(
         accept_all_opponents(&mut state) > 0,
-        "the CR 732.2c window must actually take responses"
+        "the CR 733.2c window must actually take responses"
     );
     let (life_after, _, _, tokens_after) = commit_axes(&state);
     let losses: Vec<i64> = life_before
@@ -6752,7 +6758,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
     for (seat, _) in &authored {
         assert!(
             f4_loss(&state, &losses, *seat) > 0,
-            "CR 732.2a: every seat the declaration names takes repetitions. {seat:?} \
+            "CR 733.2a: every seat the declaration names takes repetitions. {seat:?} \
              losses={losses:?}"
         );
     }
@@ -6762,7 +6768,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
             .map(|(seat, _)| f4_loss(&state, &losses, *seat))
             .sum::<i64>(),
         offer.rate * i64::from(count),
-        "CR 732.2a: the accepted drive commits EXACTLY {count} repetitions of the published \
+        "CR 733.2a: the accepted drive commits EXACTLY {count} repetitions of the published \
          per-cycle charge, and every legal victim is declared. losses={losses:?}"
     );
     assert_eq!(
@@ -6783,7 +6789,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
     assert_eq!(
         (tokens_after - tokens_before) as i64,
         token_rate * i64::from(count),
-        "CR 732.2a: the board mints the published per-cycle token rate {token_rate} on each of \
+        "CR 733.2a: the board mints the published per-cycle token rate {token_rate} on each of \
          the {count} committed cycles: {tokens_before} -> {tokens_after} battlefield tokens"
     );
 }
@@ -6826,7 +6832,7 @@ fn f4_headroom(state: &GameState, per_cycle: &PeriodicDelta, seat: PlayerId) -> 
 /// Both verdicts for one allocation at one count, in the two currencies the two production
 /// entries refuse in: the human ingress `Err`s and mints no action (it borrows the board
 /// immutably, so it cannot move `waiting_for` for any submission, accepted or refused), while the
-/// declare handler returns `Ok` and hands priority back — so the ABSENCE of the CR 732.2b window
+/// declare handler returns `Ok` and hands priority back — so the ABSENCE of the CR 733.2b window
 /// is that entry's discriminator.
 fn f4_both_entries_admit(
     state: &GameState,
@@ -6915,7 +6921,7 @@ pub(crate) fn assert_no_aim_independent_charge(
     }
 }
 
-/// **One count, three allocations, and only the overrunning two are refused.** CR 732.2a +
+/// **One count, three allocations, and only the overrunning two are refused.** CR 733.2a +
 /// CR 102.1: a declaration is refused when a segment aims a published victim at a repetition
 /// STRICTLY AFTER the one this declaration's own aims take that seat out on. The SAME count,
 /// partitioned inside every published seat's own headroom, is admitted — so the refusal is
@@ -7008,7 +7014,7 @@ fn one_count_three_allocations_and_only_the_overrunning_ones_are_refused() {
     assert_eq!(
         f4_both_entries_admit(&state, &offer, &schema, count, &inside),
         (true, true),
-        "CR 732.2a: every segment ends at or before its own seat's crossing under the aims this \
+        "CR 733.2a: every segment ends at or before its own seat's crossing under the aims this \
          declaration itself makes, so both production entries admit it — and that acceptance is \
          what makes the refusals below attributable to the PARTITION rather than to an ingress \
          that started refusing everything. count={count} allocation={inside:?}"
@@ -7016,22 +7022,22 @@ fn one_count_three_allocations_and_only_the_overrunning_ones_are_refused() {
     assert_eq!(
         f4_both_entries_admit(&state, &offer, &schema, count, &overruns_late),
         (false, false),
-        "CR 732.2a + CR 102.1: the later segment aims a seat this declaration's own aims have \
+        "CR 733.2a + CR 102.1: the later segment aims a seat this declaration's own aims have \
          already taken out of the game, so the choice cannot be made and the DECLARATION is \
          refused — at the ingress with no action minted, and at the handler with priority handed \
-         back and no CR 732.2b window. count={count} allocation={overruns_late:?}"
+         back and no CR 733.2b window. count={count} allocation={overruns_late:?}"
     );
     assert_eq!(
         f4_both_entries_admit(&state, &offer, &schema, count, &overruns_whole),
         (false, false),
-        "CR 732.2a: one segment aimed past its own seat's crossing is refused by the same \
+        "CR 733.2a: one segment aimed past its own seat's crossing is refused by the same \
          conjunct, whether the overrun is a whole count or a single repetition. \
          count={count} allocation={overruns_whole:?}"
     );
 }
 
 /// **A later segment aiming the pre-announced victim inside its own headroom is admitted.**
-/// CR 732.2a: the repetitions a declaration spends aiming ELSEWHERE are repetitions that seat is
+/// CR 733.2a: the repetitions a declaration spends aiming ELSEWHERE are repetitions that seat is
 /// not charged for, so its own crossing moves out by exactly them. This is the shape the shipped
 /// rule refused, and the refusal was the finding that reopened this phase.
 ///
@@ -7082,21 +7088,21 @@ fn a_later_segment_aiming_the_preannounced_victim_within_its_headroom_is_admitte
     assert_eq!(
         f4_both_entries_admit(&state, &offer, &schema, count, &deferred),
         (true, true),
-        "CR 732.2a: the repetition aimed elsewhere is one the pre-announced victim is not charged \
+        "CR 733.2a: the repetition aimed elsewhere is one the pre-announced victim is not charged \
          for, so its own segment ends exactly on its crossing and both entries admit the \
          declaration. count={count} allocation={deferred:?}"
     );
     assert_eq!(
         f4_both_entries_admit(&state, &offer, &schema, count, &immediate),
         (false, false),
-        "CR 732.2a + CR 102.1: the SAME count aimed at that seat from the first repetition \
+        "CR 733.2a + CR 102.1: the SAME count aimed at that seat from the first repetition \
          outlives it by one, so the declaration is refused — which is what shows the acceptance \
          above is about where the aims fall and not about the count. count={count} \
          allocation={immediate:?}"
     );
 }
 
-/// **The reported departure is the one this declaration's own aims produce.** CR 732.2a +
+/// **The reported departure is the one this declaration's own aims produce.** CR 733.2a +
 /// CR 102.1: for a declaration BOTH readings of the charge model refuse, the departure
 /// `AimViolation::AimsAtDepartedSeat` carries is the repetitions this declaration aims ELSEWHERE
 /// before that seat's own segment plus that seat's own published headroom. The published ceiling
@@ -7156,7 +7162,7 @@ fn the_reported_departure_counts_the_repetitions_aimed_elsewhere_first() {
         },
         &state,
     )
-    .expect_err("CR 732.2a: this declaration outlives the seat its later segment aims");
+    .expect_err("CR 733.2a: this declaration outlives the seat its later segment aims");
     let AimViolation::AimsAtDepartedSeat {
         repetition,
         seat,
@@ -7175,7 +7181,7 @@ fn the_reported_departure_counts_the_repetitions_aimed_elsewhere_first() {
     assert_eq!(
         departure,
         elsewhere + preannounced,
-        "CR 732.2a: the departure this declaration's own aims produce counts the repetitions it \
+        "CR 733.2a: the departure this declaration's own aims produce counts the repetitions it \
          spends elsewhere FIRST — {elsewhere} of them — and then that seat's own headroom \
          {preannounced}; got {departure}"
     );
@@ -7229,7 +7235,7 @@ fn f4_re_aiming_segments(state: &GameState, offer: &F4Allocation) -> [(PlayerId,
     ]
 }
 
-/// **The drive performs the crossing its own accepted declaration causes.** CR 732.2a +
+/// **The drive performs the crossing its own accepted declaration causes.** CR 733.2a +
 /// CR 704.5a: an accept of the re-aiming shape delivers its whole count; with no Torch trigger in
 /// flight at the offer each segment's seat takes its whole headroom, so the first segment's seat
 /// crosses inside the count and the later one on its last repetition, and both leave the game.
@@ -7269,7 +7275,7 @@ fn an_admitted_re_aiming_accept_delivers_its_whole_count_and_the_crossing_it_dec
     assert_eq!(
         losses.iter().sum::<i64>() / offer.rate,
         i64::from(count),
-        "CR 732.2a: the accepted count is delivered whole. losses={losses:?}"
+        "CR 733.2a: the accepted count is delivered whole. losses={losses:?}"
     );
     assert!(
         f4_eliminated(&state, first),
@@ -7306,18 +7312,18 @@ fn an_admitted_re_aiming_accept_delivers_its_whole_count_and_the_crossing_it_dec
     assert_eq!(
         legacy_losses,
         vec![0; legacy_losses.len()],
-        "CR 732.2a: with no published declaration the ceiling charges the slot to every opponent, \
+        "CR 733.2a: with no published declaration the ceiling charges the slot to every opponent, \
          so the declared count exceeds it and the take is refused whole"
     );
     assert!(
         legacy.players.iter().all(|player| !player.is_eliminated)
             && matches!(legacy.waiting_for, WaitingFor::Priority { player } if player == offer.proposer),
-        "CR 732.2a: priority returns to the proposer; got {:?}",
+        "CR 733.2a: priority returns to the proposer; got {:?}",
         legacy.waiting_for
     );
 }
 
-/// **The near-equal split commits its whole count.** CR 732.2a: an allocation
+/// **The near-equal split commits its whole count.** CR 733.2a: an allocation
 /// spreading the published capacity near-equally over the three legal victims is delivered whole.
 #[test]
 fn the_near_equal_split_at_the_capacity_commits_its_whole_count() {
@@ -7335,13 +7341,13 @@ fn the_near_equal_split_at_the_capacity_commits_its_whole_count() {
     assert_eq!(
         losses.iter().sum::<i64>() / offer.rate,
         i64::from(capacity),
-        "CR 732.2a: the near-equal split commits its whole count at the capacity. \
+        "CR 733.2a: the near-equal split commits its whole count at the capacity. \
          losses={losses:?}"
     );
 }
 
 /// **An offer whose stack holds no charged announcement delivers the re-aiming count whole.**
-/// CR 603.3d + CR 732.2a: with no charged trigger announced before the shortcut, the drive's first
+/// CR 603.3d + CR 733.2a: with no charged trigger announced before the shortcut, the drive's first
 /// repetition resolves the declaration's own first segment, so that segment's seat crosses inside
 /// the count and leaves the game.
 #[test]
@@ -7391,7 +7397,7 @@ fn an_offer_holding_no_charged_announcement_delivers_the_re_aiming_count_whole()
     assert_eq!(
         losses.iter().sum::<i64>() / offer.rate,
         i64::from(count),
-        "CR 732.2a: the accepted count is delivered whole. losses={losses:?}"
+        "CR 733.2a: the accepted count is delivered whole. losses={losses:?}"
     );
     assert!(
         f4_eliminated(&state, first),
@@ -7400,7 +7406,7 @@ fn an_offer_holding_no_charged_announcement_delivers_the_re_aiming_count_whole()
 }
 
 /// **An accept at the capacity delivers an opponent's crossing and empties the proposer's
-/// library.** CR 732.2a + CR 704.5b: the accept delivers its whole count; an opponent the
+/// library.** CR 733.2a + CR 704.5b: the accept delivers its whole count; an opponent the
 /// declaration aims at leaves along the way, another survives, and the proposer is handed priority
 /// back alive with an empty library. The proposer's elimination is a draw after the handback, which
 /// this test's beat policy chooses to take: Mister Fantastic's optional draw (CR 603.5). The
@@ -7454,7 +7460,7 @@ fn an_accept_at_the_capacity_delivers_an_opponent_crossing_and_empties_the_propo
     assert_eq!(
         losses.iter().sum::<i64>() / offer.rate,
         i64::from(capacity),
-        "CR 732.2a: the accepted count is delivered whole. losses={losses:?}"
+        "CR 733.2a: the accepted count is delivered whole. losses={losses:?}"
     );
     let opponents: Vec<(PlayerId, bool)> = state
         .players
@@ -7508,7 +7514,7 @@ fn an_accept_at_the_capacity_delivers_an_opponent_crossing_and_empties_the_propo
 }
 
 /// **A departure coinciding with the pre-announced seat's crossing under a charge at every
-/// repetition is the declaration's own.** CR 732.2a + CR 704.5a: on a board where the first
+/// repetition is the declaration's own.** CR 733.2a + CR 704.5a: on a board where the first
 /// segment's seat crosses at the repetition a charge at every repetition would take the
 /// pre-announced seat, the whole count commits and only the seats the segments aim at leave.
 #[test]
@@ -7602,7 +7608,7 @@ fn a_departure_coinciding_with_the_announced_seats_ceiling_crossing_commits_the_
     assert_eq!(
         losses.iter().sum::<i64>() / offer.rate,
         i64::from(count),
-        "CR 732.2a: the whole count commits. losses={losses:?}"
+        "CR 733.2a: the whole count commits. losses={losses:?}"
     );
     assert_eq!(
         [announced, first, later].map(|seat| f4_eliminated(&state, seat)),
@@ -7626,7 +7632,7 @@ fn f4_drive_outcome(board: &GameState) -> impl PartialEq + std::fmt::Debug {
     )
 }
 
-/// **A game saved at the offer drives to the unsaved outcome.** CR 732.2a: the
+/// **A game saved at the offer drives to the unsaved outcome.** CR 733.2a: the
 /// restored offer mints the same proposal from the same declaration, and its accept reaches the
 /// outcome of the game that was not saved.
 #[test]
@@ -7667,7 +7673,7 @@ fn a_save_at_the_offer_drives_to_the_unsaved_outcome() {
 }
 
 /// **A game saved at the respond window drives to the unsaved outcome.**
-/// CR 732.2a: the restored window carries the same proposal, a publishing proposal serializes as
+/// CR 733.2a: the restored window carries the same proposal, a publishing proposal serializes as
 /// an unpublished one plus exactly the published declaration's key, and its accept reaches the
 /// outcome of the game that was not saved.
 #[test]
@@ -7724,7 +7730,7 @@ fn a_save_at_the_respond_window_drives_to_the_unsaved_outcome() {
     );
 }
 
-/// **The drive's template and the published declaration are carried apart.** CR 732.2a: a
+/// **The drive's template and the published declaration are carried apart.** CR 733.2a: a
 /// declaration that re-aims the charged slot leaves the proposal carrying both, naming different
 /// seats at that slot, and the charge authority reads the first segment's crossing only against
 /// the published one. A declaration that overrides nothing carries one declaration in both roles,
@@ -7936,14 +7942,14 @@ fn the_aim_conjunct_is_named_only_inside_the_declaration_authority() {
     assert_eq!(
         aim.into_iter().collect::<Vec<_>>(),
         vec![("engine/src/analysis/decision_template.rs".to_string(), 2)],
-        "CR 732.2a: the aim conjunct is the authority's, not a call site's — one definition and \
+        "CR 733.2a: the aim conjunct is the authority's, not a call site's — one definition and \
          the authority's own call, both in `engine/src/analysis/decision_template.rs`. A hit in \
          any other file of either crate is a second place deciding whether a declaration is legal"
     );
 }
 
 /// **The over-ceiling refusal stays observable, and the row names which conjunct each half is
-/// about.** CR 732.2a: a count one above the published capacity opens NO accept-or-shorten window,
+/// about.** CR 733.2a: a count one above the published capacity opens NO accept-or-shorten window,
 /// while the at-capacity count — declared with an allocation the aim conjunct admits — does, in
 /// the same invocation. The refusal hands priority back rather than erroring, so the window's
 /// ABSENCE is the only discriminator; some waiting state is always present and is not one.
@@ -8009,7 +8015,7 @@ fn a_count_above_the_published_capacity_opens_no_window_while_the_capacity_itsel
 
     assert!(
         window_opens(capacity, &split),
-        "CR 732.2a: the published ceiling is what SOME legal declaration may specify, and this \
+        "CR 733.2a: the published ceiling is what SOME legal declaration may specify, and this \
          one does — the paired positive that makes the absence below a discriminator rather than \
          a board refusing everything. capacity={capacity} allocation={split:?}"
     );
@@ -8021,9 +8027,9 @@ fn a_count_above_the_published_capacity_opens_no_window_while_the_capacity_itsel
     ];
     assert!(
         !window_opens(capacity + 1, &over),
-        "CR 732.2a: the PER-OFFER CAPACITY arm refuses a count one above the ceiling this offer \
+        "CR 733.2a: the PER-OFFER CAPACITY arm refuses a count one above the ceiling this offer \
          published — an in-proposal CR 704 crossing would decide what happens next — so no \
-         CR 732.2b window opens. capacity={capacity}"
+         CR 733.2b window opens. capacity={capacity}"
     );
 
     // ── Hostile sibling: the OTHER conjunct. A count above the engine's own repetition budget is
@@ -8041,11 +8047,11 @@ fn a_count_above_the_published_capacity_opens_no_window_while_the_capacity_itsel
     );
 }
 
-/// Park the real F4 dump at an open CR 732.2b window over a TWO-SEGMENT declaration whose
+/// Park the real F4 dump at an open CR 733.2b window over a TWO-SEGMENT declaration whose
 /// accepted count contains a predicted CR 704 crossing, returning that count and the repetition
 /// the crossing lands on. Built from the offer's own published numbers, never a transcribed pair.
 /// Each responder holds Relic of Progenitus ("{T}: Target player exiles a card from their
-/// graveyard."), so it has a game choice at every place it may name (CR 732.2b).
+/// graveyard."), so it has a game choice at every place it may name (CR 733.2b).
 pub(crate) fn f4_cascade_spanning_window() -> (GameState, u32, u32) {
     use engine::game::interaction::resolve_interaction_response;
 
@@ -8075,11 +8081,11 @@ pub(crate) fn f4_cascade_spanning_window() -> (GameState, u32, u32) {
         offer.proposer,
         &f4_allocation_submission(&offer, count, &segments),
     )
-    .expect("CR 732.2a: each segment ends on its own seat's crossing, so the ingress admits it");
+    .expect("CR 733.2a: each segment ends on its own seat's crossing, so the ingress admits it");
     apply(&mut state, offer.proposer, action).expect("the minted declaration is dispatched");
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "reach-guard: the CR 732.2b window must open, got {:?}",
+        "reach-guard: the CR 733.2b window must open, got {:?}",
         state.waiting_for
     );
     (state, count, crossing)
@@ -8136,9 +8142,10 @@ fn the_f4_offer_suggests_the_most_repetitions_its_proposer_survives() {
                 (77, seat(P3)),
             ]))]
     )));
+    // CR 504.1: the AI's declare leaves the card its next turn's draw step takes.
     let ai = engine::ai_support::legal_actions(&state);
     assert!(ai.contains(&GameAction::DeclareShortcut {
-        count: IterationCount::Fixed(88),
+        count: IterationCount::Fixed(87),
         template: Some(suggestion),
     }));
 
@@ -8256,7 +8263,7 @@ fn f4_library_cut(cards: usize) -> GameState {
     state
 }
 
-/// CR 704.5b + CR 732.2a: with no card left at the offer beat, the proposer survives no
+/// CR 704.5b + CR 733.2a: with no card left at the offer beat, the proposer survives no
 /// repetition, so no shortcut is offered and the loop is played by hand until P0's next draw.
 #[test]
 fn a_proposer_who_survives_no_repetition_is_offered_no_shortcut() {
@@ -8282,28 +8289,118 @@ fn a_proposer_who_survives_no_repetition_is_offered_no_shortcut() {
     );
 }
 
-/// CR 121.1 + CR 704.5b: the paired control — one card left at the offer beat is one repetition
-/// offered, and taking it leaves P0 in the game.
+/// CR 504.1 + CR 704.5b + CR 733.2a: one card left at the offer beat is one repetition offered,
+/// which a human proposer takes and survives; the AI's take would leave no card for its next draw
+/// step, so it is shown only the decline.
 #[test]
-fn a_proposer_with_one_card_left_is_offered_one_repetition() {
-    let mut state = f4_library_at_offer(1);
-    let (_, _, schema) = offer_parts(&state);
+fn a_proposer_with_one_card_left_is_offered_one_repetition_the_ai_declines() {
+    use engine::analysis::resource::SignatureScope;
+    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionResponseSpec, InteractionSessionId,
+        InteractionShortcutCountSpec,
+    };
+    use engine::types::phase::Phase;
+
+    let state = f4_library_at_offer(1);
+    let (_, certificate, schema) = offer_parts(&state);
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the counted offer states its repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-1));
     assert_eq!(schema.iteration_count, IterationCount::Fixed(1));
-    let declares: Vec<GameAction> = engine::ai_support::legal_actions(&state)
+    assert_eq!((state.phase, state.active_player), (Phase::Draw, P0));
+    assert_eq!(
+        engine::ai_support::legal_actions(&state),
+        vec![GameAction::DeclineShortcut]
+    );
+
+    let mut human = state.clone();
+    bind_interaction_authority(
+        &mut human,
+        InteractionSessionId("f4-one-card-picker".to_string()),
+    )
+    .expect("bind the interaction authority over the live offer");
+    let filtered = filter_state_for_viewer(&human, P0);
+    let view = derive_viewer_interaction(&human, &filtered, P0);
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { count, .. },
+        ..
+    } = &view.opportunities[0].response
+    else {
+        panic!("the loop shortcut offer uses a shortcut schema");
+    };
+    let InteractionShortcutCountSpec::Fixed { max, suggested, .. } = *count else {
+        panic!("a bounded offer projects a `Fixed` count window, got {count:?}");
+    };
+    assert_eq!((suggested, max), (1, 2));
+
+    let template = match &state.waiting_for {
+        WaitingFor::LoopShortcut {
+            schema,
+            declaration,
+            ..
+        } => schema.suggestion(declaration.as_ref()).cloned(),
+        _ => unreachable!("offer_parts read the offer"),
+    };
+    let mut human = state.clone();
+    apply(
+        &mut human,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1),
+            template,
+        },
+    )
+    .expect("the human's declaration of the offered count is dispatched");
+    assert!(
+        accept_all_opponents(&mut human) > 0,
+        "the respond window opens"
+    );
+    assert!(!f4_eliminated(&human, P0));
+    assert_eq!(human.library_of(P0).len(), 0);
+}
+
+/// CR 504.1 + CR 704.5b: with two cards left the AI declares one repetition, leaving the card its
+/// next draw step takes.
+#[test]
+fn the_ai_declares_one_repetition_of_two_and_keeps_its_next_draw() {
+    use engine::analysis::resource::SignatureScope;
+    use engine::types::phase::Phase;
+
+    let mut state = f4_library_at_offer(2);
+    let (_, certificate, schema) = offer_parts(&state);
+    assert_eq!(
+        certificate
+            .per_cycle
+            .as_ref()
+            .map(|signature| signature.scope),
+        Some(SignatureScope::EveryRepetition)
+    );
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(2));
+    assert_eq!((state.phase, state.active_player), (Phase::Draw, P0));
+    assert_eq!(take_the_ai_declare(&mut state), IterationCount::Fixed(1));
+    assert!(!f4_eliminated(&state, P0));
+    assert_eq!(state.library_of(P0).len(), 1);
+}
+
+/// Dispatches the AI's one declare candidate at `state`'s offer with every opponent accepting,
+/// returning its count.
+fn take_the_ai_declare(state: &mut GameState) -> IterationCount {
+    let declares: Vec<GameAction> = engine::ai_support::legal_actions(state)
         .into_iter()
         .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
         .collect();
     let [declare @ GameAction::DeclareShortcut { count, .. }] = declares.as_slice() else {
         panic!("the AI has one bounded declare candidate, got {declares:?}");
     };
-    assert_eq!(*count, IterationCount::Fixed(1));
-    apply(&mut state, P0, declare.clone()).expect("the AI's candidate is dispatched");
-    assert!(
-        accept_all_opponents(&mut state) > 0,
-        "the respond window opens"
-    );
-    assert!(!f4_eliminated(&state, P0));
-    assert_eq!(state.library_of(P0).len(), 0);
+    let count = count.clone();
+    apply(state, P0, declare.clone()).expect("the AI's candidate is dispatched");
+    assert!(accept_all_opponents(state) > 0, "the respond window opens");
+    count
 }
 
 /// CR 121.1 + CR 704.5b: with two cards left both replayed cycles come round, so the offer
@@ -8355,24 +8452,14 @@ fn a_life_total_the_library_cannot_reach_bounds_the_suggestion_at_the_last_card(
     assert_eq!(state.library_of(P0).len(), 0);
 }
 
-/// CR 704.5b: the AI's bounded declare candidate is the count its proposer survives.
+/// CR 504.1 + CR 704.5b: the AI's declare candidate leaves its proposer the card its next turn's
+/// draw step takes.
 #[test]
-fn the_ai_declare_candidate_stops_at_the_proposers_last_card() {
+fn the_ai_declare_candidate_leaves_the_card_its_next_draw_takes() {
     let mut state = f4_library_at_offer(30);
-    let declares: Vec<GameAction> = engine::ai_support::legal_actions(&state)
-        .into_iter()
-        .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
-        .collect();
-    let [declare @ GameAction::DeclareShortcut { count, .. }] = declares.as_slice() else {
-        panic!("the AI has one bounded declare candidate, got {declares:?}");
-    };
-    assert_eq!(*count, IterationCount::Fixed(30));
-    apply(&mut state, P0, declare.clone()).expect("the AI's candidate is dispatched");
-    assert!(
-        accept_all_opponents(&mut state) > 0,
-        "the respond window opens"
-    );
+    assert_eq!(take_the_ai_declare(&mut state), IterationCount::Fixed(29));
     assert!(!f4_eliminated(&state, P0));
+    assert_eq!(state.library_of(P0).len(), 1);
 }
 
 /// CR 704.5b: where no suggestion is published, the count the offer publishes is its own
@@ -8397,7 +8484,7 @@ fn a_fallback_offer_publishes_its_own_declaration_at_the_count_the_proposer_surv
     }
 }
 
-/// CR 732.2b: a template-free declaration resolves to the offer's suggestion (its own declaration
+/// CR 733.2b: a template-free declaration resolves to the offer's suggestion (its own declaration
 /// where it publishes none), and a responder reads a statement of it at the proposal's count — a
 /// schedule step that count never reaches is no part of it. Each seat's stated life line is what
 /// accepting the declaration does to it, at counts below a later step's start and exactly on one,
@@ -8431,7 +8518,7 @@ fn a_template_free_declarations_responder_statement_is_what_the_take_does() {
             proposer, schema, ..
         } = &offer.waiting_for
         else {
-            panic!("[{label}] the board stands at its CR 732.2a offer");
+            panic!("[{label}] the board stands at its CR 733.2a offer");
         };
         let (proposer, suggested) = (*proposer, published_suggestion(schema));
         assert_eq!(
@@ -8469,7 +8556,7 @@ fn a_template_free_declarations_responder_statement_is_what_the_take_does() {
         let shortened = shortened_to.map(|shortened_to| {
             let mut state = declare_template_free(&offer, proposer, suggested);
             let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for else {
-                panic!("[{label}] the suggestion opens the CR 732.2b window");
+                panic!("[{label}] the suggestion opens the CR 733.2b window");
             };
             apply(
                 &mut state,
@@ -8480,7 +8567,7 @@ fn a_template_free_declarations_responder_statement_is_what_the_take_does() {
                     },
                 },
             )
-            .expect("CR 732.2b: a place inside the proposed sequence is a legal shortening");
+            .expect("CR 733.2b: a place inside the proposed sequence is a legal shortening");
             (shortened_to, state)
         });
         for (k, mut state) in declared.chain(shortened) {
@@ -8488,7 +8575,7 @@ fn a_template_free_declarations_responder_statement_is_what_the_take_does() {
                 player: responder, ..
             } = state.waiting_for
             else {
-                panic!("[{label}] k={k}: the CR 732.2b window is open");
+                panic!("[{label}] k={k}: the CR 733.2b window is open");
             };
             let element = f4_reply_at(&state, responder).declared.unwrap_or_else(|| {
                 panic!("[{label}] k={k}: the responder is stated the declaration")
@@ -8521,7 +8608,7 @@ fn a_template_free_declarations_responder_statement_is_what_the_take_does() {
             );
             assert_eq!(
                 stated, driven,
-                "[{label}] k={k}: CR 732.2a: the responder's per-seat lines are what the take does"
+                "[{label}] k={k}: CR 733.2a: the responder's per-seat lines are what the take does"
             );
         }
     }
@@ -8559,7 +8646,7 @@ fn fodder_refusals(
         .collect()
 }
 
-/// CR 121.1 + CR 603.2c + CR 702.3b + CR 732.2a: at the turn-5 draw-step offer frame the
+/// CR 121.1 + CR 603.2c + CR 702.3b + CR 733.2a: at the turn-5 draw-step offer frame the
 /// period's draw is put back (Human Torch's Power-up gate reads only this turn's entries), Mister
 /// Fantastic's batched records name moves already made, the Wall tokens' defender is read by no
 /// surface, and Human Torch's trigger on the stack reads Heroes, not Walls, so the fodder cover
@@ -8681,7 +8768,7 @@ fn kraken_at_offer(accept: bool) -> GameState {
     state
 }
 
-/// CR 118.3 + CR 603.12 + CR 603.3b + CR 732.2a: paying Kraken's {1} each time it can be paid, P0
+/// CR 118.3 + CR 603.12 + CR 603.3b + CR 733.2a: paying Kraken's {1} each time it can be paid, P0
 /// stacks Kraken's trigger above Human Torch's, which takes its sole legal target once two
 /// opponents are gone. The 88-card frame is offered because Torch's second trigger in a replayed
 /// repetition, which the record answered once, is answered with the pin the record gave Torch's
@@ -8775,7 +8862,7 @@ fn a_kraken_paid_while_it_can_be_is_offered_the_library_it_draws_through() {
     );
 }
 
-/// CR 603.5 + CR 732.2a: declining Kraken's "may" leaves the 88-card period's count.
+/// CR 603.5 + CR 733.2a: declining Kraken's "may" leaves the 88-card period's count.
 #[test]
 fn a_kraken_declined_is_offered_the_library_it_draws_through() {
     let state = kraken_at_offer(false);

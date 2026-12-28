@@ -43,7 +43,8 @@
     "packs": "补充包数",
     "seats": "座位数",
     "startCubeDraft": "开始 Cube 轮抽",
-    "startError": "开始 Cube 轮抽失败"
+    "startError": "开始 Cube 轮抽失败",
+    "wholeNumbersRequired": "座位数、补充包数、单包张数和最小套牌张数必须为整数。"
   },
   "deckAutosave": {
     "deckName": "[自动保存] {{format}}",
@@ -299,6 +300,13 @@
     "clickToCopy": "点击复制",
     "copyRoomCodeTitle": "点击复制房间代码",
     "draftKind": "{{kind}}轮抽",
+    "chaosSets": "混沌（{{sets}}）",
+    "packCount_one": "{{count, number}} 个补充包",
+    "packCount_few": "{{count, number}} 个补充包",
+    "packCount_many": "{{count, number}} 个补充包",
+    "packCount_other": "{{count, number}} 个补充包",
+    "pickClockTimed": "选牌限时",
+    "pickClockUntimed": "选牌不限时",
     "fillWithBots": "用机器人补足空座位",
     "hostBadge": "主持人",
     "kick": "移出",
@@ -313,7 +321,8 @@
   },
   "manaCurve": {
     "bucketLabel": "法术力值 {{bucket}}",
-    "title": "法术力曲线"
+    "title": "法术力曲线",
+    "bucketPreviewValue": "{{count}}（预览 {{delta}}）"
   },
   "offline": {
     "startUnavailable": "离线时无法开始多人轮抽。请重新连接或关闭离线模式以继续。",
@@ -852,7 +861,18 @@
       "view": "查看套牌",
       "done": "完成"
     },
-    "picks": { "label": "你的选牌", "pending": "正在读取你的选牌…", "unavailable": "选牌统计不可用。" },
+    "picks": {
+      "label": "你的选牌",
+      "pending": "正在读取你的选牌…",
+      "unavailable": "选牌统计不可用。",
+      "averageManaValue": "均费",
+      "averageManaValueLabel": "平均法术力值：{{value}}",
+      "averageManaValuePreview": "平均法术力值：{{value}}（预览 {{next}}）",
+      "stats": "统计",
+      "statsLabel": "选牌统计",
+      "previewHeading": "含 {{names}} 的预览",
+      "colorPreview": "{{color}}：{{count}}（预览 {{delta}}）"
+    },
     "stacks": {
       "rail": "套牌概览",
       "otherLands": "其他地"

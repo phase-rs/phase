@@ -373,7 +373,8 @@ export function watchBoardMotion({ wake, wakeAnimated, wakeSettled }: BoardMotio
     // `data-grouped-ids` decides which representative stands for a covered
     // card: regrouping can retarget an arrow without moving or resizing the
     // representative's box.
-    attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden", "data-grouped-ids"],
+    // A waiting spell copy can take off without a resize or CSS animation event.
+    attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden", "data-grouped-ids", "data-copy-peel"],
   });
 
   return () => {

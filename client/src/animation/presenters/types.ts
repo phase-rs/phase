@@ -5,6 +5,7 @@
 // DOM presentation and above the card VFX layer.
 
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
+import type { ArrivalArtAim } from "../arrivalArt.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { TilePictureRequest } from "../cardTurn.ts";
@@ -114,6 +115,7 @@ export interface BoardLaunchPlacement {
 }
 
 export interface BoardArcRequest {
+  artAim?: ArrivalArtAim;
   objectId: ObjectId;
   /** The card's owner: the seat whose hand row's plate and strip clip the flight. */
   ownerId?: PlayerId;
@@ -313,6 +315,8 @@ export interface ParticleEffectsPresenter {
   slamImpact(x: number, y: number, amount: number): void;
   forgeStrike(x: number, y: number, strength: number): void;
   forgeHeat(x: number, y: number, durationMs: number): void;
+  /** `hitCount` sets the projectiles; `totalDamage`, what landed, sizes the
+   *  impact, and at 0 there is none. */
   damageFlurry(
     fromPoints: Point[],
     to: Point,

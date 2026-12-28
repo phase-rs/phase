@@ -227,7 +227,7 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
         .filter(|object| object.incarnation == incarnation);
     if let Some(object) = live {
         return match visibility::unseated_identity(state, object.id) {
-            // CR 730.2a: a pile shows the face of its top card, whatever lies under it.
+            // CR 731.2a: a pile shows the face of its top card, whatever lies under it.
             None | Some(IdentityProjection::FaceDownComponentRedacted) => {
                 Some(PublicSource::Live(object))
             }
@@ -260,7 +260,7 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
-/// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
+/// what it was then. For a merged permanent (CR 731.3) that can be another card of the pile.
 /// The last one: a token made this turn also has a record of its creation, under the same
 /// incarnation, which `GameState::incarnation_departure_record` finds first.
 pub(super) fn departure_of(
@@ -275,7 +275,7 @@ pub(super) fn departure_of(
         .find(|(_, context)| context.identity.reference == source)
 }
 
-/// CR 730.3: whether `departure` may be that of a merged permanent. The pile is taken apart
+/// CR 731.3: whether `departure` may be that of a merged permanent. The pile is taken apart
 /// before its last known information is recorded, so that can name the wrong card.
 fn may_have_left_as_a_pile(
     state: &GameState,
@@ -637,7 +637,9 @@ mod tests {
     use crate::types::ability::{Effect, ManaProduction};
     use crate::types::actions::GameAction;
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+    use crate::types::game_state::{
+        CastPaymentMode, CastingVariant, GameEnd, GameEndCause, WaitingFor,
+    };
     use crate::types::identifiers::ObjectId;
     use crate::types::mana::{ManaColor, ManaType, ManaUnit};
     use crate::types::phase::Phase;
@@ -668,7 +670,14 @@ mod tests {
         state
             .unbounded_resources
             .insert(P0, BTreeSet::from([ResourceAxis::Life(P1)]));
-        end_game(&mut state, Some(P0), &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::MandatoryLoop,
+            },
+            &mut Vec::new(),
+        );
         let record = recorded(&state);
         let life: Vec<Option<i32>> = record.finished[0]
             .standings
@@ -682,7 +691,14 @@ mod tests {
     #[test]
     fn opponents_still_in_when_a_player_wins_share_the_next_place() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
-        end_game(&mut state, Some(P1), &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P1),
+                cause: GameEndCause::MandatoryLoop,
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(
             places(&state),
             [(P1, 1, true), (P0, 2, false), (P2, 2, false)]
@@ -692,8 +708,22 @@ mod tests {
     #[test]
     fn a_game_has_one_result() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
-        end_game(&mut state, Some(P0), &mut Vec::new());
-        end_game(&mut state, None, &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::Rules,
+            },
+            &mut Vec::new(),
+        );
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(places(&state), [(P0, 1, true), (P1, 2, false)]);
     }
 

@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Courbe de mana",
-    "bucketLabel": "Valeur de mana {{bucket}}"
+    "bucketLabel": "Valeur de mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} aperçu)"
   },
   "pickTimer": {
     "label": "Minuteur de sélection",
@@ -272,9 +273,24 @@
   "workspace": {
     "deckBar": "Deck {{count}}",
     "locked": "Choix en cours.",
-    "shell": { "label": "Espace de construction", "show": "Afficher l’espace de construction", "hide": "Masquer l’espace de construction", "title": "Construisez votre deck" },
-    "view": { "label": "Vue de l'espace", "board": "Plateau", "compact": "Compacte" },
-    "preview": { "label": "Aperçu de carte", "none": "Aucun", "follow": "Suivre", "side": "Côté", "shift": "Maj" },
+    "shell": {
+      "label": "Espace de construction",
+      "show": "Afficher l’espace de construction",
+      "hide": "Masquer l’espace de construction",
+      "title": "Construisez votre deck"
+    },
+    "view": {
+      "label": "Vue de l'espace",
+      "board": "Plateau",
+      "compact": "Compacte"
+    },
+    "preview": {
+      "label": "Aperçu de carte",
+      "none": "Aucun",
+      "follow": "Suivre",
+      "side": "Côté",
+      "shift": "Maj"
+    },
     "count": {
       "deck_one": "Deck ({{count}} carte)",
       "deck_few": "Deck ({{count}} cartes)",
@@ -285,7 +301,9 @@
       "sideboard_many": "Pool ({{count}} cartes)",
       "sideboard_other": "Pool ({{count}} cartes)"
     },
-    "empty": { "sideboard": "Aucune carte dans le pool" },
+    "empty": {
+      "sideboard": "Aucune carte dans le pool"
+    },
     "sideboard": {
       "expand_one": "Afficher le pool ({{count}} carte)",
       "expand_few": "Afficher le pool ({{count}} cartes)",
@@ -320,7 +338,18 @@
     "inspector": { "rail": "Carte et deck", "stats": "Stats", "empty": "Survolez ou sélectionnez une carte pour l'examiner." },
     "phoneLayout": { "tabs": "Onglets", "drawer": "Tiroir" },
     "drawer": { "label": "Deck", "view": "Voir le deck", "done": "Terminé" },
-    "picks": { "label": "Vos choix", "pending": "Lecture de vos choix…", "unavailable": "Les statistiques de vos choix sont indisponibles." },
+    "picks": {
+      "label": "Vos choix",
+      "pending": "Lecture de vos choix…",
+      "unavailable": "Les statistiques de vos choix sont indisponibles.",
+      "averageManaValue": "VM moy.",
+      "averageManaValueLabel": "Valeur de mana moyenne : {{value}}",
+      "averageManaValuePreview": "Valeur de mana moyenne : {{value}}, {{next}} avec aperçu",
+      "stats": "Stats",
+      "statsLabel": "Statistiques des choix",
+      "previewHeading": "Aperçu avec {{names}}",
+      "colorPreview": "{{color}} : {{count}} ({{delta}} aperçu)"
+    },
     "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {
       "label": "Filtres",
@@ -339,11 +368,28 @@
       "swap": "Inverser le groupement et le tri",
       "name": "Nom",
       "none": "Aucun",
-      "label": "Grouper par", "group": "Grouper", "cmc": "Valeur de mana", "color": "Couleur", "rarity": "Rareté", "type": "Type"
+      "label": "Grouper par",
+      "group": "Grouper",
+      "cmc": "Valeur de mana",
+      "color": "Couleur",
+      "rarity": "Rareté",
+      "type": "Type"
     },
-    "rows": { "label": "Rangées du plateau", "one": "Une rangée", "two": "Deux rangées" },
-    "rowHeaders": { "creatures": "Créatures", "nonCreatures": "Non-créatures" },
-    "columns": { "label": "Colonnes du plateau", "add": "Ajouter une colonne", "removeFinal": "Supprimer la dernière colonne", "removeHeader": "Supprimer la colonne {{column}}" },
+    "rows": {
+      "label": "Rangées du plateau",
+      "one": "Une rangée",
+      "two": "Deux rangées"
+    },
+    "rowHeaders": {
+      "creatures": "Créatures",
+      "nonCreatures": "Non-créatures"
+    },
+    "columns": {
+      "label": "Colonnes du plateau",
+      "add": "Ajouter une colonne",
+      "removeFinal": "Supprimer la dernière colonne",
+      "removeHeader": "Supprimer la colonne {{column}}"
+    },
     "headers": {
       "compact": "En-têtes",
       "show": "Afficher les en-têtes",
@@ -359,9 +405,24 @@
       "inspect": "Examiner {{card}}",
       "moveToZone": "Déplacer {{card}} vers {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Pool" },
-    "drop": { "zone": "Déposer dans cette zone", "column": "Déposer dans cette colonne", "row": "Déposer dans cette rangée" },
-    "drag": { "started": "Déplacement de {{card}}.", "target": "Déposer dans {{zone}}, colonne {{column}}.", "success": "{{card}} choisie.", "moved": "{{card}} déplacée.", "cancelled": "Choix annulé.", "rejected": "Impossible de choisir {{card}}. Elle a été restaurée.", "dispatchError": "Impossible d’envoyer {{card}}. Réessayez." },
+    "zone": {
+      "deck": "Deck",
+      "sideboard": "Pool"
+    },
+    "drop": {
+      "zone": "Déposer dans cette zone",
+      "column": "Déposer dans cette colonne",
+      "row": "Déposer dans cette rangée"
+    },
+    "drag": {
+      "started": "Déplacement de {{card}}.",
+      "target": "Déposer dans {{zone}}, colonne {{column}}.",
+      "success": "{{card}} choisie.",
+      "moved": "{{card}} déplacée.",
+      "cancelled": "Choix annulé.",
+      "rejected": "Impossible de choisir {{card}}. Elle a été restaurée.",
+      "dispatchError": "Impossible d’envoyer {{card}}. Réessayez."
+    },
     "announcement": {
       "moved": "{{card}} déplacé vers {{zone}}, colonne {{column}}, position {{position}}.",
       "movedToSurface": "{{card}} déplacé vers {{zone}} ({{surface}}).",
@@ -561,7 +622,8 @@
     "addablesCustomOnly": "Personnalisées uniquement",
     "customAddableCards": "Cartes ajoutables personnalisées",
     "customAddablePlaceholder": "Un nom de carte par ligne",
-    "startCubeDraft": "Démarrer le cube draft"
+    "startCubeDraft": "Démarrer le cube draft",
+    "wholeNumbersRequired": "Le nombre de sièges, de boosters, la taille des boosters et la taille minimale du deck doivent être des nombres entiers."
   },
   "formatPicker": {
     "title": "Votre deck est prêt",
@@ -812,6 +874,13 @@
   "lobby": {
     "title": "Salon du Draft Pod",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Chaos ({{sets}})",
+    "packCount_one": "{{count, number}} booster",
+    "packCount_few": "{{count, number}} boosters",
+    "packCount_many": "{{count, number}} boosters",
+    "packCount_other": "{{count, number}} boosters",
+    "pickClockTimed": "Choix chronométrés",
+    "pickClockUntimed": "Choix non chronométrés",
     "botSeat": "Bot",
     "waitingSeat": "En attente...",
     "seatNumber": "Siège {{number}}",

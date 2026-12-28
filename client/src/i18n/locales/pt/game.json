@@ -1645,6 +1645,8 @@
       "subtitleUpTo_other": "Selecione até {{count}} cartas para colocar {{destination}}",
       "subtitleManaValueUpTo_one": "Selecione até {{count}} carta com valor de mana total {{value}} ou menos para colocar {{destination}}",
       "subtitleManaValueUpTo_other": "Selecione até {{count}} cartas com valor de mana total {{value}} ou menos para colocar {{destination}}",
+      "subtitleMatchUpTo_one": "Escolha até {{count}} carta, uma para cada descrição listada",
+      "subtitleMatchUpTo_other": "Escolha até {{count}} cartas, uma para cada descrição listada",
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
@@ -1711,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Escolher do Sideboard",
+      "titleRevealed": "Escolher entre Cartas Reveladas",
       "subtitleExact": "Escolha {{count}}",
-      "subtitleUpTo": "Escolha até {{count}}"
+      "subtitleUpTo": "Escolha até {{count}}",
+      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes",
+      "subtitleUpToDifferentNames": "Escolha até {{count}} com nomes diferentes"
     },
     "chooseFromZone": {
       "title": "Escolher Cartas",
@@ -2078,8 +2083,8 @@
     },
     "revealUntilBottom": {
       "title": "Coloque o resto no fundo",
-      "subtitle_one": "Coloque {{count}} card revelado no fundo do seu grimório",
-      "subtitle_other": "Coloque {{count}} cards revelados no fundo do seu grimório em qualquer ordem",
+      "subtitle_one": "Coloque {{count}} card no fundo do seu grimório",
+      "subtitle_other": "Coloque {{count}} cards no fundo do seu grimório em qualquer ordem",
       "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha"
     },
     "libraryArrangement": {
@@ -2307,6 +2312,62 @@
     "attachments": "Com {{names}}"
   },
   "optionalCost": {
+    "choose": "Escolha um custo",
+    "cast": {
+      "mana": "Usar o custo de mana",
+      "decline": "Recusar este custo",
+      "base": "Usar o custo de {{cost}}",
+      "waive": "Conjurar sem pagar o custo de mana",
+      "other": "Usar o custo alternativo",
+      "energy": "Pagar {{amount}} de energia",
+      "evidence": "Coletar evidências {{amount}}",
+      "life_one": "Pagar {{count}} ponto de vida",
+      "life_few": "Pagar {{count}} pontos de vida",
+      "life_many": "Pagar {{count}} pontos de vida",
+      "life_other": "Pagar {{count}} pontos de vida",
+      "color": {
+        "one": {
+          "White": "branco",
+          "Blue": "azul",
+          "Black": "preto",
+          "Red": "vermelho",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "brancos",
+          "Blue": "azuis",
+          "Black": "pretos",
+          "Red": "vermelhos",
+          "Green": "verdes"
+        }
+      },
+      "you": {
+        "title": "Como você vai conjurar {{spell}}?",
+        "one": "Exilar um card {{color}} de sua mão",
+        "oneLife_one": "Pagar {{count}} ponto de vida e exilar um card {{color}} de sua mão",
+        "oneLife_few": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "oneLife_many": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "oneLife_other": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "two": "Exilar dois cards {{color}} de sua mão",
+        "twoLife_one": "Pagar {{count}} ponto de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_few": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_many": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão"
+      },
+      "player": {
+        "title": "Como {{player}} vai conjurar {{spell}}?",
+        "one": "Exilar um card {{color}} da mão de {{player}}",
+        "oneLife_one": "Pagar {{count}} ponto de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_few": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_many": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_other": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "two": "Exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_one": "Pagar {{count}} ponto de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_few": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_many": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}"
+      }
+    },
     "offspring": {
       "question": "Pagar o custo de prole de {{cost}}?",
       "pay": "Pagar prole",
@@ -2732,6 +2793,54 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "Pagar {{cost}} para comprar um card?",
+    "payDrawQuestion_few": "Pagar {{cost}} para comprar {{count}} cards?",
+    "payDrawQuestion_many": "Pagar {{cost}} para comprar {{count}} cards?",
+    "payDrawQuestion_other": "Pagar {{cost}} para comprar {{count}} cards?",
+    "payDrawPlayerQuestion_one": "Fazer {{player}} pagar {{cost}} para comprar um card?",
+    "payDrawPlayerQuestion_few": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards?",
+    "payDrawPlayerQuestion_many": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards?",
+    "payDrawPlayerQuestion_other": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards?",
+    "payDraw_one": "Pagar {{cost}} para comprar um card",
+    "payDraw_few": "Pagar {{cost}} para comprar {{count}} cards",
+    "payDraw_many": "Pagar {{cost}} para comprar {{count}} cards",
+    "payDraw_other": "Pagar {{cost}} para comprar {{count}} cards",
+    "payDrawPlayer_one": "Fazer {{player}} pagar {{cost}} para comprar um card",
+    "payDrawPlayer_few": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards",
+    "payDrawPlayer_many": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards",
+    "payDrawPlayer_other": "Fazer {{player}} pagar {{cost}} para comprar {{count}} cards",
+    "payGainQuestion_one": "Pagar {{cost}} para ganhar {{count}} ponto de vida?",
+    "payGainQuestion_few": "Pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGainQuestion_many": "Pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGainQuestion_other": "Pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGainPlayerQuestion_one": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} ponto de vida?",
+    "payGainPlayerQuestion_few": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGainPlayerQuestion_many": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGainPlayerQuestion_other": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida?",
+    "payGain_one": "Pagar {{cost}} para ganhar {{count}} ponto de vida",
+    "payGain_few": "Pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payGain_many": "Pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payGain_other": "Pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payGainPlayer_one": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} ponto de vida",
+    "payGainPlayer_few": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payGainPlayer_many": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payGainPlayer_other": "Fazer {{player}} pagar {{cost}} para ganhar {{count}} pontos de vida",
+    "payUntapQuestion": "Pagar {{cost}} para desvirar {{source}}?",
+    "payUntapPlayerQuestion": "Fazer {{player}} pagar {{cost}} para desvirar {{source}}?",
+    "payUntap": "Pagar {{cost}} para desvirar {{source}}",
+    "payUntapPlayer": "Fazer {{player}} pagar {{cost}} para desvirar {{source}}",
+    "payTransformQuestion": "Pagar {{cost}} para transformar {{source}}?",
+    "payTransformPlayerQuestion": "Fazer {{player}} pagar {{cost}} para transformar {{source}}?",
+    "payTransform": "Pagar {{cost}} para transformar {{source}}",
+    "payTransformPlayer": "Fazer {{player}} pagar {{cost}} para transformar {{source}}",
+    "createTreasure_one": "Criar uma ficha de Tesouro",
+    "createTreasure_few": "Criar {{count}} fichas de Tesouro",
+    "createTreasure_many": "Criar {{count}} fichas de Tesouro",
+    "createTreasure_other": "Criar {{count}} fichas de Tesouro",
+    "letCreateTreasure_one": "Deixar {{player}} criar uma ficha de Tesouro",
+    "letCreateTreasure_few": "Deixar {{player}} criar {{count}} fichas de Tesouro",
+    "letCreateTreasure_many": "Deixar {{player}} criar {{count}} fichas de Tesouro",
+    "letCreateTreasure_other": "Deixar {{player}} criar {{count}} fichas de Tesouro",
     "payQuestion": "Pagar {{cost}}?",
     "payPlayerQuestion": "Fazer {{player}} pagar {{cost}}?",
     "pay": "Pagar {{cost}}",
@@ -3036,6 +3145,7 @@
   "outsideGame": {
     "fromExile": "Do exílio",
     "fromCompanion": "Do companheiro",
+    "fromBasicLandSupply": "Do suprimento de terrenos básicos",
     "fromSideboard": "Do sideboard",
     "fromBoosterPack": "De um booster de {{setCode}}",
     "fromCubeBoosterPack": "De um booster do cube"

@@ -189,7 +189,10 @@ fn cast_two_spells_then_ultimate(board: &mut Board) {
         .sub_ability
         .as_ref()
         .map(|sub| sub.effect.as_ref());
-    let Some(Effect::CreateEmblem { statics, triggers }) = emblem_effect else {
+    let Some(Effect::CreateEmblem {
+        statics, triggers, ..
+    }) = emblem_effect
+    else {
         panic!("Ral's −10 creates an emblem after drawing, got {emblem_effect:?}");
     };
     assert!(triggers.is_empty());

@@ -2001,13 +2001,17 @@ fn finish_replacement_execute_epilogue(
             .is_some_and(|stashed| !stashed.is_combat)
         && state.active_batch_delivery().is_none()
     {
-        let owner = state
+        let stash = state
             .pending_damage_post_counter
             .as_ref()
-            .and_then(|stash| stash.damage_delivery_owner);
+            .expect("a noncombat counter result is parked");
+        let owner = stash.damage_delivery_owner;
+        let display_id = *stash.damage_batch_id.get();
         let start = events.len();
         let outcome = effects::resume_damage_delivery(state, owner, |state| {
-            effects::deal_damage::drain_pending_damage_post_counter(state, events)
+            super::replacement::with_damage_result_batch(state, display_id, |state| {
+                effects::deal_damage::drain_pending_damage_post_counter(state, events)
+            })
         });
         return_damage_result_events(state, owner, events, start);
         if matches!(
@@ -2287,7 +2291,7 @@ fn finish_replacement_execute_epilogue(
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
         && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
-        // CR 800.4a + CR 701.68a + CR 733.1: losing the recipient abandons
+        // CR 800.4a + CR 701.68a + CR 734.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
         if matches!(
             cost_boundary,
@@ -2621,7 +2625,7 @@ fn handle_replacement_choice_inner(
     // pre-move incarnation and the exact proposed event. Capture this before
     // `continue_replacement` consumes the pending record.
     let parked_zone_change_delivery = state.pending_zone_change_delivery_from_replacement();
-    // CR 730.3: the batch or ChangeZone owner that parked this member is the
+    // CR 731.3: the batch or ChangeZone owner that parked this member is the
     // announcing owner of its resumed delivery, so a merged member's component
     // batch links back to it.
     let parked_member_owner = parked_zone_change_delivery.as_ref().and_then(|paused| {
@@ -2706,10 +2710,12 @@ fn handle_replacement_choice_inner(
                     *source_id,
                     *source_incarnation,
                     pending.damage_delivery_owner,
+                    *pending.damage_batch_id.get(),
                 )),
                 _ => None,
             });
-    let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
+    let parked_damage_owner = parked_damage.and_then(|(_, _, owner, _)| owner);
+    let parked_damage_display_id = parked_damage.and_then(|(_, _, _, display_id)| display_id);
     // CR 400.6: capture child admissions only for the exact owner selected
     // above, before continuation consumes its parked boundary.
     let outer_destructions =
@@ -2912,7 +2918,7 @@ fn handle_replacement_choice_inner(
                     // same single-authority classifier as the synchronous path, or
                     // a tail park returns early and the batch owner later reaches
                     // `drain_pending_batch_deliveries` with `terminal_completion:
-                    // None` (issue #10431). CR 730.3: when a merged member's
+                    // None` (issue #10431). CR 731.3: when a merged member's
                     // component batch parks, that child has taken its delivered
                     // events and is the active frame, so neither capture reaches
                     // the member's owner; the child's handback classifies it.
@@ -3194,8 +3200,14 @@ fn handle_replacement_choice_inner(
                     ) {
                         let result =
                             effects::resume_damage_delivery(state, parked_damage_owner, |state| {
-                                apply_damage_after_replacement(
-                                    state, &ctx, damage, is_combat, events,
+                                super::replacement::with_damage_result_batch(
+                                    state,
+                                    parked_damage_display_id,
+                                    |state| {
+                                        apply_damage_after_replacement(
+                                            state, &ctx, damage, is_combat, events,
+                                        )
+                                    },
                                 )
                             });
                         if matches!(result, DamageResult::NeedsChoice) {
@@ -3351,7 +3363,7 @@ fn handle_replacement_choice_inner(
                     )
                     .is_ok()
                     {
-                        events.push(GameEvent::permanent_tapped(state, object_id, None));
+                        events.push(GameEvent::permanent_tapped(state, object_id, None, None));
                     }
                 }
                 // CR 701.26b: Untap accepted after replacement choice.
@@ -4053,7 +4065,7 @@ fn handle_replacement_choice_inner(
                     state, owner, recipient, None,
                 );
             }
-            if let Some((source, incarnation, owner)) = parked_damage {
+            if let Some((source, incarnation, owner, _)) = parked_damage {
                 super::effects::deal_damage::return_prevented_portion_to_batch(
                     state,
                     source,
@@ -4710,13 +4722,17 @@ fn drain_settled_non_combat_damage_stash(
     {
         return None;
     }
-    let owner = state
+    let stash = state
         .pending_damage_post_loss
         .as_ref()
-        .and_then(|stash| stash.damage_delivery_owner);
+        .expect("a noncombat player damage result is parked");
+    let owner = stash.damage_delivery_owner;
+    let display_id = *stash.damage_batch_id.get();
     let start = events.len();
     let outcome = effects::resume_damage_delivery(state, owner, |state| {
-        effects::deal_damage::drain_pending_damage_post_loss(state, events)
+        super::replacement::with_damage_result_batch(state, display_id, |state| {
+            effects::deal_damage::drain_pending_damage_post_loss(state, events)
+        })
     });
     return_damage_result_events(state, owner, events, start);
     match outcome {
@@ -5713,7 +5729,7 @@ fn conclude_token_copy_settlement(
             crate::types::game_state::TokenProjection::materialize(staged),
         );
         entry.name = settlement.staged_name.clone();
-        // CR 733: the journaled birth records the token that was actually created — the copy —
+        // CR 734: the journaled birth records the token that was actually created — the copy —
         // not the pre-copy entrant. The batch's remaining tokens continue from the continuation
         // captured before this settlement.
         if let Some(spec) = entry.copy_resume.as_mut() {
@@ -6631,7 +6647,7 @@ fn finish_copy_target_choice_entry(
     )
 }
 
-/// CR 714.3a + CR 614.12: fold a copy's own entry counters into the counters
+/// CR 715.3a + CR 614.12: fold a copy's own entry counters into the counters
 /// delivery collected for it. `retarget_intrinsic_entry_counters_to_copy` seeds
 /// one Lore counter for a copied Saga that lacks a synthesized
 /// `parse_saga_chapters` replacement (e.g. `OutsideGameCardEntry`); when the
@@ -7738,7 +7754,8 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -7912,7 +7929,8 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -8363,7 +8381,8 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
-            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            | GameEvent::EmblemCreated { .. }
+            // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
             | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
@@ -8517,16 +8536,25 @@ fn record_parked_land_play_completion(state: &mut GameState, land: ObjectId) {
 
 /// Whole-carrier abandonment's removal: drop the pending entries of the family
 /// that `carrier` parked. A completed entry happened and stays for the take, and
-/// a pending entry of another carrier stays for its own producer.
+/// a pending entry of another carrier stays for its own producer. The move that
+/// delivered a dropped entry may still be owned by a surviving resolution (Eureka's
+/// next player leaves at their own permanent's as-enters choice); its record drops
+/// the entry too, so that owner does not collect it.
 pub(crate) fn drop_abandoned_family_entries(state: &mut GameState, carrier: Option<ObjectId>) {
-    state
-        .deferred_entry_events
-        .retain(|parked| match parked.state {
-            ParkedEntryState::Completed => true,
+    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.deferred_entry_events)
+        .into_iter()
+        .partition(|parked| match parked.state {
+            ParkedEntryState::Completed => false,
             ParkedEntryState::Pending {
                 carrier: parked_carrier,
-            } => parked_carrier != carrier,
+            } => parked_carrier == carrier,
         });
+    state.deferred_entry_events = kept;
+    for paused in state.resolution_stack.paused_zone_change_deliveries_mut() {
+        paused
+            .delivery_events
+            .retain(|event| !dropped.iter().any(|parked| parked.event == *event));
+    }
 }
 
 /// CR 616.1g: a retired dispatch's entries belong to whatever owns the rest of
@@ -8852,7 +8880,8 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
-            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            | GameEvent::EmblemCreated { .. }
+            // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
             | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
@@ -9023,7 +9052,8 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -10823,6 +10853,7 @@ mod tests {
                 Zone::Battlefield,
             );
             state.pending_damage_post_loss = Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: crate::types::display_only::DisplayOnly::new(Some(41)),
                 damage_delivery_owner: None,
                 source_id: source,
                 source_incarnation: None,
@@ -10855,8 +10886,9 @@ mod tests {
                     e,
                     GameEvent::DamageDealt {
                         is_combat: false,
+                        damage_batch_id,
                         ..
-                    }
+                    } if *damage_batch_id.get() == Some(41)
                 ))
                 .count(),
             1
@@ -10935,6 +10967,7 @@ mod tests {
                 "reach-guard: the observer parsed"
             );
             state.pending_damage_post_loss = Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 source_id: specter,
                 source_incarnation: Some(state.objects[&specter].incarnation),
@@ -11317,8 +11350,9 @@ mod tests {
         // the terminal Connive survivor through `handle_replacement_choice`.
         let candidate = install_optional_replacement(&mut state, ReplacementEvent::Connive);
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Connive {
                 object_id: conniver,
                 subject: Box::new(original_subject.snapshot.clone()),
@@ -12031,8 +12065,9 @@ mod tests {
             .description("Regenerate".to_string())]
         .into();
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Destroy {
                 object_id: bear,
                 source: None,
@@ -16533,8 +16568,10 @@ mod entry_continuation_release_tests {
         };
         let tapped = |object_id| GameEvent::PermanentTapped {
             object_id,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         for parked in [land_played(id), attached(id), tapped(id), departure] {
             state.deferred_entry_events = vec![seeded(parked.clone(), PENDING)];

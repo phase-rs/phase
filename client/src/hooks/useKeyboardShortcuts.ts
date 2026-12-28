@@ -12,6 +12,8 @@ import { useUiStore } from "../stores/uiStore";
 import { isInFocusScope } from "../components/ui/FocusScope";
 import { isAnswerPending } from "../game/answerPending";
 import { actionsEqual, dispatchAction, dispatchActionRun, undoLastAction } from "../game/dispatch";
+import { passOnce, pressTime } from "../game/passPress";
+import { passPresses } from "../game/passPressState";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
@@ -22,6 +24,12 @@ import {
   copyGameStateDebugSnapshot,
   exportAuthoritativeGameStateZip,
 } from "../services/gameStateExport";
+
+/** Enter respects held controls and disabled priority controls. Other prompts keep their global shortcut routing. */
+function passTurnButtonOff(inPriority: boolean): boolean {
+  const button = document.querySelector<HTMLButtonElement>('[data-corner-press="endTurn"], [data-corner-press="passAll"]');
+  return button !== null && (button.getAttribute("aria-disabled") === "true" || (inPriority && button.disabled));
+}
 
 function isActivationKey(key: string): boolean {
   return key === "Enter" || key === " " || key === "Spacebar";
@@ -208,7 +216,7 @@ export function useKeyboardShortcuts({
         pendingUndoId,
         viewerInteraction,
       } = useGameStore.getState();
-      // CR 723.5: the engine publishes whether this viewer's CancelAutoPass
+      // CR 724.5: the engine publishes whether this viewer's CancelAutoPass
       // would withdraw a turn-boundary request (its own, or one it installed
       // for a seat it controls). The viewer's filtered `auto_pass` carries only
       // its own entry, so it cannot answer that for a controller.
@@ -223,7 +231,7 @@ export function useKeyboardShortcuts({
       // `SetAutoPass` is not a preference action: the engine accepts it only
       // from an authorized submitter of the window. The viewer's interaction
       // carries that fact (`canSubmit` + `authorizedSubmitters`, as the pass
-      // admission reads it); a viewer a controller replaced (CR 723.5) cannot
+      // admission reads it); a viewer a controller replaced (CR 724.5) cannot
       // arm one, so Enter does nothing for it. With no interaction published
       // there is nothing to refuse on, and the engine decides as before.
       const mayArmPassTurn = viewerInteraction
@@ -284,18 +292,23 @@ export function useKeyboardShortcuts({
             // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
             // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
-            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
+            // A held key passes once: it counts again after it has been let go.
+            if (!e.repeat && !isPassWithheld(useGameStore.getState())) {
+              const began = pressTime(e);
+              if (began >= (passPresses.shown?.unlockedAt ?? -Infinity)) passOnce(began);
+            }
           }
           break;
 
         case "Enter": {
           e.preventDefault();
+          if (e.repeat || waitingFor?.type === "MulliganDecision" || waitingFor?.type === "OpeningHandBottomCards") break;
           // Toggle auto-pass: if the engine says a request can be cancelled,
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.
           if (canCancelAutoPass) {
-            dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal) {
+            void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal && !passTurnButtonOff(waitingFor?.type === "Priority")) {
             // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
             // still arm its own auto-pass.
             void dispatchPassTurn();
@@ -363,7 +376,7 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
-            dispatchAction({ type: "CancelAutoPass" });
+            void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);
           } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
             dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {

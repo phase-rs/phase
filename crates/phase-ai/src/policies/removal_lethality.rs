@@ -44,6 +44,10 @@
 //! modelled damage to the target, so `-X/-X`, destroy, and exile removal are
 //! untouched.
 
+use std::borrow::Cow;
+
+use engine::game::ability_utils::build_resolved_from_def;
+use engine::game::casting::effects_currently_carried_out;
 use engine::game::effects::deal_damage::{CreatureDamageForecast, DivisionDamage};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
@@ -54,18 +58,19 @@ use engine::game::quantity::{
 };
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{
-    ControllerRef, DamageSource, Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
-    TypeFilter, TypedFilter,
+    AbilityCondition, AbilityKind, ControllerRef, DamageSource, Effect, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 
-use super::context::{PolicyContext, PolicySweep};
+use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{
-    effect_polarity, effect_targets_object, extract_target_filter, targets_creatures_only,
-    EffectPolarity,
+    effect_polarity, effect_targets_object, extract_target_filter, filter_admits_player,
+    targets_creatures, targets_creatures_only, EffectPolarity,
 };
 
 /// Reward for a target the removal spell actually kills — a clean kill is worth
@@ -277,14 +282,85 @@ fn resolve_damage_amount(
     u32::try_from(resolved.max(0)).unwrap_or(u32::MAX)
 }
 
-/// Reduce every damage effect on the pending spell that reaches `target` into a
+/// The ability being cast, or the one whose targets are being chosen. `None` for an
+/// activation and for a spell with modes or several spell abilities.
+fn candidate_ability<'a>(ctx: &PolicyContext<'a>) -> Option<Cow<'a, ResolvedAbility>> {
+    if !matches!(ctx.candidate.action, GameAction::CastSpell { .. }) {
+        return announced_ability(ctx).map(Cow::Borrowed);
+    }
+    let spell = ctx.source_object()?;
+    let mut abilities = spell
+        .abilities
+        .iter()
+        .filter(|ability| ability.kind == AbilityKind::Spell);
+    let ability = abilities.next()?;
+    (abilities.next().is_none() && ability.mode_abilities.is_empty())
+        .then(|| Cow::Owned(build_resolved_from_def(ability, spell.id, ctx.ai_player)))
+}
+
+/// CR 608.2c: whether what the spell being cast does is known already. An "instead" may
+/// be settled by the current board (delirium). Any other condition leaves the spell open,
+/// such as "if this spell was kicked" (Goblin Barrage), as does an "instead" that waits
+/// for a cost or a target still to be chosen.
+pub(super) fn cast_damage_is_settled(ctx: &PolicyContext<'_>) -> bool {
+    candidate_ability(ctx).is_some_and(|ability| {
+        collect_resolved_abilities(&ability).iter().all(|node| {
+            matches!(
+                node.condition,
+                None | Some(AbilityCondition::ConditionInstead { .. })
+            )
+        }) && effects_currently_carried_out(ctx.state, &ability).is_some()
+    })
+}
+
+/// Whether nothing but creatures is worth pointing this harmful effect at: it targets
+/// creatures only, or it is damage that cannot hit a player and the opponents have no
+/// noncreature permanent it could hit (Unholy Heat with no planeswalker in play).
+pub(super) fn harms_only_creatures_here(ctx: &PolicyContext<'_>, effect: &Effect) -> bool {
+    if targets_creatures_only(effect) {
+        return true;
+    }
+    let (Effect::DealDamage { target, .. }, Some(source)) = (effect, ctx.source_object()) else {
+        return false;
+    };
+    // The same object as an earlier effect is no target of its own.
+    !matches!(target, TargetFilter::ParentTarget)
+        && !filter_admits_player(target)
+        && targets_creatures(effect)
+        && !find_legal_targets(ctx.state, target, ctx.ai_player, source.id)
+            .iter()
+            .any(|target| {
+                matches!(target, TargetRef::Object(id) if ctx.state.objects.get(id).is_some_and(
+                    |object| is_opponent(ctx.state, ctx.ai_player, object.controller)
+                        && !object.card_types.core_types.contains(&CoreType::Creature)
+                ))
+            })
+}
+
+/// [`damage_to_object`] for the pending spell or ability, with each "instead" that the
+/// board settles read one way only. Where one is not settled, every effect counts.
+fn pending_damage_to_object_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    target_id: ObjectId,
+) -> PendingDamage<(DamageOutcome, bool)> {
+    let ability = candidate_ability(ctx);
+    let effects = ability
+        .as_deref()
+        .and_then(|ability| effects_currently_carried_out(ctx.state, ability))
+        .unwrap_or_else(|| ctx.effects());
+    damage_to_object(ctx, sweep, &effects, target_id)
+}
+
+/// Reduce every damage effect in `effects` that reaches `target` into a
 /// single typed [`PendingDamage`].
 ///
 /// CR 120.3d / CR 120.3e: each effect's amount is routed to -1/-1 counters or
 /// to marked damage according to the source and recipient of each hit.
-fn pending_damage_to_object_in_sweep(
+fn damage_to_object(
     ctx: &PolicyContext<'_>,
     sweep: &mut PolicySweep<'_>,
+    effects: &[&Effect],
     target_id: ObjectId,
 ) -> PendingDamage<(DamageOutcome, bool)> {
     let mut outcome = DamageOutcome::default();
@@ -292,7 +368,7 @@ fn pending_damage_to_object_in_sweep(
     let mut lethal = None;
     let mut uncertain_counters = false;
 
-    for effect in ctx.effects() {
+    for &effect in effects {
         match effect {
             Effect::DealDamage {
                 amount,
@@ -699,8 +775,9 @@ pub(crate) fn divided_damage_verdict_in_sweep(
 ///
 /// It returns `false` (veto) **only** when at least one legal object target was
 /// fully modelled as [`PendingDamage::Dealt`] and **every** modelled target is
-/// provably non-lethal per [`DamageOutcome::kills`] (CR 704.5f / 704.5g / 704.5h).
-pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
+/// survives (CR 704.5f / 704.5g / 704.5h) without gaining -1/-1 counters
+/// (CR 120.3d).
+pub(crate) fn may_have_useful_creature_damage(ctx: &PolicyContext<'_>) -> bool {
     // CR 120.3: to resolve a damage source the caster's source object must be
     // known. Without it, no filter controller and no resolvable source — fail
     // open rather than veto on something we cannot reason about.
@@ -738,18 +815,26 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
     // CR 107.3a: X is chosen by the caster at announcement and cannot be
     // known at the commit decision. Therefore, no damage-only X spell is
     // ever a provable total whiff. Scan every `DealDamage`.
-    if effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::DealDamage { amount, .. } if amount.contains_x()))
-    {
+    // CR 601.2b + CR 601.2h: the object a cost is paid with (Monstrous Emergence's
+    // chosen creature) is unknown at the commit decision as well.
+    if effects.iter().any(|effect| {
+        matches!(effect, Effect::DealDamage { amount, .. }
+            if amount.contains_x() || amount.references_cost_paid_object())
+    }) {
         return true;
     }
 
     let mut sweep = PolicySweep::new(ctx.state, ctx.decision);
     let mut modelled_any_target = false;
+    let ability = candidate_ability(ctx);
+    let carried_out = ability
+        .as_deref()
+        .and_then(|ability| effects_currently_carried_out(ctx.state, ability));
+    let carried_out = carried_out.as_deref().unwrap_or(&effects);
 
     for effect in effects.iter().copied().filter(|effect| {
-        matches!(effect_polarity(effect), EffectPolarity::Harmful) && targets_creatures_only(effect)
+        matches!(effect_polarity(effect), EffectPolarity::Harmful)
+            && harms_only_creatures_here(ctx, effect)
     }) {
         // No usable target filter (or a filter this policy can't analyse) — fail
         // open, mirroring `harmful_effect_has_opponent_creature_target`.
@@ -771,15 +856,14 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
             }) {
                 continue;
             };
-            match pending_damage_to_object_in_sweep(ctx, &mut sweep, object_id) {
+            match damage_to_object(ctx, &mut sweep, carried_out, object_id) {
                 // CR 120.3: source not resolvable at cast-commit, or this is
                 // non-damage removal — inconclusive, no veto.
                 PendingDamage::Unresolved | PendingDamage::None => return true,
-                PendingDamage::Dealt((_, lethal)) => {
+                PendingDamage::Dealt((outcome, lethal)) => {
                     modelled_any_target = true;
-                    // CR 704.5f/g/h: even one legal target this spell can kill
-                    // means the cast is not a total whiff.
-                    if lethal {
+                    // CR 120.3d: -1/-1 counters persist even on a survivor.
+                    if lethal || outcome.minus_counters > 0 {
                         return true;
                     }
                 }
@@ -1143,7 +1227,7 @@ mod tests {
     }
 
     /// Slash-of-Light-shaped whiff: 1 damage, an opponent 3/3 that survives.
-    /// Nothing to kill → `can_kill_any_legal_target` must return false (veto).
+    /// Nothing to kill → `may_have_useful_creature_damage` must return false (veto).
     #[test]
     fn can_kill_vetoes_when_every_legal_target_survives() {
         let mut state = make_state();
@@ -1153,7 +1237,7 @@ mod tests {
         // 1 damage, undamaged 3/3 survives (CR 704.5g) → veto.
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 1 }, |ctx| {
             assert!(
-                !can_kill_any_legal_target(ctx),
+                !may_have_useful_creature_damage(ctx),
                 "1 damage with no lethal legal opponent target must veto the whiff"
             );
         });
@@ -1168,7 +1252,7 @@ mod tests {
 
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 4 }, |ctx| {
             assert!(
-                can_kill_any_legal_target(ctx),
+                may_have_useful_creature_damage(ctx),
                 "4 damage killing the 3/3 must NOT veto the cast"
             );
         });
@@ -1186,7 +1270,7 @@ mod tests {
 
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 2 }, |ctx| {
             assert!(
-                can_kill_any_legal_target(ctx),
+                may_have_useful_creature_damage(ctx),
                 "2 damage that can kill the opponent 2/2 must NOT veto (partial whiff)"
             );
         });
@@ -1204,7 +1288,7 @@ mod tests {
             },
         };
         with_damage_spell(&mut state, amount, |ctx| {
-            assert!(can_kill_any_legal_target(ctx));
+            assert!(may_have_useful_creature_damage(ctx));
         });
     }
 
@@ -1221,7 +1305,7 @@ mod tests {
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 1 }, |ctx| {
             // Empty opponent-target set → fail open (no veto); the whiff is
             // handled by the sibling no-opponent-target branch instead.
-            assert!(can_kill_any_legal_target(ctx));
+            assert!(may_have_useful_creature_damage(ctx));
         });
     }
 
@@ -1276,7 +1360,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        assert!(can_kill_any_legal_target(&ctx));
+        assert!(may_have_useful_creature_damage(&ctx));
     }
 
     /// Mixed removal spell: "deal 1 damage to target creature; destroy target
@@ -1347,7 +1431,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + destroy must fail open: the Destroy half is a useful \
              removal line, so the spell is not a total damage whiff even though \
              1 damage alone cannot kill the 3/3"
@@ -1423,7 +1507,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + destroy-all must fail open: `DestroyAll` (CR 701.8) \
              resolves a real opposing population (the 3/3) through the \
              resolver-mirroring mass population path \
@@ -1523,7 +1607,7 @@ mod tests {
         // (c) The mixed spell is not vetoed (the unknown wipe rescues the
         // non-lethal damage half).
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + player-relative wipe must not be vetoed when the \
              population is unknown at cast-commit"
         );
@@ -1603,7 +1687,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + default-population destroy-all must fail open: the \
              resolver's default population (`None` -> all creatures, destroy.rs \
              `resolve_all`) makes the 3/3 a wipe target (CR 701.8) even though \
@@ -1689,7 +1773,7 @@ mod tests {
              with no target-legality exemptions"
         );
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "destroy-all vs a hexproof-only opposing board must fail open: the \
              wipe is non-targeted (CR 115.10a), so hexproof does not protect \
              the 3/3 from the mass-removal line"
@@ -1719,7 +1803,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    !can_kill_any_legal_target(ctx),
+                    !may_have_useful_creature_damage(ctx),
                     "an own-controller-constrained control line (CR 108.4/109.5) must \
                      NOT be credited as opposing removal: the You filter names only the \
                      caster's own bear, so only the whiff 1-damage half remains and \
@@ -1794,7 +1878,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + gain control of a creature must fail open: the \
              control half (CR 613.1b, Layer 2) is a useful line even though \
              1 damage alone cannot kill the 3/3"
@@ -1866,7 +1950,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + gain control of a permanent must fail open: the \
              permanent-stealing half (CR 613.1b, Layer 2) is useful against the \
              opponent's artifact even though 1 damage alone cannot kill the 3/3"
@@ -1966,7 +2050,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "nested AnyOf(AnyOf(artifact, creature)) control half must fail \
                      open: the outer disjunction wraps a disjunction naming the \
                      opponent's artifact (CR 613.1b, Layer 2), a useful control line \
@@ -1989,7 +2073,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "AnyOf(Non(Land), Non(Creature)) control half must fail open: \
                      the Non(Land) alternative matches the opponent's artifact \
                      (CR 613.1b, Layer 2), a useful control line the recursive \
@@ -2018,7 +2102,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "Non(Land) control half must fail open: the negation matches \
                      the opponent's artifact (CR 613.1b, Layer 2), so the mixed \
                      spell is not a total whiff"
@@ -2048,7 +2132,7 @@ mod tests {
             },
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "Or(permanent, player) control half must fail open: the \
                      permanent branch is a useful control line against the \
                      opponent's artifact (CR 613.1b, Layer 2)"
@@ -2131,7 +2215,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "a sibling non-creature-only deal-X means X is castable-lethal; the \
              spell must fail open despite the creature-only half being a whiff"
         );

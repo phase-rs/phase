@@ -440,6 +440,19 @@ const DRAFT_KIND_WIRE_NUMBER: Record<Exclude<DraftKind, "Quick">, number> = {
  *  `SetLayoutKind`. */
 export type SetLayoutKind = "UniformByRound" | "Chaos";
 
+// @sync-with: crates/draft-core/src/types.rs
+/** Engine-derived pick-clock classification for a draft lobby or session. */
+export type PickClockClassification = "Timed" | "Untimed" | "Inapplicable";
+
+// @sync-with: crates/draft-wasm/src/lib.rs
+/** Engine-owned pre-start lobby projection for a P2P pod. */
+export interface DraftLobbyMetadata {
+  source: DraftSourceView;
+  pack_count: number;
+  pack_set_codes: string[];
+  pick_clock: PickClockClassification;
+}
+
 export interface DraftProcedure {
   pod_size: number;
   human_seats: number;
@@ -1349,6 +1362,11 @@ export interface DraftPlayerViewFields {
   tournament_format: TournamentFormat;
   pod_policy: PodPolicy;
   /**
+   * Engine-published effective pick-clock classification. Absent on views from
+   * older peers or legacy-barrier views without an attached host clock.
+   */
+  pick_clock?: PickClockClassification;
+  /**
    * Engine-published procedure fact: whether a submitted deck faces in-session
    * rounds (`TournamentPairings`) or the pod completes after deckbuilding
    * (`CompleteImmediately`, Commander Draft). Optional because hosts predating
@@ -1683,6 +1701,8 @@ export interface DraftWorkspaceDeckStatistics {
    * Command Tower) do not, so a display states that scope beside the counts.
    */
   color_sources: number[];
+  /** Cards of each color across the analyzed set (multicolor counts once per color). */
+  color_counts?: DraftPoolColorCounts;
 }
 
 export interface DraftWorkspaceDeckAnalysis {
@@ -1701,6 +1721,43 @@ export interface DraftWorkspaceDeckAnalysis {
   sections: DraftWorkspaceDeckSection[];
   /** Every Deck copy that is a land, whatever its other card types (CR 205.2b). */
   land_ids: string[];
+}
+
+/** Signed card-count delta per WUBRG color (`draft_core::workspace::DraftPoolColorDeltas`). */
+export interface DraftPoolColorDeltas {
+  white: number;
+  blue: number;
+  black: number;
+  red: number;
+  green: number;
+}
+
+/** Signed count delta for one workspace section (`draft_core::workspace::DraftWorkspaceSectionDelta`). */
+export interface DraftWorkspaceSectionDelta {
+  kind: DraftWorkspaceDeckSectionKind;
+  delta: number;
+}
+
+/** Engine-computed signed impact of committing a candidate pick (`draft_core::workspace::DraftPickPreviewImpact`). */
+export interface DraftPickPreviewImpact {
+  curve_deltas: number[];
+  section_deltas: DraftWorkspaceSectionDelta[];
+  color_deltas: DraftPoolColorDeltas;
+  mean_mana_value: number;
+  mean_mana_value_delta: number;
+}
+
+/** Request to project a candidate pick onto a pool (`draft_core::workspace::DraftPickPreviewRequest`). */
+export interface DraftPickPreviewRequest {
+  pool: DraftCardInstance[];
+  candidate_cards: DraftCardInstance[];
+  activated_effect_ids: string[];
+}
+
+/** Engine projection of a candidate pick against the current pool (`draft_core::workspace::DraftPickPreviewAnalysis`). */
+export interface DraftPickPreviewAnalysis {
+  projected: DraftWorkspaceDeckAnalysis | null;
+  impact: DraftPickPreviewImpact | null;
 }
 
 /** Mirrors `draft_core::workspace::DraftWorkspaceDeckSectionKind`. */
@@ -1876,6 +1933,25 @@ export async function analyzeWorkspaceDeck(
       lease.loadCardDatabase(database);
     }
     return lease.analyzeWorkspaceDeck(request);
+  });
+}
+
+/**
+ * Project committing candidate pack card(s) (and any activated draft-effect
+ * cards their abilities return to the pack) onto the drafter's pool, returning
+ * the projected analysis and engine-computed signed deltas.
+ */
+export async function analyzePickPreview(
+  request: DraftPickPreviewRequest,
+): Promise<DraftPickPreviewAnalysis> {
+  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
+  const database = loaded ? null : await fetchDraftCardDatabase();
+  return withDraftEngineOperation((lease) => {
+    if (!lease.cardDatabaseLoaded()) {
+      if (database === null) throw new Error("Card database is not loaded");
+      lease.loadCardDatabase(database);
+    }
+    return lease.analyzePickPreview(request);
   });
 }
 
@@ -2089,6 +2165,11 @@ export class DraftEngineOperationLease {
   analyzeWorkspaceDeck(request: DraftWorkspaceDeckRequest): DraftWorkspaceDeckAnalysis {
     this.assertActive();
     return this.wasm.analyze_workspace_deck(JSON.stringify(request)) as DraftWorkspaceDeckAnalysis;
+  }
+
+  analyzePickPreview(request: DraftPickPreviewRequest): DraftPickPreviewAnalysis {
+    this.assertActive();
+    return this.wasm.analyze_pick_preview(JSON.stringify(request)) as DraftPickPreviewAnalysis;
   }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */
@@ -2807,6 +2888,19 @@ export class DraftEngineOperationLease {
     ) as DraftProcedure;
   }
 
+  draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): DraftLobbyMetadata {
+    this.assertActive();
+    return this.wasm.draft_lobby_metadata(
+      JSON.stringify(poolInput),
+      DRAFT_KIND_WIRE_NUMBER[kind],
+      podPolicy,
+    ) as DraftLobbyMetadata;
+  }
+
   applyActionAndGetHostView(actionJson: string): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
@@ -3209,6 +3303,18 @@ export class DraftAdapter {
     tournamentFormat: TournamentFormat,
   ): Promise<DraftProcedure> {
     return this.execute((lease) => lease.draftProcedure(kind, tournamentFormat), "stateless");
+  }
+
+  /** Engine-owned pre-start lobby projection for a P2P pod. */
+  async draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): Promise<DraftLobbyMetadata> {
+    return this.execute(
+      (lease) => lease.draftLobbyMetadata(poolInput, kind, podPolicy),
+      "stateless",
+    );
   }
 
   async submitPickWithDraftEffectForSeat(

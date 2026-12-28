@@ -37,7 +37,7 @@ fn settle(runner: &mut GameRunner) {
 }
 
 /// Park P0 at the end of an earlier turn so the next advance reaches P0's next
-/// precombat main phase, where the Saga gets its lore counter (CR 714.3c).
+/// precombat main phase, where the Saga gets its lore counter (CR 715.3c).
 fn park_for_next_p0_turn(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -141,7 +141,7 @@ fn run_saga(build: impl FnOnce(&mut GameScenario) -> [ObjectId; 3]) -> i32 {
         "chapter IV resolved: {:?}",
         runner.state().waiting_for
     );
-    // CR 714.4: the Saga is sacrificed once chapter IV has left the stack —
+    // CR 715.4: the Saga is sacrificed once chapter IV has left the stack —
     // proof the chapter resolved on both the gain and no-gain paths.
     let saga_zone = runner
         .state()

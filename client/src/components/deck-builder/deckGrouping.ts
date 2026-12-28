@@ -149,7 +149,7 @@ export function printingLabel(
   showPrinting = false,
 ): string | undefined {
   const printing = entry.sourcePrinting && (showPrinting || entry.finishIntent || repeatedNames.has(entry.name))
-    ? `${entry.sourcePrinting.setCode.toUpperCase()} ${entry.sourcePrinting.collectorNumber}`
+    ? [entry.sourcePrinting.setCode.toUpperCase(), entry.sourcePrinting.collectorNumber].filter(Boolean).join(" ")
     : undefined;
   const finish = entry.finishIntent === "foil" ? translate("card.finishFoil")
     : entry.finishIntent === "etched" ? translate("card.finishEtched")

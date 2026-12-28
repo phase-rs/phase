@@ -51,19 +51,20 @@ use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LifeProjection, PlayerActionKind, ReportedLife, Targeter};
 use crate::types::game_state::{
-    AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
-    AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
-    CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki,
-    LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement,
-    SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect,
-    TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
+    AbilityActivationRecord, AbilityResolutionKey, AbilityUsageKey, ActivationTargetFact,
+    AssignedCombatDamage, AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord,
+    BattlefieldEntryRecord, CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger,
+    LKISnapshot, LinkedExileLki, LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin,
+    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin,
+    TransientContinuousEffect, TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus,
+    ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
-    InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    ParentTargetOccurrences, PendingCast, PendingCounterPostAction, PendingManaAbility,
-    PendingTriggerSummary, ReplacementCandidateSummary, ResolvingTriggerContext,
-    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    CostResume, DamageOption, DamageRow, DistributionScope, EntryWithheldPick, ExploreCompletion,
+    GameRng, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
+    MayTriggerAutoChoiceKey, ParentTargetOccurrences, PendingCast, PendingCounterPostAction,
+    PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
+    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -172,6 +173,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "PreEntryBoardCache",
         PositionRead::Unread,
         "renders whether a scratch board is leased; dropped by Clone, never position",
+    ),
+    (
+        "ExileWindowMemo",
+        PositionRead::Unread,
+        "renders a constant; a performance memo checked against the board that asks",
     ),
     (
         "DisplayOnly",
@@ -648,6 +654,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         static_mode_presence,
         loop_decision_tally,
         play_trace,
+        // CR 603.3b: batch bookkeeping keyed by stack entry id, outside the position.
+        trigger_placements: _,
         precast_shortcut_runtime,
         life_safety_probe,
         next_timestamp,
@@ -667,6 +675,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.1f: a Layer-6 ability cache, rebuilt by `layers::evaluate_layers`.
+        remote_ability_layer_recipients: _,
         // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
         started_static_effects: _,
         day_night,
@@ -896,6 +906,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         all_card_names,
         card_face_registry,
         meld_pair_registry,
+        outside_game_back_faces,
         card_db,
         card_identity_rules,
         copied_card_data,
@@ -990,6 +1001,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
+        // A memo of X ranges, checked against the board that asks; not position.
+        exile_window_memo: _,
         // A memo of the attack prompt's target support, recomputed from the position.
         cached_attack_target_support: _,
         active_simultaneous_entrants,
@@ -1171,7 +1184,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired, assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn, mana_spent_on_spells_this_turn,
         modal_modes_chosen_this_turn, modal_modes_chosen_this_game, revealed_cards,
-        public_revealed_cards, card_face_registry, meld_pair_registry, player_actions_this_way,
+        public_revealed_cards, card_face_registry, meld_pair_registry, outside_game_back_faces,
+        player_actions_this_way,
         settled_discards_this_way,
         last_effect_counts_by_player, city_blessing, enduring_story, stack_trigger_event_batches,
         stack_trigger_firings, lki_cache, lki_copiable_values, lki_by_incarnation,
@@ -1419,6 +1433,8 @@ pub(crate) enum Allocator {
     TrackedSetPublication,
     /// The identity of one damage instruction, minted as it begins.
     DamageDeliveryOwner,
+    /// The presentation identity of a damage batch, minted as it begins.
+    DamageBatch,
     /// The identity of one Attach operation, minted as it begins.
     AttachOperation,
     DrawSequenceFrame,
@@ -1449,6 +1465,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id,
             Self::TrackedSetPublication => state.tracked_set_publication_generation,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id,
+            Self::DamageBatch => state.resolution_stack.last_damage_batch_id(),
             Self::AttachOperation => state.next_attach_operation_id,
             Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
             Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
@@ -1473,6 +1490,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id = value,
             Self::TrackedSetPublication => state.tracked_set_publication_generation = value,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id = value,
+            Self::DamageBatch => state.resolution_stack.restore_last_damage_batch_id(value),
             Self::AttachOperation => state.next_attach_operation_id = value,
             Self::DrawSequenceFrame => state
                 .resolution_stack
@@ -2043,7 +2061,7 @@ impl Count {
                 }
             }
             Self::TurnTally(tally) => Some(i128::from(crate::game::ledger::turn_tally_count(
-                state, *tally,
+                state, tally,
             ))),
             Self::LoopDecision(counter) => Some(i128::from(
                 crate::game::ledger::loop_decision_count(&state.loop_decision_tally, *counter),
@@ -2217,7 +2235,7 @@ pub(crate) enum Operand<'a> {
     /// A vector its producer keeps in id order, visited after its operands.
     IdSorted(IdSorted<'a>),
     /// What a prompt offers, derived from the state when it asks: condition 1 compares the
-    /// choices made (CR 732.2a), not these, and takes the second repetition's.
+    /// choices made (CR 733.2a), not these, and takes the second repetition's.
     Offered(&'a mut dyn OfferedValue),
     /// CR 705.1 + CR 706.2: a coin flip's or die roll's receipt, whose result and generator span
     /// are the lookahead's draw for the repetition the slice is moved to.
@@ -3298,7 +3316,7 @@ impl AdvanceOperands for ActivationTargetFact {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Player(_) => {}
-            Self::Object { id, lki } => {
+            Self::Object { id, lki, zone: _ } => {
                 id.operands(f);
                 lki_operands(lki, *id, f);
             }
@@ -3407,10 +3425,13 @@ impl AdvanceOperands for PlayerActionKind {
 impl AdvanceOperands for ResolvedTurnTally {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            Self::AbilityResolved {
-                source,
-                ability_index: _,
-            } => source.operands(f),
+            Self::AbilityResolved { key } => match key {
+                AbilityResolutionKey::Activated(key) => key.operands(f),
+                AbilityResolutionKey::Indexed {
+                    source,
+                    ability_index: _,
+                } => source.operands(f),
+            },
             // CR 400.7: the tapped incarnation, an exact object reference.
             Self::ObjectTapped { object } => object.operands(f),
             Self::CounterPlacement { object } => object.operands(f),
@@ -3593,7 +3614,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 tally.operands(f);
                 reading(
                     f,
-                    ReadingSubject::Count(Count::TurnTally(*tally)),
+                    ReadingSubject::Count(Count::TurnTally(tally.clone())),
                     ReadingRef::U32(expected_old),
                 );
             }
@@ -4451,6 +4472,7 @@ impl AdvanceOperands for SpellContext {
             direct_discard_result: _,
             direct_damage_result: _,
             damage_delivery_owner: _,
+            damage_batch_id: _,
             parent_target_iteration_members,
             prior_effect_result: _,
             announcing_opponent: _,
@@ -5550,6 +5572,8 @@ impl AdvanceOperands for WaitingFor {
                 prior_kept: _,
                 constraint: _,
                 explore_completion,
+                // A subset of `cards`, which is compared whole.
+                entry_withheld: _,
             } => {
                 if let Some(ExploreCompletion {
                     explorer,
@@ -5705,9 +5729,18 @@ impl AdvanceOperands for WaitingFor {
                 performed_by: _,
                 privacy_zones: _,
                 prior_choices: _,
+                entry_withheld,
             } => {
                 cards.operands(f);
                 source_id.operands(f);
+                if let Some(EntryWithheldPick {
+                    cards,
+                    count: _,
+                    min_count: _,
+                }) = entry_withheld
+                {
+                    cards.operands(f);
+                }
             }
             WaitingFor::AbilityModeChoice {
                 player: _,
@@ -5739,7 +5772,7 @@ impl AdvanceOperands for WaitingFor {
                 remaining_players: _,
                 trigger_context,
             } => trigger_context.operands(f),
-            // CR 732.2a: a shortcut's game choices are the answers; what negotiation offers is taken.
+            // CR 733.2a: a shortcut's game choices are the answers; what negotiation offers is taken.
             WaitingFor::LoopShortcut { .. }
             | WaitingFor::RespondToShortcut { .. }
             | WaitingFor::PrecastCopyShortcutOffer { .. }
@@ -6857,6 +6890,16 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 partner_id.operands(f);
             }
+            Self::EffectResolved {
+                kind: _,
+                source_id,
+                subject,
+            } => {
+                source_id.operands(f);
+                if let Some(subject) = subject {
+                    subject.identity.operands(f);
+                }
+            }
             Self::SpellCopied {
                 card_id: _,
                 controller: _,
@@ -6892,6 +6935,7 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
+                position: _,
                 player_id,
                 amount,
                 new_total,
@@ -6934,11 +6978,6 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 source_id,
                 color: _,
-            }
-            | Self::EffectResolved {
-                kind: _,
-                source_id,
-                subject: _,
             }
             | Self::ContinuousEffectEnded {
                 group: _,
@@ -6994,8 +7033,10 @@ impl AdvanceOperands for GameEvent {
             }
             Self::PermanentTapped {
                 object_id,
+                player: _,
                 caused_by,
                 incarnation,
+                origin: _,
             } => {
                 if let Some(incarnation) = incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));
@@ -7133,6 +7174,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Repetition, ReadingRef::U32(repetition));
             }
             Self::DamageDealt {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,
@@ -7153,6 +7195,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(excess));
             }
             Self::DamagePrevented {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,
@@ -7171,7 +7214,13 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 countered_by.operands(f);
             }
-            // CR 733.1: an undone cast; only the spell it concerns is an operand.
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
+            }
+            // CR 734.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {
                 player_id: _,
                 object_id,
@@ -7237,7 +7286,13 @@ impl AdvanceOperands for GameEvent {
             Self::Unattached {
                 attachment_id,
                 old_target,
+                old_target_incarnation,
             } => {
+                if let (TargetRef::Object(id), Some(incarnation)) =
+                    (&*old_target, old_target_incarnation)
+                {
+                    f(Operand::Incarnation(*id, incarnation));
+                }
                 attachment_id.operands(f);
                 old_target.operands(f);
             }
@@ -7527,7 +7582,7 @@ struct Positional {
 enum PositionOrder {
     /// CR 121.1 + CR 701.17a: draws and mills take the top cards of the owner's library.
     Library,
-    /// CR 601.2g + CR 601.2h + CR 732.2a: which source a payment sacrifices is the payer's choice,
+    /// CR 601.2g + CR 601.2h + CR 733.2a: which source a payment sacrifices is the payer's choice,
     /// which no rule orders, so the next repetition's is the payer's own auto-tap order read on
     /// its frame.
     ManaSources,
@@ -8354,6 +8409,7 @@ fn advance_identities(
                 | Allocator::TrackedSet
                 | Allocator::TrackedSetPublication
                 | Allocator::DamageDeliveryOwner
+                | Allocator::DamageBatch
                 | Allocator::AttachOperation
                 | Allocator::DrawSequenceFrame
                 | Allocator::DiscardFrame
@@ -8407,7 +8463,7 @@ fn advance_identities(
                 recapture(record, card);
             }
         }
-        // CR 732.2a: a coin flip or die roll is predictable only as a draw made for this
+        // CR 733.2a: a coin flip or die roll is predictable only as a draw made for this
         // repetition, so a steady advance, which draws nothing, cannot represent one.
         Operand::Receipt(receipt) => match draws.as_mut().and_then(Iterator::next) {
             Some(draw) if draw_kind(&draw.drawn) == draw_kind(&receipt.drawn) => {
@@ -8904,7 +8960,7 @@ fn leaf_of(plan: &[Planned]) -> GrowthLeaf {
     }
 }
 
-/// CR 613.1 + CR 732.2c: where the applied repetitions settle. The engine reads CR 732.2c as
+/// CR 613.1 + CR 733.2c: where the applied repetitions settle. The engine reads CR 733.2c as
 /// no player receiving priority inside a stretch, so a settle there is owed only to a read of
 /// derived state by what the stretch applies or by the next settle's own comparison with the
 /// last. `AtEnd` needs the measured pair, applied from `s0` with no settle, to reach `s2`, and
@@ -9218,7 +9274,7 @@ struct GroupedDelta {
     repetition: u32,
 }
 
-/// CR 732.2a: certifies that the repetition starting at `frames[2]` and every later one are
+/// CR 733.2a: certifies that the repetition starting at `frames[2]` and every later one are
 /// reached by advancing and applying the measured journal slice, without performing them.
 /// `normalize` and `holder` are the period's frame normalization and holder, which the
 /// growth-read leaf certifies with.
@@ -11043,7 +11099,7 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     if !repetition_states_equal(&applied, s2) {
         return None;
     }
-    // CR 732.2a: a law no later repetition can be applied by counts nothing for an offer or a take.
+    // CR 733.2a: a law no later repetition can be applied by counts nothing for an offer or a take.
     if !Segment::measure(frames, holder, watches.as_deref(), sampler, None).repeats() {
         return None;
     }
@@ -11081,7 +11137,7 @@ fn read_subject(subject: &ReadingSubject, state: &GameState) -> i128 {
     .unwrap_or(0)
 }
 
-/// CR 603.2c + CR 732.1b: whether the repetition from `state` tallies an occurrence; the next
+/// CR 603.2c + CR 733.1b: whether the repetition from `state` tallies an occurrence; the next
 /// measured window opens on that repetition, so it is measured there.
 pub(crate) fn opens_window(delta: &CertifiedDelta, state: &GameState) -> bool {
     let positional = match &delta.stride {
@@ -11287,7 +11343,7 @@ fn pushed_comparators(slice: &RepetitionSlice, state: &GameState) -> Vec<Functio
         .collect()
 }
 
-/// CR 732.1b: the measured repetition across whose start and end frames some stated condition
+/// CR 733.1b: the measured repetition across whose start and end frames some stated condition
 /// read changes its answer — the functioning ones at each frame and those of each ability the
 /// repetitions pushed; a read unresolvable at either frame of a pair is skipped.
 pub fn two_frame(frames: [&GameState; 3]) -> Option<MeasuredRepetition> {
@@ -11457,7 +11513,7 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
     .min()
 }
 
-/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v + CR 732.1b: the measured repetition across
+/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v + CR 733.1b: the measured repetition across
 /// which a permanent's survival margin stops being positive or the permanent leaves the
 /// battlefield; a departure by another route is named too, and the named repetition is one
 /// already performed.
@@ -11892,7 +11948,7 @@ fn breakpoint_reading() -> BreakpointReading {
     BreakpointReading::Selective
 }
 
-/// CR 732.2a: a watch's offset pairs `[o(−1), o(0)]` over the boundaries of its two applied
+/// CR 733.2a: a watch's offset pairs `[o(−1), o(0)]` over the boundaries of its two applied
 /// repetitions, merged from each one's change list. A pair's crossing verdict depends only on
 /// the pair, so the distinct pairs are kept.
 fn offset_pairs(
@@ -12016,7 +12072,7 @@ impl Segment {
     }
 }
 
-/// CR 732.2a: the first repetition r in `1..=horizon` from the segment's start at some boundary
+/// CR 733.2a: the first repetition r in `1..=horizon` from the segment's start at some boundary
 /// of which `comparator` answers the extrapolated margin differently than at that boundary in the
 /// measured second repetition (r = 0). The start margin V(r) is the quadratic through
 /// `margins` = V(−1), V(0), V(1); boundary j's offset from it grows by `o_j(0) − o_j(−1)`.
@@ -12324,7 +12380,7 @@ pub(crate) enum ForeignCrossing {
     At(u32),
 }
 
-/// CR 732.2a: the first repetition from `frame` within `horizon` at which a crossing outside the
+/// CR 733.2a: the first repetition from `frame` within `horizon` at which a crossing outside the
 /// loop's own axes lies: the holder's elimination, the holder's draw from an empty library, a card
 /// that functions where it lands, or a watched margin.
 pub(crate) fn foreign_breakpoint(
@@ -12355,7 +12411,7 @@ pub(crate) fn foreign_breakpoint(
     }
 }
 
-/// CR 732.1b + CR 704.3: the first repetition, counted from `frame` (1 is the next), within
+/// CR 733.1b + CR 704.3: the first repetition, counted from `frame` (1 is the next), within
 /// `horizon`, that must be performed rather than applied; `Some(1)` on a frame the delta does not
 /// apply from. A repetition a grouped delta cannot re-base is named too.
 pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32) -> Option<u32> {
@@ -12389,7 +12445,7 @@ pub(crate) enum Batched {
     Refused,
 }
 
-/// CR 732.1b + CR 732.2a: applies the repetitions after those `delta` was certified over, from
+/// CR 733.1b + CR 733.2a: applies the repetitions after those `delta` was certified over, from
 /// `state`, up to the first within `horizon` that must be performed, leaving `state` at the end of
 /// the last one applied. A frame the delta does not apply from applies none.
 pub(crate) fn apply_to_breakpoint(
@@ -12462,7 +12518,7 @@ fn steady_breakpoint(
             horizon.min(crate::analysis::resource::cascade_horizon(frame)),
         )
         .and_then(|cascade| {
-            // CR 704.5a + CR 732.2a: an offer never eliminates its proposer, and an opponent's
+            // CR 704.5a + CR 733.2a: an offer never eliminates its proposer, and an opponent's
             // elimination is a drain's own axis end.
             let mut entries = cascade.entries.iter();
             match crossings {
@@ -12485,7 +12541,7 @@ fn steady_breakpoint(
         .min()
 }
 
-/// CR 732.1b + CR 704.3: applies the members on `state`, each in drawn order, and names the first
+/// CR 733.1b + CR 704.3: applies the members on `state`, each in drawn order, and names the first
 /// that must be performed: where a player would lose at any boundary of it (CR 704.5a/b/c,
 /// CR 704.6c), its group's regime fails on its end, its stated conditions cross, a permanent's
 /// survival lapses, its positional cards no longer hold (CR 121.4), or its draws key no certified
@@ -12562,7 +12618,7 @@ impl CertifiedDelta {
         self.settles
     }
 
-    /// CR 732.1b: how a take of `k` repetitions from `start` commits those between its first and
+    /// CR 733.1b: how a take of `k` repetitions from `start` commits those between its first and
     /// last: folded only when the fold skips more repetitions than its check applies, the stride
     /// is steady with no positional, carried or pool parts and a constant or linear leaf, and the
     /// fold reproduces committing each repetition from `start`.
@@ -12598,6 +12654,20 @@ impl CertifiedDelta {
     /// repetition.
     pub(crate) fn budget(&self) -> (&ResourceVector, &ResourceVector) {
         (&self.budget.0, &self.budget.1)
+    }
+
+    /// `seat`'s library change over the first repetition the delta applies and its rise
+    /// per later repetition; `None` for a law that does not state it.
+    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
+        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
+        match &self.stride {
+            Stride::Steady { leaf, .. } => match leaf {
+                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
+                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
+                GrowthLeaf::SelfMultiplying => None,
+            },
+            Stride::Grouped(_) | Stride::Occurrences(_) => None,
+        }
     }
 
     /// Whether `state` is the frame the delta applies from.
@@ -13042,7 +13112,7 @@ fn receipts(slice: &RepetitionSlice) -> impl Iterator<Item = &ResolvedRandomDraw
         })
 }
 
-/// CR 732.2a: the results the repetition from `start` to `end` drew, when its receipts chain over
+/// CR 733.2a: the results the repetition from `start` to `end` drew, when its receipts chain over
 /// its generator span and are its every outcome draw; `None` when it drew without a receipt,
 /// whose result is not a predictable one.
 fn chained_results(
@@ -13143,7 +13213,7 @@ fn disagree(a: &[DrawnResult], b: &[DrawnResult]) -> bool {
     }
 }
 
-/// CR 732.2a: walks the result prefixes `keys` share after `shape`, drawing each next result from
+/// CR 733.2a: walks the result prefixes `keys` share after `shape`, drawing each next result from
 /// `rng`, to the key whose results it drew under `orders`. The position of that key, and the
 /// draws with their generator spans; `None` where no key continues or ends there.
 fn lookahead<'k>(
@@ -13182,7 +13252,7 @@ fn answers(watches: &[Watch], state: &GameState) -> Vec<Option<bool>> {
     watches.iter().map(|watch| watch.answer(state)).collect()
 }
 
-/// A group whose two first members certified (CR 732.1b): its first member, which every later
+/// A group whose two first members certified (CR 733.1b): its first member, which every later
 /// member is re-based from, and its regime.
 #[derive(Debug)]
 pub(crate) struct CertifiedGroup {
@@ -13199,7 +13269,7 @@ pub(crate) struct CertifiedGroup {
 }
 
 impl CertifiedGroup {
-    /// CR 704.5a + CR 732.1b: the group answers for a repetition starting at `state` only where
+    /// CR 704.5a + CR 733.1b: the group answers for a repetition starting at `state` only where
     /// each watch answers as on its first member's start and no player would lose.
     fn regime_holds(&self, state: &GameState) -> bool {
         answers(&self.watches, state) == self.answers
@@ -13226,7 +13296,7 @@ struct Group {
 }
 
 impl Stage {
-    /// CR 704.5a + CR 732.1b: this group after `member` is fed to it. Its regime holds on
+    /// CR 704.5a + CR 733.1b: this group after `member` is fed to it. Its regime holds on
     /// `member`'s start where its watches, over its pair (its two members, or its member and
     /// `member`), answer as on its first member's start and no player would lose; a member it
     /// fails on replaces the group. A one-member group's member it holds for becomes the second,
@@ -13261,7 +13331,7 @@ impl Stage {
         }
     }
 
-    /// CR 732.1b: the group `key` names with its pair certified; itself where it holds no pair,
+    /// CR 733.1b: the group `key` names with its pair certified; itself where it holds no pair,
     /// and `Err` with the pair kept where the pair refuses.
     fn certified(self, key: &GroupKey, live: &GameState) -> Result<Self, Self> {
         let (first, second, watches) = match self {
@@ -13315,7 +13385,7 @@ pub(crate) struct Groups {
 }
 
 impl Groups {
-    /// CR 732.2a: the answer for the repetition starting at `live` after `predecessor`. A
+    /// CR 733.2a: the answer for the repetition starting at `live` after `predecessor`. A
     /// two-member group the lookahead reaches is certified here, once.
     pub(crate) fn lookup(
         &mut self,
@@ -13346,7 +13416,7 @@ impl Groups {
             Stage::Certified(certified) if certified.regime_holds(live) => {
                 GroupAnswer::Certified(self.delta(live, orders, predecessor))
             }
-            // CR 732.1b: a group measured before a crossing answers nothing after it; the window
+            // CR 733.1b: a group measured before a crossing answers nothing after it; the window
             // measures, and the member fed there replaces the group.
             Stage::Certified(_) | Stage::One(_) | Stage::Pair { .. } => GroupAnswer::Learning,
         }
@@ -13479,7 +13549,7 @@ impl Groups {
     }
 }
 
-/// CR 732.1b: certifies a group from its first two members: the first re-based onto the second's
+/// CR 733.1b: certifies a group from its first two members: the first re-based onto the second's
 /// start, applied there, reaches the second's end. The first's side of the re-base and its
 /// strides. `live` is the frame the lookup asks from.
 fn certify_group(
@@ -14237,7 +14307,7 @@ mod tests {
         assert!(!repetition_states_equal(&base, &arena));
     }
 
-    /// CR 704.5a + CR 732.2a: the foreign scope names the holder's elimination, not an
+    /// CR 704.5a + CR 733.2a: the foreign scope names the holder's elimination, not an
     /// opponent's, which `Every` names first.
     #[test]
     fn the_foreign_scope_names_only_the_holders_elimination() {
@@ -14355,7 +14425,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: what a prompt offers is taken from the second repetition, not advanced, and a
+    /// CR 733.2a: what a prompt offers is taken from the second repetition, not advanced, and a
     /// prompt that offers anything is not one a repetition boundary may hold.
     #[test]
     fn a_prompt_offer_is_taken_from_the_second_repetition() {
@@ -15447,6 +15517,52 @@ mod tests {
         assert_eq!((shield, candidate, prompt), records(advanced));
     }
 
+    /// CR 400.7 + CR 608.2d: an `EffectZoneChoice`'s entry-withheld candidates are object
+    /// operands, like its offered cards.
+    #[test]
+    fn effect_zone_choice_withheld_ids_are_object_operands() {
+        let mut prompt = WaitingFor::EffectZoneChoice {
+            player: PlayerId(0),
+            cards: vec![ObjectId(5)],
+            prior_choices: Default::default(),
+            count: 1,
+            min_count: 0,
+            up_to: false,
+            source_id: ObjectId(6),
+            effect_kind: crate::types::ability::EffectKind::ChangeZone,
+            zone: Zone::Graveyard,
+            destination: Some(Zone::Battlefield),
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enter_transformed: false,
+            enters_under_player: None,
+            enters_attacking: false,
+            owner_library: false,
+            track_exiled_by_source: false,
+            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+            face_down_profile: None,
+            with_entry_effect: None,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            count_param: 0,
+            library_position: None,
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+            mass_library_order: None,
+            is_cost_payment: false,
+            enters_modified_if: None,
+            duration: None,
+            performed_by: None,
+            privacy_zones: None,
+            entry_withheld: Some(EntryWithheldPick {
+                cards: vec![ObjectId(7)],
+                count: 1,
+                min_count: 0,
+            }),
+        };
+        let operands = rendered(&mut prompt);
+        assert!(operands.iter().any(|op| op == "Object(5)"), "{operands:?}");
+        assert!(operands.iter().any(|op| op == "Object(7)"), "{operands:?}");
+    }
+
     /// Each id-sorted vector an advance rewrites is id-sorted again once restored, as its live
     /// capture is.
     #[test]
@@ -15859,6 +15975,7 @@ mod tests {
         };
         let life = |total| {
             vec![GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: LifeTotalReading(Some(ReportedLife {
@@ -17855,7 +17972,7 @@ mod grouped_tests {
         Predecessor::of(Footprint::of(state, 0), state).expect("one turn")
     }
 
-    /// CR 732.2a: a repetition's receipts chain over its generator span and are its every outcome
+    /// CR 733.2a: a repetition's receipts chain over its generator span and are its every outcome
     /// draw, so the window feeds it; one more outcome draw without a receipt refuses it.
     #[test]
     fn receipts_that_chain_feed_the_window_and_an_unreceipted_draw_refuses() {
@@ -17881,7 +17998,7 @@ mod grouped_tests {
         assert!(groups.groups.is_empty());
     }
 
-    /// CR 705.1 + CR 732.2a: the strided advance draws nothing, so it cannot represent a receipt.
+    /// CR 705.1 + CR 733.2a: the strided advance draws nothing, so it cannot represent a receipt.
     #[test]
     fn the_strided_advance_never_moves_a_receipt() {
         let (before, after) = firecat_frames();
@@ -18026,7 +18143,7 @@ mod grouped_tests {
         assert_eq!(together.groups.len(), 1);
     }
 
-    /// CR 732.1b + CR 704.5a: a group whose second member does not certify answers `Refused` and
+    /// CR 733.1b + CR 704.5a: a group whose second member does not certify answers `Refused` and
     /// keeps both members; only a member whose start fails the group's regime replaces it.
     #[test]
     fn a_refused_certification_keeps_the_group_and_only_a_failed_regime_replaces_it() {

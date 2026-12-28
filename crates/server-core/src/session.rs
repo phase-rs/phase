@@ -469,8 +469,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 
 /// Deployment shape of this `phase-server` instance. Selected once at startup
 /// from `--single-user`; never per-session, because a session cannot prove it
-/// is unobserved — `SpectatorJoin` admits any started game by code, with no
-/// `public` / password / `ai_seats` check. Deriving capability from the seat
+/// is unobserved — `SpectatorJoin` admits started games by code, subject to the
+/// recorded password requirement and spectator capacity. Deriving capability from the seat
 /// mix would therefore open sandbox on a *shared* server to any client that
 /// created an all-AI game.
 ///
@@ -478,7 +478,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 /// likewise a two-variant `Copy` enum selected from the same CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostingMode {
-    /// A shared instance: other humans may join or spectate any session.
+    /// A shared instance: other humans may join or spectate sessions subject to
+    /// their admission rules.
     Shared,
     /// The desktop shell's sidecar. `SingleUser` asserts that no other client
     /// can reach this instance at all, and that assertion rests on the spawn
@@ -691,6 +692,8 @@ pub struct GameSession {
     /// Lobby metadata for games waiting for players. Set at creation, cleared when game fills.
     /// Stored here so it's available during shutdown flush without querying the LobbyManager.
     pub lobby_meta: Option<PersistedLobbyMeta>,
+    /// Retains the lobby's password requirement after the game starts.
+    password_protected: bool,
     /// True once the game has started (decks loaded, `start_game` called).
     /// A room can be full (`is_full()`) but not yet started — the host must
     /// send `SeatMutation::Start` to begin. Set by the existing auto-start
@@ -1158,7 +1161,7 @@ impl GameSession {
         let format_config = self.seated_format_config(player_count);
         let match_config = self.state.match_config;
         self.state = GameState::new(format_config, player_count, rand::rng().random());
-        // CR 732.2a: re-read the immutable match config (incl. the combo-detector
+        // CR 733.2a: re-read the immutable match config (incl. the combo-detector
         // opt-in) so a Bo3 rematch keeps a consistent detector across games. Bo3 is
         // 2-player-only; `loop_detection` is player-count-agnostic.
         let match_config = if player_count == 2 {
@@ -1454,6 +1457,19 @@ impl GameSession {
         self.advance_state_revision();
     }
 
+    pub fn is_password_protected(&self) -> bool {
+        self.password_protected
+            || self
+                .lobby_meta
+                .as_ref()
+                .is_some_and(|meta| meta.password.is_some())
+    }
+
+    /// Keep spectator admission closed for a game created without lobby metadata.
+    pub fn mark_password_protected(&mut self) {
+        self.password_protected = true;
+    }
+
     pub fn start_game(&mut self, db: &Arc<CardDatabase>) -> Result<(), StartGameError> {
         // A faulted game is never restarted in place: doing so would create a
         // new playable state behind the durable terminal fault record. This
@@ -1604,6 +1620,7 @@ impl GameSession {
         self.game_started = true;
         self.advance_state_revision();
         self.ai_session = Some(AiSession::arc_from_game(&self.state));
+        self.password_protected = self.is_password_protected();
         self.lobby_meta = None;
         Ok(())
     }
@@ -1707,6 +1724,7 @@ impl GameSession {
             ranked: self.ranked,
             booster_pack_pool: self.booster_pack_pool.clone(),
             lobby_meta: self.lobby_meta.clone(),
+            password_protected: self.password_protected,
             deck_pools,
         }
     }
@@ -1912,6 +1930,7 @@ impl GameSession {
             ai_configs,
             ai_session,
             lobby_meta: ps.lobby_meta,
+            password_protected: ps.password_protected,
             game_started: ps.game_started,
             start_when_full: ps.start_when_full,
             ranked: ps.ranked,
@@ -2679,7 +2698,7 @@ impl GameSession {
         }
         self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = false;
-        // CR 732.2a: a departed client sends no release, so its seat's window closes here.
+        // CR 733.2a: a departed client sends no release, so its seat's window closes here.
         self.state
             .set_loop_recording_key(player, LoopRecordingKey::Released);
         // Queue host-stamped presence; the admitted contest driver applies it.
@@ -3142,7 +3161,7 @@ impl SessionManager {
         display_names[0] = display_name;
 
         let mut state = GameState::new(format_config, player_count, rand::rng().random());
-        // CR 732.2a: Bo3 is inherently 2-player, but the combo-detector opt-in is
+        // CR 733.2a: Bo3 is inherently 2-player, but the combo-detector opt-in is
         // player-count-agnostic (infinite loops are a Commander staple), so carry
         // `loop_detection` through for any table size while resetting `match_type`.
         // `set_match_config` is the single authority that projects the opt-in onto
@@ -3196,6 +3215,7 @@ impl SessionManager {
             ai_configs: HashMap::new(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -4343,7 +4363,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a (#4603 opt-in, Best-of-N): the combo-detector opt-in lives on the
+    /// CR 733.2a (#4603 opt-in, Best-of-N): the combo-detector opt-in lives on the
     /// immutable `MatchConfig` and is projected onto `GameState::loop_detection` by
     /// `set_match_config` at BOTH game creation AND the between-games rebuild, so a Bo3
     /// match keeps a consistent detector across every game. No mid-game action can flip
@@ -6454,6 +6474,7 @@ mod tests {
             game_started: true,
             start_when_full: true,
             ranked: false,
+            password_protected: false,
             booster_pack_pool: None,
             lobby_meta: None,
             deck_pools: Vec::new(),
@@ -8014,7 +8035,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
+    /// CR 733.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
     /// only work is the key reports its own-turn hold while a human holds priority.
     #[test]
     fn an_ai_run_whose_only_work_is_a_key_reports_it() {
@@ -8048,7 +8069,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a disconnect releases the seat's key, whether it was held before or by a
+    /// CR 733.2a: a disconnect releases the seat's key, whether it was held before or by a
     /// message that landed just before the socket closed; a reconnect does not press it again,
     /// and another seat's hold stands.
     #[test]
@@ -8103,7 +8124,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: the engine's checked restore releases every key, so none comes back held.
+    /// CR 733.2a: the engine's checked restore releases every key, so none comes back held.
     #[test]
     fn a_restored_session_holds_no_loop_recording_key() {
         use engine::types::game_state::LoopDetectionMode;
@@ -8132,7 +8153,7 @@ mod tests {
         assert!(!restored.state.records_loops_for(PlayerId(0)));
     }
 
-    /// CR 732.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
+    /// CR 733.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
     /// leaves the release standing. Every other action stays frozen.
     #[test]
     fn a_release_during_a_takeback_vote_is_applied() {
@@ -9245,6 +9266,110 @@ mod tests {
         assert_eq!((restored.life(P0), restored.life(P1)), (22, 18));
     }
 
+    /// Dina gives `card` +1/+1 and trample in hand. It is cast, `mode` answers its enter
+    /// trigger, and the session is saved and restored. Returns the restored permanent.
+    fn boosted_by_dina_and_restored(
+        card: &str,
+        mode: Option<usize>,
+    ) -> engine::game::game_object::GameObject {
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let dina = scenario.add_real_card(P0, "Dina, Flesh Sower", Zone::Battlefield, &db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, &db);
+        let creature = scenario.add_real_card(P0, card, Zone::Hand, &db);
+        for color in [ManaType::Black, ManaType::Blue, ManaType::Green] {
+            let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+            scenario.with_mana_pool(P0, vec![unit; 4]);
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), Arc::clone(&db));
+        runner.cast(murder).target_object(dina).resolve();
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if *cards == [creature]
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![creature],
+            })
+            .expect("choose the card");
+        runner.cast(creature).resolve();
+        if let Some(mode) = mode {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::AbilityModeChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectModes {
+                    indices: vec![mode],
+                })
+                .expect("choose the mode");
+            runner.advance_until_stack_empty();
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        let object = &runner.state().objects[&creature];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert!(
+            object.printed_ref.is_some(),
+            "the restore looks the card up in the database"
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session.game_started = true;
+        session.state = runner.state().clone();
+        bind_fresh_interaction_session(&mut session.state, &code);
+        let restored = round_trip_through_disk(&session, &db);
+        let twice = round_trip_through_disk(&restored, &db);
+        assert_eq!(
+            base_and_live(&twice.state.objects[&creature]),
+            base_and_live(&restored.state.objects[&creature]),
+            "a second restore changes nothing"
+        );
+        restored.state.objects[&creature].clone()
+    }
+
+    fn base_and_live(object: &engine::game::game_object::GameObject) -> [Option<i32>; 4] {
+        [
+            object.effective_base_power(Reader::Outside),
+            object.effective_base_toughness(Reader::Outside),
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside),
+        ]
+    }
+
+    /// CR 613.4b + CR 613.4c + CR 208.4b: a restart keeps what a perpetual effect set and
+    /// the bonus on top of it.
+    #[test]
+    fn a_boosted_prankster_keeps_its_perpetual_edits_over_a_restart() {
+        use engine::types::keywords::Keyword;
+
+        let prankster = boosted_by_dina_and_restored("High Fae Prankster", Some(1));
+        assert_eq!(
+            base_and_live(&prankster),
+            [Some(4), Some(1), Some(5), Some(2)]
+        );
+        assert!(prankster.has_keyword(&Keyword::Trample));
+    }
+
+    /// CR 613.4c + CR 208.4b: the same for a creature with only the bonus.
+    #[test]
+    fn boosted_bears_keep_the_bonus_over_a_restart() {
+        use engine::types::keywords::Keyword;
+
+        let bears = boosted_by_dina_and_restored("Grizzly Bears", None);
+        assert_eq!(base_and_live(&bears), [Some(2), Some(2), Some(3), Some(3)]);
+        assert!(bears.has_keyword(&Keyword::Trample));
+    }
+
     #[test]
     fn native_cube_pool_survives_start_and_disk_recovery_without_deduplication() {
         let db = Arc::new(CardDatabase::default());
@@ -9802,6 +9927,7 @@ mod tests {
             ai_configs: [(ai_pid, cedh_config)].into_iter().collect(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -10225,6 +10351,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.
