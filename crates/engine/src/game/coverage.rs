@@ -13827,18 +13827,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
-    if def.duration.is_some()
-        || matches!(
-            *def.effect,
-            Effect::Token {
-                attack_requirement: Some(_),
-                ..
-            }
-        )
-    {
+    if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;

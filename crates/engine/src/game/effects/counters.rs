@@ -1163,6 +1163,8 @@ fn apply_pending_counter_post_action(
                     }
                 }
             }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
+
             // CR 400.7 + CR 608.2i + CR 603.2c: route the record and the entry pair through the
             // single `from: None → Battlefield` authority so the emitted `ZoneChanged` carries
             // this turn's real zone-change index. The authority calls `record_battlefield_entry`
@@ -1177,7 +1179,6 @@ fn apply_pending_counter_post_action(
             // `TokenCreated` on the authority's own `None` verdict, which is the same predicate
             // that keeps `restrictions::record_token_created` above from writing a row. See that
             // function's doc for the wrong-trigger-fire measurement this prevents.
-            super::token::install_required_attack(state, object_id, required_attack.as_ref());
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );

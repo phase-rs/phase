@@ -32837,6 +32837,32 @@ mod player_count_list_tests {
         );
     }
 
+    /// CR 102.3: a teammate is not an opponent, so "each opponent you attacked"
+    /// skips one that an attack was declared against, in either window.
+    /// Revert-probe: compare with `!= controller` in either path ⇒ P1 is listed.
+    #[test]
+    fn an_attacked_teammate_is_not_an_attacked_opponent() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 1);
+        let attacked: HashSet<PlayerId> = [P1, P2].into_iter().collect();
+        let mut combat = CombatState::default();
+        combat
+            .attacked_defenders_this_combat
+            .insert(P0, attacked.clone());
+        state.combat = Some(combat);
+        state.attacked_defenders_this_turn.insert(P0, attacked);
+        for scope in [CombatHistoryScope::ThisCombat, CombatHistoryScope::ThisTurn] {
+            let filter = PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope,
+            };
+            assert_eq!(
+                player_count_matching_ids(&state, &filter, P0, ctx()),
+                vec![P2],
+                "{scope:?}"
+            );
+        }
+    }
+
     fn draw_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::Draw {

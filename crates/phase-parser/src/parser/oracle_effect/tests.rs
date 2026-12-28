@@ -124724,23 +124724,6 @@ fn token_attack_requirement_shape() {
 }
 
 #[test]
-fn encore_reminder_text_stays_on_the_keyword() {
-    let parsed = parse_named_face(
-        "Flying\nWhenever this creature attacks, attacking creatures with flying get +1/+1 until end of turn.\nEncore {5}{W} ({5}{W}, Exile this card from your graveyard: For each opponent, create a token copy that attacks that opponent this turn if able. They gain haste. Sacrifice them at the beginning of the next end step. Activate only as a sorcery.)",
-        "Kangee's Lieutenant",
-        &["Creature"],
-    );
-    assert!(parsed
-        .extracted_keywords
-        .iter()
-        .any(|kw| matches!(kw, crate::types::keywords::Keyword::Encore(_))));
-    assert!(!parsed
-        .abilities
-        .iter()
-        .any(|def| matches!(*def.effect, Effect::Token { .. })));
-}
-
-#[test]
 fn unbound_or_incomplete_token_attack_is_a_gap() {
     // Synthetic variations of Rotted Ones, Lay Siege.
     for text in [

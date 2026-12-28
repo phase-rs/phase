@@ -4290,8 +4290,7 @@ type DefenderBoundAttackParse<'a> =
 /// requirement with no end ("Each of those creatures attacks its owner each
 /// combat if able", The Dead Shall Serve) persists every future combat. An
 /// enclosing span ("until the end of your next turn", Silver Surfer) wins over
-/// it at resolution through `ability.duration`, pinned by
-/// `silver_surfer_effective_duration_uses_enclosing_span`.
+/// it at resolution through `ability.duration`.
 pub(super) fn attack_requirement_window(input: &str) -> OracleResult<'_, Duration> {
     terminated(
         alt((

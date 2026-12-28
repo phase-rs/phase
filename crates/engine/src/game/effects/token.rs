@@ -4098,6 +4098,8 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
         }
     }
 
+    install_required_attack(state, object_id, required_attack.as_ref());
+
     // CR 400.7 + CR 608.2i + CR 614.12a: the entry RECORD and the entry EVENTS are one indivisible
     // operation over one snapshot, and both wait until the object IS the thing that entered.
     // `Emit` means it already is (nothing is deferred on that route). `Suppress` means it is not
@@ -4105,7 +4107,6 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
     // whole entry is PARKED on `GameState` and realized later by
     // `flush_pending_token_battlefield_entry`. Recording here instead would write CR 400.7's "the
     // state at the moment of the move" from a pre-copy 0/0 Shapeshifter.
-    install_required_attack(state, object_id, required_attack.as_ref());
     match entry_events {
         TokenEntryEventEmission::Emit => {
             if blocking_choice == TokenBlockingChoice::Pinned {
