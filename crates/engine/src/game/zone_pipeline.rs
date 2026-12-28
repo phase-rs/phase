@@ -21,10 +21,10 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
-    BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
-    HeldReplacementDecision, LibraryPlacementContinuation, LiminalEntrant, LiminalEntry,
-    LiminalEntryKind, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
+    AbilityResolutionKey, BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan,
+    EnteringAuraAuthority, ExileLinkKind, FaceState, GameState, GraveyardArrival,
+    HeldDecisionPrompt, HeldReplacementDecision, LibraryPlacementContinuation, LiminalEntrant,
+    LiminalEntry, LiminalEntryKind, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
     MassLibraryOrderBatch, MassLibraryOrderMember, MergedCardComponentRoute,
     PendingBatchDeliveries, PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest,
     PendingComponentDeliveryParent, PendingCounterPostAction, PendingLiminalEntryResume,
@@ -10737,7 +10737,10 @@ impl IndividuallyNamedCards {
             state
                 .ability_resolutions_this_turn
                 .keys()
-                .map(|(id, _)| *id),
+                .map(|key| match key {
+                    AbilityResolutionKey::Activated(usage) => usage.source,
+                    AbilityResolutionKey::Indexed { source, .. } => *source,
+                }),
         );
 
         // Cards that exiled others: most links outlive the source's entry.
@@ -25406,7 +25409,13 @@ mod aura_entry_host_judge_tests {
         type Stage = fn(&mut GameState, ObjectId, ObjectId);
         let stages: [(&str, Stage); 9] = [
             ("ability resolution", |state, card, _| {
-                state.ability_resolutions_this_turn.insert((card, 0), 1);
+                state.ability_resolutions_this_turn.insert(
+                    AbilityResolutionKey::Indexed {
+                        source: card,
+                        ability_index: 0,
+                    },
+                    1,
+                );
             }),
             ("counters put on it", |state, card, _| {
                 state
