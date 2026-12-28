@@ -841,7 +841,8 @@ pub(super) fn exile_cost_bounds(count: u32, eligible_len: usize) -> (usize, usiz
     }
 }
 
-/// Emit `BecomesTarget` events for each target at target declaration.
+/// CR 115.3 + CR 601.2c + CR 603.2e: repeated slots remain distinct
+/// choices, but each recipient becomes a target once per declaration.
 ///
 /// Crime commitment is deliberately separate: CR 700.13's targeting
 /// classification is retained through the in-flight action and recorded only
@@ -857,24 +858,15 @@ pub(crate) fn emit_targeting_events(
     targeter: Option<crate::types::events::Targeter>,
     events: &mut Vec<GameEvent>,
 ) {
+    let mut seen = HashSet::new();
     for target in targets {
-        match target {
-            TargetRef::Object(obj_id) => {
-                events.push(GameEvent::BecomesTarget {
-                    target: TargetRef::Object(*obj_id),
-                    source_id,
-                    source_controller: controller,
-                    targeter,
-                });
-            }
-            TargetRef::Player(pid) => {
-                events.push(GameEvent::BecomesTarget {
-                    target: TargetRef::Player(*pid),
-                    source_id,
-                    source_controller: controller,
-                    targeter,
-                });
-            }
+        if seen.insert(target) {
+            events.push(GameEvent::BecomesTarget {
+                target: target.clone(),
+                source_id,
+                source_controller: controller,
+                targeter,
+            });
         }
     }
 }

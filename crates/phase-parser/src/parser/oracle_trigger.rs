@@ -234,8 +234,8 @@ fn parse_target_source_controller(rest: &str) -> Option<ControllerRef> {
 /// CR 115.1: Parse an optional source-controller clause off the front of `rest`,
 /// returning BOTH the recognized controller (if any) and the unconsumed tail. A
 /// `None` controller paired with the original `rest` means no clause was present.
-/// Exposing the tail lets the ability-only `BecomesTargetAbility` arm enforce a
-/// remaining-empty guard (rejecting source restrictions it cannot model) without
+/// Exposing the tail lets the spell-only and ability-only arms enforce a
+/// remaining-empty guard (rejecting source restrictions they cannot model) without
 /// changing `parse_target_source_controller`'s controller-only callers.
 fn parse_target_source_controller_tail(rest: &str) -> (Option<ControllerRef>, &str) {
     let rest = rest.trim_start();
@@ -253,6 +253,25 @@ fn parse_target_source_controller_tail(rest: &str) -> (Option<ControllerRef>, &s
     }
 }
 
+/// CR 601.2c + CR 109.5: a spell's type qualifier and controller restriction
+/// both apply to the spell that announced the target, not the recipient.
+fn becomes_target_spell_filter(
+    controller: Option<ControllerRef>,
+    qualifier: Option<TargetFilter>,
+) -> TargetFilter {
+    if controller.is_none() && qualifier.is_none() {
+        return TargetFilter::StackSpell;
+    }
+    let mut filters = vec![TargetFilter::StackSpell];
+    filters.extend(qualifier);
+    if let Some(controller) = controller {
+        filters.push(TargetFilter::Typed(
+            TypedFilter::default().controller(controller),
+        ));
+    }
+    TargetFilter::And { filters }
+}
+
 /// CR 115.1: The targeting source of such a trigger is a stack spell OR a stack
 /// ability controlled by `controller`. Mirrors the spell/ability split the
 /// stack-entry matcher (`stack_entry_matches_filter`) enforces at runtime: the
@@ -261,12 +280,7 @@ fn parse_target_source_controller_tail(rest: &str) -> (Option<ControllerRef>, &s
 fn becomes_target_source_filter(controller: ControllerRef) -> TargetFilter {
     TargetFilter::Or {
         filters: vec![
-            TargetFilter::And {
-                filters: vec![
-                    TargetFilter::StackSpell,
-                    TargetFilter::Typed(TypedFilter::default().controller(controller.clone())),
-                ],
-            },
+            becomes_target_spell_filter(Some(controller.clone()), None),
             TargetFilter::StackAbility {
                 controller: Some(controller),
                 tag: None,
@@ -4180,7 +4194,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         // the binding within the immediate chain: delayed triggers need a
         // creation-time snapshot, which this path intentionally does not add.
         if def.mode == TriggerMode::BecomesTarget {
-            rebind_immediate_parent_target_to_event_target(execute);
+            rebind_immediate_parent_target_to_event_target(execute, def.valid_source.as_ref());
             demote_becomes_target_delayed_payloads(execute);
         }
         if mode_carries_event_source_object(&def.mode)
@@ -4860,8 +4874,8 @@ fn lift_parent_target_to_triggering_source_in_ability(ability: &mut AbilityDefin
 }
 
 /// Engine contract: rebind immediate `ParentTarget` or `TriggeringSource`
-/// anaphora in a BecomesTarget trigger to the object that became a target. This
-/// mirrors the event-source lift's first fresh-choice boundary: the triggering
+/// anaphora to the target recipient, except for "counter that spell".
+/// This mirrors the event-source lift's first fresh-choice boundary: the triggering
 /// object remains the antecedent only until an instruction introduces a
 /// player-chosen object, after which a `ParentTarget` denotes that new choice.
 ///
@@ -4869,9 +4883,12 @@ fn lift_parent_target_to_triggering_source_in_ability(ability: &mut AbilityDefin
 /// trigger window and require a creation-time snapshot rather than live event
 /// context; the strict-failure companion below keeps that unsupported shape
 /// coverage-honest.
-fn rebind_immediate_parent_target_to_event_target(ability: &mut AbilityDefinition) {
+fn rebind_immediate_parent_target_to_event_target(
+    ability: &mut AbilityDefinition,
+    valid_source: Option<&TargetFilter>,
+) {
     for mode in &mut ability.mode_abilities {
-        rebind_immediate_parent_target_to_event_target(mode);
+        rebind_immediate_parent_target_to_event_target(mode, valid_source);
     }
 
     let mut node = Some(ability);
@@ -4880,9 +4897,9 @@ fn rebind_immediate_parent_target_to_event_target(ability: &mut AbilityDefinitio
             break;
         }
         if let Some(else_ability) = link.else_ability.as_deref_mut() {
-            rebind_immediate_parent_target_to_event_target(else_ability);
+            rebind_immediate_parent_target_to_event_target(else_ability, valid_source);
         }
-        rebind_parent_target_to_event_target_in_effect(link.effect.as_mut());
+        rebind_parent_target_to_event_target_in_effect(link.effect.as_mut(), valid_source);
         if introduces_chosen_object_target(link.effect.as_ref()) {
             break;
         }
@@ -4890,7 +4907,29 @@ fn rebind_immediate_parent_target_to_event_target(ability: &mut AbilityDefinitio
     }
 }
 
-fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
+fn rebind_parent_target_to_event_target_in_effect(
+    effect: &mut Effect,
+    valid_source: Option<&TargetFilter>,
+) {
+    // CR 115.10a + CR 608.2k: in a spell-only trigger, "counter that
+    // spell" names the targeting spell, not the object that became a target.
+    if let Effect::Counter {
+        target: target @ (TargetFilter::ParentTarget | TargetFilter::TriggeringSource),
+        ..
+    } = effect
+    {
+        let spell_only = match valid_source {
+            Some(TargetFilter::StackSpell) => true,
+            Some(TargetFilter::And { filters }) => filters
+                .iter()
+                .any(|f| matches!(f, TargetFilter::StackSpell)),
+            _ => false,
+        };
+        if spell_only {
+            *target = TargetFilter::TriggeringSource;
+            return;
+        }
+    }
     crate::parser::oracle_effect::each_target_filter_mut(effect, &mut |filter| {
         rebind_parent_target_to_event_target_in_filter(filter);
     });
@@ -20469,15 +20508,13 @@ fn try_parse_event(
             // CR 115.1a + CR 115.1b: "target" spell text defines targeted spells,
             // and Aura spells are always targeted via enchant.
             SimpleEvent::BecomesTargetSpell { qualifier } => {
+                let (controller, tail) = parse_target_source_controller_tail(remaining);
+                if !tail.trim().is_empty() {
+                    return None;
+                }
                 def.mode = TriggerMode::BecomesTarget;
                 set_trigger_subject(&mut def, subject);
-                def.valid_source = Some(if let Some(extra_filter) = qualifier {
-                    TargetFilter::And {
-                        filters: vec![TargetFilter::StackSpell, extra_filter],
-                    }
-                } else {
-                    TargetFilter::StackSpell
-                });
+                def.valid_source = Some(becomes_target_spell_filter(controller, qualifier));
             }
             // CR 702.165a + CR 115.1: the targeting source must be a Backup
             // keyword ability on the stack — filtered by `AbilityTag::Backup`.

@@ -23809,6 +23809,114 @@ fn trigger_becomes_target_of_spell_only() {
 }
 
 #[test]
+fn reality_smasher_spell_source_and_counter_shape() {
+    // SHAPE — CR 109.5 + CR 601.2c: opponent qualifies the spell.
+    let parsed = parse_oracle_text(
+        "({C} represents colorless mana.)\nTrample, haste\nWhenever this creature becomes the target of a spell an opponent controls, counter that spell unless its controller discards a card.",
+        "Reality Smasher",
+        &["Haste".into(), "Trample".into()],
+        &["Creature".into()],
+        &["Eldrazi".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected only the printed trigger: {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::BecomesTarget);
+    assert_eq!(trigger.trigger_zones, [Zone::Battlefield]);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        trigger.valid_source,
+        Some(TargetFilter::And {
+            filters: vec![
+                TargetFilter::StackSpell,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            ],
+        })
+    );
+    // CR 115.10a + CR 608.2k: "that spell" isn't a new target.
+    assert_eq!(trigger.valid_target, None);
+    let execute = trigger.execute.as_deref().expect("counter instruction");
+    assert_no_unimplemented(execute);
+    assert!(matches!(
+        execute.effect.as_ref(),
+        Effect::Counter {
+            target: TargetFilter::TriggeringSource,
+            ..
+        }
+    ));
+    // CR 118.12a + CR 701.9b: ordinary unless, one chosen discard.
+    let payment = execute.unless_pay.as_ref().expect("unless");
+    assert_eq!(
+        payment.kind,
+        crate::types::ability::UnlessPaymentKind::Unless
+    );
+    assert_eq!(payment.payer, TargetFilter::TriggeringSpellController);
+    assert_eq!(
+        payment.cost,
+        AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            filter: None,
+            selection: CardSelectionMode::Chosen,
+            self_scope: DiscardSelfScope::FromHand,
+        }
+    );
+}
+
+#[test]
+fn trigger_becomes_target_of_spell_you_control() {
+    // SHAPE — CR 109.5: the other controller relation is also spell-only.
+    // Stormchaser Drake refers to itself as “this creature”.
+    let trigger = parse_trigger_line(
+        "Whenever this creature becomes the target of a spell you control, draw a card.",
+        "Test",
+    );
+    assert_eq!(trigger.mode, TriggerMode::BecomesTarget);
+    assert_eq!(
+        trigger.valid_source,
+        Some(TargetFilter::And {
+            filters: vec![
+                TargetFilter::StackSpell,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+            ],
+        })
+    );
+    assert!(matches!(
+        trigger.execute.as_deref().unwrap().effect.as_ref(),
+        Effect::Draw { .. }
+    ));
+}
+
+#[test]
+fn trigger_becomes_target_of_spell_rejects_unconsumed_restriction() {
+    // SHAPE — synthetic grammar fragment: no printed spell-only example
+    // with this residual restriction in the scan. Nearest: Reality Smasher.
+    let parse = |rest: &str| {
+        try_parse_event(
+            &TargetFilter::SelfRef,
+            "this creature",
+            rest,
+            &format!("this creature {rest}"),
+            GraveyardHeadOrigins::InclusionOnly,
+            &mut ParseContext::default(),
+        )
+    };
+    let (mode, trigger) = parse("becomes the target of a spell an opponent controls").unwrap();
+    assert_eq!(mode, TriggerMode::BecomesTarget);
+    assert_eq!(
+        trigger.valid_source,
+        Some(TargetFilter::And {
+            filters: vec![
+                TargetFilter::StackSpell,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            ],
+        })
+    );
+    assert!(
+        parse("becomes the target of a spell an opponent controls that targets only it").is_none()
+    );
+}
+
+#[test]
 fn trigger_becomes_target_you_control_sets_controller_source() {
     // Valiant (#1378): "a spell or ability you control" must restrict the
     // targeting source's controller, not fire for any source.
