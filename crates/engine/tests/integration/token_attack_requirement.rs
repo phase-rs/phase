@@ -233,6 +233,22 @@ fn flocking_requires_the_player_and_expires_at_cleanup() {
 }
 
 #[test]
+fn flocking_creates_a_pair_for_each_opposing_head() {
+    let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    libraries(&mut s, 4);
+    let spell = card(&mut s, P0, FLOCKING, Zone::Hand);
+    let mut r = s.build();
+    cast_flocking(&mut r, spell);
+    settled(&r);
+    // CR 102.3: P1 is a teammate, while P2 and P3 are separate opponents.
+    assert_eq!(
+        assignments(&r, &tokens(&r, "Elemental"), spell),
+        [P2, P2, P3, P3]
+    );
+}
+
+#[test]
 fn a_departed_defender_frees_only_its_own_pair() {
     let (s, spell) = flocking_board();
     let mut r = s.build();
@@ -411,6 +427,44 @@ fn one_or_more_and_individual_observers_see_one_instruction_even_across_reload()
         assert_eq!(r.state().players[0].hand.len(), hand);
         assert_eq!(r.state().players[1].library.len(), before - 4);
         assert_eq!(r.state().players[2].library.len(), before - 4);
+    }
+}
+
+#[test]
+fn direct_triskelion_copies_keep_their_defenders_with_or_without_counter_choices() {
+    // CR 614.1c: Triskelion's own entry counters select non-liminal copy entry.
+    for (replacements, counters) in [
+        (&[][..], 3),
+        (&["Hardened Scales", "Branching Evolution"][..], 8),
+    ] {
+        let (mut s, spell) = flocking_board();
+        let donor = card(&mut s, P0, "Triskelion", Zone::Battlefield);
+        for name in replacements {
+            card(&mut s, P0, name, Zone::Battlefield);
+        }
+        let shield = card(&mut s, P0, "Mystic Reflection", Zone::Hand);
+        let mut r = s.build();
+        mana(&mut r, ManaType::Blue, 2);
+        r.cast(shield).target_object(donor).resolve();
+        settled(&r);
+        cast_flocking(&mut r, spell);
+        if let [first, second] = replacements {
+            for _ in 0..4 {
+                order(&mut r, first, second);
+            }
+        }
+        settled(&r);
+        let ids = tokens(&r, "Triskelion");
+        assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2]);
+        assert_ledger(&r, &ids);
+        for id in ids {
+            assert_eq!(
+                r.state().objects[&id]
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1),
+                Some(&counters)
+            );
+        }
     }
 }
 
@@ -604,18 +658,21 @@ fn daleks_halve_by_kind_and_keep_an_original_player() {
     let players = assignments(&r, &tokens(&r, "Dalek"), plane);
     assert_eq!(players.len(), 1);
     assert!([P1, P2, P3].contains(&players[0]));
-    for (first, second) in [(HALF, LIVES), (LIVES, HALF)] {
-        let (mut r, plane, _) = city(4, &[(P1, HALF), (P0, LIVES)]);
-        order(&mut r, first, second);
-        r.advance_until_stack_empty();
-        settled(&r);
-        let players = assignments(&r, &tokens(&r, "Dalek"), plane);
-        if first == HALF {
-            assert_eq!(players.len(), 2);
-            assert!([P1, P2, P3].contains(&players[0]));
-            assert_eq!(players[0], players[1]);
-        } else {
-            assert_eq!(players, [P1, P2, P3]);
+    // CR 616.1: with two opponents only the defenders distinguish the orders.
+    for (seats, opponents) in [(3, &[P1, P2][..]), (4, &[P1, P2, P3][..])] {
+        for (first, second) in [(HALF, LIVES), (LIVES, HALF)] {
+            let (mut r, plane, _) = city(seats, &[(P1, HALF), (P0, LIVES)]);
+            order(&mut r, first, second);
+            r.advance_until_stack_empty();
+            settled(&r);
+            let players = assignments(&r, &tokens(&r, "Dalek"), plane);
+            if first == HALF {
+                assert_eq!(players.len(), 2);
+                assert!(opponents.contains(&players[0]));
+                assert_eq!(players[0], players[1]);
+            } else {
+                assert_eq!(players, opponents);
+            }
         }
     }
 }
@@ -703,7 +760,7 @@ fn a_horrors_requirement_survives_control_change_but_is_not_copied() {
     let originals = tokens(&r, "Horror");
     let id = originals[0];
     let player = assigned(&r, id, scheme, Duration::Permanent);
-    mana(&mut r, ManaType::Blue, 6);
+    mana(&mut r, ManaType::Blue, 3);
     r.cast(duplicate).target_object(id).resolve();
     settled(&r);
     // CR 707.2: the copy has the Horror's characteristics, without the instruction.
@@ -712,6 +769,17 @@ fn a_horrors_requirement_survives_control_change_but_is_not_copied() {
     let copy = *all.iter().find(|id| !originals.contains(id)).unwrap();
     no_requirement(&r, copy);
     let recipient = if player == P1 { P2 } else { P1 };
+    r.advance_to_combat();
+    assert!(r.state().objects[&copy].has_keyword(&Keyword::Haste));
+    // CR 508.1d + CR 707.2: both originals must attack, but the copy can stay home.
+    let attacks = [
+        (id, AttackTarget::Player(player)),
+        (originals[1], AttackTarget::Player(recipient)),
+    ];
+    assert!(r.declare_attackers(&attacks[..1]).is_err());
+    r.declare_attackers(&attacks).unwrap();
+    advance(&mut r, P0, Phase::PostCombatMain);
+    mana(&mut r, ManaType::Blue, 3);
     r.cast(donate)
         .target_player(recipient)
         .target_object(id)
