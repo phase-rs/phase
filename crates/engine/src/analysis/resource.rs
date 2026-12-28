@@ -458,8 +458,7 @@ pub struct ResourceVector {
 /// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
 /// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
-/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode. Not
-/// `types::game_state::tuple_key_map`: it stringifies, and is monomorphic.
+/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
 /// The `PlayerId` maps need it on the PRODUCTION path though they encode fine in isolation,
 /// and the reason is the ENCLOSING type: `WaitingFor` is adjacently tagged, so its payload
@@ -4204,6 +4203,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -8759,7 +8759,13 @@ pub(crate) fn grown_objects_read_by_another(
             }
             reads @ (SiblingReads::None | SiblingReads::Any) => reads,
         };
+        // A surface that reads no sibling cannot read a grown member.
+        if !reads.is_read() {
+            return false;
+        }
         members.iter().any(|&member| {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_grown_member_read_check();
             source != Some(member)
                 && sibling_reads_live(current, source, &reads, member, Differing::Whole)
         })
@@ -9164,6 +9170,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -27837,6 +27844,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: None,
         });
         state.deferred_triggers.projection_mut().clear();
         state
@@ -31279,6 +31287,36 @@ mod tests {
             &frame_without(&prior, [&dualcaster]),
             &frame_without(&current, [&dualcaster])
         ));
+    }
+
+    /// Llanowar Elves's "{T}: Add {G}." reads no sibling, so the growth reader walk tests it
+    /// against no grown Grizzly Bears, while Gaea's Cradle's "{T}: Add {G} for each creature you
+    /// control." is tested until it reads one.
+    #[test]
+    fn the_growth_reader_walk_tests_no_member_against_a_surface_that_reads_no_sibling() {
+        use crate::game::perf_counters::{
+            grown_member_read_checks, reset_grown_member_read_checks,
+        };
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let walk = |reader: &str| {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            sc.add_real_card(p0, reader, Zone::Battlefield, db);
+            let bears: Vec<ObjectId> = (0..2)
+                .map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db))
+                .collect();
+            let current = sc.build().state().clone();
+            let prior = frame_without(&current, &bears);
+            reset_grown_member_read_checks();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&current), &bears);
+            (read, grown_member_read_checks())
+        };
+        assert_eq!(walk("Llanowar Elves"), (false, 0));
+        let (_, cradle_checks) = walk("Gaea's Cradle");
+        assert!(cradle_checks > 0, "reach: Gaea's Cradle's read is tested");
     }
 
     /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards

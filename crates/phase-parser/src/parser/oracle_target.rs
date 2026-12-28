@@ -4,7 +4,7 @@ use nom::character::complete::{multispace0, one_of, satisfy, space0, space1};
 use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
-use nom::multi::{many0, many_till};
+use nom::multi::{many0, many_till, separated_list1};
 use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
@@ -14102,6 +14102,26 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
         ZoneQual::Owner(_) => {}
     }
     Some((props, leading_ws + lower.len() - rest.len()))
+}
+
+/// CR 601.2a + CR 400.1: where a spell is cast from: "from your graveyard or
+/// from exile". One entry per zone, with the owner its possessive names.
+/// CR 109.5 + CR 400.3: "your graveyard" holds the cards you own; the exile
+/// zone is shared, so a possessive never carries over to it.
+/// A qualifier a cost filter can't answer ("their", "that player's") is an error.
+pub(crate) fn parse_cast_origin_zones(
+    i: &str,
+) -> OracleResult<'_, Vec<(Option<ControllerRef>, Zone)>> {
+    separated_list1(
+        tag(" or "),
+        map_opt(parse_zone_phrase_entry, |(qual, zone)| match qual {
+            ZoneQual::Plain => Some((None, zone)),
+            ZoneQual::You => Some((Some(ControllerRef::You), zone)),
+            ZoneQual::Owner(owner @ ControllerRef::Opponent) => Some((Some(owner), zone)),
+            ZoneQual::Owner(_) | ZoneQual::OtherPoss | ZoneQual::ChosenPlayer => None,
+        }),
+    )
+    .parse(i)
 }
 
 /// CR 601.2a: The zones a spell can be cast from, excluding the named allowed

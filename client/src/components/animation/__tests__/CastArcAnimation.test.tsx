@@ -168,6 +168,61 @@ it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, com
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
+it("Classic closes on the front by the first 30 Hz press frame, samples its art, keeps the six-mana press, and releases on schedule", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  const { advance } = frames();
+  const tick = 1000 / 30;
+  const pace = 5 * tick / (BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
+  const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+  const to = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
+  const art = { ...to, y: to.y + 5, w: 100, h: 56 };
+  const onComplete = vi.fn();
+  const face = { objectId: 7, cardName: "Colossal Dreadmaw", faceIndex: 0, isToken: false };
+  let tilePresent = true;
+  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" timeScale={pace} onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => tilePresent ? to : null,
+    accepts: () => true, stillThere: () => true, endFace: face, waitForAim: () => true,
+    artAim: (image) => image ? { pose: art, imageAspect: 1.37 } : null,
+  }} />);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  const image = shell.querySelector("img")!;
+  Object.defineProperties(image, { naturalWidth: { value: 488 }, naturalHeight: { value: 680 } });
+  advance(0);
+  advance(0);
+  advance(tick);
+  advance(2 * tick);
+  expect(screen.getByText("Card back").closest<HTMLElement>("div")?.style.visibility).toBe("inherit");
+  expect(shell.style.clipPath).toBe("");
+  advance(3 * tick);
+  expect(shell.style.clipPath).toBe("");
+  advance(4 * tick);
+  const travelInset = parseFloat(shell.style.clipPath.slice("inset(".length));
+  expect(travelInset).toBeGreaterThan(0);
+  expect(travelInset / parseFloat(shell.style.height)).toBeLessThan(22 / to.h);
+  advance(5 * tick); // First press paint, at peak pressure.
+  const clip = /^inset\((.*)\)$/.exec(shell.style.clipPath)![1].split(" ").map(parseFloat);
+  const scale = /scale\(([^,]+), ([^)]+)\)/.exec(shell.style.transform)!;
+  expect((parseFloat(shell.style.width) - clip[1] - clip[3]) * Number(scale[1])).toBeCloseTo(art.w * 1.04, 5);
+  expect((parseFloat(shell.style.height) - clip[0] - clip[2]) * Number(scale[2])).toBeCloseTo(art.h * 0.93, 5);
+  expect(image.style.objectFit).toBe("fill");
+  const picture = image.closest<HTMLElement>("[data-size]")!.parentElement!;
+  const uvW = 0.8402, uvH = 0.4402 * 1.37 / (art.w / art.h);
+  expect(parseFloat(picture.style.width)).toBeCloseTo(art.w / uvW, 5);
+  expect(parseFloat(picture.style.height)).toBeCloseTo(art.h / uvH, 5);
+  expect(parseFloat(picture.style.left)).toBeCloseTo(10 - (0.5 - uvW / 2) * art.w / uvW, 5);
+  expect(parseFloat(picture.style.top)).toBeCloseTo(22 - (0.3348 - uvH / 2) * art.h / uvH, 5);
+  advance(6 * tick); // The last painted frame before the release threshold.
+  expect(shell.style.clipPath).toBe("inset(22px 10px 12px 10px)");
+  expect(onComplete).not.toHaveBeenCalled();
+  tilePresent = false;
+  advance(7 * tick);
+  expect(shell.style.clipPath).toBe("");
+  expect(image.style.objectFit).toBe("cover");
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(8 * tick); // Classic's existing self-timed handoff frame.
+  expect(onComplete).toHaveBeenCalledOnce();
+});
+
 it("paces a permanent landing's touchdown, press and completion by timeScale", () => {
   // Colossal Dreadmaw — {4}{G}{G}: press 1.04 / 0.93.
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });

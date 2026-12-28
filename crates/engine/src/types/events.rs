@@ -1269,6 +1269,17 @@ pub enum ExertOrigin {
     AbilityCost,
 }
 
+/// CR 508.1f + CR 701.26a: why a permanent became tapped. Declaring an attacker
+/// taps it, and that tap "isn't a cost".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TapOrigin {
+    /// CR 508.1f: tapped because it was declared as an attacker.
+    AttackDeclaration,
+    /// Tapped to pay a cost or by an effect. A creature tapped to pay a cost to
+    /// attack (CR 508.1j), such as an enlisted one, is here: it isn't declared.
+    CostOrEffect,
+}
+
 /// CR 603.7: whether a triggered ability that triggered is an ability of its
 /// source or a delayed triggered ability an effect created. Public projection
 /// of the scheduler's private firing identity.
@@ -1825,6 +1836,10 @@ pub enum GameEvent {
         /// that was tapped. `None` on legacy events.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         incarnation: Option<u64>,
+        /// CR 508.1f: why it became tapped. `None` on an event saved before this
+        /// was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<TapOrigin>,
     },
     /// CR 701.43a: A permanent was exerted by `player`, either as an optional
     /// attack cost (CR 701.43d) or as part of an activated ability's cost.
@@ -2696,6 +2711,11 @@ pub enum GameEvent {
     MonarchChanged {
         player_id: PlayerId,
     },
+    /// CR 114.2: A player received an emblem in the command zone.
+    EmblemCreated {
+        player_id: PlayerId,
+        object_id: ObjectId,
+    },
     /// CR 702.131b: A player gained the city's blessing (Ascend).
     CityBlessingGained {
         player_id: PlayerId,
@@ -3110,6 +3130,7 @@ impl GameEvent {
             | Self::DamageDealt { .. }
             | Self::DamagePrevented { .. }
             | Self::SpellCountered { .. }
+            | Self::EmblemCreated { .. }
             | Self::SpellCastCancelled { .. }
             | Self::CounterAdded { .. }
             | Self::SagaChapterAbilityResolved { .. }
@@ -3317,6 +3338,9 @@ impl GameEvent {
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
     /// returned as a new one.
+    ///
+    /// The origin is [`TapOrigin::CostOrEffect`]: the attack declaration
+    /// (CR 508.1f) is the one tap that builds its event itself.
     pub(crate) fn permanent_tapped(
         state: &super::game_state::GameState,
         object_id: ObjectId,
@@ -3328,6 +3352,7 @@ impl GameEvent {
             player,
             caused_by,
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
+            origin: Some(TapOrigin::CostOrEffect),
         }
     }
 }
@@ -3370,8 +3395,8 @@ pub(crate) fn source_was_not_co_departed_into_zone(
 mod tests {
     use super::*;
 
-    /// A tap event saved before the tapping player was recorded names no player,
-    /// and a recorded player survives a round trip.
+    /// A tap event saved before the tapping player or the tap's origin was
+    /// recorded names neither, and recorded values survive a round trip.
     #[test]
     fn permanent_tapped_decodes_with_and_without_a_player() {
         let legacy = r#"{"type":"PermanentTapped","data":{"object_id":7}}"#;
@@ -3386,7 +3411,21 @@ mod tests {
         assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), recorded);
 
         let unrecorded: GameEvent = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            unrecorded,
+            GameEvent::PermanentTapped { origin: None, .. }
+        ));
         assert_eq!(serde_json::to_string(&unrecorded).unwrap(), legacy);
+
+        for recorded_origin in [TapOrigin::AttackDeclaration, TapOrigin::CostOrEffect] {
+            let mut event = unrecorded.clone();
+            let GameEvent::PermanentTapped { origin, .. } = &mut event else {
+                panic!("{event:?}");
+            };
+            *origin = Some(recorded_origin);
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), event);
+        }
     }
 
     /// CR 601.2i + CR 607.2a: Reconstruct the cast event from its exact

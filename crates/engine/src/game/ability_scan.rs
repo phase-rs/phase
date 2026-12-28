@@ -2358,7 +2358,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::AddPendingEntersModifications { rider } => {
             Axes::CONSERVATIVE.or(scan_pending_enters(rider, mode))
         }
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             let acc = statics.iter().fold(Axes::CONSERVATIVE, |acc, sd| {
                 acc.or(scan_resolved_continuous_static(sd, mode))
             });
@@ -4431,7 +4433,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::DescendedThisTurn => Axes::history_of(HistoryMember::PlayerDescendedThisTurn),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
@@ -4441,6 +4443,13 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 that_player: false,
             };
             acc = acc.or(scan_player_scope(player));
+            if let Some(x) = source {
+                acc = acc.or(scan_target_filter(
+                    x,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
             acc
         }
         QuantityRef::CardsCycled { scope, window, .. } => {
@@ -5071,7 +5080,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::DayNightIsNeither => Axes::NONE,
         AbilityCondition::DayNightIs { state: _ } => Axes::NONE,
         // Both tallies are per-turn counters projected from this ability's own
-        // `(source_id, ability_index)` ledger entry — neither reads the
+        // ledger entry — neither reads the
         // triggering event nor any sibling's output, so the axes are identical
         // for `Resolved` and `Activated`. Destructured without `..` so a future
         // field forces re-classification here.
@@ -6182,6 +6191,15 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             acc
         }
         TriggerCondition::FirstTimeObjectTappedThisTurn => Axes::NONE,
+        // CR 508.1f: reads a characteristic of the triggering event.
+        TriggerCondition::TappedByAttackDeclaration => Axes {
+            event: true,
+            sibling: SiblingReads::None,
+            projected: false,
+            source_counters: false,
+            history: HistoryReads::NONE,
+            that_player: false,
+        },
         TriggerCondition::WasType { card_type: _ } => Axes::NONE,
         TriggerCondition::LifeTotalGE { minimum: _ } => Axes {
             event: false,
@@ -9485,6 +9503,20 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         // descend a granted ability body (GrantAbility). Presence of Gond's aura
         // grants a `{T}: Create ...` activated ability whose token body reads
         // nothing sibling — descending is what lets the firewall NOT over-veto it.
+        // CR 113.10: the announcement-bound definition of the removed ability is a
+        // nested `AbilityDefinition`. It is only ever COMPARED (the layer arm's
+        // `retain`), never resolved, so it reads nothing — but it is descended
+        // anyway, conservatively, so a future read-bearing body inside a
+        // bound definition cannot be missed. Over-reporting costs a wider firewall
+        // verdict; under-reporting would be unsound.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: Some(snapshot),
+        } => ability_definition_axes(snapshot, mode),
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: None,
+        } => Axes::NONE,
         ContinuousModification::GrantAbility { definition } => {
             ability_definition_axes(definition, mode)
         }
@@ -10017,6 +10049,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -12292,6 +12325,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::DealtDamageBySourceThisTurn
         | TriggerCondition::DealtDamageThisTurnBySource { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
         | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
         | TriggerCondition::WasType { .. }
         | TriggerCondition::AttackedThisTurn

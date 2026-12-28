@@ -1150,7 +1150,6 @@ per-player target announcement.
 - Relic Axe
 - Repentant Vampire
 - Reptilian Recruiter
-- Rhoda, Geist Avenger
 - Richlau, Headmaster
 - Rilsa Rael, Kingpin
 - Ringwraiths
@@ -1261,7 +1260,6 @@ per-player target announcement.
 - Vantress Paladin
 - Venom's Hunger
 - Venom, Eddie Brock
-- Verity Circle
 - Vessel of the All-Consuming
 - Visage of Bolas
 - Vision, Synthezoid Avenger
@@ -1344,7 +1342,6 @@ per-player target announcement.
 - Blastfire Bolt
 - Blinding Beam
 - Blizzard Specter
-- Bloodcrazed Hoplite
 - Bloodscent
 - Blot Out
 - Boggart Harbinger
@@ -1537,7 +1534,6 @@ per-player target announcement.
 - Order of the Alabaster Host
 - Ordruun Commando
 - Origin of Black Widow
-- Origin of Thor
 - Othelm, Sigardian Outcast
 - Overburden
 - Ovika, Enigma Goliath
@@ -1617,7 +1613,6 @@ per-player target announcement.
 - Sterling Grove
 - Storm Fleet Negotiator
 - Storm Herald
-- Storm, Force of Nature
 - Stormchaser Chimera
 - Strategic Betrayal
 - Strider, Ranger of the North
@@ -2143,7 +2138,6 @@ per-player target announcement.
 - G'raha Tia, Scion Reborn
 - Gadrak, the Crown-Scourge
 - Garbage Elemental
-- Gargantuan Leech
 - Genju of the Fields
 - Glamdring
 - Glint Raker
@@ -2275,7 +2269,6 @@ per-player target announcement.
 - River Heralds' Boon
 - Rowan's Grim Search
 - Rushed Rebirth
-- Sage of Hours
 - Sasaya's Essence
 - Say Its Name
 - Search for Glory
@@ -2865,7 +2858,6 @@ per-player target announcement.
 - Honor the God-Pharaoh
 - Horobi's Whisper
 - Hundred-Talon Strike
-- Immoral Bargain
 - Improvised Club
 - Incendiary Sabotage
 - Induce Despair
@@ -4168,7 +4160,6 @@ are outside the detector's class.
 - Citizen V, Helmut Zemo
 - Crystal Skull, Isu Spyglass
 - Demigod of Revenge
-- Depala, Pilot Exemplar
 - Desert Warfare
 - Dino DNA
 - Director Nick Fury
@@ -4207,7 +4198,6 @@ are outside the detector's class.
 - Shanna, Sisay's Legacy
 - She-Hulk, Wallbreaker
 - Steadfast Sentinel
-- Storm, Force of Nature
 - Synth Infiltrator
 - The Wasp, Winsome Avenger
 - Then, Dreadmaws Ate Everyone
@@ -4458,7 +4448,6 @@ are outside the detector's class.
 - Ogre Shaman
 - Oriss, Samite Guardian
 - Page, Loose Leaf
-- Panoptic Projektor
 - Pardic Lancer
 - Pardic Swordsmith
 - Phyrexian Unlife
@@ -4496,7 +4485,6 @@ are outside the detector's class.
 - Baru, Fist of Krosa
 - Brain in a Jar
 - Cabal Shrine
-- Firecat Blitz
 - Flash of Insight
 - Florian, Voldaren Scion
 - Frantic Firebolt
