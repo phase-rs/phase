@@ -312,7 +312,12 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.ring_level.insert(PlayerId(0), RING_LEVEL_CAP);
         let error = serde_json::from_value::<GameState>(legacy_json(&state)).unwrap_err();
-        assert!(error.to_string().contains("Ring level"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_RING_TEMPTATION"),
+            "{error}"
+        );
 
         make_creature(&mut state, 1, PlayerId(0));
         make_creature(&mut state, 2, PlayerId(0));

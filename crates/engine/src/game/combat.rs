@@ -12216,7 +12216,7 @@ pub fn restore_declared_block_pairs(state: &mut GameState) -> Result<(), String>
         )
     {
         return Err(
-            "incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
+            "RESTORE_INCOMPATIBLE_BLOCK_DECLARATION: incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
                 .to_string(),
         );
     }

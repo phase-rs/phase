@@ -1828,7 +1828,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 )
                 .expect_err("legacy alternative-vs-additional Choice has no provenance");
                 assert!(error.to_string().contains(
-                    "Legacy cost choice has no alternative-vs-additional declaration authority"
+                    "RESTORE_INCOMPATIBLE_COST_CHOICE: Legacy cost choice has no alternative-vs-additional declaration authority"
                 ));
             }
             runner
