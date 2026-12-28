@@ -454,6 +454,27 @@ mod tests {
     };
 
     #[test]
+    fn forecast_ignores_standing_pass() {
+        use crate::types::game_state::PriorityPassingMode;
+        let db = crate::test_support::shared_card_db();
+        for name in ["Forest", "Island", "Simic Growth Chamber"] {
+            let mut s = GameScenario::new_n_player(2,42);
+            s.at_phase(Phase::PreCombatMain);
+            s.add_real_card(P0,name,Zone::Hand,db);
+            let mut r=s.build();
+            let probe=|state:&GameState|analyze_land_plays(state,P0,&candidate_actions(state),LandAnalysisLimits{max_lands:7,max_spell_sources:16},Deadline::none()).unwrap();
+            let control=probe(r.state());
+            assert!(control.lands[0].is_some());
+            r.act(GameAction::SetPriorityPassingMode{mode:PriorityPassingMode::AutoPass,boundary:Some(r.state().auto_pass_boundary(P0))}).unwrap();
+            assert_eq!(r.state().priority_passing_mode(P0),PriorityPassingMode::AutoPass);
+            let automated=probe(r.state());
+            assert_eq!(r.state().priority_passing_mode(P0),PriorityPassingMode::AutoPass);
+            assert_eq!(automated.lands,control.lands,"{name}");
+            assert_eq!(automated.work,control.work);
+        }
+    }
+
+    #[test]
     fn refused_before_work() {
         let db = crate::test_support::shared_card_db();
         for (n, m, top) in [

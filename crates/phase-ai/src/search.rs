@@ -33605,6 +33605,65 @@ mod land_root_tests {
     }
 
     #[test]
+    fn timing_ordinary_gate_and_occurrence_reference() {
+        let cfg = create_config_for_players(AiDifficulty::Hard,Platform::Native,2).into_measurement(42);
+        for (board,spell) in [
+            (vec!["Forest"],"Llanowar Elves"),
+            (vec!["Forest","Grizzly Bears"],"Giant Growth"),
+            (vec!["Mountain","Mountain"],"Final Fortune"),
+            (vec!["Mountain","Mountain","Mountain"],"Stone Rain"),
+            (vec!["Reflecting Pool"],"Ornithopter"),
+        ] {
+            let mut s=GameScenario::new_n_player(2,42);
+            s.at_phase(Phase::PreCombatMain);
+            for name in board {s.add_real_card(P0,name,Zone::Battlefield,db());}
+            let land=s.add_real_card(P0,"Simic Growth Chamber",Zone::Hand,db());
+            let id=s.add_real_card(P0,spell,Zone::Hand,db());
+            let r=s.build();
+            let st=r.state();
+            let original=build_decision_context_for_semantic_owner(st,P0);
+            let mut compact=engine::ai_support::AiDecisionContext{waiting_for:st.waiting_for.clone(),candidates:vec![]};
+            let mut reverse=vec![];
+            for (i,row) in original.candidates.iter().enumerate(){
+                if !matches!(row.action, GameAction::PlayLand{object_id,..} if object_id==land){
+                    reverse.push(i);
+                    compact.candidates.push(row.clone());
+                }
+            }
+            let services=PlannerServices::with_deadline(P0,&cfg,PolicyRegistry::shared(),build_ai_context(st,P0,&cfg),Some(Deadline::none()));
+            let gate=|ctx:&engine::ai_support::AiDecisionContext|{
+                let prepared=services.validate_prepared_candidates(st,prepare_payment_candidates(st,ctx.candidates.clone()));
+                assert!(prepared.iter().any(|p|matches!(p.candidate.action,GameAction::CastSpell{object_id,..} if object_id==id)));
+                for p in &prepared {
+                    assert_eq!(p.candidate.action,ctx.candidates[p.source_index].action);
+                    assert!(p.payment_successor.is_none() && p.payment_step.is_none() && p.payment_trace.is_none());
+                }
+                let mut sweep=PolicySweep::new(st,ctx);
+                gate_prepared_candidates(&mut sweep,prepared,P0,&cfg,&services.context)
+            };
+            let full=gate(&original);
+            let reduced=gate(&compact);
+            assert_eq!(full.len(),reduced.len()+1);
+            for g in &reduced{
+                let i=reverse[g.source_index];
+                let matching=full.iter().find(|row|row.source_index==i).unwrap();
+                assert_eq!(matching.candidate.action,g.candidate.action);
+                assert_eq!(matching.penalty,g.penalty);
+                assert!(priority_action_is_allowed_by_loop_guards(st,P0,&g.candidate.action));
+                if matches!(g.candidate.action,GameAction::CastSpell{..}){
+                    assert_ne!(i,g.source_index);
+                    let ctx=PolicyContext{state:st,decision:&compact,candidate:&g.candidate,ai_player:P0,config:&cfg,context:&services.context,cast_facts:cast_facts_for_action(st,&g.candidate.action,P0),search_depth:SearchDepth::Root};
+                    let verdicts=PolicyRegistry::shared().verdicts(&ctx);
+                    assert_eq!(verdicts.iter().any(|(_,v)|matches!(v,PolicyVerdict::Reject{reason} if reason.kind=="anti_self_harm_extra_turn_self_loss")),spell=="Final Fortune");
+                }
+            }
+            let survives=reduced.iter().any(|g|matches!(g.candidate.action,GameAction::CastSpell{..}));
+            eprintln!("{spell} validated, survives={survives}, ordinal map={reverse:?}");
+            assert_eq!(survives,spell!="Giant Growth");
+        }
+    }
+
+    #[test]
     fn heuristic_only_levels_keep_the_ordinary_choice() {
         for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
             let cfg =
