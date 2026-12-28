@@ -250,10 +250,11 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
     keywords.contains(&Keyword::Prowess)
 }
 
-/// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 707.10.
+/// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 701.18b + CR 707.10.
 ///
 /// Qualifies when ALL of:
-/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}`.
+/// 1. `mode` is `PlayCard`, `SpellCast`, `SpellCastOrCopy`, `SpellAbilityCast`,
+///    or `SpellAbilityCopy`.
 /// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
 ///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
@@ -267,7 +268,8 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
     // 1. Mode must be a spell-cast trigger shape.
     let mode_ok = matches!(
         t.mode,
-        TriggerMode::SpellCast
+        TriggerMode::PlayCard
+            | TriggerMode::SpellCast
             | TriggerMode::SpellCastOrCopy
             | TriggerMode::SpellAbilityCast
             | TriggerMode::SpellAbilityCopy
@@ -409,6 +411,7 @@ fn filter_can_target_player(filter: &TargetFilter) -> bool {
 mod tests {
     use super::*;
     use engine::game::DeckEntry;
+    use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, FilterProp, QuantityExpr,
         TargetFilter, TriggerDefinition, TypedFilter,
@@ -598,6 +601,27 @@ mod tests {
         let f = detect(&[entry(c, 2)]);
         assert_eq!(f.cast_payoff_count, 2);
         assert!(f.payoff_names.iter().any(|i| i == "Conduit Shape"));
+    }
+
+    #[test]
+    fn endstone_counts_as_cast_payoff() {
+        let endstone = parse_oracle_text(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            &[],
+            &["Artifact".into()],
+            &[],
+        );
+        let horn = parse_oracle_text(
+            "Whenever a player plays a land, that player draws a card.",
+            "Horn of Greed",
+            &[],
+            &["Artifact".into()],
+            &[],
+        );
+        assert!(is_cast_payoff_parts(&endstone.triggers));
+        assert_eq!(horn.triggers[0].mode, TriggerMode::LandPlayed);
+        assert!(!is_cast_payoff_parts(&horn.triggers));
     }
 
     #[test]

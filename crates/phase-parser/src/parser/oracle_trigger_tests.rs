@@ -15054,19 +15054,23 @@ fn trigger_you_play_a_land_or_cast_a_spell_is_play_card() {
     assert!(def.valid_card.is_none());
 }
 
-// CR 601.1a + CR 601.2a + #6387: Shadow of the Goblin — the "from anywhere
-// other than your hand" origin clause modifies BOTH the land-play and
-// spell-cast halves of "play a land or cast a spell". Before the fix the
-// land-play arm shadowed this line and dropped both the cast half and the
-// origin, so it dealt damage on every land played from hand. It must parse as
-// `PlayCard` with `NotEquals(Hand)` so the shared origin gate excludes plays
-// and casts from the hand.
+// SHAPE, CR 701.18b: One play trigger shares the origin across both events.
 #[test]
 fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
-    let def = parse_trigger_line(
-        "Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
+    let parsed = parse_oracle_text(
+        "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
         "Shadow of the Goblin",
+        &["Undying Vengeance".into(), "Unreliable Visions".into()],
+        &["Enchantment".into()],
+        &[],
     );
+    let [main_phase, def] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected one phase and one play trigger, got {:?}",
+            parsed.triggers
+        );
+    };
+    assert_eq!(main_phase.mode, TriggerMode::Phase);
     assert_eq!(def.mode, TriggerMode::PlayCard);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
     assert_eq!(
@@ -15075,6 +15079,74 @@ fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
     );
     // No card-type narrowing — any land/spell from a non-hand zone qualifies.
     assert!(def.valid_card.is_none());
+}
+
+#[test]
+fn matrix_of_time_play_trigger_rejects_unread_linked_origin() {
+    let parsed = parse_oracle_text(
+        "When you planeswalk to The Matrix of Time, each player exiles the top card of their library.\nDuring your turn, you may play lands and cast spells from among cards exiled with The Matrix of Time.\nWhenever you play a land or cast a spell from among cards exiled with The Matrix of Time, that card's owner loses 3 life and exiles the top card of their library.\nWhenever chaos ensues, create two Treasure tokens.",
+        "The Matrix of Time",
+        &["Treasure".into()],
+        &["Plane".into()],
+        &["Gallifrey".into()],
+    );
+    let [_, play, _] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected one play trigger between the planar triggers, got {:?}",
+            parsed.triggers
+        );
+    };
+    assert!(play
+        .description
+        .as_deref()
+        .unwrap()
+        .starts_with("Whenever you play"));
+    assert!(matches!(play.mode, TriggerMode::Unknown(_)));
+
+    let endstone = parse_oracle_text(
+        "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+        "The Endstone",
+        &[],
+        &["Artifact".into()],
+        &[],
+    );
+    assert_eq!(endstone.triggers[0].mode, TriggerMode::PlayCard);
+}
+
+#[test]
+fn demo_tables_play_trigger_rejects_unread_expansion_symbol() {
+    let parsed = parse_oracle_text(
+        "Play the Game, See the World — When you planeswalk here, each player may search their library for a basic land card, put it into their hand, then shuffle.\nHere I Rule — Whenever you play a basic land card or a card with a Foundations or core set expansion symbol (Alpha counts!), draw a card.\nIgnite Your Spark — Whenever chaos ensues, you gain life equal to the number of years you've played Magic. Then planeswalk.",
+        "Demo Tables",
+        &[],
+        &["Plane".into()],
+        &["MagicCon".into()],
+    );
+    let [_, play, _] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected one play trigger between the planar triggers, got {:?}",
+            parsed.triggers
+        );
+    };
+    assert!(play
+        .description
+        .as_deref()
+        .unwrap()
+        .starts_with("Whenever you play"));
+    assert!(
+        matches!(play.mode, TriggerMode::Unknown(_)),
+        "{:?}",
+        play.mode
+    );
+
+    let herd = parse_oracle_text(
+        "When an opponent plays a nonbasic land, if this permanent is an enchantment, it becomes a 3/3 Beast creature.",
+        "Hidden Herd",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    assert_eq!(herd.triggers[0].mode, TriggerMode::LandPlayed);
 }
 
 #[test]
@@ -55819,23 +55891,23 @@ fn linked_shares_quality_condition(
     }
 }
 
-/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto both halves
-/// of "play a land or cast a spell" and reads the linked exile.
+/// CR 603.4 + CR 607.2a: both kinds of play share the linked-exile guard.
 #[test]
-fn leading_shares_card_type_guard_is_hoisted_on_both_halves() {
+fn leading_shares_card_type_guard_is_hoisted_on_play_card() {
     let defs = parse_trigger_lines(
         "Whenever you play a land or cast a spell, if it shares a card type with the exiled card, create a 1/1 white Human creature token.",
         "Cemetery Protector",
     );
-    assert_eq!(defs.len(), 2);
+    let [def] = defs.as_slice() else {
+        panic!("expected one play trigger, got {defs:?}");
+    };
+    assert_eq!(def.mode, TriggerMode::PlayCard);
     let expected =
         linked_shares_quality_condition(SharedQuality::CardType, TargetFilter::ExiledBySource);
-    for def in &defs {
-        assert_eq!(def.condition.as_ref(), Some(&expected));
-        let execute = def.execute.as_ref().expect("effect survives");
-        assert!(matches!(*execute.effect, Effect::Token { .. }));
-        assert!(execute.condition.is_none());
-    }
+    assert_eq!(def.condition.as_ref(), Some(&expected));
+    let execute = def.execute.as_ref().expect("effect survives");
+    assert!(matches!(*execute.effect, Effect::Token { .. }));
+    assert!(execute.condition.is_none());
 }
 
 /// CR 603.4: the same guard with another quality and a self reference.
@@ -55861,11 +55933,12 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
         "Whenever you play a land or cast a spell, if it shares a mana value with one or more uncrossed digits in the chosen number, cross out one of those digits and draw a card. Then if all ten digits are crossed out, you win the game.",
         "Duelists' Convocation International",
     );
-    assert_eq!(defs.len(), 2);
-    for def in &defs {
-        assert!(def.condition.is_none(), "got {:?}", def.condition);
-        assert!(format!("{:?}", def.execute).contains("Unimplemented"));
-    }
+    let [def] = defs.as_slice() else {
+        panic!("expected one play trigger, got {defs:?}");
+    };
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert!(def.condition.is_none(), "got {:?}", def.condition);
+    assert!(format!("{:?}", def.execute).contains("Unimplemented"));
 }
 
 /// CR 608.2c: an "if it shares" that follows an instruction stays on the effect.

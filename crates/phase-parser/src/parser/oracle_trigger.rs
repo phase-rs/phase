@@ -14008,6 +14008,8 @@ fn split_or_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<Stri
             // CR 702.29d: "cycle or discard" is a dedicated compound mode
             // (CycledOrDiscarded) — do not split.
             || scan_contains(cond_lower, "cycle or discard")
+            // CR 701.18b: PlayCard keeps the origin shared by both events.
+            || scan_contains(cond_lower, "play a land or cast a spell")
             // CR 509.1h: the fused BlocksOrBecomesBlocked mode — see above.
             || scan_contains(cond_lower, "blocks or becomes blocked")
     }
@@ -29050,6 +29052,9 @@ fn parse_land_play_trigger_subject(
     if rest.len() == after_verb.len() {
         return None;
     }
+    alt((eof, tag::<_, _, OracleError<'_>>(",")))
+        .parse(rest.trim_start())
+        .ok()?;
     let land_filter = normalize_land_play_filter(filter)?;
     Some((valid_target, land_filter))
 }
