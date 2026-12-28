@@ -1,4 +1,4 @@
-//! CR 732.2a acceptance — an ETB observer beside the object-growth loop does not refuse the
+//! CR 733.2a acceptance — an ETB observer beside the object-growth loop does not refuse the
 //! loop-shortcut offer.
 //!
 //! Loads the REAL 4-player "realistic lands" dump: a Witherbloom, the Balancer + Sprout Swarm
@@ -92,7 +92,7 @@ pub fn drive_sprout_cast(state: GameState) -> engine::game::scenario::Outcome {
 }
 
 /// PRIMARY acceptance: the realistic board — a P0 Sprout Swarm loop coexisting with an OPPONENT's
-/// disjoint Inalla Eminence ETB observer in the command zone — now OFFERS the CR 732.2a
+/// disjoint Inalla Eminence ETB observer in the command zone — now OFFERS the CR 733.2a
 /// object-growth shortcut.
 #[test]
 fn sprout_inalla_realistic_offer_fires() {
@@ -154,7 +154,7 @@ fn sprout_inalla_realistic_offer_fires() {
             outcome.final_waiting_for(),
             WaitingFor::LoopShortcut { proposer, .. } if *proposer == P0
         ),
-        "the disjoint Inalla ETB observer must not suppress the CR 732.2a LoopShortcut offer \
+        "the disjoint Inalla ETB observer must not suppress the CR 733.2a LoopShortcut offer \
          for P0, got {:?}",
         outcome.final_waiting_for()
     );

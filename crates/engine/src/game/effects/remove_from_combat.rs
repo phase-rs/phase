@@ -1,7 +1,7 @@
 use crate::game::combat::CombatParticipation;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    Effect, EffectError, EffectKind, EffectScope, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -17,9 +17,28 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 115.10a + CR 608.2h: "each/all ..." names no target. The population is
+    // read once, before anyone leaves combat, and never falls back to the source.
+    if let Effect::RemoveFromCombat {
+        target,
+        scope: EffectScope::All,
+    } = &ability.effect
+    {
+        for oid in super::resolved_battlefield_population_ids(state, ability, target) {
+            remove_object_from_combat(state, oid);
+        }
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::RemoveFromCombat,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+
     let targets: Vec<_> = match &ability.effect {
         Effect::RemoveFromCombat {
             target: TargetFilter::SelfRef,
+            ..
         } => ability.self_ref_binding(state).into_iter().collect(),
         // CR 400.7 + CR 603.7c: a delayed combat-removal whose pinned referent
         // became a new object removes nothing. This read is RAW — the file
@@ -31,7 +50,7 @@ pub fn resolve(
         // positionally. Population is 0 today (`melee`'s filter is a bare
         // `ParentTarget`), but this is the standing 22-call-site constraint,
         // not a card-specific judgement.
-        Effect::RemoveFromCombat { target } => {
+        Effect::RemoveFromCombat { target, .. } => {
             let live_targets = ability.live_object_targets(state);
             let pool: &[TargetRef] = if matches!(target, TargetFilter::ParentTargetSlot { .. }) {
                 &ability.targets
@@ -68,7 +87,8 @@ pub fn resolve(
     let subject_is_self_ref = matches!(
         &ability.effect,
         Effect::RemoveFromCombat {
-            target: TargetFilter::SelfRef
+            target: TargetFilter::SelfRef,
+            ..
         }
     );
     if !subject_is_self_ref && ability.pinned_object_targets_all_stale(state) {
@@ -86,7 +106,8 @@ pub fn resolve(
         && matches!(
             &ability.effect,
             Effect::RemoveFromCombat {
-                target: TargetFilter::ParentTarget
+                target: TargetFilter::ParentTarget,
+                ..
             }
         )
         && crate::game::targeting::untargeted_parent_referent_is_unfindable(state, ability)
@@ -135,7 +156,7 @@ pub fn remove_object_from_combat(
     state: &mut GameState,
     oid: crate::types::identifiers::ObjectId,
 ) -> bool {
-    // CR 733: read the exact roles being pruned BEFORE the prune, so the journal
+    // CR 734: read the exact roles being pruned BEFORE the prune, so the journal
     // records what this removal actually did, including exact outgoing and
     // incoming attacked-permanent edges. Capture once, before structural prune.
     // An object holding no combat role
@@ -167,7 +188,7 @@ pub fn remove_object_from_combat(
     changed
 }
 
-/// CR 733: Journals one settled CR 506.4 removal through its owning family.
+/// CR 734: Journals one settled CR 506.4 removal through its owning family.
 fn record_combat_membership_removal(
     state: &mut GameState,
     object: ObjectIncarnationRef,
@@ -230,6 +251,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Any,
             },
             vec![TargetRef::Object(obj_id)],
@@ -444,6 +466,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Any,
             },
             vec![TargetRef::Object(blocker_id)],
@@ -693,6 +716,141 @@ mod tests {
         (state, attacker, blocker)
     }
 
+    fn attacking_population() -> Effect {
+        // Head of Security (Rank), Confine to Quarters.
+        crate::parser::oracle_effect::parse_effect("Remove all attacking creatures from combat.")
+    }
+
+    fn creature_pair() -> (GameState, ObjectId, ObjectId) {
+        let (mut state, attacker, blocker) = blocked_pair();
+        for id in [attacker, blocker] {
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        (state, attacker, blocker)
+    }
+
+    fn resolve_population(state: &mut GameState, ability: &ResolvedAbility) {
+        let mut events = Vec::new();
+        resolve(state, ability, &mut events).unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [GameEvent::EffectResolved {
+                kind: EffectKind::RemoveFromCombat,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn removing_all_attackers_leaves_the_blocker_blocking() {
+        let (mut state, attacker, blocker) = creature_pair();
+        let ability = ResolvedAbility::new(attacking_population(), vec![], blocker, PlayerId(1));
+        assert_eq!(
+            state.combat.as_ref().unwrap().blocker_to_attacker[&blocker],
+            vec![attacker]
+        );
+        resolve_population(&mut state, &ability);
+        let combat = state.combat.as_ref().unwrap();
+        assert!(combat.attackers.is_empty());
+        // CR 509.1g: the blocker remains blocking even with no assignments.
+        assert!(combat.blocker_to_attacker[&blocker].is_empty());
+    }
+
+    #[test]
+    fn empty_attacking_population_does_not_remove_the_source() {
+        let (mut state, attacker, blocker) = creature_pair();
+        assert!(remove_object_from_combat(&mut state, attacker));
+        let ability = ResolvedAbility::new(attacking_population(), vec![], blocker, PlayerId(1));
+        resolve_population(&mut state, &ability);
+        assert!(crate::game::zones::capture_combat_status(&state, blocker).blocking);
+    }
+
+    #[test]
+    fn inherited_targets_do_not_narrow_or_cancel_mass_removal() {
+        for stale in [false, true] {
+            let (mut state, attacker, blocker) = creature_pair();
+            let other = create_object(
+                &mut state,
+                CardId(3),
+                PlayerId(1),
+                "Other".into(),
+                Zone::Battlefield,
+            );
+            let mut ability = ResolvedAbility::new(
+                attacking_population(),
+                vec![TargetRef::Object(other)],
+                blocker,
+                PlayerId(1),
+            );
+            ability.set_target_incarnations_recursive(vec![ObjectIncarnationRef::from_object(
+                &state.objects[&other],
+            )]);
+            if stale {
+                crate::game::zones::move_to_zone(
+                    &mut state,
+                    other,
+                    Zone::Graveyard,
+                    &mut Vec::new(),
+                );
+            }
+            assert_eq!(ability.pinned_object_targets_all_stale(&state), stale);
+            assert_eq!(
+                state.combat.as_ref().unwrap().attackers[0].object_id,
+                attacker
+            );
+            resolve_population(&mut state, &ability);
+            assert!(state.combat.as_ref().unwrap().attackers.is_empty());
+            assert!(crate::game::zones::capture_combat_status(&state, blocker).blocking);
+        }
+    }
+
+    #[test]
+    fn removal_scope_defaults_to_single_and_round_trips_all() {
+        let legacy = serde_json::json!({"type": "RemoveFromCombat", "target": {"type": "SelfRef"}});
+        let mut single: Effect = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(matches!(
+            single,
+            Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
+                ..
+            }
+        ));
+        assert_eq!(single.target_filter(), Some(&TargetFilter::SelfRef));
+        assert_eq!(
+            single.target_filter_mut().as_deref(),
+            Some(&TargetFilter::SelfRef)
+        );
+        assert_eq!(serde_json::to_value(single).unwrap(), legacy);
+        let mut all = attacking_population();
+        assert!(matches!(
+            all,
+            Effect::RemoveFromCombat {
+                scope: EffectScope::All,
+                ..
+            }
+        ));
+        assert!(all.target_filter().is_none());
+        assert!(all.target_filter_mut().is_none());
+        let population = crate::types::ability::mass_population_target(&all)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            crate::types::ability::mass_all_target_filter(&all),
+            Some(&population)
+        );
+        assert_eq!(
+            crate::types::ability::mass_population_target_mut(&mut all).as_deref(),
+            Some(&population)
+        );
+        let json = serde_json::to_value(&all).unwrap();
+        assert_eq!(json["scope"]["type"], "All");
+        assert_eq!(serde_json::from_value::<Effect>(json).unwrap(), all);
+    }
+
     fn combat_removals(
         state: &GameState,
         start: usize,
@@ -727,6 +885,7 @@ mod tests {
             ("Effect::RemoveFromCombat", |state, attacker| {
                 let ability = ResolvedAbility::new(
                     Effect::RemoveFromCombat {
+                        scope: EffectScope::Single,
                         target: TargetFilter::Any,
                     },
                     vec![TargetRef::Object(attacker)],
@@ -825,7 +984,7 @@ mod tests {
         assert!(!crate::game::zones::capture_combat_status(&state, orphan).blocking);
     }
 
-    /// CR 733 + CR 509.1g: removing an orphaned blocking creature journals
+    /// CR 734 + CR 509.1g: removing an orphaned blocking creature journals
     /// exactly one removal whose receipt says "blocking, no attacker assigned"
     /// (`Some([])`), and replaying it onto the predecessor reproduces the prune.
     #[test]
@@ -901,6 +1060,7 @@ mod tests {
         // No explicit targets — should fall back to source
         let ability = ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::SelfRef,
             },
             vec![],
@@ -949,6 +1109,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::SelfRef,
             },
             vec![TargetRef::Object(inherited_id)],
@@ -991,6 +1152,7 @@ mod tests {
         state.objects.get_mut(&blocked).unwrap().incarnation += 1;
         let ability = ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::ParentTarget,
             },
             vec![],

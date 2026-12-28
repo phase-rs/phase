@@ -15,17 +15,37 @@ use super::{
     FilterPipeline,
 };
 
-/// The state an AI seat decides on.
+/// The state `semantic_owner` decides on when an AI plays that seat.
 ///
 /// CR 805.10d: teammates' blocks are judged as one combined block. While a
 /// block split is staged, the live state doesn't hold the teammate's chosen
 /// block, so a declaration judged on it can be one the engine must reject.
-/// Decide on the staged state instead. Every other state is returned as is.
-pub fn ai_decision_state(state: &GameState) -> Cow<'_, GameState> {
+/// Decide on the staged state instead.
+///
+/// CR 805.5a: a player may act when their team has priority, but the window
+/// names one member of the team. A search simulates each action as the member
+/// the window names, so a teammate deciding on the live state would have all
+/// its own casts and activations rejected. The window it decides on names it.
+///
+/// Every other state is returned as is.
+pub fn ai_decision_state(state: &GameState, semantic_owner: PlayerId) -> Cow<'_, GameState> {
     if crate::game::payment_transaction::is_block_split_staged(state) {
-        Cow::Owned(crate::game::payment_transaction::project(state))
-    } else {
-        Cow::Borrowed(state)
+        return Cow::Owned(crate::game::payment_transaction::project(state));
+    }
+    match state.waiting_for {
+        WaitingFor::Priority { player }
+            if player != semantic_owner
+                && turn_control::decision_owners(state).contains(&semantic_owner) =>
+        {
+            let mut seated = state.clone();
+            seated.waiting_for = WaitingFor::Priority {
+                player: semantic_owner,
+            };
+            seated.priority_player =
+                turn_control::authorized_submitter_for_player(state, semantic_owner);
+            Cow::Owned(seated)
+        }
+        _ => Cow::Borrowed(state),
     }
 }
 
@@ -115,7 +135,7 @@ impl AiDecisionContract {
             // before issue. Submission still performs the public action-boundary
             // apply after exact-membership and owner checks.
             candidates: crate::game::casting::with_untap_witness_search_scope(|| {
-                let state = ai_decision_state(state);
+                let state = ai_decision_state(state, semantic_owner);
                 let mut candidates =
                     candidate_actions_for_semantic_owner_with_probe(&state, semantic_owner, None);
                 if decision_contract_requires_reducer_validation(&state) {
@@ -146,7 +166,7 @@ impl AiDecisionContract {
     /// opaque proposal token (WASM/server), because a restored state resets its
     /// serialized revision.
     pub fn permits(&self, state: &GameState, actor: PlayerId, action: &GameAction) -> bool {
-        // CR 723.5b: a preference names the submitting seat itself, so it is admitted for the
+        // CR 724.5b: a preference names the submitting seat itself, so it is admitted for the
         // contract's own seat without that seat owning the pending decision. A decision
         // contract never issues a preference candidate, so it still refuses one.
         if action.is_actor_scoped_preference() {
@@ -229,7 +249,7 @@ impl AiDecisionContract {
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
                 crate::game::combat::validate_block_declaration_for_apply(
-                    &ai_decision_state(state),
+                    &ai_decision_state(state, self.semantic_owner),
                     *player,
                     assignments,
                 )
@@ -260,7 +280,7 @@ pub(crate) fn target_selection_requires_reducer_validation(state: &GameState) ->
 /// decline the only target-enabling kicker and receive a targetless cast.
 /// CR 601.2h: an unfinished mana payment cannot be finalized, so its pass
 /// candidate must likewise be simulated before it enters the contract.
-/// CR 732.2b: a shortcut responder may shorten only at a place the reducer admits.
+/// CR 733.2b: a shortcut responder may shorten only at a place the reducer admits.
 fn decision_contract_requires_reducer_validation(state: &GameState) -> bool {
     target_selection_requires_reducer_validation(state)
         || matches!(
@@ -727,7 +747,7 @@ mod tests {
         ));
     }
 
-    /// CR 732.2a: a seat's key proposal applies under its preference contract though the seat
+    /// CR 733.2a: a seat's key proposal applies under its preference contract though the seat
     /// owns no decision; the seat's decision contract refuses the same preference.
     #[test]
     fn a_preference_contract_admits_a_key_a_decision_contract_refuses() {

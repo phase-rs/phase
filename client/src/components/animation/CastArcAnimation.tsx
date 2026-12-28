@@ -11,7 +11,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
-import { cardImageDecoded } from "../card/DecodedCardImage.tsx";
+import { cardImageDecoded } from "../card/cardImageDecode.ts";
 import type { CardPose } from "./cardVfx/cardAnchors.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 

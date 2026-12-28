@@ -4062,7 +4062,7 @@ fn delayed_trigger_no_infix_window_splits_on_comma() {
 /// Hunter's Insight's "this turn" window — rather than falling through to
 /// `Effect::Unimplemented`. Mirrors
 /// `hunters_insight_class_builds_whenever_event_delayed_trigger` for the
-/// "this combat" window + prepare effect. CR 603.7b/603.7c + CR 722.
+/// "this combat" window + prepare effect. CR 603.7b/603.7c + CR 723.
 #[test]
 fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     use crate::types::ability::{DamageKindFilter, TargetFilter};
@@ -4138,7 +4138,7 @@ fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     // ability's source (Stensian), distinct from "that creature" (the
     // targeted attacker), so it must lower to a self-reference — NOT
     // ParentTarget, which would (wrongly) bind the prepare to the targeted
-    // creature. CR 722.3a.
+    // creature. CR 723.3a.
     assert!(
         matches!(
             effect.effect.as_ref(),
@@ -4162,7 +4162,7 @@ fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     );
 }
 
-/// CR 115.10a + CR 722.3a/b: the scope of "<subject> becomes (un)prepared"
+/// CR 115.10a + CR 723.3a/b: the scope of "<subject> becomes (un)prepared"
 /// follows the subject's shape. An untargeted population ("each creature you
 /// control") is `All` and keeps its filter; a declared target is `Single`.
 /// Each `All` positive is paired with a `Single` negative of the same verb.
@@ -4212,7 +4212,7 @@ fn becomes_prepared_scope_follows_subject_shape() {
     }
 }
 
-/// CR 115.10a + CR 722.3a: the mass (`All`) reading of "<subject> becomes
+/// CR 115.10a + CR 723.3a: the mass (`All`) reading of "<subject> becomes
 /// (un)prepared" is fail-closed. Only an untargeted subject that names an
 /// enumerable population ("each creature you control") is `All`; a subject the
 /// parser could not classify (`Any`, a contentless `Typed`, a player filter)
@@ -32088,7 +32088,7 @@ fn delayed_trigger_in_effect_chain() {
     ));
 }
 
-/// CR 610.3 + CR 725.1: Palace Jailer must exile immediately and retain the
+/// CR 610.3 + CR 726.1: Palace Jailer must exile immediately and retain the
 /// event-bounded return metadata needed by the immediate exile-link pipeline.
 #[test]
 fn palace_jailer_monarch_bounded_exile_preserves_return_provenance() {
@@ -36266,7 +36266,7 @@ fn sole_delayed_trigger<'a>(
     *trigger
 }
 
-/// P1 — CR 608.2c + CR 603.7e + CR 712.14a: Golden Guardian's "return it"
+/// P1 — CR 608.2c + CR 603.7e + CR 712.11a: Golden Guardian's "return it"
 /// names the creature that died — the delayed trigger's own source — so it
 /// returns Golden Guardian itself, transformed, under the trigger controller's
 /// control.
@@ -41869,6 +41869,7 @@ fn gollum_scheming_guide_guess_sequence_has_no_unimplemented() {
             matches!(
                 node.effect.as_ref(),
                 Effect::RemoveFromCombat {
+                    scope: EffectScope::Single,
                     target: TargetFilter::SelfRef
                 }
             )
@@ -60550,95 +60551,99 @@ fn reveal_library_possessor_survives_the_owner_anchor() {
     }
 }
 
-/// CR 115.1c + CR 608.2d: Teferi, Temporal Pilgrim's −12 "target opponent
-/// chooses a permanent they control and returns it" needs a resolution-time
-/// choice by the announced opponent. Until that lowering lands, both the choice
-/// and the following quantified shuffle must be explicit gaps, with no
-/// announced permanent target or battlefield-wide ChangeZoneAll.
+/// CR 115.1 + CR 608.2d: "target {opponent|player} chooses a ‹permanent› they
+/// control and returns it" announces only the player, who picks the object at
+/// resolution.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
-fn teferi_minus_twelve_resolution_choice_is_explicitly_unsupported() {
-    let parsed = crate::parser::parse_oracle_text(
-        "Whenever you draw a card, put a loyalty counter on Teferi.\n0: Draw a card.\n−2: Create a 2/2 blue Spirit creature token with vigilance and \"Whenever you draw a card, put a +1/+1 counter on this token.\"\n−12: Target opponent chooses a permanent they control and returns it to its owner's hand. Then they shuffle each nonland permanent they control into its owner's library.",
-        "Teferi, Temporal Pilgrim",
-        &[],
-        &["Planeswalker".to_string()],
-        &["Teferi".to_string()],
-    );
-    let minus_twelve = parsed
-        .abilities
-        .iter()
-        .find(|ability| {
-            ability
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("−12"))
-        })
-        .expect("the −12 ability parsed");
-    assert!(
-        matches!(&*minus_twelve.effect, Effect::Unimplemented { .. }),
-        "the choice clause must be an explicit gap: {:?}",
-        minus_twelve.effect
-    );
-    let mut node = Some(minus_twelve);
-    let mut gaps: Vec<(&str, &str)> = Vec::new();
-    while let Some(ability) = node {
-        if let Effect::Unimplemented { name, description } = &*ability.effect {
-            gaps.push((name.as_str(), description.as_deref().unwrap_or("")));
+fn targeted_player_chooses_own_permanent_to_return() {
+    for (player_noun, player) in [
+        (
+            "opponent",
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+        ),
+        ("player", TargetFilter::Player),
+    ] {
+        for noun in ["permanent", "creature", "artifact"] {
+            let text = format!(
+                "Target {player_noun} chooses a {noun} they control and returns it to its owner's hand. Draw a card."
+            );
+            let def = parse_effect_chain(&text, AbilityKind::Spell);
+            assert_eq!(
+                def.effect.as_ref(),
+                &Effect::TargetOnly {
+                    target: player.clone()
+                },
+                "{text}"
+            );
+            let choice = def.sub_ability.as_deref().expect("resolution choice");
+            assert!(
+                matches!(
+                    choice.effect.as_ref(),
+                    Effect::ChooseObjectsIntoTrackedSet {
+                        chooser: TargetFilter::Player,
+                        filter: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::You),
+                            ..
+                        }),
+                        min: 1,
+                        max: Some(1),
+                        ..
+                    }
+                ),
+                "{text}: {choice:#?}"
+            );
+            let bounce = choice.sub_ability.as_deref().expect("return");
+            assert!(
+                matches!(
+                    bounce.effect.as_ref(),
+                    Effect::BounceAll {
+                        target: TargetFilter::TrackedSet { .. },
+                        ..
+                    }
+                ),
+                "{text}: {bounce:#?}"
+            );
+            assert!(matches!(
+                bounce.sub_ability.as_deref().map(|d| d.effect.as_ref()),
+                Some(Effect::Draw { .. })
+            ));
         }
-        assert!(
-            !matches!(
-                &*ability.effect,
-                Effect::TargetOnly { .. } | Effect::ChangeZoneAll { .. } | Effect::Bounce { .. }
-            ),
-            "no announced permanent target, executable return, or mass shuffle may remain: {:?}",
-            ability.effect
-        );
-        node = ability.sub_ability.as_deref();
     }
-    assert_eq!(gaps.len(), 2, "two clause-specific gaps: {gaps:?}");
-    assert_eq!(gaps[0].0, "target-opponent permanent choice");
-    assert!(
-        gaps[0]
-            .1
-            .contains("chooses a permanent they control and returns it"),
-        "first gap names the choice-and-return: {gaps:?}"
-    );
-    assert_eq!(gaps[1].0, "shuffle");
-    assert!(
-        gaps[1]
-            .1
-            .contains("shuffle each nonland permanent they control"),
-        "second gap names the quantified shuffle: {gaps:?}"
-    );
 }
 
-/// CR 608.2c: the refusal drops only the unsupported choice-and-return
-/// instruction; a later independent instruction remains in the chain.
+/// CR 701.24c + CR 400.3: "each … they control" after an announced player is
+/// that player's population, moved to its owners' libraries.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
-fn teferi_refusal_retains_a_later_independent_instruction() {
+fn announced_player_shuffles_their_population_into_owners_libraries() {
     let def = parse_effect_chain(
-        "Target opponent chooses a permanent they control and returns it to its owner's hand. Draw a card.",
+        "Choose target opponent. Then they shuffle each nonland permanent they control into its owner's library.",
         AbilityKind::Spell,
     );
+    let shuffle_move = def.sub_ability.as_deref().expect("mass move");
     assert!(
-        matches!(&*def.effect, Effect::Unimplemented { .. }),
-        "the choice-and-return is a gap: {:?}",
-        def.effect
+        matches!(
+            shuffle_move.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Library,
+                target: TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::DeclaredPlayer { .. }),
+                    ..
+                }),
+                ..
+            }
+        ),
+        "{shuffle_move:#?}"
     );
-    let later = def.sub_ability.as_deref().expect("later sibling retained");
-    assert!(
-        matches!(&*later.effect, Effect::Draw { .. }),
-        "the later independent Draw survives the refusal: {:?}",
-        later.effect
-    );
-    let mut node = Some(later);
-    while let Some(ability) = node {
-        assert!(
-            !matches!(&*ability.effect, Effect::Bounce { .. }),
-            "the executable return must be removed"
-        );
-        node = ability.sub_ability.as_deref();
-    }
+    assert!(matches!(
+        shuffle_move
+            .sub_ability
+            .as_deref()
+            .map(|d| d.effect.as_ref()),
+        Some(Effect::Shuffle { .. })
+    ));
 }
 
 /// CR 701.24c + CR 400.6: "each card not put onto the battlefield this way" is
@@ -71318,11 +71323,11 @@ fn cast_from_among_the_cards_exiled_this_way_binds_to_exiled_by_source() {
     assert_eq!(target, TargetFilter::ExiledBySource);
 }
 
-/// CR 712.8a + CR 712.11c: a type printed on BOTH sides of the anchor ("cast
+/// CR 712.6a + CR 712.8c: a type printed on BOTH sides of the anchor ("cast
 /// enchantment spells from among the creature cards exiled this way") gates
 /// two different things at two different stages — the suffix the card pool,
-/// judged on the card where it is (CR 712.8a), the prefix the spell, judged on
-/// the face being cast (CR 712.11c). One cast filter cannot carry both, so the
+/// judged on the card where it is (CR 712.6a), the prefix the spell, judged on
+/// the face being cast (CR 712.8c). One cast filter cannot carry both, so the
 /// clause is refused: it lowers to the `from_among_pool_and_spell_gate` gap,
 /// never to a cast grant, for both the "exiled this way" anchor and the
 /// "those nonland cards" anchor, with counted ("up to two") and uncounted
@@ -73634,7 +73639,7 @@ fn put_zone_change_lifts_with_counters_suffix() {
     }
 }
 
-/// CR 712.14a + CR 701.27 + CR 122.1 — Esper Origins class:
+/// CR 712.11a + CR 701.27 + CR 122.1 — Esper Origins class:
 /// "put it onto the battlefield transformed ... with a finality counter"
 /// must carry both the transformed entry flag and the counter replacement.
 #[test]
@@ -88661,6 +88666,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
@@ -88746,6 +88752,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -129011,7 +129018,7 @@ fn group_subject_itself_is_each_source_self_damage_on_printed_cards() {
     }
 }
 
-/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// CR 715.2b: the group form printed as a Saga chapter ability. The whole card
 /// is parsed as a Saga so chapter III is the production trigger definition:
 /// each tapped creature deals damage to itself equal to its own power.
 #[test]
@@ -133147,5 +133154,90 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
             }
         ),
         "{sacrifice:#?}"
+    );
+}
+
+/// CR 701.20a + CR 700.6 + CR 608.2c: Jhoira, Weatherlight Corsair reveals
+/// until a historic permanent card, puts it onto the battlefield under her
+/// controller's control, and loses life equal to that permanent's mana value.
+/// The trailing "and lose life equal to ..." conjunct is a separate linked
+/// instruction, so it must not be swallowed by the RevealUntil destination
+/// clause.
+#[test]
+fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
+    let parsed = crate::parser::parse_oracle_text(
+        "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+        "Jhoira, Weatherlight Corsair",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let trigger = parsed
+        .triggers
+        .first()
+        .expect("Jhoira's enters-or-attacks trigger");
+    assert_eq!(
+        trigger.mode,
+        crate::types::triggers::TriggerMode::EntersOrAttacks
+    );
+    let execute = trigger.execute.as_deref().expect("trigger effect");
+    let crate::types::ability::Effect::RevealUntil {
+        player,
+        filter,
+        kept_destination,
+        rest_destination,
+        rest_order,
+        enters_under,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected RevealUntil, got {:?}", execute.effect);
+    };
+    assert!(
+        matches!(
+            player,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.controller == Some(crate::types::ability::ControllerRef::Opponent)
+        ),
+        "expected target opponent, got {player:?}"
+    );
+    assert!(
+        matches!(
+            filter,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.type_filters.contains(&crate::types::ability::TypeFilter::Permanent)
+                    && tf.properties.contains(&crate::types::ability::FilterProp::Historic)
+        ),
+        "expected a historic permanent card filter, got {filter:?}"
+    );
+    assert_eq!(*kept_destination, crate::types::zones::Zone::Battlefield);
+    assert_eq!(*rest_destination, crate::types::zones::Zone::Library);
+    assert_eq!(*rest_order, crate::types::ability::DigRestOrder::Random);
+    assert_eq!(
+        *enters_under,
+        Some(crate::types::ability::ControllerRef::You)
+    );
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("lose-life continuation after RevealUntil");
+    let crate::types::ability::Effect::LoseLife { amount, .. } = &*sub.effect else {
+        panic!("expected LoseLife, got {:?}", sub.effect);
+    };
+    assert!(
+        matches!(
+            amount,
+            crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::ObjectManaValue {
+                    scope: crate::types::ability::ObjectScope::Demonstrative
+                }
+            }
+        ),
+        "expected that permanent's mana value, got {amount:?}"
     );
 }

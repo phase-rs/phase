@@ -217,10 +217,10 @@ pub fn project_to(
         if let Some(successor) = witnessed_successor {
             state = successor;
         } else {
-            // CR 723.5: while controlling another player, the controller makes
+            // CR 724.5: while controlling another player, the controller makes
             // that player's choices, so the seat holding the decision and the
             // player authorized to submit it are different players. Dispatch as
-            // the submitter, but keep the seat as the decision owner: CR 723.3
+            // the submitter, but keep the seat as the decision owner: CR 724.3
             // leaves the seat's objects its own, and `semantic_owner` is what
             // the reducer keys them to. Same split
             // `auto_play::run_ai_actions_with_limit` applies to live play.
@@ -344,7 +344,7 @@ fn capture_snapshots(
 /// Pick a legal action for the currently-waiting player based on projection
 /// policy. Returns `(seat, action, is_policy_choice, witnessed_successor)`.
 /// `seat` is the semantic decision owner and NOT the authorized submitter —
-/// under CR 723.5 turn control they differ, and this function's attacker-policy
+/// under CR 724.5 turn control they differ, and this function's attacker-policy
 /// branch compares it against `target_opponent` in its seat role. The caller
 /// derives the submitter at its dispatch. `is_policy_choice` flags non-trivial
 /// policy decisions that increment `choice_count`; `witnessed_successor` is a
@@ -775,7 +775,7 @@ fn resolve_choice(
                 actions.first().cloned().unwrap()
             }
 
-            // CR 732.2a: projection must preserve the offer's optionality. Choose the engine's
+            // CR 733.2a: projection must preserve the offer's optionality. Choose the engine's
             // legal decline action rather than fabricating a mandatory declaration.
             WaitingFor::LoopShortcut { .. } => actions
                 .iter()
@@ -801,7 +801,7 @@ fn resolve_choice(
                 .ok_or_else(|| BailReason::NoLegalAction {
                     waiting_for: format!("{:?}", state.waiting_for),
                 })?,
-            // CR 732.2b: a rollout takes the conservative answer to a shortcut proposal.
+            // CR 733.2b: a rollout takes the conservative answer to a shortcut proposal.
             WaitingFor::RespondToShortcut { .. }
             | WaitingFor::RespondToPrecastCopyShortcut { .. } => actions
                 .iter()

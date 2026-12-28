@@ -102,8 +102,8 @@ pub(crate) fn eval_chosen_label_is(state: &GameState, source_id: ObjectId, label
         .is_some_and(|chosen| chosen.eq_ignore_ascii_case(label))
 }
 
-/// CR 716.2a: True when the source Class enchantment is at or above the given level.
-/// CR 716.2d: a source with no stored level reads as level 1 (`GameObject::level`),
+/// CR 717.2a: True when the source Class enchantment is at or above the given level.
+/// CR 717.2d: a source with no stored level reads as level 1 (`GameObject::level`),
 /// so a Class copy is gated by its actual level rather than failing every gate.
 /// Does NOT include a battlefield zone guard — callers that require the source to be
 /// on the battlefield (e.g. `replacement.rs`) must apply the guard before calling.
@@ -186,17 +186,17 @@ pub(crate) fn eval_recipient_attacking_owner_target(
     }
 }
 
-/// CR 725.1: True when no player holds the monarch designation.
+/// CR 726.1: True when no player holds the monarch designation.
 pub(crate) fn eval_no_monarch(state: &GameState) -> bool {
     state.monarch.is_none()
 }
 
-/// CR 725.1: True when the given player is the monarch.
+/// CR 726.1: True when the given player is the monarch.
 pub(crate) fn eval_is_monarch(state: &GameState, controller: PlayerId) -> bool {
     state.monarch == Some(controller)
 }
 
-/// CR 726.3: True when the given player has the initiative.
+/// CR 727.3: True when the given player has the initiative.
 pub(crate) fn eval_is_initiative(state: &GameState, controller: PlayerId) -> bool {
     state.initiative == Some(controller)
 }

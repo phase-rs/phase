@@ -994,7 +994,7 @@ fn mutate_under(runner: &mut GameRunner, rider: ObjectId, host: ObjectId) {
     );
 }
 
-/// R7a. CR 730.3 + CR 400.3: Arcades with Gemrazer mutated underneath is one target. Both
+/// R7a. CR 731.3 + CR 400.3: Arcades with Gemrazer mutated underneath is one target. Both
 /// of its cards go to P0's hand and the graveyard card goes to P1's.
 #[test]
 fn rise_returns_every_card_of_a_merged_permanent() {
@@ -1150,7 +1150,7 @@ fn rise_asks_a_merged_commanders_owner_in_apnap_order_before_moving_either() {
     }
 }
 
-/// R7c. CR 730.2c + CR 903.9c: P0's commander Otrimi is the card underneath, so the permanent
+/// R7c. CR 731.2c + CR 903.9c: P0's commander Otrimi is the card underneath, so the permanent
 /// Rise targets is Gemrazer and the choice is about a card that is not its target.
 #[test]
 fn rise_asks_about_a_commander_mutated_under_another_card() {
@@ -1196,7 +1196,7 @@ fn rise_asks_about_a_commander_mutated_under_another_card() {
     }
 }
 
-/// R7d. CR 712.21 + CR 903.9c: P0's commander Gisela is melded with Bruna into Brisela. The
+/// R7d. CR 713.8 + CR 903.9c: P0's commander Gisela is melded with Bruna into Brisela. The
 /// meld itself is staged with `perform_meld`.
 #[test]
 fn rise_asks_about_a_melded_commander_before_moving_either() {

@@ -2280,7 +2280,7 @@ fn finish_replacement_execute_epilogue(
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
         && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
-        // CR 800.4a + CR 701.68a + CR 733.1: losing the recipient abandons
+        // CR 800.4a + CR 734.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
         if matches!(
             cost_boundary,
@@ -2456,7 +2456,6 @@ fn handle_replacement_choice_inner(
             ProposedEvent::AddCounter {
                 placement: crate::types::proposed_event::CounterPlacement::Object {
                     object_id,
-                    counter_type: crate::types::counter::CounterType::Minus1Minus1,
                     ..
                 },
                 ..
@@ -2614,7 +2613,7 @@ fn handle_replacement_choice_inner(
     // pre-move incarnation and the exact proposed event. Capture this before
     // `continue_replacement` consumes the pending record.
     let parked_zone_change_delivery = state.pending_zone_change_delivery_from_replacement();
-    // CR 730.3: the batch or ChangeZone owner that parked this member is the
+    // CR 731.3: the batch or ChangeZone owner that parked this member is the
     // announcing owner of its resumed delivery, so a merged member's component
     // batch links back to it.
     let parked_member_owner = parked_zone_change_delivery.as_ref().and_then(|paused| {
@@ -2907,7 +2906,7 @@ fn handle_replacement_choice_inner(
                     // same single-authority classifier as the synchronous path, or
                     // a tail park returns early and the batch owner later reaches
                     // `drain_pending_batch_deliveries` with `terminal_completion:
-                    // None` (issue #10431). CR 730.3: when a merged member's
+                    // None` (issue #10431). CR 731.3: when a merged member's
                     // component batch parks, that child has taken its delivered
                     // events and is the active frame, so neither capture reaches
                     // the member's owner; the child's handback classifies it.
@@ -4480,7 +4479,7 @@ fn handle_replacement_choice_inner(
                     return Ok(wf);
                 }
             }
-            // CR 601.2h: a prevented Blight placement leaves this casting cost unpaid.
+            // CR 601.2h: a prevented counter placement leaves this casting cost unpaid.
             if pending_cast_blight.is_some() {
                 let cast = state
                     .pending_cast
@@ -5718,7 +5717,7 @@ fn conclude_token_copy_settlement(
             crate::types::game_state::TokenProjection::materialize(staged),
         );
         entry.name = settlement.staged_name.clone();
-        // CR 733: the journaled birth records the token that was actually created — the copy —
+        // CR 734: the journaled birth records the token that was actually created — the copy —
         // not the pre-copy entrant. The batch's remaining tokens continue from the continuation
         // captured before this settlement.
         if let Some(spec) = entry.copy_resume.as_mut() {
@@ -6636,7 +6635,7 @@ fn finish_copy_target_choice_entry(
     )
 }
 
-/// CR 714.3a + CR 614.12: fold a copy's own entry counters into the counters
+/// CR 715.3a + CR 614.12: fold a copy's own entry counters into the counters
 /// delivery collected for it. `retarget_intrinsic_entry_counters_to_copy` seeds
 /// one Lore counter for a copied Saga that lacks a synthesized
 /// `parse_saga_chapters` replacement (e.g. `OutsideGameCardEntry`); when the
@@ -7744,7 +7743,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -7919,7 +7918,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -8371,7 +8370,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
             | GameEvent::EmblemCreated { .. }
-            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
             | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
@@ -8870,7 +8869,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
             | GameEvent::EmblemCreated { .. }
-            // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+            // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
             | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
@@ -9042,7 +9041,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: a cancelled cast is the undone action itself, never a replacement candidate.
+        // CR 734.1: a cancelled cast is the undone action itself, never a replacement candidate.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }

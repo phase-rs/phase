@@ -103,7 +103,7 @@ fn resolve_stack(runner: &mut GameRunner) {
 }
 
 /// Start P0's turn 2 at its upkeep and advance into its precombat main, where
-/// CR 714.3c adds a lore counter and the next chapter triggers; resolve it.
+/// CR 715.3c adds a lore counter and the next chapter triggers; resolve it.
 fn fire_next_chapter(runner: &mut GameRunner) {
     {
         let state = runner.state_mut();
@@ -125,7 +125,7 @@ fn fire_next_chapter(runner: &mut GameRunner) {
 /// Declare `attackers` at P0's declare-attackers step and resolve the attack
 /// triggers. The step is reached by passing priority from the main phase:
 /// `advance_to_combat` would first re-run the precombat main phase's turn-based
-/// actions in place, putting a second lore counter on the Saga (CR 714.3c).
+/// actions in place, putting a second lore counter on the Saga (CR 715.3c).
 fn attack(runner: &mut GameRunner, attackers: &[ObjectId]) {
     drive_until(runner, |r| {
         matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. })
@@ -250,7 +250,7 @@ fn chapter_two_draws_once_per_listed_attacker() {
     );
 }
 
-/// CR 603.7e + CR 113.7a + CR 714.4: chapter III's delayed trigger is independent of its
+/// CR 603.7e + CR 113.7a + CR 715.4: chapter III's delayed trigger is independent of its
 /// source. The Saga is sacrificed as soon as chapter III leaves the stack, and a
 /// Kraken attacking later that turn still draws its controller a card.
 #[test]
@@ -266,7 +266,7 @@ fn chapter_three_trigger_outlives_the_sacrificed_saga() {
     assert_eq!(
         zone(&runner, saga),
         Zone::Graveyard,
-        "CR 714.4: the Saga is sacrificed after chapter III resolves"
+        "CR 715.4: the Saga is sacrificed after chapter III resolves"
     );
     assert_eq!(runner.state().delayed_triggers.len(), 1);
 
