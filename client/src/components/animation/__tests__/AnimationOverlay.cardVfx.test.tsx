@@ -246,7 +246,7 @@ function releaseFlightThroughCardFlight(spec: CardVfxSpec | undefined, replaceSu
     expect(flightVeilCovers(useAnimationStore.getState(), spec.objectId, "Battlefield")).toBe(false);
   } finally {
     if (!disposed) act(() => flight.dispose(true));
-    host.backTexture.dispose();
+    host.backTexture?.dispose();
     host.placeholderTexture.dispose();
   }
 }
