@@ -1609,6 +1609,7 @@ describe("commit-owned spell landing", () => {
     expect(spawnCastArc).not.toHaveBeenCalled();
     const surface = document.createElement("div");
     surface.dataset.permanentCard = String(X);
+    surface.dataset.objectIncarnation = String(after.incarnation);
     onTestFinished(() => surface.remove());
     surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
     Object.defineProperty(surface, "offsetWidth", { value: 63 });
