@@ -1899,7 +1899,8 @@ fn apply_only_payable_alternative_cost(
 /// `keyword_queue_before_targets`), the residual is owed with the rest of the
 /// total cost, on the deferred required cost the later offers already reserve
 /// (`unpaid_companion_costs`), and `finish_pending_cost_or_cast` pays it once
-/// they are answered. With nothing left to announce, it is paid now.
+/// they are answered. With nothing left to announce, it is staged now
+/// (`stage_spell_cost`).
 fn settle_elected_alternative_residual(
     state: &mut GameState,
     player: PlayerId,
@@ -10375,8 +10376,10 @@ impl SpellPaymentResources {
     fn independent(&self, cost: &AbilityCost) -> bool {
         match cost {
             AbilityCost::PayLife { .. } => self.life_is_additive(),
-            AbilityCost::PayEnergy { .. } => true,
-            AbilityCost::Mana { .. }
+            // Nothing else in the queue spends energy, so it settles last and
+            // stays unpaid while another leg waits for a choice.
+            AbilityCost::PayEnergy { .. }
+            | AbilityCost::Mana { .. }
             | AbilityCost::ManaDynamic { .. }
             | AbilityCost::Tap
             | AbilityCost::Untap
@@ -10511,6 +10514,11 @@ fn continue_prepaid_spell(
         .iter()
         .filter(|leg| resources.independent(&leg.cost))
         .count();
+    let energy = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter(|leg| matches!(leg.cost, AbilityCost::PayEnergy { .. }))
+        .count();
     // CR 601.2h: reveal before moving a shared card. Preserve declaration
     // order among moves. The joint check protects later, narrower filters.
     pending
@@ -10519,9 +10527,11 @@ fn continue_prepaid_spell(
         .sort_by_key(|leg| match leg.cost {
             _ if resources.independent(&leg.cost) => 0,
             AbilityCost::Reveal { .. } | AbilityCost::PayLife { .. } => 1,
+            AbilityCost::PayEnergy { .. } => 3,
             _ => 2,
         });
-    let dependent = &pending.unpaid_spell_costs.make_contiguous()[independent..];
+    let queue = pending.unpaid_spell_costs.make_contiguous();
+    let dependent = &queue[independent..queue.len() - energy];
     if dependent.windows(2).all(|pair| pair[0] == pair[1]) {
         return pay_spell_costs_in_order(state, player, *pending, &mut Vec::new(), events);
     }
@@ -10565,8 +10575,9 @@ fn charge_payment_search(budget: &mut usize, work: usize) -> Result<(), EngineEr
     Ok(())
 }
 
-/// Only branch within the order-sensitive suffix. Indices are relative
-/// to the queue remaining at each decision.
+/// Only branch within the order-sensitive legs, between the independent
+/// prefix and the energy at the end. Indices are relative to the queue
+/// remaining at each decision.
 fn next_payment_order(
     pending: &PendingCast,
     path: &mut Vec<usize>,
@@ -10592,6 +10603,9 @@ fn next_payment_order(
         charge_payment_search(budget, index + 1)?;
         remaining.insert(index, leg);
         'candidate: for i in index + 1..remaining.len() {
+            if matches!(remaining[i].cost, AbilityCost::PayEnergy { .. }) {
+                break;
+            }
             for prior in remaining.range(..=index) {
                 charge_payment_search(budget, 1)?;
                 if *prior == remaining[i] {
@@ -49924,6 +49938,44 @@ its replicate cost was paid.)\nDraw a card.";
             assert!(pending.ability.cost_paid_object.is_none());
             assert!(state.objects[&spell].cast_cost_paid_object.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod payment_order_tests {
+    use super::*;
+    use crate::types::game_state::UnpaidSpellCost;
+
+    /// CR 601.2h: the search tries every order of the costs that can affect
+    /// each other, and leaves energy after them in each one.
+    #[test]
+    fn a_payment_order_search_leaves_energy_last() {
+        let ability = ResolvedAbility::new(
+            Effect::unimplemented("Test", ""),
+            Vec::new(),
+            ObjectId(1),
+            PlayerId(0),
+        );
+        let mut pending = PendingCast::new(ObjectId(1), CardId(1), ability, ManaCost::NoCost);
+        pending.unpaid_spell_costs = [
+            AbilityCost::CollectEvidence { amount: 4 },
+            AbilityCost::Mill { count: 1 },
+            AbilityCost::PayEnergy {
+                amount: QuantityExpr::Fixed { value: 1 },
+            },
+        ]
+        .map(|cost| UnpaidSpellCost {
+            origin: AdditionalCostOrigin::Other,
+            cost,
+            source: SpellCostSource::Other,
+        })
+        .into();
+        let mut budget = RESERVATION_PROBE_BUDGET;
+        let mut path = vec![0, 0, 0];
+        assert!(next_payment_order(&pending, &mut path, 0, &mut budget).unwrap());
+        assert_eq!(path, [1], "the two moves swap; energy stays behind them");
+        path.extend([0, 0]);
+        assert!(!next_payment_order(&pending, &mut path, 0, &mut budget).unwrap());
     }
 }
 
