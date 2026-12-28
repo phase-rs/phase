@@ -162,6 +162,12 @@ fn advance(r: &mut GameRunner, player: PlayerId, phase: Phase) {
                 attacks: vec![],
                 bands: vec![],
             },
+            // CR 805.6a: the opposing team chooses the order of its draws.
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                }
+            }
             _ => GameAction::PassPriority,
         };
         r.act(action).unwrap();

@@ -38617,6 +38617,9 @@ fn resolve_chain_body(
                     .copy_token_at_child_boundary(child_stack_start)
                     .is_some()
                 || state
+                    .resolution_stack
+                    .token_event_delivery_at_child_boundary(child_stack_start)
+                || state
                     .active_repeat_for()
                     .is_some_and(|frame| frame.staged_copies.is_some())
                 || deal_damage::is_multi_event_damage_instruction(&ability.effect))
@@ -38629,6 +38632,8 @@ fn resolve_chain_body(
                 // producer's batch frame; a battlefield move must finish its entry
                 // replacements before its later instructions (Flash's payment);
                 // a copy-token producer parks its own batch owner at that boundary;
+                // a token creation of several batches parks the rest of its event there, and
+                // "they" are every token of that event;
                 // a die roll parks its DieRoll frame, and a gift delivery
                 // (`gift_delivery::resolve`) its own completion, at the boundary captured
                 // before the producer, so the rest of the chain is inserted outside both.
