@@ -10,7 +10,7 @@ When a permanent left the battlefield, v0.149.0 first swapped a double-faced
 card back to its front face, then ran `prune_controller_controls_source_on_leave`
 on the face that was up. So the lock Spider-Woman, Secret Agent had put on the
 back face stayed in the stored face. In the hand the card has only the
-characteristics of its front face (CR 712.8a). In this game P0
+characteristics of its front face (CR 712.6a). In this game P0
 casts Fable of the Mirror-Breaker, whose chapter III turns it into Reflection of
 Kiki-Jiki. P1 casts Spider-Woman, Secret Agent with flash targeting the
 Reflection, which taps and locks it. P0 casts Unsummon to return the Fable to

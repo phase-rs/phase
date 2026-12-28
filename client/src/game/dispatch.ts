@@ -592,7 +592,7 @@ export function waitingForActorMatches(
   if (typeof data !== "object" || data === null) return false;
 
   // `waitingPlayer` is the one authority for which field names the seat asked.
-  // CR 723: under a turn-control effect (Emrakul, the Promised End;
+  // CR 724: under a turn-control effect (Emrakul, the Promised End;
   // Mindslaver; etc.) that seat can differ from the authenticated actor
   // actually submitting (the controller). The engine keeps
   // `gameState.priority_player` synced to the authorized submitter for every

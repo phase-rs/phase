@@ -801,7 +801,7 @@ where
         // closed choice domain that feeds the chosen-name form) is extracted by
         // the caller's visitor closure (`printed_cards::collect_conjure_names`).
         Effect::CreateCardCopyByName { .. } => {}
-        // CR 701.42 / CR 712.4b: the melded permanent presents the `result`
+        // CR 701.42 / CR 713.1b: the melded permanent presents the `result`
         // card's characteristics, but `result` is an outside-the-game third card.
         // Its name is extracted by the caller's visitor closure
         // (`printed_cards::collect_conjure_names`), which seeds it so

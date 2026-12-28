@@ -3,7 +3,7 @@ use crate::types::ability::{EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CopiedCardData, GameState};
 
-/// CR 719.3a + CR 719.3b: mark the permanent solved independently of its copy effects.
+/// CR 720.3a + CR 720.3b: mark the permanent solved independently of its copy effects.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,

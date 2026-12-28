@@ -1,4 +1,4 @@
-//! CR 603.3 + CR 732.2a — which answers a trigger-driven period the trace offers carries from the
+//! CR 603.3 + CR 733.2a — which answers a trigger-driven period the trace offers carries from the
 //! cycle that performed it.
 //!
 //! Two boards, because their prompt sets are disjoint apart from the ordering prompt: Board A
@@ -185,7 +185,7 @@ fn board_b_performed(accepts: usize) -> Option<Performed> {
     ))
 }
 
-/// CR 732.2a — **the two boards' answer classes are disjoint apart from the ordering prompt**,
+/// CR 733.2a — **the two boards' answer classes are disjoint apart from the ordering prompt**,
 /// which is why neither board alone satisfies R1. Asserted on the offered spans themselves rather
 /// than inherited from the measurement that chose the boards.
 #[test]
