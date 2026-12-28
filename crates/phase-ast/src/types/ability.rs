@@ -6256,6 +6256,16 @@ impl AbilityDefinition {
             concession: self.activation_mana_spend_concession?,
         })
     }
+
+    /// CR 113.2c + CR 609.4b: this ability as worded, without the provider stamp,
+    /// re-donation lineage and payment rider that record how it was acquired.
+    pub fn without_acquisition(mut self) -> Self {
+        self.granting_object = None;
+        self.grant_chain.clear();
+        self.activated_ability_grant = None;
+        self.activation_mana_spend_concession = None;
+        self
+    }
 }
 
 impl ManaSpendPermission {
@@ -23344,6 +23354,16 @@ impl AbilityCost {
                 TapStateChange::Tap => vec![CostCategory::TapsOtherCreatures],
                 TapStateChange::Untap => vec![CostCategory::UntapsOtherPermanents],
             },
+            // CR 107.7 + CR 606.4: the variable `[−X]` loyalty symbol means
+            // "Remove X loyalty counters from this permanent", and CR 606.2
+            // makes its ability a loyalty ability. That cost pays loyalty, as
+            // `[−N]` does, and is paid by removing counters, so it reports both.
+            // `is_loyalty_ability_cost` is the single authority for the shape;
+            // every other counter removal has no loyalty symbol in its cost
+            // (CR 606.2), so it only removes counters.
+            AbilityCost::RemoveCounter { .. } if is_loyalty_ability_cost(self) => {
+                vec![CostCategory::PaysLoyalty, CostCategory::RemovesCounters]
+            }
             AbilityCost::RemoveCounter { .. } => vec![CostCategory::RemovesCounters],
             AbilityCost::PayEnergy { .. } => vec![CostCategory::PaysEnergy],
             AbilityCost::PaySpeed { .. } => vec![CostCategory::PaysSpeed],
@@ -31769,6 +31789,9 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: the removal names a printed ability slot, not a quantity —
+        // no count-derived target slot, exactly like `RemoveAllAbilities`.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -33481,6 +33504,13 @@ fn default_two_i32() -> i32 {
     2
 }
 
+/// CR 707.10e: The object named as the copy's target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyTargetReferent {
+    /// CR 400.7: The same permanent that supplied the trigger.
+    SourcePermanent,
+}
+
 /// CR 707.10c: Whether a copy effect grants its controller the choice to pick
 /// new targets for the copy. Only effects whose Oracle text states "you may
 /// choose new targets for the copy/copies" permit retargeting; a bare "copy"
@@ -33497,6 +33527,23 @@ pub enum CopyRetargetPermission {
     /// creatures"). No player choice — the member-driven `repeat_for` loop binds
     /// the target before the copy is created.
     RetargetEachCopyToIterationMember,
+    /// CR 707.10e: Every target must legally designate this object.
+    Specified { referent: CopyTargetReferent },
+}
+
+impl Effect {
+    /// CR 707.10e: The object a copy made by this effect must target, if any.
+    pub fn specified_copy_target(&self) -> Option<CopyTargetReferent> {
+        let Self::CopySpell { retarget, .. } = self else {
+            return None;
+        };
+        match retarget {
+            CopyRetargetPermission::Specified { referent } => Some(*referent),
+            CopyRetargetPermission::KeepOriginalTargets
+            | CopyRetargetPermission::MayChooseNewTargets
+            | CopyRetargetPermission::RetargetEachCopyToIterationMember => None,
+        }
+    }
 }
 
 /// CR 611.2c: Which of a donor object's abilities a resolution-time
@@ -43750,9 +43797,9 @@ pub enum EffectOutcomeSignal {
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
 /// [`AbilityCondition::AbilityUseCountThisTurn`] reads.
 ///
-/// The `Resolved` tally is keyed `(source_id, ability_index)` while the
-/// `Activated` tally is keyed by the per-acquisition `AbilityUsageKey`
-/// (CR 602.5c); both clear together at end-of-turn cleanup. They differ only
+/// The `Resolved` tally keys an activated ability by its announced
+/// `AbilityUsageKey`, as the `Activated` tally does (CR 602.5c), and any other
+/// ability by its source and slot; both clear together at end-of-turn cleanup. They differ only
 /// in which point of an ability's life increments them. The distinction is
 /// rules-visible: an activation that is countered before it resolves still
 /// counts as an activation (CR 602.2a puts the ability on the stack at
@@ -44311,8 +44358,8 @@ pub enum AbilityCondition {
     /// condition under CR 603.4) gating on how many times THIS printed ability
     /// has been used so far this turn.
     ///
-    /// Both tallies this reads are keyed by the same `(source_id,
-    /// ability_index)` pair, are cleared together at end-of-turn cleanup, and
+    /// Both tallies this reads key an activated ability by the same
+    /// `AbilityUsageKey`, are cleared together at end-of-turn cleanup, and
     /// address the same subject — one printed ability on one object — so
     /// `tally` is a leaf parameter here rather than a second variant:
     ///
@@ -50692,6 +50739,84 @@ pub enum ContinuousModification {
         replacement: Box<ReplacementDefinition>,
     },
     RemoveAllAbilities,
+    /// CR 113.10 + CR 613.1f + CR 611.2a: removal of ONE named activated
+    /// ability, as opposed to `RemoveAllAbilities`' total wipe.
+    ///
+    /// **Authorizing rule: CR 113.10** — "Effects can add or remove abilities of
+    /// objects… An effect that removes an ability will state that the object
+    /// 'loses' that ability." CR 613.1f is the LAYER it applies in (layer 6,
+    /// ability-removing effects) and CR 113.10b ("effects that remove an ability
+    /// remove all instances of it") is why the apply arm strips every
+    /// structurally-equal instance rather than one position.
+    ///
+    /// Written by "<object> loses this ability": twelve Licids ("This
+    /// creature loses this ability and becomes an Aura enchantment with enchant
+    /// creature"); Flanking Licid's "instead of a creature" clause gets none
+    /// until its type exclusion is modelled. Great Fang Chroniclers
+    /// prints the same clause as an intra-sentence ", then this creature loses
+    /// this ability" tail, which `split_comma_clause_boundary` does not yet cut,
+    /// so that card produces nothing today and is covered only by the
+    /// two-sentence parser tests in
+    /// `phase-parser/src/parser/oracle_effect/tests.rs`.
+    ///
+    /// CR 113.7a lets the activated ability that installs this effect finish
+    /// resolving after it has removed itself: once activated, the ability exists
+    /// on the stack independently of its source. Neither printed text states a
+    /// duration, so per CR 611.2a the installing effect carries
+    /// `Duration::Permanent` — it lasts until the end of the game, or, for a
+    /// Licid, until its CR 116.2c "pay {X} to end this effect" permission is
+    /// taken (`calming_licid_loses_its_own_ability_when_it_becomes_an_aura`
+    /// drives that path).
+    ///
+    /// # Identity: two representations, one consumer
+    ///
+    /// `ability_index` is the PARSE-TIME representation and the card-data wire
+    /// shape. It addresses the printed activated-ability track (CR 602.1) and is
+    /// the index convention `RetainPrintedAbilityFromSource` already uses: baked
+    /// as `None` by the clause lowerer — which does not know its own printed
+    /// position — and resolved post-assembly by
+    /// `oracle_ir::doc::stamp_printed_ability_slot`, the same pass CR 707.9a's
+    /// copy-except retains use. `None` means "this clause names no printed
+    /// activated-ability slot" — a triggered ability's body, whose "this
+    /// ability" lives in `base_trigger_definitions` (CR 603.1 vs CR 602.1). No
+    /// printed card produces the `None` form today.
+    ///
+    /// `ability` is the ANNOUNCEMENT-BOUND identity and the only thing the
+    /// layer arm reads. CR 602.2a creates an activated ability on the stack at
+    /// announcement with "the text of the ability that created it", and
+    /// CR 113.7a makes it independent of its source from then on — so "this
+    /// ability" is the activated ability as it was announced, and nothing the
+    /// source's ability list does afterwards changes it.
+    /// `casting::record_activation_announcement` binds it
+    /// (`ResolvedAbility::bind_source_ability_removal_recursive`) from the
+    /// announced live slot, so it rides the stack object, its copies
+    /// (CR 707.10) and every continuation of the chain.
+    ///
+    /// A printed slot cannot be that identity. The same `AbilityDefinition` can
+    /// be GAINED by another object (Agatha's Soul Cauldron exiling a Licid and
+    /// donating its ability; Necrotic Ooze, Experiment Kraj, Myr Welder and the
+    /// rest of that family), where it occupies a live slot whose number says
+    /// nothing about the recipient's printed list. And the source's live list
+    /// can change while the ability waits on the stack: a Turn to Frog response
+    /// empties it, a Mirrorweave response replaces it with a copied creature's.
+    /// Re-reading the source at resolution would then bind nothing (and the
+    /// ability returns when Frog ends) or bind an unrelated ability.
+    ///
+    /// `None` resolves to nothing (CR 609.3: an effect does only as much as it
+    /// can). That is the fail-closed state for every path that never reaches the
+    /// announcement binding: a printed `StaticDefinition` carrying this
+    /// modification (gathered by `def_index`, never bound), a parse-time
+    /// value decoded from card data, an unstamped clause (`ability_index:
+    /// None`), and a triggered ability's body (never announced). The binding is
+    /// read from a live ability whose own nested modifications are parser
+    /// values, so the embedded definition always carries `ability: None` — the
+    /// nesting is one level deep by construction and cannot recurse.
+    RemoveSourceAbility {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability: Option<Box<AbilityDefinition>>,
+    },
     AddType {
         core_type: CoreType,
     },
@@ -58766,6 +58891,91 @@ mod tests {
 
             for (label, cost, expected) in cases {
                 assert_eq!(cost.categories(), expected, "{label}");
+            }
+        }
+
+        /// CR 107.7 + CR 606.2 + CR 606.4: the variable `[−X]` loyalty cost pays
+        /// loyalty, as `[−N]` does, and is paid by removing counters. Only the
+        /// shape `is_loyalty_ability_cost` recognizes gains `PaysLoyalty`: a
+        /// fixed count, a targeted or among-objects removal, and X of another
+        /// counter kind have no loyalty symbol (CR 606.2) and only remove counters.
+        #[test]
+        fn minus_x_loyalty_cost_pays_loyalty_and_no_other_counter_removal_does() {
+            let loyalty = || CounterMatch::OfType(CounterType::Loyalty);
+            let minus_x = AbilityCost::RemoveCounter {
+                count: REMOVE_COUNTER_COST_X,
+                counter_type: loyalty(),
+                target: None,
+                selection: CounterCostSelection::SingleObject,
+            };
+            assert_eq!(
+                minus_x.categories(),
+                [CostCategory::PaysLoyalty, CostCategory::RemovesCounters]
+            );
+            // CR 118.7: a raised `[−X]` cost keeps both beside its added mana.
+            let taxed = AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::zero(),
+                    },
+                    minus_x,
+                ],
+            };
+            assert_eq!(
+                taxed.categories(),
+                [
+                    CostCategory::ManaOnly,
+                    CostCategory::PaysLoyalty,
+                    CostCategory::RemovesCounters
+                ]
+            );
+
+            let others = [
+                (
+                    "fixed count",
+                    AbilityCost::RemoveCounter {
+                        count: 1,
+                        counter_type: loyalty(),
+                        target: None,
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+                (
+                    "targeted",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: loyalty(),
+                        target: Some(TargetFilter::Any),
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+                (
+                    "among objects",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: loyalty(),
+                        target: None,
+                        selection: CounterCostSelection::AmongObjects,
+                    },
+                ),
+                (
+                    "another counter kind",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: CounterMatch::OfType(CounterType::Generic(
+                            "charge".to_string(),
+                        )),
+                        target: None,
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+            ];
+            for (label, cost) in others {
+                assert_eq!(
+                    cost.categories(),
+                    [CostCategory::RemovesCounters],
+                    "{label}"
+                );
             }
         }
 

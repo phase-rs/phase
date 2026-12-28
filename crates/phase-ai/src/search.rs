@@ -439,8 +439,9 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
-    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
+    let live_state = state;
+    let state = &*ai_decision_state(live_state, ai_player);
     session.note_reversed_casts(state, ai_player);
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -519,6 +520,14 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    let mut root_scoring = RootScoringContext::default();
+    if let Some(action) = root_scoring
+        .land_return(state, ai_player, config, Some(contract))
+        .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if let Some(action) = take_zero_place_follow_up(state, session, contract) {
         return direct(Some(action));
     }
@@ -542,7 +551,7 @@ fn choose_action_with_session_inner(
             issued_domain()
                 .into_iter()
                 .find(|action| matches!(action, GameAction::ChooseTarget { .. }))
-                .or_else(|| fallback_action(state, config, contract))
+                .or_else(|| fallback_with_deadline(state, config, contract, root_scoring.shared()))
                 .and_then(bind_specialist),
         );
     }
@@ -673,7 +682,9 @@ fn choose_action_with_session_inner(
         }
     }
 
-    if let Some(action) = take_fetch_follow_up(state, session, contract) {
+    // The follow-up is bound to the exact window it was certified for, which
+    // can name a teammate, so it is matched against the live state.
+    if let Some(action) = take_fetch_follow_up(live_state, session, contract) {
         return direct(Some(action));
     }
 
@@ -681,13 +692,18 @@ fn choose_action_with_session_inner(
     // Answer its finite engine-issued consent domain directly so tactical
     // scoring cannot randomly select Decline when Grant is available.
     if matches!(state.waiting_for, WaitingFor::ResolveAllConsent { .. }) {
-        return direct(fallback_action(state, config, contract).and_then(bind_specialist));
+        return direct(
+            fallback_with_deadline(state, config, contract, root_scoring.shared())
+                .and_then(bind_specialist),
+        );
     }
 
     // One decision, one lethal-reach certification: decided here for the
     // whole ensemble, inside its information model and its shared budget, and
     // never again by the scorer below or by any sampled world it runs.
-    let ensemble_deadline = ensemble_deadline(config);
+    let ensemble_deadline = root_scoring
+        .shared()
+        .unwrap_or_else(|| ensemble_deadline(config));
     let root_domain = RootPriorityDomain::new(state, ai_player);
     let root_answer =
         certified_lethal_action(config, ensemble_deadline, &root_domain, Some(contract))
@@ -745,7 +761,6 @@ fn choose_action_with_session_inner(
         priority_shortcut,
     };
     let mut draw = SelectionDraw::default();
-    let mut root_scoring = RootScoringContext::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
         let mut scored = score_candidates_uncertified(
             &root_domain,
@@ -793,7 +808,7 @@ fn choose_action_with_session_inner(
         // No valid candidates from search — fall back to a safe escape action
         // so the game never deadlocks waiting for the AI.
         return direct(
-            fallback_action(state, config, contract)
+            fallback_with_deadline(state, config, contract, root_scoring.shared())
                 .filter(|action| root_action_is_allowed(state, ai_player, action))
                 .filter(|action| {
                     durable_pact_routes || !is_certified_pact_root(state, ai_player, action)
@@ -2138,7 +2153,7 @@ fn zero_counter_payment_owed_by(state: &GameState, payer: PlayerId) -> bool {
 /// not invent actions from legal-action enumeration order (#6393).
 ///
 /// `config` supplies policy penalties used by selection escapes (e.g. sacrifice
-/// value ordering); difficulty/search knobs are unused here.
+/// value ordering) and the deadline for mandatory return selection.
 ///
 /// `contract` is the engine-issued action domain for this decision — the SAME
 /// instance that will gate whatever this function returns. Selection escapes
@@ -2150,6 +2165,19 @@ pub fn fallback_action(
     config: &AiConfig,
     contract: &AiDecisionContract,
 ) -> Option<GameAction> {
+    fallback_with_deadline(state, config, contract, None)
+}
+
+fn fallback_with_deadline(
+    state: &GameState,
+    config: &AiConfig,
+    contract: &AiDecisionContract,
+    deadline: Option<engine::util::Deadline>,
+) -> Option<GameAction> {
+    let mut root = RootScoringContext {
+        deadline,
+        ..Default::default()
+    };
     let gate = |action: Option<GameAction>| {
         action.filter(|action| contract.contains_action(state, action))
     };
@@ -2160,6 +2188,11 @@ pub fn fallback_action(
             .find(|candidate| predicate(&candidate.action))
             .map(|candidate| candidate.action.clone())
     };
+    if let Some(action) =
+        gate(root.land_return(state, contract.semantic_owner, config, Some(contract)))
+    {
+        return Some(action);
+    }
     // CR 605.3b: A sacrificial mana prompt is an explicit payment decision,
     // not a generic pending-cast failure. Pick only an engine-issued source or
     // the exact BackToManaPayment escape; never synthesize CancelCast here.
@@ -3533,7 +3566,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, ai_player);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -3559,7 +3592,11 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, ai_player);
+    let mut root = RootScoringContext::default();
+    if let Some(action) = root.land_return(state, ai_player, config, None) {
+        return vec![(action, 1.0)];
+    }
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
     if !choice_moves_permanents(state) && has_certified_pact_root(state, ai_player) {
@@ -3569,7 +3606,7 @@ pub fn score_candidates_for_parallel_worker(
     let session = session
         .cloned()
         .unwrap_or_else(|| AiSession::arc_from_game(state));
-    let mut scored = score_candidates_with_session(state, ai_player, config, &session);
+    let mut scored = score_after_land_return(state, ai_player, config, &session, root);
     scored.retain(|(_, score)| score.is_finite());
     scored
 }
@@ -3649,6 +3686,20 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    let mut root = RootScoringContext::default();
+    if let Some(action) = root.land_return(state, ai_player, config, None) {
+        return vec![(action, 1.0)];
+    }
+    score_after_land_return(state, ai_player, config, session, root)
+}
+
+fn score_after_land_return(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+    mut root: RootScoringContext,
+) -> Vec<(GameAction, f64)> {
     // Both scored and direct decisions evaluate the original public piles.
     // A determinized library can replace an unindexed reveal with a random face.
     if let Some(action) =
@@ -3665,7 +3716,7 @@ pub(crate) fn score_candidates_with_session(
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
     // information model and its shared budget.
-    let deadline = ensemble_deadline(config);
+    let deadline = root.shared().unwrap_or_else(|| ensemble_deadline(config));
     let root_domain = RootPriorityDomain::new(state, ai_player);
     if let Some(action) = certified_lethal_action(config, deadline, &root_domain, None) {
         return vec![(action, 1.0)];
@@ -3678,7 +3729,7 @@ pub(crate) fn score_candidates_with_session(
         config,
         session,
         deadline,
-        &mut RootScoringContext::default(),
+        &mut root,
         RootReuse::Fresh,
         PromptAnswerValidation::EachCandidate,
     )
@@ -3692,8 +3743,21 @@ pub(crate) fn score_candidates_with_session(
 /// deterministic and K-bounded solely by nodes. Without determinization there
 /// is no shared ensemble budget: each search builds its own deadline.
 fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
-    if config.search.determinization_samples == 0 || config.execution_mode.is_measurement() {
+    if config.search.determinization_samples == 0 {
         return engine::util::Deadline::none();
+    }
+    decision_deadline(config, None)
+}
+
+fn decision_deadline(
+    config: &AiConfig,
+    shared: Option<engine::util::Deadline>,
+) -> engine::util::Deadline {
+    if config.execution_mode.is_measurement() {
+        return engine::util::Deadline::none();
+    }
+    if let Some(deadline) = shared {
+        return deadline;
     }
     match config.search.time_budget_ms {
         Some(ms) => engine::util::Deadline::after(ms),
@@ -3720,6 +3784,30 @@ struct RootScoringContext {
 }
 
 impl RootScoringContext {
+    /// Reuse the chooser's exact domain. Score-only callers issue once, after recognition.
+    fn land_return(
+        &mut self,
+        state: &GameState,
+        owner: PlayerId,
+        config: &AiConfig,
+        contract: Option<&AiDecisionContract>,
+    ) -> Option<GameAction> {
+        let prompt = engine::ai_support::mandatory_land_return_prompt(state, owner)?;
+        let deadline = decision_deadline(config, self.shared());
+        self.start(deadline);
+        let issued;
+        let contract = if let Some(contract) = contract {
+            contract
+        } else {
+            issued = AiDecisionContract::issue(state, owner);
+            &issued
+        };
+        crate::policies::SelfBounceTargetPolicy::best_issued_land_return(
+            state, prompt, contract, deadline,
+        )
+        .filter(|action| contract.contains_action(state, action))
+    }
+
     /// The deadline an earlier pass started, if any.
     fn shared(&self) -> Option<engine::util::Deadline> {
         self.deadline
@@ -8460,6 +8548,76 @@ mod tests {
         );
     }
 
+    /// CR 805.5a: an AI teammate may act while the shared window names the
+    /// human. Both chooser paths the browser uses (the direct proposal and the
+    /// pool worker's scores) must offer its spells and not only the pass, and
+    /// the engine must accept the chosen action as that teammate's.
+    #[test]
+    fn ai_teammate_casts_while_the_window_names_the_human() {
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a12);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P1, "Island", Zone::Battlefield, &db);
+        }
+        let phantom = scenario.add_real_card(P1, "Phantom Monster", Zone::Hand, &db);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+            "the window must name the human, got {:?}",
+            runner.state().waiting_for
+        );
+        let casts_phantom = |action: &GameAction| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == phantom);
+        for difficulty in [AiDifficulty::Easy, AiDifficulty::Medium] {
+            let config = create_config(difficulty, Platform::Wasm);
+            let scored = score_candidates_for_parallel_worker(runner.state(), P1, &config, None);
+            assert!(
+                scored.iter().any(|(action, _)| casts_phantom(action)),
+                "{difficulty:?}: the worker must score the teammate's spell, got {scored:?}"
+            );
+        }
+
+        let config = create_config(AiDifficulty::Medium, Platform::Wasm);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(7);
+        let contract = AiDecisionContract::issue(runner.state(), P1);
+        let action = choose_action_with_issued_contract(
+            runner.state(),
+            &config,
+            &mut rng,
+            &session,
+            &contract,
+        )
+        .expect("the teammate owes a decision");
+        assert!(
+            casts_phantom(&action),
+            "the teammate must develop on its team's turn, got {action:?}"
+        );
+        let applied = engine::ai_support::apply_ai_action_proposal(
+            runner.state_mut(),
+            &contract,
+            P1,
+            action,
+            0,
+        );
+        assert!(
+            matches!(
+                applied,
+                engine::ai_support::AiProposalApplication::AppliedAction { .. }
+            ),
+            "the engine must accept the teammate's cast, got {applied:?}"
+        );
+    }
+
     /// CR 805.4a: with equal hands and lands, a teammate of the active player
     /// scores casting and passing on their shared turn as the active player does.
     #[test]
@@ -12668,6 +12826,128 @@ mod tests {
         let out = finalize_mean(acc, counts, 2);
         assert_eq!(out[0], (GameAction::PassPriority, 3.0)); // (2+4)/2
         assert_eq!(out[1], (GameAction::CancelCast, 8.0)); // (6+10)/2
+    }
+
+    #[test]
+    fn land_return_session_keeps_deadline_and_skips_validation() {
+        use engine::game::{
+            filter::{link_store_work, reset_link_store_work},
+            perf_counters as perf,
+        };
+        use engine::util::Deadline;
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = s.add_real_card(P0, "Arid Archway", Zone::Hand, &db);
+        let first = s.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let desert = s.add_real_card(P0, "Desert", Zone::Battlefield, &db);
+        let top = s.add_real_card(P0, "Shock", Zone::Library, &db);
+        let mut r = s.build();
+        r.state_mut().objects.get_mut(&desert).unwrap().tapped = true;
+        r.act(GameAction::PlayLand {
+            object_id: source,
+            card_id: r.state().objects[&source].card_id,
+        })
+        .unwrap();
+        r.resolve_top();
+        let st = r.state();
+        assert!(matches!(
+            st.waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, .. }
+        ));
+        let contract = AiDecisionContract::issue(st, P0);
+        let select = |id| GameAction::SelectCards { cards: vec![id] };
+        let counters = || {
+            let t = perf::play_trace_counters();
+            (
+                perf::snapshot().state_clone_for_legality,
+                t.boundary_entries + t.probe_entries + t.nested_applies,
+            )
+        };
+        let before = counters();
+        assert!(PlannerServices::simulation_accepts(st, &select(desert)));
+        let baseline = counters();
+        assert!(baseline.0 > before.0 && baseline.1 > before.1);
+        let session = AiSession::arc_from_game(st);
+        let mut cfg = create_config(AiDifficulty::Hard, Platform::Native);
+        let deadline = Deadline::after(0);
+        let mut root = RootScoringContext::default();
+        root.start(deadline);
+        reset_link_store_work();
+        assert_eq!(
+            root.land_return(st, P0, &cfg, Some(&contract)),
+            Some(select(first))
+        );
+        assert_eq!(
+            fallback_with_deadline(st, &cfg, &contract, Some(deadline)),
+            Some(select(first))
+        );
+        cfg.search.time_budget_ms = Some(0);
+        assert_eq!(
+            score_candidates_with_session(st, P0, &cfg, &session),
+            vec![(select(first), 1.0)]
+        );
+        assert_eq!(link_store_work().scans, 0);
+        let scores = score_candidates_with_session(st, P0, &cfg.into_measurement(42), &session);
+        assert_eq!(scores, vec![(select(desert), 1.0)]);
+        assert_eq!(link_store_work().scans, 1);
+        assert_eq!(counters(), baseline);
+        r.act(scores[0].0.clone()).unwrap();
+        // CR 701.25a: after the return, the controller looks at the top card for surveil.
+        assert!(
+            matches!(&r.state().waiting_for,WaitingFor::SurveilChoice{player:P0,cards} if cards==&[top])
+        );
+        r.act(GameAction::SelectCards { cards: vec![] }).unwrap();
+        assert_eq!(r.state().objects[&top].zone, Zone::Graveyard);
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+    }
+
+    #[test]
+    fn land_return_refusal_keeps_started_deadline() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let sky = s.add_real_card(P0, "Kor Skyfisher", Zone::Hand, &db);
+        let m = s.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        s.add_real_card(P0, "Island", Zone::Battlefield, &db);
+        s.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::Colorless]
+                .into_iter()
+                .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut r = s.build();
+        r.cast(sky).resolve();
+        let st = r.state();
+        assert!(matches!(
+            st.waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, .. }
+        ));
+        let session = AiSession::arc_from_game(st);
+        let deadline = engine::util::Deadline::after(0);
+        let mut root = RootScoringContext::default();
+        root.start(deadline);
+        let cfg = create_config(AiDifficulty::Hard, Platform::Native);
+        engine::game::filter::reset_link_store_work();
+        assert!(root.land_return(st, P0, &cfg, None).is_none());
+        assert_eq!(engine::game::filter::link_store_work().scans, 0);
+        ROOT_SEARCH_DEADLINES.with_borrow_mut(Vec::clear);
+        let scored = score_after_land_return(st, P0, &cfg, &session, root);
+        assert!(scored
+            .iter()
+            .any(|(a, _)| *a == GameAction::SelectCards { cards: vec![m] }));
+        ROOT_SEARCH_DEADLINES
+            .with_borrow(|deadlines| assert_eq!(deadlines.as_slice(), &[deadline]));
+        r.act(GameAction::SelectCards { cards: vec![m] }).unwrap();
+        assert_eq!(r.state().objects[&m].zone, Zone::Hand);
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
     }
 
     #[test]

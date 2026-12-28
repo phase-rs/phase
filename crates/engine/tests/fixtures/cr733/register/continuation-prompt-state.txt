@@ -2436,6 +2436,7 @@ waiting_for	command_scopes	Continuation/prompt state	install/clear the exact vis
 waiting_for	command_scopes	Turn/combat/game outcome	priority/game-over handoff only; disjoint from a suspended resolution frame.
 waiting_for	composition_policy	top-frame semantic transition only; retain exact prompt source/answer and never reconstruct from effect text.
 waiting_for	excluded_clone_site_ids	-
+waiting_for	excluded_non_gamestate_site_ids	crates/engine/src/ai_support/context.rs:41:ai_decision_state:seated:assign
 waiting_for	excluded_non_gamestate_site_ids	crates/engine/src/ai_support/mod.rs:1336:resolve_mana_option_for_trigger_probe:probe:assign
 waiting_for	excluded_non_gamestate_site_ids	crates/engine/src/ai_support/mod.rs:1760:shortcut_probe:probe_state:assign
 waiting_for	excluded_non_gamestate_site_ids	crates/engine/src/ai_support/mod.rs:2133:priority_response_available:scratch:assign

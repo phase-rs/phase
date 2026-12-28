@@ -82,7 +82,7 @@ pub struct CandidateAction {
     pub metadata: ActionMetadata,
 }
 
-const SELECTION_POOL_CAP: usize = 12;
+pub(super) const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
 /// With up to 15 name representatives, every legal representative singleton
 /// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger

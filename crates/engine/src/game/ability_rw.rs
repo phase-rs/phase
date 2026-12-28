@@ -116,6 +116,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{CopyRetargetPermission, CopyTargetReferent};
 use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -3213,6 +3214,15 @@ fn legacy_static_definition(s: &StaticDefinition) -> bool {
 fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
     match m {
         ContinuousModification::GrantAbility { definition } => legacy_definition(definition),
+        // CR 113.10: the announcement-bound definition of the removed ability nests a
+        // whole `AbilityDefinition`, so a frozen event-context tag can sit
+        // inside it exactly as it can inside a grant. Walked for that reason.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability,
+        } => {
+            ability.as_deref().is_some_and(legacy_definition)
+        }
         ContinuousModification::GrantStaticAbility { definition } => {
             legacy_static_definition(definition)
         }
@@ -6698,7 +6708,7 @@ fn rw_effect(
         // ---- Stack (StackShape) ----
         Effect::CopySpell {
             target,
-            retarget: _,
+            retarget,
             copier: _,
             additional_modifications: _,
             starting_loyalty_from_casualty_sacrifice: _,
@@ -6711,6 +6721,19 @@ fn rw_effect(
             // copies commute (Pyromancer Ascension / Ominous Lockbox / Curse of
             // Echoes / Locus of Enlightenment).
             let mut p = ext_write(StateKind::StackShape);
+            match retarget {
+                CopyRetargetPermission::KeepOriginalTargets
+                | CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
+                // CR 707.10e: Legality depends on the event spell and the live source.
+                CopyRetargetPermission::Specified {
+                    referent: CopyTargetReferent::SourcePermanent,
+                } => {
+                    p.merge(reads_event_live());
+                    p.merge(member_bound_read());
+                    p.reads_board = KindSet::ALL;
+                }
+            }
             if !matches!(
                 target,
                 TargetFilter::SelfRef
@@ -7930,7 +7953,7 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         AbilityCondition::ChosenLabelIs { label: _ } => RwProfile::empty(),
         // Both `AbilityUseCountThisTurn` tallies read a per-turn journal: the
         // `Resolved` tally reads `ability_resolutions_this_turn` keyed by
-        // `(source_id, ability_index)`, while the `Activated` tally reads
+        // `AbilityResolutionKey`, while the `Activated` tally reads
         // `activated_abilities_this_turn` keyed by the per-acquisition
         // `AbilityUsageKey` (CR 602.5c). Neither field selects a
         // different KIND or SCOPE of state, so the profile is unchanged by the
@@ -8732,11 +8755,15 @@ fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, ChoiceType, CombatHistoryScope, Comparator, CountScope,
         LetterQuery, PropertyAggregate, PtValue, ReciprocalZoneChoiceRole, TargetSelectionMode,
         ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
     };
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
 
     use crate::game::test_fixtures::mana_fixture_roles;
 
@@ -11323,6 +11350,27 @@ mod tests {
             conflicts(&neg, &se()),
             "live board operand × revealed card ⇒ conflict"
         );
+    }
+
+    // CR 707.10e: A board change can invalidate the copy.
+    #[test]
+    fn ivy_copy_reads_live_legality() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ivy = s.add_real_card(P0, "Ivy, Gleeful Spellthief", Zone::Battlefield, db);
+        let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        s.with_mana_pool(P0, vec![ManaUnit::new(ManaType::Green, ivy, false, vec![])]);
+        let mut r = s.build();
+        r.cast(growth).target_object(bears).commit();
+        let trigger = r.state().stack.last().unwrap();
+        assert_eq!(trigger.source_id, ivy);
+        let mut profile = ability_rw_profile(trigger.ability().unwrap());
+        assert!(profile.reads_event_live && profile.reads_member_bound());
+        assert!(profile.writes_external.stack_shape && !profile.writes_external.set_membership);
+        profile.merge(ext_write(StateKind::SetMembership));
+        assert!(profiles_conflict(&profile, &se()));
     }
 
     /// §L9 (CR 707.10 + CR 115.7): a `CopySpell` targeting `TriggeringSource` /

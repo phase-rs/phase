@@ -2313,6 +2313,62 @@
     "attachments": "Com {{names}}"
   },
   "optionalCost": {
+    "choose": "Escolha um custo",
+    "cast": {
+      "mana": "Usar o custo de mana",
+      "decline": "Recusar este custo",
+      "base": "Usar o custo de {{cost}}",
+      "waive": "Conjurar sem pagar o custo de mana",
+      "other": "Usar o custo alternativo",
+      "energy": "Pagar {{amount}} de energia",
+      "evidence": "Coletar evidências {{amount}}",
+      "life_one": "Pagar {{count}} ponto de vida",
+      "life_few": "Pagar {{count}} pontos de vida",
+      "life_many": "Pagar {{count}} pontos de vida",
+      "life_other": "Pagar {{count}} pontos de vida",
+      "color": {
+        "one": {
+          "White": "branco",
+          "Blue": "azul",
+          "Black": "preto",
+          "Red": "vermelho",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "brancos",
+          "Blue": "azuis",
+          "Black": "pretos",
+          "Red": "vermelhos",
+          "Green": "verdes"
+        }
+      },
+      "you": {
+        "title": "Como você vai conjurar {{spell}}?",
+        "one": "Exilar um card {{color}} de sua mão",
+        "oneLife_one": "Pagar {{count}} ponto de vida e exilar um card {{color}} de sua mão",
+        "oneLife_few": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "oneLife_many": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "oneLife_other": "Pagar {{count}} pontos de vida e exilar um card {{color}} de sua mão",
+        "two": "Exilar dois cards {{color}} de sua mão",
+        "twoLife_one": "Pagar {{count}} ponto de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_few": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_many": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão",
+        "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} de sua mão"
+      },
+      "player": {
+        "title": "Como {{player}} vai conjurar {{spell}}?",
+        "one": "Exilar um card {{color}} da mão de {{player}}",
+        "oneLife_one": "Pagar {{count}} ponto de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_few": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_many": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "oneLife_other": "Pagar {{count}} pontos de vida e exilar um card {{color}} da mão de {{player}}",
+        "two": "Exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_one": "Pagar {{count}} ponto de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_few": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_many": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}",
+        "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}"
+      }
+    },
     "offspring": {
       "question": "Pagar o custo de prole de {{cost}}?",
       "pay": "Pagar prole",

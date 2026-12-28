@@ -1,0 +1,174 @@
+Frozen saves that main wrote at resolution wire version 31, whose ledger journal
+holds each ability resolution as `{ source, ability_index }`.
+
+- 256045a2c9/ashling_two_resolutions.json.gz: P0's Ashling the Pilgrim has
+  resolved its activated ability twice this turn. Turn 2, precombat main, empty
+  stack.
+- 256045a2c9/prodigal_sorcerer_one_resolution.json.gz: P0's Prodigal Sorcerer
+  (object 1) has resolved its activated ability once this turn, dealing 1 damage
+  to P1's Grizzly Bears (object 2). Turn 2, precombat main, empty stack.
+- 256045a2c9/prodigal_sorcerer_unactivated.json.gz: the same board before the
+  Sorcerer is activated.
+
+frozen; never regenerate with a newer engine. Their value is that they are
+byte-for-byte what the older engine wrote.
+
+Generating commit: 256045a2c9b2bcd6bbb0a21ea1a051573c408f1b (upstream main,
+  resolution wire version 31)
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18)
+Card data: none; the boards are built from verbatim Oracle text.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/256045a2c9/ashling_two_resolutions.json.gz
+  gzip size: 4855 bytes
+  gzip SHA-256: 186ae1fb697af35036bc4ec973a64bda7b9b6a18b1b2d396ea82edc01bc19b54
+  uncompressed JSON: 39865 bytes, SHA-256
+    848206129ca5d3c09a2394b8960a94f74c88b8d11155a07167c2e7ca3f26e24b
+  compressed with `gzip -9n`.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/256045a2c9/prodigal_sorcerer_one_resolution.json.gz
+  gzip size: 4463 bytes
+  gzip SHA-256: a9984f736ede1481d1f7dea6072c20970c4b3cecab50103da1d607ac63ddc914
+  uncompressed JSON: 31110 bytes, SHA-256
+    b5306379812c2d5cda5bbd3abd5919bbf7ec923d2b54f92b340b93d95d82f7da
+  compressed with `gzip -9n`.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/256045a2c9/prodigal_sorcerer_unactivated.json.gz
+  gzip size: 2409 bytes
+  gzip SHA-256: 2c75b65b2e750bcb064af9a61349c4766ec1fc72864215f1e0c0aec54a1cc2a9
+  uncompressed JSON: 8275 bytes, SHA-256
+    569987b14003d6acb7ef88bb713eaaf7c9000060410d8899442bff2d2192698c
+  compressed with `gzip -9n`.
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with `serde_json::to_string`.
+
+Command (bash, in a clean worktree checked out at the commit above, with the
+generator below added as
+crates/engine/tests/integration/zz_resolution_count_fixture_gen.rs and a matching
+`mod zz_resolution_count_fixture_gen;` line in shard_4.rs):
+
+  FIXTURE_DIR=<out> cargo test -p phase-engine --test integration_4 \
+    zz_generate_resolution_count_saves -- --nocapture
+
+The generator also wrote young_pyromancer_trigger_resolved.json, which is not
+committed.
+
+Observed on that run (the generator's RCFIX lines):
+
+  RCFIX wrote <out>/ashling_two_resolutions.json bytes=39865 version=31 counts={"1_0":2} old_tallies=2 turn=2 phase=PreCombatMain life=20/20 stack=0
+  RCFIX wrote <out>/prodigal_sorcerer_unactivated.json bytes=8275 version=31 counts=null old_tallies=0 turn=2 phase=PreCombatMain life=20/20 stack=0
+  RCFIX sorcerer=ObjectId(1) bears=ObjectId(2)
+  RCFIX wrote <out>/prodigal_sorcerer_one_resolution.json bytes=31110 version=31 counts={"1_0":1} old_tallies=1 turn=2 phase=PreCombatMain life=20/20 stack=0
+  RCFIX pyromancer counts_len=1 battlefield=2
+  RCFIX wrote <out>/young_pyromancer_trigger_resolved.json bytes=73510 version=31 counts={"1_0":1} old_tallies=1 turn=2 phase=PreCombatMain life=20/18 stack=0
+
+Generator source (its output directory is replaced by <out>):
+
+//! Scratch generator for the frozen main-written (resolution wire v31) saves
+//! that carry slot-keyed resolution tallies. Not for commit.
+//! Run on a clean worktree of 256045a2c9 as
+//! crates/engine/tests/integration/zz_resolution_count_fixture_gen.rs with a
+//! matching `mod zz_resolution_count_fixture_gen;` line in shard_4.rs.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::game_state::PersistedGameState;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+
+const ASHLING_THE_PILGRIM: &str = "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third \
+time this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals \
+that much damage to each creature and each player.";
+const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target.";
+const YOUNG_PYROMANCER: &str =
+    "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
+const SHOCK: &str = "Shock deals 2 damage to any target.";
+
+fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
+    (0..count)
+        .map(|_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+fn write(name: &str, runner: &GameRunner) {
+    let mut state = runner.state().clone();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state)).expect("serializes");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let old_tallies = json.matches(r#""AbilityResolved":{"ability_index""#).count();
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR");
+    let path = format!("{dir}/{name}");
+    std::fs::write(&path, &json).expect("write");
+    println!(
+        "RCFIX wrote {path} bytes={} version={} counts={} old_tallies={old_tallies} turn={} phase={:?} life={}/{} stack={}",
+        json.len(),
+        value["state"]["resolution_state_version"],
+        value["state"]["ability_resolutions_this_turn"],
+        runner.state().turn_number,
+        runner.state().phase,
+        runner.life(P0),
+        runner.life(P1),
+        runner.state().stack.len(),
+    );
+}
+
+#[test]
+fn zz_generate_resolution_count_saves() {
+    // Ashling the Pilgrim's activated ability resolved twice.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 8));
+    let ashling = scenario
+        .add_creature(P0, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .with_subtypes(vec!["Elemental", "Shaman"])
+        .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let mut runner = scenario.build();
+    for _ in 0..2 {
+        runner.activate(ashling, 0).resolve();
+        runner.advance_until_stack_empty();
+    }
+    assert_eq!(runner.state().ability_resolutions_this_turn.len(), 1);
+    write("ashling_two_resolutions.json", &runner);
+
+    // Prodigal Sorcerer (no reader of its own count); one board saved before
+    // and one after its ability resolves.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sorcerer = scenario
+        .add_creature(P0, "Prodigal Sorcerer", 1, 1)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .from_oracle_text(PRODIGAL_SORCERER)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    assert!(runner.state().ability_resolutions_this_turn.is_empty());
+    write("prodigal_sorcerer_unactivated.json", &runner);
+    runner.activate(sorcerer, 0).target_objects(&[bears]).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().ability_resolutions_this_turn.len(), 1);
+    println!("RCFIX sorcerer={sorcerer:?} bears={bears:?}");
+    write("prodigal_sorcerer_one_resolution.json", &runner);
+
+    // Young Pyromancer's triggered ability resolved once (P0 casts Shock at P1).
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 1));
+    scenario
+        .add_creature(P0, "Young Pyromancer", 2, 1)
+        .with_subtypes(vec!["Human", "Shaman"])
+        .from_oracle_text(YOUNG_PYROMANCER);
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(shock).target_player(P1).resolve();
+    runner.advance_until_stack_empty();
+    println!(
+        "RCFIX pyromancer counts_len={} battlefield={}",
+        runner.state().ability_resolutions_this_turn.len(),
+        runner.state().battlefield.len()
+    );
+    write("young_pyromancer_trigger_resolved.json", &runner);
+}

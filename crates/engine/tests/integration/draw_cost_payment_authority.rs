@@ -24,9 +24,9 @@ use engine::types::ability::{
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PaymentTransactionRoot,
-    PendingCostMoveResume, PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind,
-    UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
+    AbilityResolutionKey, AutoPassMode, CastPaymentMode, GameState, PayCostKind,
+    PaymentTransactionRoot, PendingCostMoveResume, PersistedGameState, PersistedRestoreError,
+    StackEntry, StackEntryKind, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -572,7 +572,10 @@ fn a_replayed_staged_payment_counts_one_resolution() {
     let tally = |state: &GameState| {
         state
             .ability_resolutions_this_turn
-            .get(&(source, 0))
+            .get(&AbilityResolutionKey::Indexed {
+                source,
+                ability_index: 0,
+            })
             .copied()
     };
     let life_before = runner.life(P0);

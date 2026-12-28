@@ -3999,6 +3999,17 @@ fn remote_ability_layer_tracks_zone(zone: Zone) -> bool {
     )
 }
 
+/// CR 707.2 + CR 613.1: The preview cloned a layered object under a new ID.
+/// Reset it with the previous recipients, then apply effects to the copy.
+pub(super) fn refresh_spell_copy_preview(view: &mut GameState, copy: ObjectId) {
+    let (mut recipients, ability_recipients) = take_remote_layer_recipients(view);
+    recipients.insert(copy);
+    view.remote_type_layer_recipients = recipients;
+    view.remote_ability_layer_recipients = ability_recipients;
+    mark_layers_full(view);
+    flush_layers(view);
+}
+
 /// The layers whose effects reach an off-battlefield object and are undone by
 /// `reset_remote_layer_recipients`. This one predicate decides what is
 /// materialized there (`declared_zone_self_static_candidate`), what is recorded
@@ -7548,6 +7559,15 @@ fn modification_characteristic_writes_at(
         | ContinuousModification::RetainPrintedTriggerFromSource { .. }
         | ContinuousModification::RetainPrintedAbilityFromSource { .. }
         | ContinuousModification::RetainAllOtherAbilitiesFromSource
+        // CR 613.1f + CR 604.3: the exact inverse of the retain above, and
+        // narrower than `RemoveAllAbilities`' ALL. The apply arm touches ONLY
+        // `obj.abilities`, whose entries are printed ACTIVATED abilities
+        // (`AbilityKind` has no static variant and `AbilityDefinition` carries
+        // no `characteristic_defining` flag). A CR 604.3 characteristic-defining
+        // ability is a STATIC ability and lives in `static_definitions`, which
+        // this removal never touches — so no stripped CDA can second-order
+        // rewrite another kind, and the write is bounded to Abilities.
+        | ContinuousModification::RemoveSourceAbility { .. }
         // Battlefield application is a no-op (the real write happens on off-zone
         // characteristics), but the truthful kind is still Abilities.
         | ContinuousModification::AddKeywordWithDerivedCost { .. }
@@ -12017,6 +12037,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetDynamicToughness { .. }
             | ContinuousModification::SetPowerDynamic { .. }
@@ -13620,6 +13641,9 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
             | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::RemoveAllAbilities
+            // CR 613.1f + CR 613.8a: removing ONE printed ability changes the
+            // ability set a dependent filter reads, exactly like the total wipe.
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::GrantStaticAbility { .. }
             | ContinuousModification::RetainPrintedTriggerFromSource { .. }
@@ -13907,6 +13931,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -15794,6 +15819,104 @@ fn apply_continuous_effect_filtered(
                 obj.clear_keywords();
                 abilities_suppressed.insert(id);
             }
+            // CR 113.10 + CR 613.1f: Layer 6 removal of ONE named activated
+            // ability. CR 113.10 is the authorizing rule — "an effect that
+            // removes an ability will state that the object 'loses' that
+            // ability" — and CR 613.1f is the layer it applies in. Written by
+            // "<object> loses this ability" (twelve Licids, not Flanking Licid;
+            // Great Fang Chroniclers once its ", then" tail is chunked).
+            //
+            // CR 602.2a + CR 113.7a: the identity is the activated ability as it
+            // was ANNOUNCED, bound into the modification on the stack object by
+            // `casting::record_activation_announcement`. This arm therefore
+            // compares STRUCTURALLY and reads no index: a printed slot number
+            // cannot name a GAINED ability (Agatha's Soul Cauldron donating a
+            // Licid's ability to another creature, Necrotic Ooze, Experiment
+            // Kraj, Myr Welder …), and the source's live list may have changed
+            // while the ability waited on the stack (Turn to Frog, Mirrorweave).
+            // See the variant doc.
+            //
+            // CR 609.3 — "if an effect attempts to do something impossible, it
+            // does only as much as possible" — is the fail-closed state for a
+            // modification that never reached that binding: a printed
+            // `StaticDefinition` carrying it (gathered by `def_index`), a
+            // card-data value, or an unstamped clause. All resolve to nothing.
+            //
+            // Deliberately surgical where `RemoveAllAbilities` above is total:
+            // `trigger_definitions`, `static_definitions`,
+            // `replacement_definitions` and `keywords` are untouched (Great Fang
+            // Chroniclers keeps Double team), and `granted_abilities_from` is
+            // NOT reset to `Some(0)` — abilities gained before this removal stay
+            // gained. It also does NOT join `abilities_suppressed`: that set
+            // (CR 613.6) stops an unstarted effect generated by a STATIC
+            // ability the removal wiped, and this arm never touches
+            // `static_definitions`, so no generator is suppressed.
+            //
+            // CR 113.10b ("effects that remove an ability remove all instances
+            // of it") is why this `retain`s every instance, whichever object it
+            // was acquired from (`AbilityDefinition::without_acquisition`).
+            // A later identical grant with an EARLIER timestamp than this
+            // removal is also stripped, while one with a LATER timestamp re-adds
+            // it (CR 613.7 timestamp order) — the same ordering
+            // `RemoveAllAbilities` gets. The removal is idempotent across layer
+            // passes: the pass reseeds `abilities` from the printed/copied set
+            // and reapplies this effect against the same bound definition.
+            //
+            // Removing a slot shifts every later live slot down one. That is
+            // harmless for the CR 602.5b activation limits: the turn and game
+            // tallies are keyed by `AbilityUsageKey` (the acquisition and the
+            // definition's fingerprint, never the index), so a surviving
+            // restricted ability keeps its own budget. Quicksilver Elemental
+            // holding Calming Licid's and Wall of Roots' abilities ("Activate
+            // only once each turn") is the printed witness, driven by
+            // `quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget`
+            // in `tests/integration/loses_this_ability_removal.rs`. (A static
+            // grant hosted on the recipient, such as Necrotic Ooze, re-adds the
+            // removed ability: the attached Aura's new timestamp (CR 613.7e)
+            // carries its static grant past the removal (CR 613.7a).)
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: _,
+                ability,
+            } => {
+                // CR 608.2c + CR 113.10: the bound ability is the ability of THIS
+                // effect's own source, so only that object can lose it. An
+                // effect whose affected set reaches any other object
+                // ("enchanted creature loses this ability") would otherwise
+                // strip a structurally-equal ability off an unrelated
+                // permanent. No corpus card produces that shape; the gate keeps
+                // it closed.
+                if id != effect.source_id {
+                    continue;
+                }
+                if let Some(resolved) = ability.as_deref() {
+                    let named = resolved.clone().without_acquisition();
+                    let is_instance = |candidate: &AbilityDefinition| {
+                        candidate.clone().without_acquisition() == named
+                    };
+                    // Counted before the retain, over the characteristic prefix
+                    // only: CR 613.1f appends layer-6 grants after
+                    // `granted_abilities_from`, so only instances in front of
+                    // the boundary move it.
+                    let removed_before_boundary = obj
+                        .granted_abilities_from
+                        .map(|from| {
+                            obj.abilities
+                                .iter()
+                                .take(from)
+                                .filter(|candidate| is_instance(candidate))
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    // CR 113.10b: remove ALL instances of the ability.
+                    Arc::make_mut(&mut obj.abilities).retain(|candidate| !is_instance(candidate));
+                    // CR 613.1f: the characteristic/granted boundary is an index
+                    // into the same live vector, so it shifts down by the number
+                    // of characteristic slots removed in front of it.
+                    if let Some(from) = obj.granted_abilities_from.as_mut() {
+                        *from = from.saturating_sub(removed_before_boundary);
+                    }
+                }
+            }
             // CR 122.1 + CR 614.1c: One-shot counter placement is consumed at
             // copy resolution by token_copy::resolve / become_copy::resolve.
             // Reaching this arm means a wiring bug.
@@ -16428,6 +16551,7 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::SetDynamicPower { .. }
         | ContinuousModification::SetDynamicToughness { .. }
         | ContinuousModification::SetPowerDynamic { .. }
@@ -16484,6 +16608,7 @@ fn land_type_set_by<'a>(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -19748,6 +19873,139 @@ mod tests {
         assert_eq!(obj.granted_abilities_from, None);
         assert_eq!(obj.layer1_copy_effect, None);
         assert_eq!(obj.activated_ability_provenance(0), own);
+    }
+
+    /// CR 602.2a: the removal as `casting::record_activation_announcement`
+    /// binds it — the announced ability's definition, which is the only
+    /// identity the layer arm reads. `ability_index` rides along as the parse-time/card-data
+    /// representation and is deliberately NOT what the arm consults.
+    fn removal_of(resolved: AbilityDefinition) -> ContinuousModification {
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: Some(0),
+            ability: Some(Box::new(resolved)),
+        }
+    }
+
+    /// CR 609.3: a removal that never reached the resolution snapshot — a
+    /// printed static carrying the modification, a card-data value, or a
+    /// triggered ability's "this ability" (which lives in
+    /// `base_trigger_definitions`, CR 603.1, and leaves `ability_index` unbound)
+    /// — removes nothing rather than stripping a slot by number.
+    ///
+    /// No printed card leaves an announced removal unbound: only an announced activated
+    /// ability is bound, and no printed static says 'loses this ability'.
+    /// Nearest printed card: Calming Licid.
+    #[test]
+    fn remove_source_ability_without_a_resolution_snapshot_is_a_no_op() {
+        let mut state = setup();
+        let host =
+            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
+        install_until_end_of_turn(
+            &mut state,
+            host,
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: Some(0),
+                ability: None,
+            },
+        );
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&host].abilities.as_slice(),
+            &[draw_ability(1), draw_ability(2)],
+            "a stamped printed index alone must not remove anything"
+        );
+        // Paired positive: the SAME fixture carrying the snapshot does remove,
+        // so the negative above is not vacuous.
+        let mut state = setup();
+        let host =
+            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
+        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&host].abilities.as_slice(),
+            &[draw_ability(2)],
+        );
+    }
+
+    /// CR 608.2c + CR 113.10: the snapshot is the ability of the effect's OWN
+    /// source, so an effect whose affected set reaches a DIFFERENT object
+    /// removes nothing there — even when that object carries a structurally
+    /// identical ability.
+    ///
+    /// Revert probe: delete the `id != effect.source_id` guard in the apply arm
+    /// and the bystander loses its matching ability.
+    ///
+    /// No printed card's removal affects an object other than its source.
+    /// Nearest printed card: Calming Licid.
+    #[test]
+    fn remove_source_ability_refuses_an_affected_object_that_is_not_its_source() {
+        let mut state = setup();
+        let source = creature_with_abilities(&mut state, "Source", vec![draw_ability(1)]);
+        let bystander = creature_with_abilities(
+            &mut state,
+            "Bystander",
+            vec![draw_ability(1), draw_ability(2)],
+        );
+        state
+            .add_transient_continuous_effect(
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: bystander },
+                vec![removal_of(draw_ability(1))],
+                None,
+            )
+            .expect("the fixture's duration begins");
+        relayer(&mut state);
+        // The bystander carries a structurally IDENTICAL ability, so a missing
+        // gate would strip it through the structural match.
+        assert_eq!(
+            state.objects[&bystander].abilities.as_slice(),
+            &[draw_ability(1), draw_ability(2)],
+            "an effect sourced elsewhere must not remove this object's ability"
+        );
+        assert_eq!(
+            state.objects[&source].abilities.as_slice(),
+            &[draw_ability(1)],
+            "and the source keeps its own: the effect never affected it"
+        );
+
+        // Paired positive: the SAME snapshot with the affected set = the source.
+        let mut state = setup();
+        let source = creature_with_abilities(&mut state, "Source", vec![draw_ability(1)]);
+        install_until_end_of_turn(&mut state, source, removal_of(draw_ability(1)));
+        relayer(&mut state);
+        assert!(
+            state.objects[&source].abilities.is_empty(),
+            "reach: the gate admits the source itself"
+        );
+    }
+
+    /// CR 113.10: an object with an empty printed list still loses a gained ability.
+    /// Hand-built layer twin of Phyrexian Rager losing the Calming Licid ability Grell Philosopher gave it.
+    #[test]
+    fn remove_source_ability_works_with_an_empty_printed_ability_list() {
+        let mut state = setup();
+        let ooze = creature_with_abilities(&mut state, "Ooze", vec![]);
+        install_until_end_of_turn(
+            &mut state,
+            ooze,
+            ContinuousModification::GrantAbility {
+                definition: Box::new(draw_ability(5)),
+            },
+        );
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&ooze].abilities.as_slice(),
+            &[draw_ability(5)],
+            "reach: the grant is the object's only ability"
+        );
+        install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
+        relayer(&mut state);
+        assert!(
+            state.objects[&ooze].abilities.is_empty(),
+            "CR 113.10: the gained ability is lost even with no printed track"
+        );
     }
 
     fn add_unspent_blue_mana(state: &mut GameState, player: PlayerId, count: usize) {
@@ -40018,6 +40276,10 @@ mod tests {
                 replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::DamageDone)),
             },
             ContinuousModification::RemoveAllAbilities,
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: None,
+                ability: None,
+            },
             ContinuousModification::AddStaticMode {
                 mode: StaticMode::Continuous,
             },

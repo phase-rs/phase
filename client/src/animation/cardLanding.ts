@@ -59,6 +59,11 @@ export function takeCardLanding(
   finally { landing.cancel(); }
 }
 
+/** For a card another presentation brings in. */
+export function dropCardLanding(id: ObjectId): void {
+  landings.get(id)?.cancel();
+}
+
 export function clearCardLandings(): void {
   for (const landing of landings.values()) landing.cancel();
 }

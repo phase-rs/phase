@@ -11,15 +11,16 @@ interface Tail {
   landedVeils: Set<() => void>;
   watchdog?: ReturnType<typeof setTimeout>;
 }
-const tails = new Map<number, Tail>();
+// Null groups independently timed cues that do not own a publication handoff.
+const tails = new Map<number | null, Tail>();
 let motionQuery: MediaQueryList | undefined;
 
 function onMotionChange({ matches }: MediaQueryListEvent): void {
   if (matches) cancelPresentationTails();
 }
 
-function track(seq: number, cancel: () => void, kind: "active" | "landedVeils", isDraw = false): () => void {
-  if (seq <= 0) return () => {};
+function track(seq: number | null, cancel: () => void, kind: "active" | "landedVeils", isDraw = false): () => void {
+  if (seq !== null && seq <= 0) return () => {};
   if (tails.size === 0) {
     motionQuery = drawMotionPreference();
     motionQuery?.addEventListener?.("change", onMotionChange);
@@ -35,7 +36,7 @@ function track(seq: number, cancel: () => void, kind: "active" | "landedVeils", 
     // The flights are done; only a landed veil's DOM handoff may remain.
     clearTimeout(tracked.watchdog);
     tracked.watchdog = undefined;
-    if (tracked.landedVeils.size === 0) discardPresentationTail(seq);
+    if (tracked.landedVeils.size === 0) discardTail(seq);
   };
 }
 
@@ -43,6 +44,11 @@ function track(seq: number, cancel: () => void, kind: "active" | "landedVeils", 
  *  cast's return): opening or closing the hand cuts only those. */
 export function trackFlight(seq: number, cancel: () => void, draw = false): () => void {
   return track(seq, cancel, "active", draw);
+}
+
+/** Cancellable by presentation resets, but not by the publication watchdog. */
+export function trackPresentationCue(cancel: () => void): () => void {
+  return track(null, cancel, "active");
 }
 
 /** A landed veil stays cancellable until its DOM handoff is done. */
@@ -59,6 +65,10 @@ export function commitPresentationTail(seq: number): void {
 }
 
 export function discardPresentationTail(seq: number): void {
+  discardTail(seq);
+}
+
+function discardTail(seq: number | null): void {
   const tail = tails.get(seq);
   if (!tail) return;
   tails.delete(seq);
@@ -87,7 +97,7 @@ export function drawCancelled(draw: { signal?: AbortSignal; cancelEpoch: number 
 
 export function cancelPresentationTails(): void {
   cancelEpoch += 1;
-  for (const seq of tails.keys()) discardPresentationTail(seq);
+  for (const seq of tails.keys()) discardTail(seq);
 }
 
 /** Cuts only the draws in flight, leaving every other tracked cue (a quiet

@@ -79,7 +79,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
-use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
+use crate::types::mana::{ManaColor, ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
 use crate::types::statics::{StaticMode, StaticModeKind};
 use crate::types::token_presets::PredefinedTokenKind;
@@ -924,7 +924,45 @@ pub enum RepeatableCostKeyword {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+pub enum OtherwiseCost {
+    ManaCost,
+    NextAlternative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CastingCostOperand {
+    Mana {
+        cost: ManaCost,
+    },
+    WithoutPayingManaCost,
+    Life {
+        amount: u32,
+    },
+    ExileFromHand {
+        color: ManaColor,
+        count: u32,
+        life: Option<u32>,
+    },
+    Energy {
+        amount: u32,
+    },
+    CollectEvidence {
+        amount: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 118.9d + CR 601.2f: additional costs, increases and reductions apply to the alternative.
+    /// Show the offered base cost before those adjustments.
+    ChooseCastingCost {
+        caster: PlayerRef,
+        /// None when the offered price cannot be described in full.
+        alternative: Option<CastingCostOperand>,
+        otherwise: OtherwiseCost,
+    },
     /// CR 603.5 + CR 608.2g: an optional mana payment offered during resolution.
     PayResolutionMana {
         consequence: Option<PaymentConsequence>,
@@ -1050,6 +1088,24 @@ impl ChoiceRulesText {
     }
 }
 
+pub(super) fn printed_face<'a>(
+    state: &'a GameState,
+    printed: &PrintedCardRef,
+) -> Option<&'a crate::types::card::CardFace> {
+    state
+        .card_db
+        .as_ref()
+        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
+        .or_else(|| {
+            state
+                .card_face_registry
+                .get(&printed.face_name.to_lowercase())
+                .filter(|face| {
+                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
+                })
+        })
+}
+
 fn printed_choice_text(
     state: &GameState,
     source: &GameObject,
@@ -1072,18 +1128,7 @@ fn printed_choice_text(
     {
         return None;
     }
-    let face = state
-        .card_db
-        .as_ref()
-        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
-        .or_else(|| {
-            state
-                .card_face_registry
-                .get(&printed.face_name.to_lowercase())
-                .filter(|face| {
-                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
-                })
-        })?;
+    let face = printed_face(state, printed)?;
     let mut node = match binding.producer {
         PrintedProducer::Spell(index) => {
             let cast = ability.cast_occurrence?;
@@ -1134,6 +1179,7 @@ fn choice_default(
 ) -> Option<AutoMayChoice> {
     match question {
         ChoiceQuestion::PayResolutionMana { .. }
+        | ChoiceQuestion::ChooseCastingCost { .. }
         | ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
@@ -1286,6 +1332,105 @@ fn entry_payment_presentation(
     })
 }
 
+fn positive_fixed(quantity: &crate::types::ability::QuantityExpr) -> Option<u32> {
+    match quantity {
+        crate::types::ability::QuantityExpr::Fixed { value } if *value > 0 => Some(*value as u32),
+        _ => None,
+    }
+}
+
+// CR 118.9: an alternative cost replaces the mana cost. Describe it only
+// when the entire price and its restrictions can be represented.
+impl CastingCostOperand {
+    pub fn describe(cost: &AbilityCost) -> Option<Self> {
+        use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
+        use CastingCostOperand as Operand;
+
+        fn hand(cost: &AbilityCost, life: Option<u32>) -> Option<CastingCostOperand> {
+            let AbilityCost::Exile {
+                count: count @ (1 | 2),
+                zone: Some(Zone::Hand),
+                filter:
+                    Some(TargetFilter::Typed(TypedFilter {
+                        type_filters,
+                        controller: Some(ControllerRef::You),
+                        properties,
+                    })),
+            } = cost
+            else {
+                return None;
+            };
+            let (
+                [TypeFilter::Card],
+                [FilterProp::HasColor { color }, FilterProp::InZone { zone: Zone::Hand }],
+            ) = (type_filters.as_slice(), properties.as_slice())
+            else {
+                return None;
+            };
+            Some(Operand::ExileFromHand {
+                color: *color,
+                count: *count,
+                life,
+            })
+        }
+
+        match cost {
+            AbilityCost::Mana {
+                cost: ManaCost::NoCost,
+            } => Some(Operand::WithoutPayingManaCost),
+            AbilityCost::Mana { .. } => {
+                super::casting_costs::fixed_declaration_cost(cost).map(|price| Operand::Mana {
+                    cost: price.clone(),
+                })
+            }
+            AbilityCost::PayLife { amount } => {
+                positive_fixed(amount).map(|amount| Operand::Life { amount })
+            }
+            AbilityCost::Exile { .. } => hand(cost, None),
+            AbilityCost::Composite { costs } => match costs.as_slice() {
+                [AbilityCost::PayLife { amount }, exile] => {
+                    hand(exile, Some(positive_fixed(amount)?))
+                }
+                _ => None,
+            },
+            AbilityCost::PayEnergy { amount } => {
+                positive_fixed(amount).map(|amount| Operand::Energy { amount })
+            }
+            AbilityCost::CollectEvidence { amount } => {
+                (*amount > 0).then_some(Operand::CollectEvidence { amount: *amount })
+            }
+            AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::Discard { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => None,
+        }
+    }
+}
+
 fn optional_cost_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -1359,7 +1504,32 @@ fn optional_cost_presentation(
     };
 
     let interaction_id = super::interaction::single_prompt_id_for_viewer(state, *player, viewer);
-    let (question, outcomes) = if let AdditionalCost::Optional { cost: operand, .. } = offer {
+    let neutral = || {
+        [
+            outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
+            outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
+        ]
+    };
+    let (question, outcomes) = if matches!(offer, AdditionalCost::Choice(_)) {
+        source.as_ref()?;
+        if *origin != AdditionalCostOrigin::Other
+            || gift_kind.is_some()
+            || visible.alternative_cost_election != pending_cast.alternative_cost_election
+            || visible.alt_cost_grant_source != pending_cast.alt_cost_grant_source
+            || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
+        {
+            return None;
+        }
+        let (alternative, otherwise) = super::casting_costs::casting_cost_election(state)?;
+        (
+            ChoiceQuestion::ChooseCastingCost {
+                caster: PlayerRef::relative(*player, viewer),
+                alternative,
+                otherwise,
+            },
+            neutral(),
+        )
+    } else if let AdditionalCost::Optional { cost: operand, .. } = offer {
         use super::casting_costs;
         let (_, seen, printed) = visible_face?;
         if gift_kind.is_some()
@@ -1443,13 +1613,7 @@ fn optional_cost_presentation(
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };
-        (
-            ChoiceQuestion::PayKeywordCost { family },
-            [
-                outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
-                outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
-            ],
-        )
+        (ChoiceQuestion::PayKeywordCost { family }, neutral())
     } else {
         let (cost, family) = super::casting_costs::kicker_declaration(state)?;
         let damage = if source.is_some() && family == KickerFamily::Single {
@@ -1864,7 +2028,7 @@ fn payment_consequence(
 ) -> Option<PaymentConsequence> {
     use super::{effects, engine_resolution_choices, replacement};
     use crate::types::ability::{
-        EffectScope, PtValue, QuantityExpr, SubAbilityLink, TapStateChange, TokenAttackDestination,
+        EffectScope, PtValue, SubAbilityLink, TapStateChange, TokenAttackDestination,
     };
     use ChoiceInstruction as Instruction;
 
@@ -1883,10 +2047,6 @@ fn payment_consequence(
         return None;
     }
     let condition = child.condition.as_ref()?;
-    let positive = |quantity: &QuantityExpr| match quantity {
-        QuantityExpr::Fixed { value } if *value > 0 => Some(*value as u32),
-        _ => None,
-    };
     // CR 400.7 + CR 702.26b: zone changes normally create new objects and
     // phased-out permanents are normally treated as nonexistent. CR 113.7a:
     // a triggered ability exists independently of its source on the stack.
@@ -1913,7 +2073,7 @@ fn payment_consequence(
         // name the payer, so require the same reference for the recipient.
         Effect::Draw { target, count } if target == payer => {
             use crate::types::proposed_event::{DrawEventStage, ProposedEvent};
-            let count = positive(count)?;
+            let count = positive_fixed(count)?;
             // CR 121.2a–b: Replacements can modify the instruction before
             // individual draws. Draw limits apply to the individual draws.
             let replaced = |stage, count| {
@@ -1941,7 +2101,7 @@ fn payment_consequence(
             player: recipient,
             amount,
         } if recipient == payer => {
-            let amount = positive(amount)?;
+            let amount = positive_fixed(amount)?;
             // CR 119.7: A prohibited gain leaves no event to replace.
             let gain = effects::life::proposed_life_gain(state, seat, amount, Default::default())?;
             if has_replacement(gain) {
@@ -2010,7 +2170,7 @@ fn payment_consequence(
             && enter_with_counters.is_empty()
             && additional_members.is_empty() =>
         {
-            let count = positive(count)?;
+            let count = positive_fixed(count)?;
             let creation = effects::token::propose_token_member(
                 state,
                 child,

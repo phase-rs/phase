@@ -18,6 +18,7 @@ kept:inspects	crates/engine/src/game/casting.rs	analyze_cost_filter_on_view_with
 kept:inspects	crates/engine/src/game/casting.rs	matches_via_origin_scoped_branch	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/change_zone.rs	resolve_with_arrivals	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/delayed_trigger.rs	resolve	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	collect_filter_participants	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_player_dependency	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_property_dependency	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_quantity_dependency	FilterProp	1

@@ -379,7 +379,7 @@ pub fn llm_decision_contract(state: &GameState, semantic_owner: PlayerId) -> AiD
 
 /// The fingerprint of a contract's option domain.
 pub fn decision_fingerprint(state: &GameState, contract: &AiDecisionContract) -> String {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, contract.semantic_owner);
     let Ok(visible) = decision_view(state, contract) else {
         return fingerprint_of([]);
     };
@@ -584,7 +584,7 @@ pub fn build_game_decision_prompt(
     db: Option<&CardDatabase>,
     history: &[GameLogEntry],
 ) -> LlmResult<GameDecisionRequest> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, contract.semantic_owner);
     let viewer = contract.semantic_owner;
     let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
@@ -720,7 +720,7 @@ pub fn select_action_from_response(
     expected_fingerprint: &str,
     reply: LlmReply<'_>,
 ) -> LlmResult<LlmActionSelection> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, contract.semantic_owner);
     let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {
@@ -774,7 +774,7 @@ pub fn select_action(
     expected_fingerprint: &str,
     completion_text: &str,
 ) -> LlmResult<LlmActionSelection> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, contract.semantic_owner);
     let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {

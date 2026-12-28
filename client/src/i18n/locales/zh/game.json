@@ -2328,6 +2328,62 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "choose": "选择费用",
+    "cast": {
+      "mana": "使用法术力费用",
+      "decline": "拒绝此费用",
+      "base": "使用{{cost}}费用",
+      "waive": "不支付法术力费用施放",
+      "other": "使用替代性费用",
+      "energy": "支付{{amount}}点能量",
+      "evidence": "搜证{{amount}}",
+      "life_one": "支付{{count}}点生命",
+      "life_few": "支付{{count}}点生命",
+      "life_many": "支付{{count}}点生命",
+      "life_other": "支付{{count}}点生命",
+      "color": {
+        "one": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        },
+        "two": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        }
+      },
+      "you": {
+        "title": "你要如何施放{{spell}}？",
+        "one": "从你的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "two": "从你的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌"
+      },
+      "player": {
+        "title": "{{player}}要如何施放{{spell}}？",
+        "one": "从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "two": "从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌"
+      }
+    },
     "offspring": {
       "question": "支付繁衍费用{{cost}}？",
       "pay": "支付繁衍费用",

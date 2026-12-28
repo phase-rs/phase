@@ -409,8 +409,8 @@ kept:inspects	crates/engine/src/game/casting_costs.rs	activation_tap_mana_exclus
 kept:inspects	crates/engine/src/game/casting_costs.rs	additional_cost_x_max	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	bounded_blight_cost_max	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	contended_declaration_legs_for_costs	*	1
+kept:inspects	crates/engine/src/game/casting_costs.rs	cost_energy_payment	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	cost_life_payment	*	1
-kept:inspects	crates/engine/src/game/casting_costs.rs	energy_in	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	flash_timing_non_mana_additional_cost	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	is_emerge_sacrifice_cost	*	1
 kept:inspects	crates/engine/src/game/casting_costs.rs	is_offering_sacrifice_cost	*	1
