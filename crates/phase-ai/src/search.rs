@@ -860,13 +860,13 @@ pub(crate) struct ChooserPreference<F> {
 }
 
 impl<F: Fn(&GameAction) -> bool> ChooserPreference<F> {
+    /// A draw moves only inside its own group: a ranked land to a ranked land, an X
+    /// answer to an X answer. `preferred_index` keeps every draw outside its group.
     pub(crate) fn select(&self, scored: &[(GameAction, f64)], sampled: usize) -> usize {
-        match scored[sampled].0 {
-            GameAction::PlayLand { .. } => {
-                preferred_index(scored, sampled, |action| self.land_selection.ranks(action))
-            }
-            GameAction::ChooseX { .. } => preferred_index(scored, sampled, &self.ranks_x),
-            _ => sampled,
+        if self.land_selection.ranks(&scored[sampled].0) {
+            preferred_index(scored, sampled, |action| self.land_selection.ranks(action))
+        } else {
+            preferred_index(scored, sampled, &self.ranks_x)
         }
     }
 }

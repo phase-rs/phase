@@ -179,6 +179,28 @@ fn run(name: &str, card: &str, lands: &[&str], max: u32, expected_counters: Opti
             assert!(answers.iter().any(|c| &c.action == action));
             assert!(score(action).is_finite());
         }
+        // Without the preference, plain sampling over the same scores still draws a
+        // lower-scored X on some seed: that is what the regression rows correct.
+        let mut sorted = scores.clone();
+        sorted.sort_by(|a, b| a.0.cmp_stable(&b.0));
+        let plain_draws_lower = (0..64).any(|seed| {
+            let draw = select_safe_action_from_scores(
+                decision,
+                &sorted,
+                config.temperature,
+                &mut SmallRng::seed_from_u64(seed),
+            )
+            .unwrap();
+            scores
+                .iter()
+                .any(|(a, v)| matches!(a, GameAction::ChooseX { .. }) && *v > score(&draw))
+        });
+        if !name.starts_with("x1_control") {
+            assert!(
+                plain_draws_lower,
+                "{name} reverse={reverse}: plain sampling never drew below the best X in {scores:?}"
+            );
+        }
         let mut inferior = None;
         for seed in 0..64 {
             let choice =
