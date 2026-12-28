@@ -132666,6 +132666,71 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
+/// The `spell_filter` of every temporary cost change `text` grants.
+fn temporary_cost_filters(name: &str, core_type: &str, text: &str) -> Vec<Option<TargetFilter>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    parsed_static_grants(&parsed)
+        .into_iter()
+        .filter_map(|(_, definition)| match &definition.mode {
+            StaticMode::ModifyCost { spell_filter, .. } => Some(spell_filter.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 601.2f + CR 105.2: a color clause after "this turn" stays in the filter.
+#[test]
+fn temporary_cost_change_reads_a_trailing_color_clause() {
+    let filters = temporary_cost_filters(
+        "Rowan, Scion of War",
+        "Creature",
+        "{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.",
+    );
+    assert_eq!(
+        filters,
+        [Some(TargetFilter::Typed(TypedFilter::card().properties(
+            vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Black,
+                    },
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                ],
+            }]
+        )))]
+    );
+}
+
+/// CR 601.2f: a quality the static authority cannot read leaves the sentence
+/// unimplemented. It must not become a change to every spell.
+/// "xyzzy" is made up: every printed quality in this wording is read. The
+/// nearest printed cards are Spellbinding Soprano and Rowan, Scion of War.
+#[test]
+fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
+    for text in [
+        "Whenever this creature attacks, xyzzy spells you cast this turn cost {1} less to cast.",
+        "{T}: Spells you cast this turn that are xyzzy cost {1} less to cast.",
+    ] {
+        let parsed = parse_oracle_text(text, "Probe", &[], &["Creature".to_string()], &[]);
+        let effects: Vec<&Effect> = all_card_defs(&parsed)
+            .into_iter()
+            .map(|def| &*def.effect)
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+            "{text}: {effects:#?}"
+        );
+        assert!(
+            temporary_cost_filters("Probe", "Creature", text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
 /// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.
 fn trigger_body(
     parsed: &crate::parser::oracle::ParsedAbilities,

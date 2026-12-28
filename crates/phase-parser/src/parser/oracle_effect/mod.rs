@@ -7997,11 +7997,11 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// end of turn.
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
-/// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
+/// `ModifyCost` payload (spell-quality `spell_filter`, dynamic-X
 /// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
-/// rather than re-implementing cost-modifier parsing. The grant is bound to the
-/// controller and read by the player-wide half of
-/// `collect_battlefield_cost_modifiers`.
+/// rather than re-implementing cost-modifier parsing. The resulting static is
+/// held by the player for the turn ([`player_held_static_grant`]) and read by the
+/// player-wide half of `collect_battlefield_cost_modifiers`.
 fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     // CR 611.2a: "this turn" is the duration of the effect, not part of the
     // subject. Without it the line is the printed static's own sentence, which
@@ -8017,18 +8017,41 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
         return None;
     }
 
-    let static_def =
-        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?
-            .description(tp.original.to_string());
-    if !matches!(static_def.mode, StaticMode::ModifyCost { .. }) {
+    let mut static_def =
+        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?;
+    let StaticMode::ModifyCost { spell_filter, .. } = &static_def.mode else {
+        return None;
+    };
+    // CR 601.2f: fail closed. A quality the static authority could not read must
+    // surface as unimplemented, never as a change to every spell.
+    let has_quality =
+        !kind.trim().is_empty() || tag::<_, _, OracleError<'_>>(" that ").parse(rest).is_ok();
+    if has_quality && spell_filter.is_none() {
         return None;
     }
+    static_def.description = Some(tp.original.to_string());
 
-    // CR 611.2c + CR 113.7a: the effect changes a rule for the player, not an
-    // object, so it is bound to the controller and outlives its source (Ballad
-    // of the Black Flag is sacrificed after this very chapter; a scheme and a
-    // plane never were on the battlefield).
-    Some(ParsedEffectClause {
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilEndOfTurn),
+    ))
+}
+
+/// A static ability that a resolving spell or ability gives to the player who
+/// controls it, rather than to any object.
+///
+/// CR 611.2a: the continuous effect lasts as long as the ability states.
+/// CR 611.2c: it does not modify the characteristics of
+/// objects, so it applies at large, including to objects that appear later.
+/// CR 113.7a: the effect exists independently of the source that created it
+/// (Ballad of the Black Flag is sacrificed after the chapter that grants its
+/// discount; a scheme and a plane never were on the battlefield).
+/// CR 109.5: "you" in the granted static is that controller.
+pub(super) fn player_held_static_grant(
+    definition: StaticDefinition,
+    duration: Option<Duration>,
+) -> ParsedEffectClause {
+    ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
         head_text: None,
@@ -8039,21 +8062,21 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
             static_abilities: vec![StaticDefinition::continuous()
                 .affected(TargetFilter::Controller)
                 .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
+                    definition: Box::new(definition.resolution_installed()),
                 }])],
-            duration: Some(Duration::UntilEndOfTurn),
+            duration: duration.clone(),
             target: None,
             end_cost: None,
         },
         distribute: None,
         multi_target: None,
-        duration: Some(Duration::UntilEndOfTurn),
+        duration,
         sub_ability: None,
         condition: None,
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    }
 }
 
 /// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until

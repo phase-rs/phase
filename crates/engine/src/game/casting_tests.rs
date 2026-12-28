@@ -30813,12 +30813,11 @@ fn battlefield_cost_increase_applies_before_reduction_floor() {
 /// later same-turn life changes must NOT move it.
 ///
 /// Discrimination map:
-/// - Reverting the `and/or` color-separator fix drops the color filter to
-///   `None`, so the green spell would ALSO be reduced (the `green == {2}`
-///   assertion flips).
+/// - Reverting the `and/or` color-separator fix leaves the color clause
+///   unread, so the handler fails closed and the ability is `Unimplemented`
+///   (the `Rowan must parse a GenericEffect cost ability` expect panics).
 /// - Reverting the `try_parse_temporary_spell_cost_modification` handler
-///   leaves the ability `Unimplemented`, so no static is granted and the
-///   black spell stays at `{2}` (the `black == {0}` assertion flips).
+///   leaves the ability `Unimplemented`, so the same expect panics.
 /// - Reverting the `snapshot_granted_cost_modifier` fix (CR 611.2d) re-reads
 ///   the dynamic count at cast time: the post-resolution `life_lost = 5`
 ///   change would push black to `{0}` instead of holding the snapshotted
