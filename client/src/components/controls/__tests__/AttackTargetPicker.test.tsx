@@ -217,10 +217,10 @@ describe("AttackTargetPicker", () => {
   });
 
   it("renders the target name in the German singular Attack All label", async () => {
-    const oldLanguage = i18n.language;
+    const oldLanguage = usePreferencesStore.getState().language;
     i18n.addResourceBundle("de", "game", german, true, true);
     try {
-      await i18n.changeLanguage("de");
+      await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
       useMultiplayerStore.setState({ playerNames: new Map([[1, "Marlene"]]) });
       render(
         <AttackTargetPicker
@@ -236,7 +236,7 @@ describe("AttackTargetPicker", () => {
       })).toBeInTheDocument();
     } finally {
       cleanup();
-      await i18n.changeLanguage(oldLanguage);
+      await act(async () => { usePreferencesStore.getState().setLanguage(oldLanguage); });
     }
   });
 
