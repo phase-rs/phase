@@ -1639,12 +1639,12 @@ pub(crate) fn deliver_create_token_event(
 /// paused copy batch's remainder publishes after the ids the event had already
 /// created (its `initial_created_ids` prefix contract), so those are dropped.
 ///
-/// `Suppress`: the completion this runs from already owes the caller's terminal
-/// event, and a nested pause keeps it
-/// (`merge_pending_counter_completion_after_nested_pause`).
+/// `pause_event` is the caller's terminal event if a further pause takes it over;
+/// `Suppress` when the completion this runs from keeps owing it.
 pub(crate) fn continue_token_event_delivery(
     state: &mut GameState,
     mut delivery: PendingTokenEventDelivery,
+    pause_event: PendingEffectResolutionEvent,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     if let Some(position) = delivery.resumed.take() {
@@ -1672,13 +1672,7 @@ pub(crate) fn continue_token_event_delivery(
             }),
         }
     }
-    drive_token_event_delivery(
-        state,
-        delivery,
-        PendingEffectResolutionEvent::Suppress,
-        events,
-    )
-    .is_completed()
+    drive_token_event_delivery(state, delivery, pause_event, events).is_completed()
 }
 
 /// The event's created ids in event order (by batch position).
@@ -10011,7 +10005,12 @@ mod tests {
                 source_id: voice,
             };
             let mut events = Vec::new();
-            continue_token_event_delivery(&mut state, delivery, &mut events);
+            continue_token_event_delivery(
+                &mut state,
+                delivery,
+                PendingEffectResolutionEvent::Suppress,
+                &mut events,
+            );
             assert!(
                 state.objects[&margle].is_phased_in_permanent(),
                 "REACH-GUARD: the Margle-shaped token stays on the battlefield"

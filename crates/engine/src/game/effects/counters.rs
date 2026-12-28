@@ -852,6 +852,28 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
                         return;
                     }
                     post_actions.remove(0);
+                    // CR 608.2c: the rest of a token event owes this completion's
+                    // terminal event, so a further pause parks both together, below
+                    // the choice the pause raised.
+                    let action = match action {
+                        PendingCounterPostAction::ContinueTokenEventDelivery { delivery }
+                            if kind == EffectKind::Token
+                                && source_id == delivery.source_id
+                                && post_actions.is_empty()
+                                && player_action.is_none() =>
+                        {
+                            if !super::token::continue_token_event_delivery(
+                                state,
+                                *delivery,
+                                resolution_event,
+                                events,
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
+                        action => action,
+                    };
                     if !apply_pending_counter_post_action(state, action, events) {
                         merge_pending_counter_completion_after_nested_pause(
                             state,
@@ -1242,7 +1264,12 @@ fn apply_pending_counter_post_action(
         // batches still to deliver after the one that paused — and the single
         // publication of its created referent.
         PendingCounterPostAction::ContinueTokenEventDelivery { delivery } => {
-            super::token::continue_token_event_delivery(state, *delivery, events)
+            super::token::continue_token_event_delivery(
+                state,
+                *delivery,
+                PendingEffectResolutionEvent::Suppress,
+                events,
+            )
         }
         PendingCounterPostAction::FinalizeCopyTokenEntry {
             required_attack,

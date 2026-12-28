@@ -346,6 +346,19 @@ fn reload(r: &mut GameRunner) {
     *r = GameRunner::from_state(state);
 }
 
+fn creations_finished(events: &[GameEvent], source: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved { kind: EffectKind::Token, source_id, .. }
+                    if *source_id == source
+            )
+        })
+        .count()
+}
+
 fn assert_ledger(r: &GameRunner, ids: &[ObjectId]) {
     let mut ledger = r.state().last_created_token_ids.clone();
     ledger.sort();
@@ -376,7 +389,7 @@ fn one_or_more_and_individual_observers_see_one_instruction_even_across_reload()
         let before = r.state().players[1].library.len();
         assert_eq!(r.state().players[2].library.len(), before);
         let hand = r.state().players[0].hand.len();
-        cast_flocking(&mut r, spell);
+        let mut finished = creations_finished(&cast_flocking(&mut r, spell), spell);
         let mut committed = None;
         if copies {
             for index in 0..4 {
@@ -406,9 +419,13 @@ fn one_or_more_and_individual_observers_see_one_instruction_even_across_reload()
                 };
                 assert_eq!(options.len(), 5);
                 let choice = options[index].clone();
-                r.act(GameAction::ChooseOption { choice }).unwrap();
+                // CR 608.2c: the instruction isn't done while a token is still entering.
+                assert_eq!(finished, 0);
+                let result = r.act(GameAction::ChooseOption { choice }).unwrap();
+                finished += creations_finished(&result.events, spell);
             }
         }
+        assert_eq!(finished, 1);
         let ids = tokens(&r, if copies { "Voice of All" } else { "Elemental" });
         assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2]);
         assert_ledger(&r, &ids);
@@ -433,6 +450,64 @@ fn one_or_more_and_individual_observers_see_one_instruction_even_across_reload()
         assert_eq!(r.state().players[0].hand.len(), hand);
         assert_eq!(r.state().players[1].library.len(), before - 4);
         assert_eq!(r.state().players[2].library.len(), before - 4);
+    }
+}
+
+#[test]
+fn a_creator_who_concedes_mid_creation_takes_the_rest_of_it_with_them() {
+    // CR 104.3a + CR 800.4a: at each of the four entry choices of the four copies.
+    for (donor, board) in [
+        ("Voice of All", &["Voice of All"][..]),
+        (
+            "Triskelion",
+            &["Triskelion", "Hardened Scales", "Branching Evolution"][..],
+        ),
+    ] {
+        for answered in 0..4 {
+            let (mut s, spell) = flocking_board();
+            let board: Vec<_> = board
+                .iter()
+                .map(|&name| (name, card(&mut s, P0, name, Zone::Battlefield)))
+                .collect();
+            let donor_id = board.iter().find(|(name, _)| *name == donor).unwrap().1;
+            let shield = card(&mut s, P0, "Mystic Reflection", Zone::Hand);
+            let mut r = s.build();
+            mana(&mut r, ManaType::Blue, 2);
+            r.cast(shield).target_object(donor_id).resolve();
+            settled(&r);
+            cast_flocking(&mut r, spell);
+            for _ in 0..answered {
+                let action = match &r.state().waiting_for {
+                    WaitingFor::NamedChoice { options, .. } => GameAction::ChooseOption {
+                        choice: options[0].clone(),
+                    },
+                    WaitingFor::ReplacementChoice { .. } => {
+                        GameAction::ChooseReplacement { index: 0 }
+                    }
+                    WaitingFor::CopyTargetChoice { valid_targets, .. } => {
+                        GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(valid_targets[0])),
+                        }
+                    }
+                    other => panic!("{donor} after {answered} answers: {other:?}"),
+                };
+                r.act(action).unwrap();
+            }
+            assert!(
+                !matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+                "{donor}: conceding must interrupt the creation"
+            );
+            r.act(GameAction::Concede { player_id: P0 }).unwrap();
+            r.advance_until_stack_empty();
+            settled(&r);
+            assert!(r.state().liminal_entries.is_empty());
+            assert!(r.state().resolution_stack.is_empty(), "{donor} {answered}");
+            assert!(!r
+                .state()
+                .objects
+                .values()
+                .any(|obj| obj.is_token && obj.zone == Zone::Battlefield));
+        }
     }
 }
 
