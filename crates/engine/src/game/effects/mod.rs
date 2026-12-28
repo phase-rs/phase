@@ -35435,7 +35435,7 @@ fn resolve_chain_body(
     }
 
     // CR 608.2d: "and/or" lets the searcher choose which listed zones to search.
-    if !ability.optional && search_library::offer_zone_choice(state, ability) {
+    if search_library::offer_zone_choice(state, ability) {
         return Ok(ResolutionProgress::Waiting);
     }
 
