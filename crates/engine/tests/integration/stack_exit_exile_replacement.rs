@@ -1,4 +1,5 @@
 use engine::database::card_db::CardDatabase;
+use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::engine_resolve_batch::resolve_all_ready_prefix;
 use engine::game::object_reads::Reader;
 use engine::game::rehydrate_game_from_card_db;
@@ -6,6 +7,7 @@ use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
+use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
@@ -661,6 +663,27 @@ fn redirecting_counters_still_exile_flashback_spells() {
             _ => unreachable!(),
         }
         assert_settled(&runner);
+    }
+}
+
+/// The exile changes only where the spell goes, so the forecast still says what a counter
+/// or a return acts on. Dauthi Voidwalker's effect may do more, so the counter it applies
+/// to stays unanswered.
+#[test]
+fn the_exile_does_not_hide_what_acts_on_a_flashback_spell() {
+    for (bystander, response, answered) in [
+        ("Grizzly Bears", "Counterspell", true),
+        ("Grizzly Bears", "Unsubstantiate", true),
+        (DAUTHI, "Counterspell", false),
+    ] {
+        let (runner, spell, _) = think_twice_board(bystander, Some(response));
+        let entry = runner.state().stack.back().expect("the response");
+        let acted_on = &stack_entry_node_reach(runner.state(), entry)[0].acted_on;
+        assert_eq!(
+            acted_on.contains(&TargetRef::Object(spell)),
+            answered,
+            "{response} beside {bystander}"
+        );
     }
 }
 
