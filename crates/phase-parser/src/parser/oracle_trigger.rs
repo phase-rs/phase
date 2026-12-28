@@ -17189,7 +17189,7 @@ fn condition_names_source(condition: &TriggerCondition) -> bool {
         | TriggerCondition::EchoDue
         | TriggerCondition::MinCoAttackers { .. }
         | TriggerCondition::SolveConditionMet
-        // CR 702.169c: the gate the "Solved" keyword adds; the ability's text names no source.
+        // CR 702.169c: the gate the "Solved" keyword adds; the printed trigger condition names no source.
         | TriggerCondition::SourceIsSolved
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::AttractionVisitRoll { .. }
