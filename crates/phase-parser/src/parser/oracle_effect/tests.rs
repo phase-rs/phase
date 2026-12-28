@@ -34298,7 +34298,8 @@ fn phase_out_scope_mass_vs_targeted() {
             scope: EffectScope::Single,
         }
     );
-    // CR 115.10a: "each of ..." is not a population quantifier.
+    // CR 115.10a: "each of ..." is not a population quantifier. Subject-first
+    // form (scope assigned through inject_subject_target / population_scope):
     let each_of = parse_effect("each of those creatures phases out");
     assert!(
         matches!(
@@ -34309,6 +34310,31 @@ fn phase_out_scope_mass_vs_targeted() {
             }
         ),
         "each of ... must not be classified as All: {each_of:?}"
+    );
+    // Verb-first imperative form reaches the phase-out arm's
+    // `population_quantifier(tail)` scope selection: "all ..." takes the Ok
+    // branch (All) and "each of ..." takes the Err branch (Single).
+    let imperative_all = parse_effect("phase out all creatures you control");
+    assert!(
+        matches!(
+            imperative_all,
+            Effect::PhaseOut {
+                scope: EffectScope::All,
+                ..
+            }
+        ),
+        "verb-first 'phase out all ...' must be classified All: {imperative_all:?}"
+    );
+    let imperative_each_of = parse_effect("phase out each of those creatures");
+    assert!(
+        matches!(
+            imperative_each_of,
+            Effect::PhaseOut {
+                scope: EffectScope::Single,
+                ..
+            }
+        ),
+        "verb-first 'phase out each of ...' must stay Single: {imperative_each_of:?}"
     );
 }
 
@@ -86165,6 +86191,11 @@ fn they_binds_producer_population_across_mass_effect_family() {
         ),
         // Mass PhaseOut (scope: All) — the typed scope feeds the shared
         // mass_population_filter authority (CR 115.10a + CR 702.26a).
+        // Synthetic probe (no printed card combines mass phase-out with a
+        // cross-item "they gain ..." rider): the mass clause is Teferi's
+        // Protection, the cross-item "those creatures" set continuation is
+        // Break of Day, and the mass phase-out + "they" anaphor is Teferi,
+        // Timeless Voyager (CR 115.10a + CR 608.2c).
         (
             "PhaseOut{All}",
             "Whenever you cast a white spell, all permanents you control phase out. They gain vigilance until end of turn.",

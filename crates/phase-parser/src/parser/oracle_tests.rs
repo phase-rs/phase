@@ -43044,6 +43044,10 @@ fn break_of_day_fateful_hour_folds_onto_mass_population() {
 /// CR 115.10a + CR 608.2c + CR 702.26a: a scope-All phase-out is a mass
 /// population producer through the shared `mass_population_filter` authority,
 /// so a cross-line tracked-set rider over "those permanents" folds onto it.
+/// Synthetic probe (no printed card combines mass phase-out with a cross-item
+/// Fateful hour grant): the mass clause is Teferi's Protection, the cross-item
+/// rider is Break of Day, and the mass phase-out + "they" anaphor is Teferi,
+/// Timeless Voyager (CR 115.10a + CR 608.2c).
 #[test]
 fn mass_phase_out_scope_all_feeds_tracked_set_continuation() {
     let parsed = parse(
