@@ -1620,6 +1620,11 @@ fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     assert_eq!(stamped_export(&marked, committed), raw, "{key}");
 }
 
+#[test]
+fn chaos_mutation_census_row_is_retired() {
+    assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
