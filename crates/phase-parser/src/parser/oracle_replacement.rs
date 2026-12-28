@@ -48,9 +48,9 @@ use super::oracle_nom::target::{
 };
 use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
-    parse_declared_damage_source_target, parse_target, parse_target_with_ctx,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_type_phrase_union,
-    scope_target_spell_phrase, split_source_is_blocking_relative,
+    parse_color_disjunction, parse_declared_damage_source_target, parse_target,
+    parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_type_phrase_union, scope_target_spell_phrase, split_source_is_blocking_relative,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
@@ -6156,6 +6156,7 @@ fn quoted_rider_grant_is_unsupported(modification: &ContinuousModification) -> b
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::RetainPrintedTriggerFromSource { .. }
         | ContinuousModification::RetainPrintedAbilityFromSource { .. }
         | ContinuousModification::RetainAllOtherAbilitiesFromSource => false,
@@ -10290,13 +10291,23 @@ fn damage_target_filter_to_prevent_target(
             | DamageTargetPlayerScope::Specific(_) => None,
         },
         Some(DamageTargetFilter::CreatureOnly) => None,
+        // CR 615.1a + CR 109.5: "you and/or [type] permanents you control".
+        Some(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+            player: DamageTargetPlayerScope::Controller,
+            permanent_type,
+            source_scope,
+        }) => Some(TargetFilter::ControllerAndControlledPermanents {
+            permanent_type: *permanent_type,
+            source_scope: *source_scope,
+        }),
         Some(DamageTargetFilter::PlayerOrPermanentsControlledBy { .. }) => None,
     }
 }
 
 /// CR 115.1 + CR 115.10a: the recipient of a "the next time ... would deal
-/// damage [to X] this turn" prevention: a declared target, "you", or, with no
-/// recipient printed, everything the source would damage. `None` when a
+/// damage [to X] this turn" prevention: a declared target, "you" (alone or with
+/// your permanents), or, with no recipient printed, everything the source would
+/// damage. `None` when a
 /// recipient is printed but not carried by either form.
 fn read_next_time_recipient(
     declared: Option<&TargetFilter>,
@@ -10308,7 +10319,13 @@ fn read_next_time_recipient(
     }
     if scope.is_some() {
         return damage_target_filter_to_prevent_target(scope)
-            .filter(|target| *target == TargetFilter::Controller)
+            .filter(|target| {
+                matches!(
+                    target,
+                    TargetFilter::Controller
+                        | TargetFilter::ControllerAndControlledPermanents { .. }
+                )
+            })
             .map(|target| (target, EffectScope::Single));
     }
     nom_primitives::scan_at_word_boundaries(
@@ -10548,8 +10565,9 @@ fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
     if is_complete_oneshot_prevention_result(result_clause) {
         // CR 115.10a: for a SCOPED recipient this generic branch keeps a NARROWER
         // projection of the shared recipient table — only "to you" (`Controller`)
-        // is carried; every other entry (including `Player`) and every
-        // unsupported scope stays `Any`. These shapes carry no source-slot `And`,
+        // and "to you and/or [type] permanents you control"
+        // (`ControllerAndControlledPermanents`) are carried; every other entry
+        // (including `Player`) and every unsupported scope stays `Any`. These shapes carry no source-slot `And`,
         // so the source-scoped carve-out that keeps a `Player` recipient
         // untargeted does not apply here, and emitting `TargetFilter::Player`
         // would surface a spurious target-player slot for a mere scope.
@@ -11547,13 +11565,21 @@ fn split_would_deal_clause(body: &str) -> (&str, &str) {
     }
 }
 
-/// CR 115.1: Detect a chosen-target recipient ("to target creature" / "to
-/// target permanent") and return its full `TargetFilter` and remainder. Distinct from
-/// `parse_damage_target_filter`, which handles typed *scopes* ("to a creature",
+/// CR 115.1 + CR 115.4: Detect a chosen-target recipient ("to target creature" / "to
+/// target permanent" / "to any target") and return its full `TargetFilter` and
+/// remainder. Distinct from `parse_damage_target_filter`, which handles typed *scopes* ("to a creature",
 /// "to an opponent"). Returns `None` when the recipient is a scope or implicit.
 fn parse_damage_to_target_filter(clause: &str) -> Option<(TargetFilter, &str)> {
     nom_primitives::scan_at_word_boundaries(clause, |input| {
         let (input, _) = tag("to ").parse(input)?;
+        if let Ok((remainder, filter)) = value(
+            TargetFilter::Any,
+            tag::<_, _, OracleError<'_>>("any target"),
+        )
+        .parse(input)
+        {
+            return Ok((remainder, (filter, remainder)));
+        }
         let (input, _) =
             peek(alt((tag("target creature"), tag("target permanent")))).parse(input)?;
         // Keep speculative target parsing local. This filter-only adapter does
@@ -11596,8 +11622,8 @@ fn parse_oneshot_source_filter(body: &str) -> Option<TargetFilter> {
 /// CR 609.7a: the single authority for a chosen damage-source subject — "that
 /// source" / "a source of your choice" (bare), or the CR 609.7b qualified form
 /// "a red source of your choice" / "a land source of your choice" (Circle/Rune of
-/// Protection cycles). The whole `subject` slice must be the phrase. Shared by
-/// the "the next time" spine ([`parse_oneshot_source_filter`]) and the active
+/// Protection cycles) / "a source of your choice of the chosen color" (Story
+/// Circle). The whole `subject` slice must be the phrase. Shared by the "the next time" spine ([`parse_oneshot_source_filter`]) and the active
 /// next-N production ([`parse_oneshot_next_n_source_damage_redirect`]).
 fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     value(
@@ -11613,32 +11639,71 @@ fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     .or_else(|| parse_qualified_chosen_damage_source(subject))
 }
 
-/// CR 609.7 + CR 609.7b: "a <color/type> source of your choice" (Circle of
-/// Protection cycle, Rune of Protection cycle) — the qualifier restricts which
-/// source may be chosen and is retained on the variant so the resolver can (a)
+/// CR 609.7 + CR 609.7b: "a <colors/type> source of your choice [of the chosen
+/// color]" (Circle and Rune of Protection cycles, Greater Realm of Preservation,
+/// Story Circle) — the qualifier restricts which source may be chosen and is retained on the variant so the resolver can (a)
 /// offer only matching candidates when prompting the choice and (b) recheck
-/// source qualities at damage time. Parses the qualifier with `parse_type_phrase_folding`
-/// directly (the shared color/type/supertype phrase combinator used throughout
+/// source qualities at damage time. A type qualifier uses `parse_type_phrase_folding`
+/// (the shared color/type/supertype phrase combinator used throughout
 /// this file), which resolves a bare core type word like "land" to the correct
 /// `TypeFilter::Land` — so any future color/type/supertype word `parse_type_phrase_folding`
 /// recognizes is covered for free, not just the 13 Circle/Rune of Protection cards.
 fn parse_qualified_chosen_damage_source(subject: &str) -> Option<TargetFilter> {
-    let (rest, _) = nom_primitives::parse_article.parse(subject).ok()?;
-    let (filter, rest) = parse_type_phrase_folding(rest.trim_start());
-    if matches!(filter, TargetFilter::Any) {
-        // Bare "source" — not a qualifier; the caller's bare-anaphor branch
-        // handles "a source of your choice" directly.
-        return None;
-    }
-    let (rest, _) = tag::<_, _, OracleError<'_>>("source of your choice")
-        .parse(rest.trim_start())
-        .ok()?;
-    if !rest.trim().is_empty() {
-        return None;
-    }
+    let (_, (qualifier, chosen_color)) = all_consuming((
+        preceded(nom_primitives::parse_article, parse_chosen_source_qualifier),
+        preceded(
+            tag("source of your choice"),
+            opt(value(FilterProp::CHOSEN_COLOR, tag(" of the chosen color"))),
+        ),
+    ))
+    .parse(subject)
+    .ok()?;
+    let filter = match (qualifier, chosen_color) {
+        // CR 607.2d: the color chosen for the permanent this ability is printed on.
+        (Some(TargetFilter::Typed(mut typed)), Some(color)) => {
+            typed.properties.push(color);
+            TargetFilter::Typed(typed)
+        }
+        (None, Some(color)) => TargetFilter::Typed(TypedFilter::default().properties(vec![color])),
+        (Some(filter), None) => filter,
+        // Neither: the caller's bare branch handles "a source of your choice". A
+        // chosen color on a filter that is not `Typed` has no printed card.
+        (None, None) | (Some(_), Some(_)) => return None,
+    };
     Some(TargetFilter::ChosenDamageSource {
         filter: Some(Box::new(filter)),
     })
+}
+
+/// CR 105.2 + CR 609.7: the words between the article and "source of your
+/// choice": a color list ("black or red" is either color), a type phrase, or
+/// nothing (`None`).
+fn parse_chosen_source_qualifier(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    if let Ok((rest, qualifier)) = alt((
+        value(None, peek(tag("source "))),
+        map(
+            terminated(
+                verify(parse_color_disjunction, |prop: &FilterProp| {
+                    matches!(prop, FilterProp::HasColor { .. } | FilterProp::AnyOf { .. })
+                }),
+                (tag(" "), peek(tag("source "))),
+            ),
+            |colors| {
+                Some(TargetFilter::Typed(
+                    TypedFilter::default().properties(vec![colors]),
+                ))
+            },
+        ),
+    ))
+    .parse(input)
+    {
+        return Ok((rest, qualifier));
+    }
+    let (filter, rest) = parse_type_phrase_folding(input);
+    if matches!(filter, TargetFilter::Any) {
+        return Err(oracle_err(input));
+    }
+    Ok((rest.trim_start(), Some(filter)))
 }
 
 /// CR 614.9: Parse the redirection recipient from the result clause by scanning
@@ -17784,13 +17849,14 @@ pub(crate) fn clause_is_prevented_this_way_rider(fragment: &str) -> bool {
 /// - `Some(None)` — the bare rider ("damage is prevented this way"); fires for
 ///   any prevented damage (New Way Forward, Channel Harm, Deflecting Palm).
 /// - `Some(Some(filter))` — the qualified rider ("damage from a creature source
-///   is prevented this way" / "from a noncreature source …"), gated on the
-///   prevented event's damage-source type (Comeuppance's two reflection riders).
+///   is prevented this way" / "from a red source …"), gated on the prevented
+///   event's damage-source type (Comeuppance's two reflection riders) or color
+///   (Honorable Passage, Shadowbane).
 ///   The gate is a `TargetFilter` the assembler lowers to
 ///   `AbilityCondition::PostReplacementDamageSourceMatchesFilter`.
 ///
-/// Composed nom combinators — the type word is a single `alt()` axis reusing the
-/// same `noncreature`/core-type spellings as the damage-source head grammar.
+/// Composed nom combinators — the source word is a single `alt()` axis: the
+/// `noncreature`/core-type spellings of the damage-source head grammar, or a color.
 pub(crate) fn prevented_this_way_rider_source_gate(fragment: &str) -> Option<Option<TargetFilter>> {
     let (rest, _) = preceded(
         alt((
@@ -17804,14 +17870,12 @@ pub(crate) fn prevented_this_way_rider_source_gate(fragment: &str) -> Option<Opt
     .ok()?;
 
     // Qualified form: "... from a[n] <type> source is prevented this way,".
-    if let Ok((after_source, type_filter)) = parse_prevented_source_type_qualifier(rest) {
+    if let Ok((after_source, source_filter)) = parse_prevented_source_qualifier(rest) {
         if tag::<_, _, OracleError<'_>>(" is prevented this way,")
             .parse(after_source)
             .is_ok()
         {
-            return Some(Some(TargetFilter::Typed(
-                TypedFilter::default().with_type(type_filter),
-            )));
+            return Some(Some(TargetFilter::Typed(source_filter)));
         }
         return None;
     }
@@ -17823,28 +17887,37 @@ pub(crate) fn prevented_this_way_rider_source_gate(fragment: &str) -> Option<Opt
         .then_some(None)
 }
 
-/// CR 120.1 + CR 205.2a: Parse the " from a[n] `<type>` source" qualifier on a
-/// prevented-this-way rider into a `TypeFilter`. "noncreature" negates via
-/// `TypeFilter::Non`; core types map directly. Mirrors the head-noun spellings
-/// of the `DamageDone` source grammar (`oracle_trigger.rs`).
-fn parse_prevented_source_type_qualifier(input: &str) -> OracleResult<'_, TypeFilter> {
+/// CR 120.1 + CR 205.2a + CR 105.2: Parse the " from a[n] `<type | color>` source"
+/// qualifier on a prevented-this-way rider. "noncreature" negates via
+/// `TypeFilter::Non`; core types map directly, mirroring the head-noun spellings
+/// of the `DamageDone` source grammar (`oracle_trigger.rs`); a color word becomes
+/// `FilterProp::HasColor`.
+fn parse_prevented_source_qualifier(input: &str) -> OracleResult<'_, TypedFilter> {
     let (input, _) = tag(" from a").parse(input)?;
     let (input, _) = opt(tag("n")).parse(input)?;
     let (input, _) = tag(" ").parse(input)?;
-    let (input, type_filter) = alt((
-        value(
-            TypeFilter::Non(Box::new(TypeFilter::Creature)),
-            tag("noncreature"),
+    let (input, filter) = alt((
+        map(
+            alt((
+                value(
+                    TypeFilter::Non(Box::new(TypeFilter::Creature)),
+                    tag("noncreature"),
+                ),
+                value(TypeFilter::Creature, tag("creature")),
+                value(TypeFilter::Artifact, tag("artifact")),
+                value(TypeFilter::Enchantment, tag("enchantment")),
+                value(TypeFilter::Planeswalker, tag("planeswalker")),
+                value(TypeFilter::Land, tag("land")),
+            )),
+            |type_filter| TypedFilter::default().with_type(type_filter),
         ),
-        value(TypeFilter::Creature, tag("creature")),
-        value(TypeFilter::Artifact, tag("artifact")),
-        value(TypeFilter::Enchantment, tag("enchantment")),
-        value(TypeFilter::Planeswalker, tag("planeswalker")),
-        value(TypeFilter::Land, tag("land")),
+        map(nom_primitives::parse_color, |color| {
+            TypedFilter::default().properties(vec![FilterProp::HasColor { color }])
+        }),
     ))
     .parse(input)?;
     let (input, _) = tag(" source").parse(input)?;
-    Ok((input, type_filter))
+    Ok((input, filter))
 }
 
 /// CR 615.5 + CR 120.1: In a prevented-this-way rider, the reflection anaphor
@@ -40868,11 +40941,76 @@ mod snapshot_tests {
             matches!(&*passage_ability.effect, Effect::PreventDamage { .. }),
             "Honorable Passage must parse to PreventDamage (reach guard)"
         );
-        assert_ne!(
-            passage_ability.sub_ability.as_ref().map(|s| s.sub_link),
-            Some(SubAbilityLink::ContinuationStep),
-            "a rider with an unread color condition must not fold as a bare rider"
+        let rider = passage_ability
+            .sub_ability
+            .as_ref()
+            .expect("Honorable Passage rider");
+        assert_eq!(rider.sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(
+            rider.condition,
+            Some(AbilityCondition::PostReplacementDamageSourceMatchesFilter {
+                filter: color_source(ManaColor::Red),
+            }),
+            "the color condition must gate the rider, not fold as a bare rider"
         );
+    }
+
+    fn color_source(color: ManaColor) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::HasColor { color }]))
+    }
+
+    /// CR 615.5 + CR 105.2: a color word gates the rider; wording this reader does not
+    /// read stays unrecognized.
+    #[test]
+    fn prevented_this_way_rider_reads_a_source_color() {
+        for (word, color) in [("red", ManaColor::Red), ("black", ManaColor::Black)] {
+            assert_eq!(
+                prevented_this_way_rider_source_gate(&format!(
+                    "If damage from a {word} source is prevented this way, you gain that much life."
+                )),
+                Some(Some(color_source(color)))
+            );
+        }
+        // Samite Ministration and Judgment of Alexander.
+        for sentence in [
+            "Whenever damage from a black or red source is prevented this way this turn, you gain that much life.",
+            "Whenever damage from a creature is prevented this way, each commander creature you control deals damage equal to its power to that creature.",
+        ] {
+            assert_eq!(prevented_this_way_rider_source_gate(sentence), None);
+        }
+    }
+
+    /// CR 615.1a + CR 109.5: the recipient of a one-shot prevention.
+    #[test]
+    fn oneshot_prevention_recipient_keeps_your_permanents() {
+        use crate::types::card_type::CoreType;
+        for (text, name, expected) in [
+            (
+                "The next time a source of your choice would deal damage to you and/or creatures you control this turn, prevent that damage. If damage from a black source is prevented this way, you gain that much life.",
+                "Shadowbane",
+                TargetFilter::ControllerAndControlledPermanents {
+                    permanent_type: Some(CoreType::Creature),
+                    source_scope: SourceExclusion::Include,
+                },
+            ),
+            (
+                "The next time a source of your choice would deal damage to any target this turn, prevent that damage. If damage from a red source is prevented this way, Honorable Passage deals that much damage to the source's controller.",
+                "Honorable Passage",
+                TargetFilter::Any,
+            ),
+            (
+                "The next time a source of your choice would deal damage to you this turn, prevent that damage. You gain life equal to the damage prevented this way.",
+                "Reverse Damage",
+                TargetFilter::Controller,
+            ),
+        ] {
+            let parsed =
+                parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+            let Effect::PreventDamage { target, .. } = &*parsed.abilities[0].effect else {
+                panic!("{name}: expected PreventDamage");
+            };
+            assert_eq!(*target, expected, "{name}");
+        }
     }
 
     /// P7: Awe Strike's full verbatim text must NOT route through

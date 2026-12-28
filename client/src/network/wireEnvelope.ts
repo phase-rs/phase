@@ -5,7 +5,7 @@
 
 // Keep this aligned with crates/phase-server/src/wire.rs.
 export const WIRE_COMPRESSION_THRESHOLD = 256;
-export type WireFormat = "GzipEnvelopeV1";
+export type WireFormat = "GzipEnvelopeV1" | "ChunkedTextV1";
 
 const FORMAT_RAW = 0x00;
 const FORMAT_GZIP = 0x01;

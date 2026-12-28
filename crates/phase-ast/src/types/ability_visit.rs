@@ -539,6 +539,19 @@ where
         ContinuousModification::GrantAbility { definition } => {
             walk_ability_def(definition, scope, visit)?
         }
+        // CR 113.10 + CR 602.2a: the announcement-bound definition of the
+        // ability being removed is a nested `AbilityDefinition` carrier like the
+        // grants above, so it is walked rather than treated as a leaf. It is a
+        // COMPARISON key, never resolved or installed, and `None` before
+        // `casting::record_activation_announcement` binds it.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: Some(snapshot),
+        } => walk_ability_def(snapshot, scope, visit)?,
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: None,
+        } => {}
         ContinuousModification::GrantTrigger { trigger } => {
             visit_trigger_scoped(trigger, scope, visit)?
         }
@@ -951,7 +964,7 @@ where
         }
         // BOUNDARY CARRIER (CR 114.1): an emblem is a distinct object in the
         // command zone; its abilities are the emblem's, not this ability's.
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem { statics, triggers, .. } => {
             if scope.resolution == ResolutionScope::IncludeRegisteredLater {
                 for static_def in statics {
                     visit_static_scoped(static_def, scope, visit)?;

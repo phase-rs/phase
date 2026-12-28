@@ -2511,7 +2511,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
     let rider = build_resolved_from_def(&rider_def, way_bear, P0);
     // Arena-backed rider (upstream #10392): install the continuation, then link it.
     let rider_id = runner.state_mut().install_replacement_continuation(rider);
-    runner
+    let shield = runner
         .state_mut()
         .pending_damage_replacements
         .iter_mut()
@@ -2520,8 +2520,11 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
                 .as_ref()
                 .is_some_and(|f| matches!(f, TargetFilter::SpecificObject { id } if *id == bear2))
         })
-        .expect("NWF-Bear2's installed shield must exist")
-        .runtime_execute = Some(rider_id);
+        .expect("NWF-Bear2's installed shield must exist");
+    shield.runtime_execute = Some(rider_id);
+    // A class shield like Comeuppance's keeps its source-reading rider per event; a
+    // chosen-source shield's runs once after the batch.
+    shield.chosen_damage_source = None;
 
     // The typed outer batch: each Bear you control deals damage equal to its
     // power to its controller. Resolved directly (no printed card has this
@@ -2847,7 +2850,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
     let rider = build_resolved_from_def(&rider_def, way_bear3, P0);
     // Arena-backed rider (upstream #10392): install the continuation, then link it.
     let rider_id = runner.state_mut().install_replacement_continuation(rider);
-    runner
+    let shield = runner
         .state_mut()
         .pending_damage_replacements
         .iter_mut()
@@ -2856,8 +2859,11 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
                 .as_ref()
                 .is_some_and(|f| matches!(f, TargetFilter::SpecificObject { id } if *id == bear3))
         })
-        .expect("NWF-Bear3's installed shield must exist")
-        .runtime_execute = Some(rider_id);
+        .expect("NWF-Bear3's installed shield must exist");
+    shield.runtime_execute = Some(rider_id);
+    // A class shield like Comeuppance's keeps its source-reading rider per event; a
+    // chosen-source shield's runs once after the batch.
+    shield.chosen_damage_source = None;
 
     // The typed outer batch: each Bear (both players' — no controller
     // filter, the printed Rakdos Charm shape) deals damage equal to its
@@ -3331,7 +3337,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
     let rider = build_resolved_from_def(&rider_def, way_bear, P0);
     // Arena-backed rider (upstream #10392): install the continuation, then link it.
     let rider_id = runner.state_mut().install_replacement_continuation(rider);
-    runner
+    let shield = runner
         .state_mut()
         .pending_damage_replacements
         .iter_mut()
@@ -3340,8 +3346,11 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
                 .as_ref()
                 .is_some_and(|f| matches!(f, TargetFilter::SpecificObject { id } if *id == bear2))
         })
-        .expect("NWF-Bear2 installed shield must exist")
-        .runtime_execute = Some(rider_id);
+        .expect("NWF-Bear2 installed shield must exist");
+    shield.runtime_execute = Some(rider_id);
+    // A class shield like Comeuppance's keeps its source-reading rider per event; a
+    // chosen-source shield's runs once after the batch.
+    shield.chosen_damage_source = None;
     let outer_def = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::EachSourceDealsDamage {

@@ -1806,7 +1806,14 @@ fn large_board_main_phase_fast_action_from_actions(
         .filter(|candidate| !session.repeats_reversed_cast(state, ai_player, &candidate.action))
         .cloned()
         .collect();
-    admitted_scores(state, &decision, ai_player, candidates, config, session)
+    best_admitted(admitted_scores(
+        state, &decision, ai_player, candidates, config, session,
+    ))
+}
+
+/// The highest of `scored`, ties broken by `cmp_stable`, so the pick is deterministic.
+fn best_admitted(scored: Vec<(engine::ai_support::CandidateAction, f64)>) -> Option<GameAction> {
+    scored
         .into_iter()
         .max_by(|(left, left_score), (right, right_score)| {
             left_score
@@ -1815,6 +1822,37 @@ fn large_board_main_phase_fast_action_from_actions(
                 .then_with(|| right.action.cmp_stable(&left.action))
         })
         .map(|(candidate, _)| candidate.action)
+}
+
+/// CR 732.2a: `ai_player`'s answer to the loop offer it proposes, the best of its issued
+/// `candidates` the policies admit and the legality gate accepts, taken directly so every
+/// difficulty answers it the same way.
+fn proposer_loop_answer(
+    state: &GameState,
+    ai_player: PlayerId,
+    candidates: impl FnOnce() -> Vec<engine::ai_support::CandidateAction>,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+    prompt_answers: PromptAnswerValidation,
+) -> Option<GameAction> {
+    if !matches!(
+        &state.waiting_for,
+        WaitingFor::LoopShortcut { proposer, .. } if *proposer == ai_player
+    ) {
+        return None;
+    }
+    let mut scored = admitted_scores(
+        state,
+        &build_decision_context(state),
+        ai_player,
+        candidates(),
+        config,
+        session,
+    );
+    scored.retain(|(candidate, _)| {
+        PlannerServices::candidate_is_valid(state, candidate, prompt_answers)
+    });
+    best_admitted(scored)
 }
 
 /// `candidates` with their scores, in their order, kept when the tactical gate admits them, the
@@ -3524,7 +3562,7 @@ pub fn score_candidates_for_parallel_worker(
     let state = &*ai_decision_state(state);
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
-    if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
+    if !choice_moves_permanents(state) && has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }
 
@@ -3789,9 +3827,9 @@ fn score_candidates_uncertified(
             RootScoringPass::new(prompt_answers),
         );
     }
-    // Battlefield-entry outcomes are scored on the live resolution prompt.
+    // Outcomes of moving a permanent are scored on the live resolution prompt.
     // One pass keeps the evaluation cap and deadline decision-wide.
-    if chooses_battlefield_entries(state) {
+    if choice_moves_permanents(state) {
         return score_candidates_core_for_root(
             root_domain,
             config,
@@ -4667,6 +4705,17 @@ fn score_candidates_core_for_root(
             .map(|action| vec![(action, 1.0)])
             .unwrap_or_default();
     }
+    // Both choosers reach this point, so the proposer's own loop offer is answered here, once.
+    if let Some(action) = proposer_loop_answer(
+        state,
+        ai_player,
+        || root_issued_candidates(state, ai_player, root),
+        config,
+        session,
+        pass.prompt_answers,
+    ) {
+        return vec![(action, 1.0)];
+    }
     if matches!(
         state.waiting_for,
         WaitingFor::ChooseManaColor {
@@ -4762,7 +4811,7 @@ fn score_candidates_core_for_root(
         }
     }
 
-    if chooses_battlefield_entries(state) {
+    if choice_moves_permanents(state) {
         return score_battlefield_entries(state, ctx.candidates, &mut services);
     }
 
@@ -5380,8 +5429,17 @@ fn score_battlefield_entries(
     scored
 }
 
-fn chooses_battlefield_entries(state: &GameState) -> bool {
-    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+/// CR 608.2d: whether the open zone choice picks the object its continuation puts
+/// onto, or takes off, the battlefield. Such a pick is ranked by playing out each
+/// answer, so removal takes the opponent's best permanent.
+fn choice_moves_permanents(state: &GameState) -> bool {
+    use engine::types::ability::{Effect, TargetFilter};
+    use engine::types::zones::Zone;
+
+    let WaitingFor::ChooseFromZoneChoice {
+        source_id, cards, ..
+    } = &state.waiting_for
+    else {
         return false;
     };
     state.active_ability_continuation().is_some_and(|pending| {
@@ -5400,14 +5458,19 @@ fn chooses_battlefield_entries(state: &GameState) -> bool {
             node = next;
         }
         pending.chain.source_id == *source_id
-            && matches!(
-                node.effect,
-                engine::types::ability::Effect::ChangeZone {
-                    destination: engine::types::zones::Zone::Battlefield,
-                    target: engine::types::ability::TargetFilter::ParentTarget,
+            && match &node.effect {
+                Effect::ChangeZone {
+                    origin,
+                    destination,
+                    target: TargetFilter::ParentTarget,
                     ..
-                }
-            )
+                } => *destination == Zone::Battlefield || *origin == Some(Zone::Battlefield),
+                Effect::Bounce {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                } => cards.iter().all(|id| state.battlefield.contains(id)),
+                _ => false,
+            }
     })
 }
 
@@ -5892,7 +5955,7 @@ pub(crate) fn deterministic_choice_with_deadline(
 
     // CR 608.2d: ChooseFromZoneChoice — select cards from a tracked set.
     if let WaitingFor::ChooseFromZoneChoice { player, .. } = &state.waiting_for {
-        if chooses_battlefield_entries(state) {
+        if choice_moves_permanents(state) {
             return None;
         }
 
@@ -12670,7 +12733,7 @@ mod tests {
                 runner.state().waiting_for,
                 WaitingFor::ChooseFromZoneChoice { player: P0, .. }
             ));
-            assert_eq!(chooses_battlefield_entries(runner.state()), enters);
+            assert_eq!(choice_moves_permanents(runner.state()), enters);
 
             let mut config = create_config(AiDifficulty::Hard, Platform::Native);
             config.search.time_budget_ms = None;
@@ -12774,6 +12837,94 @@ mod tests {
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
+    }
+
+    /// The AI's answer to the open "one of them" pick.
+    fn chosen_card(state: &GameState) -> ObjectId {
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+            ),
+            "reach: P0 is asked to pick, got {:?}",
+            state.waiting_for
+        );
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        match choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(42)) {
+            Some(GameAction::SelectCards { cards }) if cards.len() == 1 => cards[0],
+            other => panic!("the AI must pick one card, got {other:?}"),
+        }
+    }
+
+    fn pass_until_blocks_or_attacks(runner: &mut GameRunner) {
+        for _ in 0..12 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                return;
+            }
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+        panic!("no combat declaration was reached");
+    }
+
+    /// CR 608.2d: Godsend's controller exiles the best creature in the block, not
+    /// the least valuable one.
+    #[test]
+    fn ai_exiles_the_opponents_best_blocker_with_godsend() {
+        const GODSEND: &str = "Equipped creature gets +3/+3.\nWhenever equipped creature blocks or becomes blocked by one or more creatures, you may exile one of those creatures.\nYour opponents can't cast spells with the same name as a card exiled with Godsend.\nEquip {3}";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let godsend = scenario
+            .add_artifact_from_oracle(P0, "Godsend", GODSEND)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let bearer = scenario.add_creature(P0, "Bearer", 2, 2).id();
+        let blockers = [(1, 1), (6, 6), (2, 2)]
+            .map(|(power, toughness)| scenario.add_creature(P1, "Blocker", power, toughness).id());
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), godsend, bearer);
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_attackers(&[(bearer, engine::game::combat::AttackTarget::Player(P1))])
+            .expect("attack");
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_blockers(&blockers.map(|blocker| (blocker, bearer)))
+            .expect("block");
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the exile");
+        assert_eq!(chosen_card(runner.state()), blockers[1]);
+    }
+
+    /// The same prompt putting a creature card onto the battlefield takes the
+    /// stronger one.
+    #[test]
+    fn ai_reanimates_the_stronger_milled_creature_with_grave_reaver() {
+        const GRAVE_REAVER: &str = "Flying\nWhenever this creature enters or attacks, mill three cards.\nWhenever one or more creature cards are put into your graveyard from your library, put one of them onto the battlefield.";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let reaver = scenario
+            .add_creature_from_oracle(P0, "Colossal Grave-Reaver", 7, 6, GRAVE_REAVER)
+            .id();
+        scenario.with_library_top(P0, &["Filler A", "Filler B"]);
+        scenario.add_creature_to_library_top(P0, "Small", 1, 1);
+        let large = scenario.add_creature_to_library_top(P0, "Large", 6, 6).id();
+        scenario.add_creature_to_library_top(P0, "Medium", 2, 2);
+        let mut runner = scenario.build();
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_attackers(&[(reaver, engine::game::combat::AttackTarget::Player(P1))])
+            .expect("attack");
+        for _ in 0..4 {
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+        }
+        assert_eq!(chosen_card(runner.state()), large);
     }
 
     #[test]

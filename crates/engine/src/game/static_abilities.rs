@@ -371,6 +371,10 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // Diffusion). Runtime enforcement is in combat.rs via `can_block_shadow_attacker`,
     // consulted by both validate_blockers_for_player and can_block_pair.
     registry.insert(StaticMode::CanBlockShadow, handle_rule_mod);
+    // CR 509.1a + CR 609.4: CanBlockWhileTapped — affected creatures can block
+    // while tapped (Masako the Humorless). Runtime enforcement is in
+    // combat.rs::tapped_status_bars_block.
+    registry.insert(StaticMode::CanBlockWhileTapped, handle_rule_mod);
     // CR 510.1a: AssignNoCombatDamage — creature assigns no combat damage.
     // Runtime enforcement is in combat_damage.rs::combat_damage_amount().
     registry.insert(StaticMode::AssignNoCombatDamage, handle_rule_mod);
@@ -1154,23 +1158,61 @@ fn active_player_transient_effects(
     player_scoped_transient_effects(state, Some(player))
 }
 
-/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility`
-/// definitions, each with the transient effect's source and controller — the
-/// one authority for which transient grants a player has. `player = None`
-/// selects every player, for the presence probe that answers a
-/// player-independent question.
+/// One static ability a player holds through a live transient effect.
+pub(crate) struct PlayerHeldGrant<'a> {
+    pub(crate) effect: &'a TransientContinuousEffect,
+    /// Index of the grant in `effect.modifications`.
+    pub(crate) ordinal: usize,
+    pub(crate) definition: &'a StaticDefinition,
+}
+
+/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility` grants —
+/// the one authority for which transient grants a player has. `player = None`
+/// selects every player, for the probes that answer a player-independent
+/// question.
+pub(crate) fn player_held_grants(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = PlayerHeldGrant<'_>> {
+    player_scoped_transient_effects(state, player).flat_map(|effect| {
+        effect
+            .modifications
+            .iter()
+            .enumerate()
+            .filter_map(move |(ordinal, modification)| {
+                let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                    return None;
+                };
+                Some(PlayerHeldGrant {
+                    effect,
+                    ordinal,
+                    definition,
+                })
+            })
+    })
+}
+
+/// [`player_held_grants`] as each definition with its transient effect's source
+/// and controller.
 pub(crate) fn player_scoped_transient_grant_definitions(
     state: &GameState,
     player: Option<PlayerId>,
 ) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
-    player_scoped_transient_effects(state, player).flat_map(|tce| {
-        tce.modifications.iter().filter_map(move |modification| {
-            let ContinuousModification::GrantStaticAbility { definition } = modification else {
-                return None;
-            };
-            Some((tce.source_id, tce.controller, definition.as_ref()))
-        })
+    player_held_grants(state, player).map(|grant| {
+        (
+            grant.effect.source_id,
+            grant.effect.controller,
+            grant.definition,
+        )
     })
+}
+
+/// CR 604.1 + CR 611.2a: whether a static of `kind` is in force, either on a
+/// functioning object or held by a player through a transient effect. The
+/// `static_kind_present` index covers only the former.
+pub fn static_kind_in_force(state: &GameState, kind: StaticModeKind) -> bool {
+    static_kind_present(state, kind)
+        || player_held_grants(state, None).any(|grant| grant.definition.mode.kind() == kind)
 }
 
 pub(crate) fn player_transient_static_modes(

@@ -10,6 +10,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
@@ -206,13 +207,16 @@ fn resolve_single(
     if prompt_resolution_tap_untap_choice(state, ability, target, effect_kind, events) {
         return Ok(());
     }
+    let player = tapping_player(state, ability);
     let mut seen = HashSet::new();
     let target_ids = tap_untap_target_ids(state, ability, target)
         .into_iter()
         .filter(|object_id| seen.insert(*object_id));
     for obj_id in target_ids {
         let outcome = match change {
-            TapStateChange::Tap => process_one_tap(state, obj_id, ability.source_id, events)?,
+            TapStateChange::Tap => {
+                process_one_tap(state, player, obj_id, ability.source_id, events)?
+            }
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
@@ -234,11 +238,25 @@ fn resolve_single(
 
 pub(crate) enum TapUntapOutcome {
     Complete,
-    NeedsChoice(crate::types::player::PlayerId),
+    NeedsChoice(PlayerId),
 }
 
+/// CR 608.2c + CR 608.2d: the player who carries out this tap instruction: the
+/// one it names ("they may tap"), otherwise the ability's controller.
+fn tapping_player(state: &GameState, ability: &ResolvedAbility) -> PlayerId {
+    ability
+        .optional_player
+        .as_ref()
+        .and_then(|filter| {
+            crate::game::targeting::resolve_effect_player_ref(state, ability, filter)
+        })
+        .unwrap_or(ability.controller)
+}
+
+/// CR 701.26a: `player` taps `object_id` because of an effect of `source_id`.
 pub(crate) fn process_one_tap(
     state: &mut GameState,
+    player: PlayerId,
     object_id: ObjectId,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
@@ -270,6 +288,7 @@ pub(crate) fn process_one_tap(
                     events.push(GameEvent::permanent_tapped(
                         state,
                         object_id,
+                        Some(player),
                         Some(source_id),
                     ));
                 }
@@ -279,6 +298,13 @@ pub(crate) fn process_one_tap(
         ReplacementResult::Prevented => Ok(TapUntapOutcome::Complete),
         ReplacementResult::NeedsChoice(player) => Ok(TapUntapOutcome::NeedsChoice(player)),
     }
+}
+
+/// CR 122.1d: A stun counter replaces untapping with removing one counter.
+pub(crate) fn has_stun_counter(object: &crate::game::game_object::GameObject) -> bool {
+    object
+        .counters(Reader::Rule)
+        .contains_key(&CounterType::Stun)
 }
 
 /// CR 122.1d + CR 701.26b: Apply an allowed untap transition to one permanent.
@@ -293,13 +319,11 @@ pub(crate) fn apply_untap_transition(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let has_stun = state
+    let object = state
         .objects
         .get(&object_id)
-        .ok_or(EffectError::ObjectNotFound(object_id))?
-        .counters(Reader::Rule)
-        .contains_key(&CounterType::Stun);
-    if has_stun {
+        .ok_or(EffectError::ObjectNotFound(object_id))?;
+    if has_stun_counter(object) {
         if !super::counters::counter_removal_blocked(state, object_id, &CounterType::Stun) {
             super::counters::apply_counter_removal(state, object_id, CounterType::Stun, 1, events);
         }
@@ -526,10 +550,13 @@ fn resolve_all(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let matching = mass_tap_state_selection(state, ability, target);
+    let player = tapping_player(state, ability);
 
     for obj_id in matching {
         let outcome = match change {
-            TapStateChange::Tap => process_one_tap(state, obj_id, ability.source_id, events)?,
+            TapStateChange::Tap => {
+                process_one_tap(state, player, obj_id, ability.source_id, events)?
+            }
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
@@ -1050,8 +1077,10 @@ mod tests {
         state.objects.get_mut(&source).unwrap().tapped = true;
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: Some(state.objects[&tapped].incarnation),
+            origin: None,
         });
         let ability = ResolvedAbility::new(
             Effect::SetTapState {
