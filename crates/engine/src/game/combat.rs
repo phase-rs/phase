@@ -9843,7 +9843,8 @@ pub(super) fn required_attackers(
 }
 
 /// CR 506.7: consume the restore evidence that the save did not record which attackers
-/// had to attack, and refuse the save when an ability the game can use asks.
+/// had to attack, and refuse the save when an ability in the game, or on a card it can
+/// bring in, may ask.
 ///
 /// CR 603.4: the question is only ever printed as a trigger's "if" condition, about the
 /// creature the event names, so trigger conditions are what the scan reads.

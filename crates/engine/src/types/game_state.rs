@@ -29508,8 +29508,9 @@ pub enum PersistedRestoreError {
     /// CR 506.7 + CR 508.1d: a save written before attack declarations recorded which
     /// attackers had to attack, with such a declaration made or waiting on its cost.
     /// The effects that required the attack may be gone, so the answer cannot be
-    /// rebuilt from the board. Refused only when the game contains an ability that
-    /// asks (`combat::validate_legacy_attack_requirements`).
+    /// rebuilt from the board. Refused only when an ability in the game, or on a card
+    /// the game can bring in, may ask; a random card pool counts
+    /// (`combat::validate_legacy_attack_requirements`).
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
