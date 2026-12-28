@@ -402,8 +402,20 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
         }
     }
 
-    fn walk(def: &mut AbilityDefinition, carried_population: bool) {
-        let active_population = if is_population_publisher(&def.effect) {
+    fn walk(def: &mut AbilityDefinition, carried_population: bool, prior_publisher: bool) {
+        // CR 608.2c: "untap them" names the removed attackers. An earlier
+        // publisher would leave unrelated members in the chain's union.
+        let removal = matches!(
+            def.effect.as_ref(),
+            Effect::RemoveFromCombat {
+                scope: EffectScope::All,
+                ..
+            }
+        );
+        let publisher = is_population_publisher(&def.effect);
+        let active_population = if removal {
+            !prior_publisher
+        } else if publisher {
             true
         } else {
             match def.effect.target_filter() {
@@ -443,10 +455,17 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
                     }
                 }
             }
-            walk(sub, active_population);
+            walk(
+                sub,
+                active_population,
+                prior_publisher
+                    || publisher
+                    || removal
+                    || super::publishes_tracked_set_from_resolution(&def.effect),
+            );
         }
     }
-    walk(def, false);
+    walk(def, false, false);
 }
 
 /// CR 608.2c: After a "choose a card …" interactive selection, the chained

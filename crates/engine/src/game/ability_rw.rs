@@ -2336,6 +2336,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
@@ -5280,6 +5281,7 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // CR 611.2a + CR 500.7: a turn identity, not player scope or
         // condition — reads the global `current_extra_turn`, neither
         // member-bound nor event-live.
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
