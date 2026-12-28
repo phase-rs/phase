@@ -1,4 +1,4 @@
-use crate::game::game_record::DamageAttribution;
+use crate::game::game_record::{DamageAttribution, DamageNoteDealer};
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -814,7 +814,7 @@ fn apply_damage_to_target_naming(
         ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement_naming(
             state,
             ctx,
-            event,
+            &event,
             is_combat,
             attribution,
             events,
@@ -1000,30 +1000,43 @@ pub(crate) fn apply_damage_after_replacement(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
-    apply_damage_after_replacement_naming(
-        state,
-        ctx,
-        event,
-        is_combat,
-        DamageAttribution::Unnamed,
-        events,
-    )
+    apply_damage_after_replacement_with_dealer(state, ctx, &event, is_combat, None, events)
 }
 
 /// CR 120.4c: process the results of post-replacement damage.
 /// The caller may opt in to naming a source only on an uninterrupted delivery.
-pub(in crate::game) fn apply_damage_after_replacement_naming(
+fn apply_damage_after_replacement_naming(
     state: &mut GameState,
     ctx: &DamageContext,
-    event: ProposedEvent,
+    event: &ProposedEvent,
     is_combat: bool,
     attribution: DamageAttribution,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
+    let dealer = match event {
+        ProposedEvent::Damage {
+            target: TargetRef::Player(_),
+            amount,
+            ..
+        } => attribution
+            .dealer(event, ctx.controller, *amount)
+            .map(DamageNoteDealer::Live),
+        _ => None,
+    };
+    apply_damage_after_replacement_with_dealer(state, ctx, event, is_combat, dealer, events)
+}
+
+/// CR 120.4c: process the results without re-running damage replacements.
+pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
     let ProposedEvent::Damage {
-        target: ref t,
-        amount: actual_amount,
-        ..
+        target: t, amount, ..
     } = event
     else {
         debug_assert!(
@@ -1032,6 +1045,7 @@ pub(in crate::game) fn apply_damage_after_replacement_naming(
         );
         return DamageResult::Applied(0);
     };
+    let actual_amount = *amount;
 
     let counter_result = damage_results_in_counters(state, ctx, t);
     let recipient = match t {
@@ -1288,7 +1302,7 @@ pub(in crate::game) fn apply_damage_after_replacement_naming(
                     state,
                     *player_id,
                     ctx.source_id,
-                    attribution.dealer(&event, ctx.controller, actual_amount),
+                    dealer,
                     actual_amount,
                     events,
                 )
@@ -4099,14 +4113,7 @@ fn run_damage_batch_phases(
                     continue;
                 }
             }
-            apply_damage_after_replacement_naming(
-                state,
-                ctx,
-                event.clone(),
-                false,
-                attribution,
-                events,
-            )
+            apply_damage_after_replacement_naming(state, ctx, event, false, attribution, events)
         };
         // CR 104.1: a delivery that ended the game ends the batch.
         if state.game_end.is_some() {

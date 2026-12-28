@@ -4000,6 +4000,125 @@ fn a_two_headed_team_shares_the_final_blow() {
     assert_eq!(hit_amounts(state, quake, P3), [1]);
 }
 
+/// CR 903.9a: Murder puts the commander into the graveyard, then its owner moves it back.
+fn murder_commander(
+    runner: &mut GameRunner,
+    caster: PlayerId,
+    murder: ObjectId,
+    commander: ObjectId,
+) {
+    cast_at(
+        runner,
+        caster,
+        murder,
+        &[BLACK; 3],
+        TargetRef::Object(commander),
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CommanderZoneChoice {
+            player: P0,
+            commander_id,
+            current_zone: Zone::Graveyard,
+        } if commander_id == commander
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("return the commander to the command zone");
+    assert_eq!(runner.state().objects[&commander].zone, Zone::Command);
+}
+
+fn recast_ghalta_names_its_lethal_hit(serra_ascendant: bool) {
+    let mut scenario = commander_game(["Forest", "Swamp", "Plains"]);
+    let name = "Ghalta, Primal Hunger";
+    let ghalta = commander_in_command_zone(&mut scenario, P0, name);
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let murder = in_hand(&mut scenario, P1, "Murder");
+    if serra_ascendant {
+        on_board(&mut scenario, P2, "Serra Ascendant");
+    }
+    let mut runner = scenario.build();
+    let starting_life = if serra_ascendant { 50 } else { 40 };
+    set_life(&mut runner, &[P2], starting_life);
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    let first_incarnation = runner.state().objects[&ghalta].incarnation;
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_eq!(runner.life(P2), starting_life - 12);
+    assert_eq!(combat_hits_on(runner.state(), P2, ghalta), [(name, P0, 12)]);
+    assert_eq!(commander_damage_on(runner.state(), P2, ghalta), 12);
+
+    murder_commander(&mut runner, P1, murder, ghalta);
+    next_round(&mut runner);
+    cast_commander(&mut runner, ghalta, &[GREEN; 14]);
+    assert_ne!(
+        runner.state().objects[&ghalta].incarnation,
+        first_incarnation
+    );
+    next_round(&mut runner);
+    // With the Ascendant, this hit also takes its controller from 38 to 26 life.
+    attack_player(&mut runner, &[ghalta], P2);
+
+    let state = runner.state();
+    assert_eq!(runner.life(P2), starting_life - 24);
+    assert_eq!(combat_hits_on(state, P2, ghalta), [(name, P0, 12)]);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    assert_eq!(
+        left_with(&runner, P2, LossReason::CommanderDamage),
+        commander_named(name, P0)
+    );
+    assert_eq!(
+        final_blow(state, P2),
+        blow(name, P0, BlowCause::CommanderDamage, 12, Some(P2))
+    );
+}
+
+/// CR 400.7 + CR 903.10a: a new permanent, still the same commander.
+#[test]
+fn a_recast_ghaltas_lethal_hit_names_it() {
+    recast_ghalta_names_its_lethal_hit(false);
+}
+
+#[test]
+fn a_recast_ghaltas_lethal_hit_names_it_with_serra_ascendant() {
+    recast_ghalta_names_its_lethal_hit(true);
+}
+
+/// CR 903.10a: one hit for 21 is enough, even with life to spare.
+#[test]
+fn a_commanders_first_hit_for_twenty_one_names_it() {
+    let mut scenario = commander_game(["Swamp", "Forest", "Plains"]);
+    let name = "Yargle and Multani";
+    let yargle = commander_in_command_zone(&mut scenario, P0, name);
+    commander_in_command_zone(&mut scenario, P1, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let growth = in_hand(&mut scenario, P0, "Giant Growth");
+    let mut runner = scenario.build();
+    cast_commander(
+        &mut runner,
+        yargle,
+        &[BLACK, BLACK, GREEN, GREEN, GREEN, GREEN],
+    );
+    next_round(&mut runner);
+    assert_eq!(commander_damage_on(runner.state(), P1, yargle), 0);
+    cast_at(&mut runner, P0, growth, &[GREEN], TargetRef::Object(yargle));
+    attack(&mut runner, &[yargle]);
+
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 19);
+    assert_eq!(combat_hits_on(state, P1, yargle), [(name, P0, 21)]);
+    assert_eq!(commander_damage_on(state, P1, yargle), 21);
+    assert_eq!(
+        left_with(&runner, P1, LossReason::CommanderDamage),
+        commander_named(name, P0)
+    );
+    assert_eq!(
+        final_blow(state, P1),
+        blow(name, P0, BlowCause::CommanderDamage, 21, Some(P1))
+    );
+}
+
 /// Ghalta's hit that takes P2 to 0 life and past 21 commander damage names Ghalta, and it stays
 /// named with life left over beside another attacker. Life 0 from an ordinary attacker names
 /// nobody, and a loss held back by Platinum Angel names nobody while the commander is named.
@@ -5977,6 +6096,7 @@ fn commander_counter_order_keeps_recorded_name() {
     let formation = in_hand(&mut scenario, P0, "Assault Formation");
     let phyresis = in_hand(&mut scenario, P0, "Phyresis");
     let growth = in_hand(&mut scenario, P0, "Giant Growth");
+    let murder = in_hand(&mut scenario, P0, "Murder");
     let doubler = in_hand(&mut scenario, P0, "Vorinclex, Monstrous Raider");
     let halver = on_board(&mut scenario, P1, "Vorinclex, Monstrous Raider");
     let mut runner = scenario.build();
@@ -5988,6 +6108,18 @@ fn commander_counter_order_keeps_recorded_name() {
     next_round(&mut runner);
     attack(&mut runner, &[yargle]);
     assert_eq!(commander_damage_on(runner.state(), P1, yargle), 18);
+    let first_incarnation = runner.state().objects[&yargle].incarnation;
+    murder_commander(&mut runner, P0, murder, yargle);
+    next_round(&mut runner);
+    cast_commander(
+        &mut runner,
+        yargle,
+        &[BLACK, BLACK, GREEN, GREEN, GREEN, GREEN, GREEN, GREEN],
+    );
+    assert_ne!(
+        runner.state().objects[&yargle].incarnation,
+        first_incarnation
+    );
     next_round(&mut runner);
     // Assault Formation uses the boosted toughness (6 + 3): lethal commander
     // damage, but not lethal poison, so the departure isolates the commander note.

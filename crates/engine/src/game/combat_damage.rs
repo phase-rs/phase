@@ -3,7 +3,7 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement_naming, combat_object_damage_result_chooser,
+    apply_damage_after_replacement_with_dealer, combat_object_damage_result_chooser,
     damage_is_not_fixed, delivery_group, owed_toxic_poison, pre_replacement_damage_gate,
     settle_parked_player_damage_results, split_damage_recipient, tally_map_from_record_entries,
     wither_infect_post_counter_core, CombatDamageForecast, DamageContext, DamageGateOutcome,
@@ -12,7 +12,7 @@ use crate::game::effects::deal_damage::{
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::game_record::DamageAttribution;
+use crate::game::game_record::{DamageAttribution, DamageNoteDealer, ShownDamageDealer};
 use crate::game::lethal_damage::{self, AssignedThisStep};
 use crate::game::object_reads::Reader;
 use crate::game::replacement;
@@ -2735,7 +2735,7 @@ fn fold_combat_leg_amount(
     state: &mut GameState,
     leg: &PendingCombatLeg,
     actual_amount: u32,
-    attribution: DamageAttribution,
+    dealer: Option<&ShownDamageDealer>,
     accums: &mut PhaseCAccumulators,
 ) {
     // CR 119.3 + CR 702.15b: accumulate this source's lifelink over the batch
@@ -2806,14 +2806,7 @@ fn fold_combat_leg_amount(
 
         // CR 704.6c: Track commander combat damage for the 21-damage loss condition.
         if leg.source_is_commander && actual_amount > 0 {
-            super::game_record::note_commander_damage(
-                state,
-                *player_id,
-                source_id,
-                leg.survivor
-                    .as_ref()
-                    .and_then(|event| attribution.dealer(event, leg.ctx.controller, actual_amount)),
-            );
+            super::game_record::note_commander_damage(state, *player_id, source_id, dealer);
             if let Some(entry) = state
                 .commander_damage
                 .iter_mut()
@@ -3024,6 +3017,29 @@ pub(crate) fn stage_damage_lifelink_gain(
     }
 }
 
+/// CR 120.4b + CR 120.4c: read the shown card before this player hit's own results.
+fn read_combat_leg_dealer(
+    state: &GameState,
+    leg: &PendingCombatLeg,
+    attribution: DamageAttribution,
+) -> Option<ShownDamageDealer> {
+    let event @ ProposedEvent::Damage {
+        target: TargetRef::Player(_),
+        amount,
+        ..
+    } = leg.survivor.as_ref()?
+    else {
+        return None;
+    };
+    if *amount == 0 {
+        return None;
+    }
+    state.loss_notes.get().as_ref()?;
+    attribution
+        .dealer(event, leg.ctx.controller, *amount)?
+        .read(state)
+}
+
 /// CR 616.1 + CR 101.4 + CR 101.4c + CR 510.2 + CR 702.15b: before applying
 /// `legs[index]`, stage the lifelink gains whose choices come first. `rank`
 /// belongs to the damaged player or the chooser for the creature counters.
@@ -3045,14 +3061,17 @@ pub(crate) fn stage_damage_lifelink_gain(
 /// source is removed from the sums and its remaining legs'
 /// `lifelink_controller` markers are cleared, so the later fold cannot gain it
 /// again. A pause carries the kind of answer the batch is awaiting.
+/// Otherwise return this player leg's shown dealer, read before its own gain
+/// (if staged here), but not before unrelated earlier gains.
 fn stage_earlier_apnap_lifelink(
     state: &mut GameState,
     legs: &mut [PendingCombatLeg],
     index: usize,
     rank: usize,
     accums: &mut PhaseCAccumulators,
+    attribution: DamageAttribution,
     events: &mut Vec<GameEvent>,
-) -> Option<GainStagePause> {
+) -> Result<Option<ShownDamageDealer>, GainStagePause> {
     let leg_may_prompt = combat_leg_may_prompt(state, &legs[index]);
     let damages_player = matches!(
         &legs[index].survivor,
@@ -3090,7 +3109,13 @@ fn stage_earlier_apnap_lifelink(
         })
         .collect();
     due.sort_by_key(|&(gain_rank, ..)| gain_rank);
+    let mut read_before_gain = None;
     for (_, source_id, controller, amount) in due {
+        let own_gain =
+            legs[index].ctx.source_id == source_id && legs[index].lifelink_controller.is_some();
+        if own_gain {
+            read_before_gain = Some(read_combat_leg_dealer(state, &legs[index], attribution));
+        }
         accums
             .lifelink_by_source
             .retain(|(id, _, _)| *id != source_id);
@@ -3106,12 +3131,22 @@ fn stage_earlier_apnap_lifelink(
         };
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(staged) => accums.staged_gains.push(staged),
+            GainStageOutcome::Done if !own_gain => {
+                // An unrelated gain can settle via an inline substitute.
+                // A reading taken before that work is no longer authoritative.
+                if let Some(dealer) = &mut read_before_gain {
+                    *dealer = None;
+                }
+            }
             GainStageOutcome::Done => {}
-            GainStageOutcome::Paused(pause) => return Some(pause),
-            GainStageOutcome::GameOver => break,
+            GainStageOutcome::Paused(pause) => return Err(pause),
+            GainStageOutcome::GameOver => return Ok(None),
         }
     }
-    None
+    Ok(match read_before_gain {
+        Some(dealer) => dealer,
+        None => read_combat_leg_dealer(state, &legs[index], attribution),
+    })
 }
 
 /// CR 616.1 + CR 101.4 + CR 702.15e: the tail gain queue, one gain per
@@ -3159,18 +3194,26 @@ fn run_phase_c_legs(
 ) -> PhaseCRunOutcome {
     for index in 0..legs.len() {
         // CR 616.1 + CR 101.4: stage gains whose choices precede this result.
-        if let Some(rank) = survivor_apnap_rank(state, &legs[index]) {
-            if let Some(pause) =
-                stage_earlier_apnap_lifelink(state, legs, index, rank, accums, events)
-            {
-                return PhaseCRunOutcome::PausedOnGain { index, pause };
+        let dealer = if let Some(rank) = survivor_apnap_rank(state, &legs[index]) {
+            match stage_earlier_apnap_lifelink(
+                state,
+                legs,
+                index,
+                rank,
+                accums,
+                attribution,
+                events,
+            ) {
+                Ok(dealer) if state.game_end.is_none() => dealer,
+                Ok(_) => break,
+                Err(pause) => return PhaseCRunOutcome::PausedOnGain { index, pause },
             }
-            if state.game_end.is_some() {
-                break;
-            }
-        }
+        } else {
+            None
+        };
         let leg = &legs[index];
-        let actual_amount = match leg.survivor.clone() {
+        let dealer = dealer.as_ref();
+        let actual_amount = match leg.survivor.as_ref() {
             // CR 120.3 + CR 120.4b: Apply the post-replacement event WITHOUT
             // re-running the replacement pipeline.
             Some(survivor_event) => {
@@ -3181,20 +3224,19 @@ fn run_phase_c_legs(
                 // survivor's `dealt_amount` (players have no excess).
                 let had_loss_stash = state.pending_damage_post_loss.is_some();
                 let had_counter_stash = state.pending_damage_post_counter.is_some();
-                // CR 120.4b: the post-replacement amount this leg deals, read
-                // before the apply consumes the event (a counter pause leaves
-                // no stash to read it from).
-                let dealt_amount = match &survivor_event {
+                // CR 120.4b: the amount on the surviving damage event, for
+                // a counter pause that leaves no stash to read it from.
+                let dealt_amount = match survivor_event {
                     ProposedEvent::Damage { amount, .. } => *amount,
                     _ => 0,
                 };
                 let ctx = DamageContext::from(leg.ctx);
-                match apply_damage_after_replacement_naming(
+                match apply_damage_after_replacement_with_dealer(
                     state,
                     &ctx,
                     survivor_event,
                     true,
-                    attribution,
+                    dealer.map(DamageNoteDealer::Shown),
                     events,
                 ) {
                     DamageResult::Applied(amt) => amt,
@@ -3205,11 +3247,11 @@ fn run_phase_c_legs(
                             .filter(|stashed| !had_loss_stash && stashed.is_combat)
                         {
                             let amount = stashed.actual_amount;
-                            let attribution = match stashed.stage {
-                                DamagePostLossStage::EmitAndRecord => DamageAttribution::Unnamed,
-                                DamagePostLossStage::LifelinkGain => attribution,
+                            let dealer = match stashed.stage {
+                                DamagePostLossStage::EmitAndRecord => None,
+                                DamagePostLossStage::LifelinkGain => dealer,
                             };
-                            fold_combat_leg_amount(state, leg, amount, attribution, accums);
+                            fold_combat_leg_amount(state, leg, amount, dealer, accums);
                             return PhaseCRunOutcome::PausedOnReplacement { index };
                         }
                         // CR 120.3d + CR 616.1: a `-1/-1` counter placement paused —
@@ -3220,13 +3262,7 @@ fn run_phase_c_legs(
                             if let Some(stashed) = state.pending_damage_post_counter.as_ref() {
                                 if stashed.is_combat {
                                     let amt = stashed.actual_amount;
-                                    fold_combat_leg_amount(
-                                        state,
-                                        leg,
-                                        amt,
-                                        DamageAttribution::Unnamed,
-                                        accums,
-                                    );
+                                    fold_combat_leg_amount(state, leg, amt, None, accums);
                                     return PhaseCRunOutcome::PausedOnCounter { index };
                                 }
                             }
@@ -3258,7 +3294,7 @@ fn run_phase_c_legs(
                             ),
                             "stashless combat leg pause must be a counter-addition choice"
                         );
-                        fold_combat_leg_amount(state, leg, dealt_amount, attribution, accums);
+                        fold_combat_leg_amount(state, leg, dealt_amount, dealer, accums);
                         return PhaseCRunOutcome::PausedOnReplacement { index };
                     }
                 }
@@ -3266,7 +3302,7 @@ fn run_phase_c_legs(
             // Fully prevented or skipped — no damage applied.
             None => 0,
         };
-        fold_combat_leg_amount(state, leg, actual_amount, attribution, accums);
+        fold_combat_leg_amount(state, leg, actual_amount, dealer, accums);
     }
     PhaseCRunOutcome::Complete
 }
@@ -4868,10 +4904,16 @@ mod tests {
         accums.lifelink_by_source.push((ObjectId(10), P0, 1));
         let mut events = Vec::new();
         let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events)
-                .is_some()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank2,
+            &mut accums,
+            DamageAttribution::Unnamed,
+            &mut events,
+        )
+        .is_err());
         assert_eq!(
             paused_gain(state),
             Some((P0, 3)),
@@ -4905,10 +4947,16 @@ mod tests {
         let mut accums = empty_accums();
         let mut events = Vec::new();
         let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events)
-                .is_none()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank2,
+            &mut accums,
+            DamageAttribution::Unnamed,
+            &mut events,
+        )
+        .is_ok());
         assert_eq!(paused_gain(state), None, "(b)");
         assert_eq!(legs[1].lifelink_controller, Some(P0));
         assert_eq!(legs[2].lifelink_controller, Some(P0));
@@ -4939,9 +4987,16 @@ mod tests {
             let mut accums = empty_accums();
             let mut events = Vec::new();
             let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-            let paused =
-                stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events);
-            assert_eq!(paused.is_some(), !eliminated, "(d) eliminated={eliminated}");
+            let paused = stage_earlier_apnap_lifelink(
+                state,
+                &mut legs,
+                0,
+                rank2,
+                &mut accums,
+                DamageAttribution::Unnamed,
+                &mut events,
+            );
+            assert_eq!(paused.is_err(), !eliminated, "(d) eliminated={eliminated}");
             assert_eq!(
                 legs[1].lifelink_controller,
                 (eliminated).then_some(P1),
@@ -4998,9 +5053,10 @@ mod tests {
                 0,
                 leg_rank,
                 &mut accums,
+                DamageAttribution::Unnamed,
                 &mut events,
             );
-            assert_eq!(paused.is_some(), expect_settled, "(c) leg at P{leg_player}");
+            assert_eq!(paused.is_err(), expect_settled, "(c) leg at P{leg_player}");
             assert_eq!(
                 paused_gain(&state),
                 expect_settled.then_some((PlayerId(mate), 2)),
@@ -5043,10 +5099,16 @@ mod tests {
         let mut accums = empty_accums();
         let mut events = Vec::new();
         let rank1 = crate::game::topology::apnap_team_rank(state, P1);
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank1, &mut accums, &mut events)
-                .is_none()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank1,
+            &mut accums,
+            DamageAttribution::Unnamed,
+            &mut events,
+        )
+        .is_ok());
         assert_eq!(
             accums.staged_gains,
             vec![PendingLifelinkGain {

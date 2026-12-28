@@ -263,12 +263,51 @@ pub(super) struct DamageDealer<'a> {
     name: &'a str,
 }
 
+#[derive(Clone)]
+pub(super) struct ShownDamageDealer {
+    source: ObjectIncarnationRef,
+    controller: PlayerId,
+    damage: u32,
+    card: Arc<ShownCard>,
+}
+
+impl DamageDealer<'_> {
+    pub(super) fn read(self, state: &GameState) -> Option<ShownDamageDealer> {
+        Some(ShownDamageDealer {
+            source: self.source,
+            controller: self.controller,
+            damage: self.damage,
+            card: Arc::new(card_shown_by(state, self)?),
+        })
+    }
+}
+
+pub(super) enum DamageNoteDealer<'a> {
+    /// Noncombat keeps the live read at synchronous life settlement.
+    Live(DamageDealer<'a>),
+    /// Combat shares its pre-result read with the commander note.
+    Shown(&'a ShownDamageDealer),
+}
+
+impl ShownDamageDealer {
+    fn into_note(self, cause: BlowCause, player: PlayerId) -> NotedSource {
+        NotedSource::Alone {
+            source: self.source,
+            controller: self.controller,
+            card: self.card,
+            cause,
+            amount: self.damage,
+            taken_by: Some(player),
+        }
+    }
+}
+
 /// CR 119.3: note that `player` is about to lose life, by the damage of `dealer` or by
 /// something that names no source.
 pub(super) fn note_life_loss(
     state: &mut GameState,
     player: PlayerId,
-    dealer: Option<DamageDealer<'_>>,
+    dealer: Option<DamageNoteDealer<'_>>,
 ) {
     if state.loss_notes.get().is_none() {
         return;
@@ -308,25 +347,31 @@ pub(super) fn note_commander_damage(
     state: &mut GameState,
     player: PlayerId,
     commander: ObjectId,
-    dealer: Option<DamageDealer<'_>>,
+    dealer: Option<&ShownDamageDealer>,
 ) {
     let total = LossTotal::Commander { player, commander };
-    note_loss(state, total, player, dealer, |state| {
-        let at_limit = sba::commander_damage_at_limit(state)
-            .any(|entry| entry.player == player && entry.commander == commander);
-        if at_limit {
-            TotalBefore::AtLimit
-        } else {
-            TotalBefore::Safe
-        }
-    });
+    note_loss(
+        state,
+        total,
+        player,
+        dealer.map(DamageNoteDealer::Shown),
+        |state| {
+            let at_limit = sba::commander_damage_at_limit(state)
+                .any(|entry| entry.player == player && entry.commander == commander);
+            if at_limit {
+                TotalBefore::AtLimit
+            } else {
+                TotalBefore::Safe
+            }
+        },
+    );
 }
 
 fn note_loss(
     state: &mut GameState,
     total: LossTotal,
     player: PlayerId,
-    dealer: Option<DamageDealer<'_>>,
+    dealer: Option<DamageNoteDealer<'_>>,
     read_before: impl FnOnce(&GameState) -> TotalBefore,
 ) {
     // A game saved without the notes may have lost some: they start at the next check.
@@ -344,16 +389,9 @@ fn note_loss(
         LossTotal::Life(_) | LossTotal::Poison(_) => BlowCause::Damage,
     };
     let by = dealer
-        .and_then(|dealer| {
-            let card = card_shown_by(state, dealer)?;
-            Some(NotedSource::Alone {
-                source: dealer.source,
-                controller: dealer.controller,
-                card: Arc::new(card),
-                cause,
-                amount: dealer.damage,
-                taken_by: Some(player),
-            })
+        .and_then(|dealer| match dealer {
+            DamageNoteDealer::Live(dealer) => Some(dealer.read(state)?.into_note(cause, player)),
+            DamageNoteDealer::Shown(dealer) => Some(dealer.clone().into_note(cause, player)),
         })
         .unwrap_or(NotedSource::SeveralOrUnknown);
     let kept = state.loss_notes.get_mut().as_mut().expect("notes exist");

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::game::arithmetic;
 use crate::game::engine::EngineError;
-use crate::game::game_record::DamageDealer;
+use crate::game::game_record::DamageNoteDealer;
 use crate::game::quantity::resolve_amount_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
@@ -1180,7 +1180,7 @@ pub(in crate::game) fn apply_attributed_damage_life_loss(
     state: &mut GameState,
     player_id: PlayerId,
     source_id: ObjectId,
-    dealer: Option<DamageDealer<'_>>,
+    dealer: Option<DamageNoteDealer<'_>>,
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
@@ -1229,7 +1229,7 @@ fn settle_life_loss_naming(
     state: &mut GameState,
     event: ProposedEvent,
     policy: UnrepresentablePolicy,
-    dealer: Option<DamageDealer<'_>>,
+    dealer: Option<DamageNoteDealer<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, LifeChangeError> {
     let ProposedEvent::LifeLoss {
@@ -1283,7 +1283,7 @@ fn settle_life_loss_naming(
     // A loss of 0 changes nothing: no state mutation and no journal command;
     // the event below still fires as before.
     if loss_amount != 0 {
-        // Read the source as damage is dealt, before this hit's own results apply.
+        // Note the pre-loss total using the dealer of the hit, if it can be named.
         crate::game::game_record::note_life_loss(state, pid, dealer);
         let before = crate::game::players::team_life_total(state, pid);
         apply_final_life_change(state, pid, -i64::from(loss_amount));
