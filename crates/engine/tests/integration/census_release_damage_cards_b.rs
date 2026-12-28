@@ -1116,3 +1116,112 @@ fn intervention_hits_each_creature_at_both_combat_beginnings_then_expires() {
     settled(&r);
     assert_eq!([a, b].map(|id| marked(&r, id)), [0; 2]);
 }
+
+// CR 614.9 + CR 120.3d + CR 608.2c: check power after the redirected hit places counters.
+#[test]
+fn flames_checks_power_after_harms_way_redirects_wither_damage() {
+    for (name, power, splash) in [("Colossal Dreadmaw", 6, 2), ("Spined Wurm", 5, 0)] {
+        let mut s = table();
+        card(&mut s, P0, "Everlasting Torment", Zone::Battlefield);
+        let own = card(&mut s, P0, name, Zone::Battlefield);
+        let flames = card(&mut s, P0, "Flames of the Raze-Boar", Zone::Hand);
+        let way = card(&mut s, P1, "Harm's Way", Zone::Hand);
+        let target = card(&mut s, P1, "Ancient Brontodon", Zone::Battlefield);
+        let others = ["Hill Giant", "Giant Spider"].map(|n| card(&mut s, P1, n, Zone::Battlefield));
+        let mut r = s.build();
+        start(&mut r, flames);
+        targets(&r, &[target, others[0], others[1]].map(TargetRef::Object));
+        choose(&mut r, TargetRef::Object(target));
+        priority(&mut r, P1);
+        r.cast(way).target_object(own).commit();
+        assert_eq!(r.state().stack.len(), 2);
+        round(&mut r);
+        assert!(matches!(&r.state().waiting_for,
+            WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&flames)));
+        r.act(GameAction::ChooseDamageSource { source: flames })
+            .unwrap();
+        assert_eq!(zone(&r, way), Zone::Graveyard);
+        assert_eq!(r.state().objects[&own].power(Reader::Outside), Some(power));
+        let mut hits = vec![(TargetRef::Object(target), 2), (TargetRef::Object(own), 2)];
+        if splash == 2 {
+            hits.extend(others.map(|id| (TargetRef::Object(id), 2)));
+        }
+        resolve_hits(&mut r, flames, &hits);
+        assert_eq!(
+            r.state().objects[&own].power(Reader::Outside),
+            Some(power - 2)
+        );
+        for (id, count) in [
+            (own, 2),
+            (target, 2),
+            (others[0], splash),
+            (others[1], splash),
+        ] {
+            assert_eq!(zone(&r, id), Zone::Battlefield);
+            assert_eq!(marked(&r, id), 0);
+            assert_eq!(
+                r.state().objects[&id]
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Minus1Minus1)
+                    .copied()
+                    .unwrap_or_default(),
+                count
+            );
+        }
+    }
+}
+
+// CR 712.11b + CR 712.14 + CR 400.7: the flickered back face returns as a new Alrund.
+// CR 113.7a + CR 701.22a: Hakka's original controller still scries two.
+#[test]
+fn hakka_scries_without_returning_the_flickered_front_face_to_hand() {
+    let mut s = table();
+    let raven = card(&mut s, P0, "Alrund, God of the Cosmos", Zone::Hand);
+    let blink = card(&mut s, P0, "Flicker of Fate", Zone::Hand);
+    card(&mut s, P0, "Fervor", Zone::Battlefield);
+    let lands = ["Plains"; 2].map(|n| card(&mut s, P0, n, Zone::Battlefield));
+    card(&mut s, P1, "Giant Spider", Zone::Battlefield);
+    let deck = ["Forest", "Island", "Mountain"].map(|n| card(&mut s, P0, n, Zone::Library));
+    let mut r = s.build();
+    r.cast(raven).modal_back_face(true).resolve();
+    settled(&r);
+    assert_eq!(r.state().objects[&raven].name, "Hakka, Whispering Raven");
+    let original = r.state().objects[&raven].incarnation;
+    attack(&mut r, &[raven], P1);
+    r.declare_blockers(&[]).unwrap();
+    round(&mut r);
+    assert_eq!(r.life(P1), 18);
+    assert_eq!(r.state().stack.len(), 1);
+    let trigger = r.state().stack[0].id;
+    assert_eq!(r.state().stack[0].source_id, raven);
+    assert_eq!(r.state().stack[0].controller, P0);
+    for land in lands {
+        tap(&mut r, land);
+    }
+    r.cast(blink).target_object(raven).commit();
+    assert_eq!(r.state().stack.len(), 2);
+    round(&mut r);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, trigger);
+    let alrund = &r.state().objects[&raven];
+    assert_eq!(alrund.zone, Zone::Battlefield);
+    assert_eq!(alrund.name, "Alrund, God of the Cosmos");
+    assert_ne!(alrund.incarnation, original);
+    let returned = alrund.incarnation;
+    round(&mut r);
+    let WaitingFor::ScryChoice { player: P0, cards } = &r.state().waiting_for else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(cards, &deck[..2]);
+    assert_eq!(zone(&r, raven), Zone::Battlefield);
+    select(&mut r, deck[1]);
+    settled(&r);
+    assert_eq!(
+        r.state().library_of(P0).iter().copied().collect::<Vec<_>>(),
+        [deck[1], deck[2], deck[0]]
+    );
+    assert_eq!(zone(&r, raven), Zone::Battlefield);
+    assert_eq!(r.state().objects[&raven].incarnation, returned);
+    assert_eq!(r.state().objects[&raven].name, "Alrund, God of the Cosmos");
+    assert!(r.state().players[0].hand.is_empty());
+}
