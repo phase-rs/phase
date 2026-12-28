@@ -11597,9 +11597,11 @@ fn parse_entering_pt_vs_source_possessive_disjunct(input: &str) -> OracleResult<
     Ok((rest, stat))
 }
 
-/// CR 603.4 + CR 603.10a + CR 208.1: Death/LTB P/T-vs-fixed intervening-if —
-/// "if its <power|toughness> was <comparator> <N>" (Massacre Girl, Known Killer:
-/// "if its toughness was less than 1"). Subject "it" is the dying creature carried
+/// CR 603.4 + CR 603.10a + CR 202.3 + CR 208.1: dies-trigger intervening-if that
+/// compares the dying object's power, toughness or mana value with a fixed number —
+/// "if its <power|toughness|mana value> was <comparator> <N>" (Massacre Girl, Known
+/// Killer: "if its toughness was less than 1"; Magnanimous Magistrate: "if its mana
+/// value was 1 or greater"). Subject "it" is the dying creature carried
 /// by the zone-change event; the past-tense "was" keys the CR 603.10a look-back
 /// snapshot, so origin=battlefield, destination=graveyard (the "was"-keyed
 /// predicate convention in this module). The threshold is a LITERAL integer, so a

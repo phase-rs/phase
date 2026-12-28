@@ -32106,14 +32106,7 @@ fn starts_counted_card_object(sub_lower: &str) -> bool {
     .is_ok()
 }
 
-/// Check if text contains anaphoric pronouns referencing a previously mentioned object.
-/// Unlike `contains_object_pronoun`, this handles word boundaries at end-of-string
-/// (e.g., "counter on it" where "it" is the last word).
-///
-/// CR 608.2c: bare anaphoric pronouns binding to a prior clause. Detection runs on
-/// the `parse_word_bounded` combinator scanned at every word boundary — no `find()`
-/// heuristic. The bare-object-pronoun set is sourced from `is_bare_object_pronoun`
-/// so it has a single authority; the demonstratives are matched as two-word phrases.
+/// CR 608.2c: single-word object pronouns; kept in sync with `is_bare_object_pronoun`.
 const BARE_OBJECT_PRONOUNS: [&str; 8] = [
     "it",
     "itself",
@@ -32158,6 +32151,14 @@ fn has_demonstrative_anaphor(lower: &str) -> bool {
     scan_anaphor_words(lower, &DEMONSTRATIVE_OBJECT_ANAPHORS)
 }
 
+/// Check if text contains anaphoric pronouns referencing a previously mentioned object.
+/// Unlike `contains_object_pronoun`, this handles word boundaries at end-of-string
+/// (e.g., "counter on it" where "it" is the last word).
+///
+/// CR 608.2c: bare anaphoric pronouns binding to a prior clause. Detection runs on
+/// the `parse_word_bounded` combinator scanned at every word boundary — no `find()`
+/// heuristic. The bare-object-pronoun set is sourced from `is_bare_object_pronoun`
+/// so it has a single authority; the demonstratives are matched as two-word phrases.
 fn has_anaphoric_reference(lower: &str) -> bool {
     has_bare_object_pronoun(lower) || has_demonstrative_anaphor(lower)
 }
