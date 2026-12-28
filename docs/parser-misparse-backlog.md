@@ -3662,7 +3662,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Beast, Erudite Aerialist
 - Beasts of Bogardan
 - Blue Scarab
-- Bonds of Faith
 - Bonecache Overseer
 - Brass Knuckles
 - Bride's Gown
