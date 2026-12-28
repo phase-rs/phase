@@ -2373,24 +2373,21 @@ fn restore_legacy_copy_solve_conditions(state: &mut GameState, db: &CardDatabase
                 continue;
             };
             let origins = &values.trigger_printed_origins;
-            let matching_trigger =
-                |saved: &TriggerDefinition, printed: &TriggerDefinition, index: usize| {
-                    saved == printed
-                        && origins
-                            .get(index)
-                            .and_then(Option::as_ref)
-                            .is_none_or(|origin| origin.printed_ref == *reference)
-                };
-            if face.solve_condition.is_some()
-                && face.triggers.iter().any(|printed| {
-                    matches!(printed.condition, Some(TriggerCondition::SolveConditionMet))
-                        && values
-                            .trigger_definitions
-                            .iter()
-                            .enumerate()
-                            .any(|(index, saved)| matching_trigger(saved, printed, index))
-                })
-            {
+            // CR 719.3a: every Case has the same solve trigger, so its condition
+            // identifies it. An older save can hold an earlier form of that trigger.
+            let has_solve_trigger =
+                values
+                    .trigger_definitions
+                    .iter()
+                    .enumerate()
+                    .any(|(index, saved)| {
+                        matches!(saved.condition, Some(TriggerCondition::SolveConditionMet))
+                            && origins
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .is_none_or(|origin| origin.printed_ref == *reference)
+                    });
+            if has_solve_trigger {
                 values.solve_condition = face
                     .solve_condition
                     .as_ref()
@@ -7054,6 +7051,7 @@ mod tests {
         let mut emblem_trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         emblem_trigger.execute = Some(Box::new(conjure_ability("emblem_trigger", Zone::Hand)));
         let emblem = Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![emblem_static],
             triggers: vec![emblem_trigger],
         };

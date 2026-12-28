@@ -6,7 +6,7 @@ use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
+    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
     LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
@@ -4879,7 +4879,9 @@ fn abandon_source_bound_resolution_prompt(
     // the leaver's own Abundance, on a draw of a payment that left with them)
     // is torn down before the continuation beneath it, which the carrier's
     // abandonment expects on top.
-    if state.active_multi_draw_frame().is_some() {
+    if state.active_multi_draw_frame().is_some()
+        || state.resolution_stack.interrupted_draw().is_some()
+    {
         super::replacement::abandon_post_replacement_continuation(state);
     }
 
@@ -4979,6 +4981,18 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
+    // CR 800.4a + CR 121.6b: the leaver's move can be part of a substitute for one of a
+    // surviving player's draws, as in `abandon_source_bound_resolution_prompt`: only that
+    // substitute goes, and the survivor's other draws resume.
+    if state.resolution_stack.interrupted_draw().is_some()
+        && super::replacement::departed_choice_sits_in_surviving_work(state, leaving_set)
+    {
+        super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
+        state.set_waiting_for(WaitingFor::Priority {
+            player: players::next_player(state, player),
+        });
+        return;
+    }
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
@@ -4999,7 +5013,7 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 104.1: the game already ended earlier in this action, and a later step overwrote
     // `waiting_for`. The recorded result stands; its `GameEvent::GameOver` was already
     // emitted by `end_game`.
-    if let Some(GameEnd { winner }) = state.game_end {
+    if let Some(GameEnd { winner, .. }) = state.game_end {
         // CR 104.1: nor are draw-step queues owed to a finished game.
         state.pending_team_draw_step.clear();
         state.pending_draw_step_teams.clear();
@@ -5054,7 +5068,14 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         } else {
             return;
         };
-        end_game(state, winner, events);
+        end_game(
+            state,
+            GameEnd {
+                winner,
+                cause: GameEndCause::Rules,
+            },
+            events,
+        );
     } else if super::topology::has_two_headed_giant_shared_resources(state) {
         // Horde note: a Horde game never reaches this `else if` — the
         // `if let Some(archenemy)` branch above evaluates FIRST and always
@@ -5072,13 +5093,27 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
             // CR 104.4d). The record names its first living member; `game_winners`
             // names the whole team.
             let winner = living.first().copied();
-            end_game(state, winner, events);
+            end_game(
+                state,
+                GameEnd {
+                    winner,
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     } else {
         // Non-team: game over when 0 or 1 living players
         if living.len() <= 1 {
             let winner = living.first().copied();
-            end_game(state, winner, events);
+            end_game(
+                state,
+                GameEnd {
+                    winner,
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     }
 }
@@ -5092,12 +5127,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
 /// that wait when a later step of the same action overwrites it; a result that
 /// `is_eliminated` cannot re-derive (the CR 104.4b mandatory-loop draw) would otherwise be
 /// lost.
-pub(super) fn end_game(
-    state: &mut GameState,
-    winner: Option<PlayerId>,
-    events: &mut Vec<GameEvent>,
-) {
-    state.game_end = Some(GameEnd { winner });
+pub(super) fn end_game(state: &mut GameState, end: GameEnd, events: &mut Vec<GameEvent>) {
+    let winner = end.winner;
+    state.game_end = Some(end);
     super::game_record::record_result(state, winner);
     // CR 702.106e: at the end of the game, every face-down conspiracy card is
     // revealed to all players.
@@ -5574,8 +5606,9 @@ mod tests {
 
     fn pending_replacement_for(expected_event: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: expected_event,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -6921,7 +6954,14 @@ mod tests {
         let mut state = setup_two_player();
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
         // Stand-in for a writer that remains after the CR 104.1 pipeline guard
         // (e.g. a CR 616.1 replacement-order prompt raised in `resolve_top`).
         state.waiting_for = WaitingFor::Priority {
@@ -6953,7 +6993,14 @@ mod tests {
         state.match_config.match_type = MatchType::Bo3;
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
         crate::game::match_flow::handle_game_over_transition(&mut state);
         assert_eq!(
             state.match_phase,
@@ -7050,7 +7097,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop");
     }
@@ -7070,7 +7124,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`recompute_active_player_control`");
     }
@@ -7097,7 +7158,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`active_full_turn_control = None`");
     }
@@ -7122,7 +7190,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`active_combat_phase_control = None`");
     }
@@ -7148,7 +7223,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop, both windows");
     }
@@ -7170,7 +7252,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop, legacy latch identity");
     }
@@ -7210,7 +7299,14 @@ mod tests {
         let queued_before = state.extra_turns.clone();
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_eq!(
             state.extra_turns, queued_before,
@@ -7877,8 +7973,9 @@ mod tests {
 
         // Parked OBJECT-REFERENTIAL replacement: affected_player reads O's controller.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::AddCounter {
                 placement: CounterPlacement::Object {
                     actor: PlayerId(2),
@@ -8025,8 +8122,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8092,8 +8190,9 @@ mod tests {
         state.pending_search_found_batch =
             Some(Box::new(pending_search_found_batch(PlayerId(0), found)));
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::SearchFound {
                 searcher: PlayerId(0),
                 library_owner: Some(PlayerId(0)),
@@ -8152,8 +8251,9 @@ mod tests {
 
         // Chooser C = P0 (survivor). Player-keyed parked Draw.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8243,8 +8343,9 @@ mod tests {
     fn opponent_leaving_preserves_living_choosers_draw_replacement() {
         let mut state = setup_three_player();
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,

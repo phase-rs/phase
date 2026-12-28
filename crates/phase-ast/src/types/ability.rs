@@ -7719,7 +7719,8 @@ pub enum ControllerRef {
     /// CR 603.2 + CR 109.4: Filter controller is the player identified by the
     /// triggering event (the drawer, life-gainer, attacker, etc.). Resolved
     /// against `state.current_trigger_event` via `extract_player_from_event`.
-    /// Mirrors `PlayerFilter::TriggeringPlayer` and `TargetFilter::TriggeringPlayer`.
+    /// Reads the representative event only, unlike `PlayerFilter::TriggeringPlayer`,
+    /// which names every player of the event batch.
     /// Used by control-relative trigger restrictions
     /// ("an opponent who controls F draws a card").
     TriggeringPlayer,
@@ -11046,7 +11047,8 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|inner| filter_grammar_any(inner, visit)),
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
@@ -11122,7 +11124,6 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -11898,7 +11899,8 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => {
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => {
             filter.as_mut().into_iter().for_each(|inner| {
                 rewrite_filter_props(
                     inner,
@@ -12007,7 +12009,6 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -14547,7 +14548,6 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -14559,6 +14559,12 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::TokensCreatedThisTurn { player, filter } => {
             player_scope_is_selected_dependent(player)
                 || target_filter_has_unsupported_selected_ref(filter, true)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_is_selected_dependent(player)
+                || source
+                    .as_ref()
+                    .is_some_and(|member| target_filter_has_unsupported_selected_ref(member, true))
         }
         QuantityRef::Power { scope, target_slot } => {
             object_scope_is_selected_dependent(scope)
@@ -16346,13 +16352,19 @@ pub enum QuantityRef {
     /// CR 603.4: Whether the controller descended this turn (permanent card entered graveyard).
     DescendedThisTurn,
     /// CR 606.1 + CR 603.4: Number of loyalty abilities the scoped player has
-    /// activated this turn (counts per CR 606.3 activations, summed across every
-    /// planeswalker they controlled at activation time). Used for "if you
-    /// activated a loyalty ability of a planeswalker this turn" intervening-if
-    /// triggers (The Chain Veil class). Backed by
-    /// `GameState::loyalty_abilities_activated_this_turn` and incremented in
-    /// `finalize_loyalty_activation`.
-    LoyaltyAbilitiesActivatedThisTurn { player: PlayerScope },
+    /// activated this turn. `source: None` is the unlimited count ("a loyalty
+    /// ability"), read from
+    /// `GameState::loyalty_abilities_activated_this_turn`. `source: Some(_)`
+    /// ("a loyalty ability of a planeswalker", The Chain Veil) counts the
+    /// activation journal's loyalty rows whose source matched the filter as it
+    /// was at the activation (CR 608.2h), plus the counted activations that
+    /// have no journal row (saves from older releases, where only planeswalkers
+    /// could activate loyalty abilities).
+    LoyaltyAbilitiesActivatedThisTurn {
+        player: PlayerScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<TargetFilter>,
+    },
     /// CR 117.1 + CR 601.2: Number of spells cast this game by players in
     /// `scope`, optionally filtered by spell characteristics (mirrors
     /// `SpellsCast`).
@@ -16638,7 +16650,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -16792,7 +16804,8 @@ impl QuantityRef {
             | QuantityRef::AttackedThisTurn { filter, .. }
             | QuantityRef::SpellsCast { filter, .. }
             | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
-            | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+            | QuantityRef::SpellsCastThisGame { filter, .. }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
                 .as_ref()
                 .is_some_and(TargetFilter::references_cost_paid_object),
 
@@ -16879,7 +16892,6 @@ impl QuantityRef {
             | QuantityRef::NotedNumber
             | QuantityRef::DescendedThisTurn
             | QuantityRef::CardsCycled { .. }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
             | QuantityRef::CardsDiscardedThisTurn { .. }
@@ -16931,7 +16943,7 @@ impl QuantityRef {
             | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
             | QuantityRef::LandsPlayedThisTurn { player, .. }
             | QuantityRef::PlayerChosenNumber { player }
-            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
             | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
@@ -17562,9 +17574,14 @@ pub enum PlayerFilter {
     /// Each owner of a card currently exiled with the ability's source.
     /// Used by linked-exile follow-ups like Skyclave Apparition's leaves trigger.
     OwnersOfCardsExiledBySource,
-    /// CR 113.3c + CR 603.2: The player identified by `state.current_trigger_event`. Used to route
-    /// "they [verb]" effects on triggers whose subject is a player (e.g. Firemane
-    /// Commando's "another player ... they draw a card").
+    /// CR 113.3c + CR 603.2c: Every player the triggering event names. A
+    /// single-event trigger names one: it routes "they [verb]" effects on triggers
+    /// whose subject is a player (e.g. Firemane Commando's "another player ... they
+    /// draw a card"). A "one or more" trigger's event batch
+    /// (`state.current_trigger_events`) may name several ("each of those opponents",
+    /// Breeches, Brazen Plunderer). As a player scope, recipient or count it names
+    /// all of them; `TriggerCondition::DuringPlayersTurn` ("that player's turn")
+    /// reads the representative event only.
     TriggeringPlayer,
     /// CR 109.4 + CR 608.2h + CR 608.2k: the controller of the object the
     /// trigger event carries — "that creature's controller" after "whenever a
@@ -25949,6 +25966,22 @@ impl From<QuantityExpr> for SacrificeSelection {
     }
 }
 
+/// Distinguishes a rules emblem from a continuous effect carried by an engine emblem object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmblemCreationKind {
+    /// CR 114.2: The effect explicitly grants an emblem.
+    #[default]
+    RulesEmblem,
+    /// CR 611.2: A resolving spell or ability creates a continuous effect.
+    ContinuousEffectCarrier,
+}
+
+impl EmblemCreationKind {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(tag = "type")]
@@ -28358,6 +28391,8 @@ pub enum Effect {
     /// be removed. Per CR 114.4 their abilities (statics AND triggers)
     /// function in the command zone.
     CreateEmblem {
+        #[serde(default, skip_serializing_if = "EmblemCreationKind::is_default")]
+        kind: EmblemCreationKind,
         #[serde(default)]
         statics: Vec<StaticDefinition>,
         /// CR 113.1c + CR 114.4: Triggered abilities hosted on the emblem.
@@ -30796,7 +30831,10 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
     // Healing Salve) is a player-chosen target slot over creatures, planeswalkers,
     // and players. When `damage_source_filter` is present (Awe Strike, Maze of Ith),
     // the target slot is carried by the source filter and `Any` is an untargeted
-    // broadcast recipient that must not mint a slot. When `amount` is `All`
+    // broadcast recipient that must not mint a slot. A `ChosenDamageSource` is chosen as
+    // the effect is created (CR 609.7a), not targeted, so in "the next time a source of your
+    // choice would deal damage to any target" (Martyr's Cause) the recipient is the target.
+    // Otherwise, when `amount` is `All`
     // (Fog, Sewers of Estark), it is an untargeted mass prevention effect that must
     // not mint a slot.
     if effect.target_filter() == Some(&TargetFilter::Any)
@@ -30814,6 +30852,12 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
                     recipient_scope: EffectScope::Single,
                     damage_source_filter: None,
                     amount_dynamic: Some(_),
+                    ..
+                }
+                | Effect::PreventDamage {
+                    recipient_scope: EffectScope::Single,
+                    damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+                    lifetime: RedirectionLifetime::OneOpportunity,
                     ..
                 }
         )
@@ -32333,7 +32377,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::TokensCreatedThisTurn { player, .. }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
@@ -45418,8 +45462,10 @@ pub enum TriggerCondition {
     WasPlayed,
     /// CR 603.4 + CR 702.33d-f: Intervening-if for "if it was kicked" /
     /// "if it was kicked with its [A] kicker" / "if it was kicked twice".
-    /// Evaluates the triggering zone-change object when present, otherwise the
-    /// trigger source, using `GameObject::kickers_paid` recorded at cast time.
+    /// Evaluates the object the trigger event names when it is not the trigger
+    /// source itself (the zone-change object, or the cast spell of "if that
+    /// spell was kicked / bargained"), otherwise the trigger source, using the
+    /// payments recorded at cast time.
     AdditionalCostPaid {
         #[serde(default, skip_serializing_if = "AdditionalCostPaymentSource::is_any")]
         source: AdditionalCostPaymentSource,
@@ -45480,6 +45526,11 @@ pub enum TriggerCondition {
     /// checked at both trigger time and resolution; the count model lets the
     /// resolution-time re-check stay correct.
     FirstTimeObjectTappedThisTurn,
+
+    /// CR 508.1f + CR 603.4: True iff the triggering event is a tap recorded as
+    /// part of declaring the permanent as an attacker ("if it's being declared
+    /// as an attacker"; the printed "isn't" form is `Not` around this leaf).
+    TappedByAttackDeclaration,
 
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
     /// received one or more counters) has had counters put on it exactly once so
@@ -45954,6 +46005,11 @@ pub enum TriggerConditionAnchor<'a> {
     /// so `TriggerCondition::Not` cannot invert missing combat or target context
     /// into a firing trigger.
     SameAttackTargetCoAttacker,
+    /// CR 508.1f + CR 603.4: a tap event that records why the permanent became
+    /// tapped. Without that record the leaf is unanswerable (never false), so
+    /// `TriggerCondition::Not` cannot invert a missing record into a firing
+    /// trigger.
+    RecordedTapOrigin,
 }
 
 impl TriggerCondition {
@@ -46022,6 +46078,7 @@ impl TriggerCondition {
             | TriggerCondition::DealtDamageBySourceThisTurn
             | TriggerCondition::DealtDamageThisTurnBySource { .. }
             | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::TappedByAttackDeclaration
             | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
             | TriggerCondition::WasType { .. }
             | TriggerCondition::LifeTotalGE { .. }
@@ -46095,7 +46152,7 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
@@ -46103,7 +46160,9 @@ impl TriggerCondition {
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
     /// activation event and its completed payment result. A same-attack-target
     /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
-    /// resolvable `AttackTarget` for the excluded attacking creature.
+    /// resolvable `AttackTarget` for the excluded attacking creature. A
+    /// tap-origin leaf (CR 508.1f) requires a tap event that recorded why the
+    /// permanent became tapped.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -46134,6 +46193,9 @@ impl TriggerCondition {
                 scope: CoAttackerScope::SameAttackTarget,
                 ..
             } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
+            TriggerCondition::TappedByAttackDeclaration => {
+                Some(TriggerConditionAnchor::RecordedTapOrigin)
+            }
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -60143,6 +60205,19 @@ mod monarch_subject_axis_tests {
             .evaluation_anchor(),
             None
         );
+        // CR 508.1f: the tap-origin leaf needs a recorded origin; the `Not` that
+        // negates it is a combinator, not a leaf.
+        assert_eq!(
+            TriggerCondition::TappedByAttackDeclaration.evaluation_anchor(),
+            Some(TriggerConditionAnchor::RecordedTapOrigin)
+        );
+        assert_eq!(
+            TriggerCondition::Not {
+                condition: Box::new(TriggerCondition::TappedByAttackDeclaration),
+            }
+            .evaluation_anchor(),
+            None
+        );
         // A quantity tests a quantity, not a designation — by definition.
         assert_eq!(
             TriggerCondition::QuantityComparison {
@@ -60232,6 +60307,7 @@ mod monarch_subject_axis_tests {
             },
             QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
                 player: player.clone(),
+                source: None,
             },
             QuantityRef::CardsDiscardedThisTurn {
                 player: player.clone(),

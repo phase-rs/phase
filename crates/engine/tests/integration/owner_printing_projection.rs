@@ -173,8 +173,8 @@ impl Board {
         });
     }
 
-    /// Every serialized carrier a viewer receives, labelled: the filtered state, the client
-    /// wire (filtered state plus derived rows) and the filtered raw events. The unseated
+    /// Every carrier a viewer receives, labelled: the filtered state as kept in memory, the
+    /// client wire (filtered state plus derived rows) and the filtered raw events. The unseated
     /// audience has no event filter.
     fn forms(&self, viewer: Viewer) -> Vec<(String, Value)> {
         let raw = self.state();
@@ -184,19 +184,19 @@ impl Board {
                 let wire = ClientGameStateRef::wrap_filtered(raw, &filtered, Some(seat));
                 let wire = json(&wire);
                 let events = filter_events_for_viewer(&self.log, raw, seat);
-                (json(&filtered), wire, Some(json(&events)))
+                (in_memory(&filtered), wire, Some(json(&events)))
             }
             Viewer::Spectator => {
                 let filtered = filter_state_for_viewer(raw, SPECTATOR);
                 let wire = ClientGameStateRef::wrap_filtered(raw, &filtered, None);
                 let wire = json(&wire);
                 let events = filter_events_for_viewer(&self.log, raw, SPECTATOR);
-                (json(&filtered), wire, Some(json(&events)))
+                (in_memory(&filtered), wire, Some(json(&events)))
             }
             Viewer::Unseated => {
                 let filtered = filter_state_for_unseated_viewer(raw);
                 let wire = json(&ClientGameStateRef::wrap(raw, None));
-                (json(&filtered), wire, None)
+                (in_memory(&filtered), wire, None)
             }
         };
         let mut forms = vec![
@@ -233,11 +233,11 @@ impl Board {
     }
 
     /// The exposure rule on every form (authoritative ones included): a printing node exposes
-    /// its card's name. Also asserts the rule was exercised: every state and wire form held at
-    /// least one stamped printing, so a vacuous pass cannot hide a broken harness.
+    /// its card's name. Also asserts the rule was exercised: every state form held at least one
+    /// stamped printing, so a vacuous pass cannot hide a broken harness.
     fn assert_exposure_rule(&self, step: &str) {
         for (label, seen) in self.assert_follows_name(step) {
-            if label.ends_with("state") || label.ends_with("wire") {
+            if label.ends_with("state") {
                 assert!(seen > 0, "{step}: reach: {label} held no stamped printing");
             }
         }
@@ -277,6 +277,12 @@ impl Board {
 
 fn json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("carrier serializes")
+}
+
+fn in_memory(projection: &GameState) -> Value {
+    projection
+        .to_value_with_client_unread_journals()
+        .expect("projection serializes")
 }
 
 /// Number of nodes whose `set_code` is `set_code`.
@@ -477,6 +483,7 @@ fn captures_take_the_live_printing() {
     // The emblem source of a face-up planeswalker.
     let ability = ResolvedAbility::new(
         Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![],
             triggers: vec![],
         },
@@ -849,6 +856,16 @@ fn lki_and_side_tables_follow_the_name() {
     assert!(paid_snapshots[0]["lki"].get("printing").is_none());
     assert_eq!(paid_snapshots[1]["lki"]["name"], "Public Forest");
     assert!(paid_snapshots[1]["lki"].get("printing").is_none());
+    for (label, wire) in p1.iter().filter(|(label, _)| label.ends_with("wire")) {
+        assert!(wire["state"].get("objects").is_some());
+        for key in [
+            "attacker_declarations_this_turn",
+            "zone_changes_this_turn",
+            "lki_cache",
+        ] {
+            assert!(wire["state"].get(key).is_none(), "{label} omits {key}");
+        }
+    }
     let declared = records_of(state_form, "attacker_declarations_this_turn", attacker);
     assert_eq!(declared.len(), 1);
     assert_eq!(declared[0]["lki"]["name"], HIDDEN);
