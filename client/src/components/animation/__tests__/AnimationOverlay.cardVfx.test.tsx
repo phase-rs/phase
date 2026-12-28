@@ -1205,7 +1205,7 @@ describe("commit-owned cast and arrival", () => {
     });
     let board: NonNullable<Extract<CardVfxSpec, { kind: "flight" }>["board"]> | undefined;
     try {
-      const { tile, offer } = launchLoneFoldedArrival({
+      const { container, tile, offer } = launchLoneFoldedArrival({
         oracle_id: oracle, face_name: "Persistent Petitioners",
       });
       board = offer?.board;
@@ -1228,6 +1228,15 @@ describe("commit-owned cast and arrival", () => {
         imageAspect: 110 / 62,
       });
       expect(warm).not.toHaveBeenCalled();
+
+      // A new row tile takes over the aim while the previous art is still attached.
+      tile.dataset.permanentCard = tile.dataset.objectId = String(X + 1);
+      tile.dataset.objectIncarnation = "1";
+      const current = mountAnchor(container, "data-permanent-card", X, 420, 260);
+      current.dataset.objectId = String(X);
+      current.dataset.objectIncarnation = "2";
+      expect(flightBoard.aim()).toMatchObject({ x: 440, y: 288, w: 40, h: 56 });
+      expect(flightBoard.artAim?.(front)).toBeNull();
     } finally {
       act(() => { board?.complete(); });
       act(() => discardPresentationTail(1));

@@ -1,5 +1,5 @@
 import {
-  battlefieldSummary, boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, permanentSurface,
+  battlefieldSummary, boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow,
   sourceElement, viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -147,43 +147,28 @@ export const presentBoardFlight = (
     // New flies onto a joined pile's or folded row's own card tile; a summary
     // button or a drawer surface keeps Classic's burst.
     const newTravel = context.cardVfx.available && !still;
-    // A claimed surface and an unclaimed representative must agree on where
-    // Classic keeps its burst: a drawer copy, summary tile or folded/grouped row.
+    const drawerSelector = '[data-battlefield-drawer], [role="dialog"]';
+    const isFoldedSurface = (surface: HTMLElement) =>
+      surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
+    const id = String(objectId);
+    const hasOwnArtSurface = (surface: HTMLElement) =>
+      surface.dataset.permanentCard === id && !surface.hasAttribute("data-grouped-ids");
     const usesClassicFallback = (surface: HTMLElement): boolean => {
-      const drawer = surface.closest('[data-battlefield-drawer], [role="dialog"]') !== null
-        || drawerPermanentSurface(objectId) !== null;
-      const folded = surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
+      if (surface.closest(drawerSelector)) return true;
       return newTravel
-        ? drawer || surface.dataset.permanentCard === undefined
-        : drawer || folded || surface.dataset.groupedIds?.trim().includes(" ") === true;
+        ? surface.dataset.permanentCard === undefined
+        : isFoldedSurface(surface) || surface.dataset.groupedIds?.trim().includes(" ") === true;
     };
     // The entrant's live inline surface after the commit: its own
     // incarnation-matched tile, else the inline pile card covering it. A
     // detached or regrouped old node never keeps the aim.
     const inlineArrivalSurface = (): HTMLElement | null => {
       const inline = incarnation == null ? null : findTurnTile({ id: objectId, incarnation });
-      return inline && inline.offsetWidth > 0
-        && inline.closest('[data-battlefield-drawer], [role="dialog"]') === null ? inline : null;
+      return inline && inline.offsetWidth > 0 && !inline.closest(drawerSelector) ? inline : null;
     };
-    // A visible fallback surface: the inline card first, else the summary or
-    // drawer stand-in that paints above the board's canvas layer.
+    // The drawer portal covers its inline copy without unmounting it.
     const visibleArrivalSurface = (): HTMLElement | null =>
-      inlineArrivalSurface() ?? drawerPermanentSurface(objectId) ?? battlefieldSummary(objectId);
-    // A live shared flight may aim only at an inline board destination under
-    // the same admission policy as launch; a drawer copy or summary chrome is
-    // never a canvas-flight destination.
-    const liveArrivalSurface = (): HTMLElement | null => {
-      const inline = inlineArrivalSurface();
-      return inline && !usesClassicFallback(inline) ? inline : null;
-    };
-    let liveFallbackCued = false;
-    const cueVisibleFallback = (): void => {
-      if (liveFallbackCued) return;
-      const surface = visibleArrivalSurface();
-      if (!surface) return;
-      liveFallbackCued = true;
-      flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
-    };
+      drawerPermanentSurface(objectId) ?? inlineArrivalSurface() ?? battlefieldSummary(objectId);
     const arrive = (surface: HTMLElement, commit = useGameStore.getState()): boolean => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = commit;
@@ -215,25 +200,34 @@ export const presentBoardFlight = (
       }
       const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
         && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
-      // A joined pile or a sibling's tile is not this card's own slot: it does not borrow its art.
-      const sharedSurface = pileArrival && (surface.dataset.permanentCard !== String(objectId)
-        || surface.hasAttribute("data-grouped-ids"));
+      // A joined pile or a sibling's tile does not lend the entrant its art.
+      const sharedSurface = pileArrival && !hasOwnArtSurface(surface);
       const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
         ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
-      // A shared launch resolves its destination every frame, so expansion or
-      // regrouping cannot leave it aiming at a detached representative.
-      return launch(
-        sharedSurface
-          ? () => {
-              if (!stillThere(useGameStore.getState().gameState)) return null;
-              const live = liveArrivalSurface();
-              if (live) return viewportCardPose(live);
-              cueVisibleFallback();
-              return null;
-            }
-          : () => viewportCardPose(surface),
-        artAim,
-      );
+      if (!pileArrival || (!sharedSurface && !isFoldedSurface(surface))) {
+        return launch(() => viewportCardPose(surface), artAim);
+      }
+      // Even its own folded face can disappear when the row becomes button-only.
+      let artStillAimed = artAim !== undefined;
+      let cued = false;
+      return launch(() => {
+        if (context.presentationLifetime?.aborted || !stillThere(useGameStore.getState().gameState)) {
+          artStillAimed = false;
+          return null;
+        }
+        const live = visibleArrivalSurface();
+        const fallback = live !== null && usesClassicFallback(live);
+        const pose = fallback ? null : viewportCardPose(live);
+        // The close is tied to the original art tile. Do not restart it after
+        // re-aiming, even if the original tile is still attached.
+        artStillAimed &&= pose !== null && live === surface && hasOwnArtSurface(surface);
+        if (fallback && !cued && onScreen(live)) {
+          cued = true;
+          flashCardArrival(live, spec.pace, snapshotSeq, context.presentationLifetime);
+        }
+        // No board pose: the renderer settles and the overlay drops its veil.
+        return pose;
+      }, artAim && ((front) => artStillAimed ? artAim(front) : null));
     };
     const refused = pileArrival ? (commit = useGameStore.getState()) => {
       if (still) {
@@ -249,27 +243,27 @@ export const presentBoardFlight = (
     // representative cannot take the flight (a later commit superseded the
     // captured one), fall through to the captured commit's validated Classic cue.
     const unclaimed = refused ? (commit: GameStore) => {
-      const surface = permanentSurface(objectId);
-      const represented = surface !== null
-        && (surface.hasAttribute("data-grouped-ids")
-          || surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null);
-      if (!still && newTravel && surface && represented && viewportCardPose(surface)
-        && !usesClassicFallback(surface) && arrive(surface)) return;
+      if (newTravel) {
+        const surface = visibleArrivalSurface();
+        if (surface && !usesClassicFallback(surface)
+          && (surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface)) && arrive(surface)) return;
+      }
       refused(commit);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
+      const destination = pileArrival ? drawerPermanentSurface(objectId) ?? surface : surface;
       if (still) {
-        if (!arrive(surface)) {
+        if (!arrive(destination)) {
           const live = visibleArrivalSurface();
-          if (live && live !== surface) arrive(live);
+          if (live && live !== destination) arrive(live);
         }
         return;
       }
-      if (refused && usesClassicFallback(surface)) {
+      if (refused && usesClassicFallback(destination)) {
         refused();
         return;
       }
-      arrive(surface);
+      arrive(destination);
     }, releaseVeil, unclaimed);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or

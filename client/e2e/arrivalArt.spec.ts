@@ -429,10 +429,32 @@ for (const backend of ["classic", "webgl"] as const) {
         proceed = search.getByRole("button", { name: "Confirm", exact: true });
       }
       await expect(proceed).toBeEnabled();
+      const classicBuried = backend === "classic" && zone === "Graveyard";
+      if (classicBuried) {
+        // Enabled is not enough: the corner still rejects a press while the old offer is painted.
+        await expect.poll(() => resolve.evaluate((button) => {
+          const panel = button.closest("[data-action-button-panel]");
+          return panel !== null && !panel.hasAttribute("data-corner-held")
+            && !button.matches(':disabled, [aria-disabled="true"]')
+            && panel.querySelector(".corner-action-fading > *") === null
+            && [button, ...Array.from(button.querySelectorAll("[data-corner-label]"))].every((node) =>
+              node.getAnimations().every((animation) => animation.playState !== "running"
+                || animation.effect?.getComputedTiming().endTime === Infinity));
+        }), { message: "Resolve must be drawn before freezing the corner transition" }).toBe(true);
+      }
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
       await page.evaluate(() => (window as ProbeWindow).stepArrivalAnimations!(0));
       const source = (await pile.boundingBox())!;
-      await proceed.click({ force: true });
+      if (classicBuried) {
+        // pauseAt can advance performance.now() ahead of native pointer timestamps.
+        // Let the input clock catch up without stepping the flight clock or dispatching an event.
+        await expect.poll(() => page.evaluate(() => new PointerEvent("pointerdown").timeStamp >= performance.now()),
+          { message: "a real press must not predate the displayed Resolve offer" }).toBe(true);
+        const box = (await resolve.boundingBox())!;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      } else {
+        await proceed.click({ force: true });
+      }
 
       let first: Sample | undefined;
       let last: Sample | undefined;
