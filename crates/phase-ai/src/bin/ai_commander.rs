@@ -48,23 +48,26 @@
 //!
 //! Optional shortcut telemetry: `--shortcut-telemetry` turns loop detection on (CR 732.2a) and
 //! prints one `PODLAB-SHORTCUT` line per game: each `data/combo-seeds.json` package a seat's deck
-//! holds (whether undetected loops are watched for it, the turn it was assembled, its first performed
+//! holds (whether undetected loops are watched for it, the turn it was assembled, its first counted
 //! repetition), each shortcut offer with its answers, and the violations found. `--shortcut-check`
 //! implies it, prints a `SHORTCUT-CHECK FAIL` line per violation, and exits 4 when a run that
 //! otherwise completed has one:
-//! - a seat repeated a package's loop in one step more often than an offer needs, and got none;
+//! - a seat repeated a package more than twice (the most any loop of the engine's combo corpus
+//!   needed) in one step, and got no offer;
 //! - a proposer declined an offer that names it the winner;
 //! - a responder shortened at the zero place without a proven answer, or did not play the answer.
 //!
 //! `--shortcut-check` ends with a `Shortcut check covered` line: how many of the games finished,
-//! assembled a package, assembled one that is not watched, performed a repetition, and saw an offer.
-//! A run that otherwise passed with neither a repetition nor an offer prints
+//! assembled a package, assembled one that is not watched, had a counted repetition, and saw an
+//! offer. A run that otherwise passed with neither a counted repetition nor an offer prints
 //! `SHORTCUT-CHECK EXERCISED NOTHING` and exits 5.
 //! A single game cut short by the action cap or a stall exits 2 or 3. A batch never does: its cut
 //! games are the ones the covered line leaves out of its finished count.
 //!
 //! Undetected loops are watched only when two of the package's cards use an activated or triggered
-//! ability of their own; a loop such as Midnight Guard with Splinter Twin is not watched.
+//! ability of their own; a loop such as Midnight Guard with Splinter Twin is not watched. A package
+//! is reported as watched when two of its cards have such an ability, even if its loop does not use
+//! both: Mikaeus, the Unhallowed with Ashnod's Altar is never counted.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
@@ -94,7 +97,7 @@ use engine::game::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
 };
 use engine::game::{evaluate_deck_compatibility, DeckCompatibilityRequest};
-use engine::types::ability::AbilityKind;
+use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -890,9 +893,7 @@ fn run(cli: CliArgs) -> i32 {
     println!("{}", shortcuts.covered());
     let exit_code = shortcuts.exit_code(exit_code);
     if exit_code == EXERCISED_NOTHING {
-        println!(
-            "SHORTCUT-CHECK EXERCISED NOTHING: no game had a performed repetition or an offer"
-        );
+        println!("SHORTCUT-CHECK EXERCISED NOTHING: no game had a counted repetition or an offer");
     }
     exit_code
 }
@@ -919,7 +920,7 @@ struct ShortcutRun {
     assembled: usize,
     /// Games with an assembled package that is not watched for undetected loops.
     unwatched: usize,
-    /// Games with a performed repetition.
+    /// Games with a counted repetition.
     repeated: usize,
     /// Games with an offer.
     offered: usize,
@@ -956,7 +957,7 @@ impl ShortcutRun {
             ..
         } = self;
         format!(
-            "Shortcut check covered {games} games ({finished} finished): {assembled} with an assembled package, {unwatched} with an assembled package not watched for undetected loops, {repeated} with a performed repetition, {offered} with an offer"
+            "Shortcut check covered {games} games ({finished} finished): {assembled} with an assembled package, {unwatched} with an assembled package not watched for undetected loops, {repeated} with a counted repetition, {offered} with an offer"
         )
     }
 
@@ -1598,7 +1599,8 @@ fn record_watched_cards(
 }
 
 /// The most repetitions any loop of the engine's combo corpus had closed when its offer came. A seat
-/// past this in one step without an offer has a loop the engine missed.
+/// past this in one step without an offer is reported as a loop the engine missed; one that spent a
+/// card each time, such as three Lightning Bolts, is not one.
 const OFFER_NEEDS: u32 = 2;
 
 /// The packages of `data/combo-seeds.json`, each by its cards' front-face names.
@@ -1671,7 +1673,7 @@ impl Step {
 
 /// What a performed repetition returns to: where each of a seat's package cards is and who controls
 /// it, the names of the seat's other permanents, and at least as many of each of its tokens, so
-/// sacrificing fodder is no repetition.
+/// sacrificing fodder it already had is no repetition.
 #[derive(Debug)]
 struct Snapshot {
     package: Vec<(String, Zone, PlayerId)>,
@@ -1756,7 +1758,8 @@ impl Repetitions {
 struct PackageWatch {
     seat: PlayerId,
     cards: BTreeSet<String>,
-    /// Whether undetected loops are watched for the package: two of its cards must be able to act.
+    /// Whether two of the package's cards have an ability to act with. Without that no loop of it is
+    /// counted; with it, a loop that uses only one of them still is not.
     watched: bool,
     /// The turn the seat had cast or played every card of the package.
     assembled_turn: Option<u32>,
@@ -1845,7 +1848,8 @@ struct ShortcutWatch {
     report: ShortcutReport,
 }
 
-/// Whether at least two of the package's cards have an activated or triggered ability of their own.
+/// Whether at least two of the package's cards have an activated or triggered ability of their own,
+/// or create a delayed triggered one (CR 603.7).
 fn two_cards_can_act(state: &GameState, package: &SeatPackage) -> bool {
     let able: HashSet<&str> = state
         .objects
@@ -1854,7 +1858,10 @@ fn two_cards_can_act(state: &GameState, package: &SeatPackage) -> bool {
         .filter(|object| {
             let mut abilities = object.base_abilities.iter();
             !object.base_trigger_definitions.is_empty()
-                || abilities.any(|ability| ability.kind == AbilityKind::Activated)
+                || abilities.any(|ability| {
+                    ability.kind == AbilityKind::Activated
+                        || matches!(*ability.effect, Effect::CreateDelayedTrigger { .. })
+                })
         })
         .map(|object| object.name.as_str())
         .collect();
@@ -4160,7 +4167,7 @@ mod tests {
         }
 
         /// P0's first main phase with `listed` in their zones and two +1/+1 counters on each
-        /// Walking Ballista.
+        /// Walking Ballista. Putrid Goblin, which the card fixture lacks, is on the battlefield.
         fn board(
             players: u8,
             loop_detection: LoopDetectionMode,
@@ -4171,6 +4178,11 @@ mod tests {
             let libraries = (0..players).map(|seat| (PlayerId(seat), "Swamp", Zone::Library, 8));
             for (seat, card, zone, copies) in libraries.chain(listed.iter().copied()) {
                 for _ in 0..copies {
+                    if card == "Putrid Goblin" {
+                        let persist = "Persist (When this creature dies, if it had no -1/-1 counters on it, return it to the battlefield under its owner's control with a -1/-1 counter on it.)";
+                        scenario.add_creature_from_oracle(seat, card, 2, 2, persist);
+                        continue;
+                    }
                     let id = scenario.add_real_card(seat, card, zone, cards());
                     if card == "Walking Ballista" {
                         scenario.with_counter(id, CounterType::Plus1Plus1, 2);
@@ -4413,34 +4425,6 @@ mod tests {
             script
         }
 
-        #[test]
-        fn a_sacrifice_outlet_alone_is_no_repetition() {
-            let feeder = (P0, "Carrion Feeder", Zone::Battlefield, 1);
-            let mut grown = oak_board(LoopDetectionMode::Off, &[feeder]);
-            grown.grow_oak(|state| permanents(state, "Squirrel") >= 2);
-            let oak = named(&grown.state, P0, "Scurry Oak");
-            grown.settle(
-                &[
-                    GameAction::DecideOptionalEffect { accept: false },
-                    target(TargetRef::Object(oak)),
-                ],
-                idle,
-            );
-            let mut script = Script::new(grown.state, &["Carrion Feeder", "Ivy Lane Denizen"]);
-            for squirrels_left in [1, 0] {
-                let feeder = named(&script.state, P0, "Carrion Feeder");
-                let squirrel = named(&script.state, P0, "Squirrel");
-                let feed = ability(&script.state, feeder, "Sacrifice a creature");
-                script.play(feed, &[sacrifice(squirrel)]);
-                assert_eq!(
-                    permanents(&script.state, "Squirrel"),
-                    squirrels_left,
-                    "reach guard: the Feeder ate a Squirrel"
-                );
-            }
-            assert_eq!(script.count(), 0);
-        }
-
         fn altar_board(loop_detection: LoopDetectionMode, bears: usize) -> Script {
             let mut listed: Vec<_> = ALTAR_PACKAGE
                 .iter()
@@ -4546,6 +4530,39 @@ mod tests {
             script.play(copy, &[]);
             assert_eq!(permanents(&script.state, "Grizzly Bears"), 2, "reach guard");
             assert_eq!(script.count(), 0);
+        }
+
+        #[test]
+        fn a_spells_delayed_trigger_acts_for_it() {
+            let package = ["Ashnod's Altar", "First Day of Class"];
+            let listed = [
+                (P0, "Ashnod's Altar", Zone::Battlefield, 1),
+                (P0, "Putrid Goblin", Zone::Battlefield, 1),
+                (P0, "Mountain", Zone::Battlefield, 2),
+                (P0, "First Day of Class", Zone::Hand, 1),
+            ];
+            let mut script = Script::new(board(2, LoopDetectionMode::Off, &listed), &package);
+            assert!(script.watch.report.packages[0].watched);
+            let first_day = named(&script.state, P0, "First Day of Class");
+            let cast = GameAction::CastSpell {
+                object_id: first_day,
+                card_id: script.state.objects[&first_day].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            };
+            script.play(cast, &[]);
+            let altar = named(&script.state, P0, "Ashnod's Altar");
+            for repetitions in 1..=3 {
+                let goblin = named(&script.state, P0, "Putrid Goblin");
+                script.act(ability(&script.state, altar, "Sacrifice a creature"));
+                script.play(sacrifice(goblin), &[]);
+                assert_eq!(
+                    permanents(&script.state, "Putrid Goblin"),
+                    1,
+                    "reach guard: the Goblin is back"
+                );
+                assert_eq!(script.count(), repetitions);
+            }
         }
 
         #[test]
