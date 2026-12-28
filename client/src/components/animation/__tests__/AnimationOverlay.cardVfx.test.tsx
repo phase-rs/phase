@@ -1,5 +1,6 @@
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { RefObject } from "react";
+import { Scene, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
@@ -42,6 +43,8 @@ import {
   BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
+import { createCardFlight, restingState } from "../cardVfx/cardFlight.ts";
+import type { EffectHost } from "../cardVfx/cardVfxScene.ts";
 import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
 import type { CardVfxLayerHandle } from "../cardVfx/CardVfxLayer.tsx";
 import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
@@ -187,6 +190,51 @@ function mountAnchor(container: HTMLElement, attr: string, value: number, left: 
   surface.getBoundingClientRect = () => new DOMRect(left, top, 40, 56);
   container.appendChild(surface);
   return surface;
+}
+
+/** Runs the real CardFlight renderer for an offered board flight until it
+ *  releases the way CardVfxScene does: a false update disposes the flight,
+ *  whose disposal calls board.complete(). */
+function releaseFlightThroughCardFlight(spec: Extract<CardVfxSpec, { kind: "flight" }>): void {
+  const board = spec.board;
+  if (!board) throw new Error("expected a committed board flight");
+  const host: EffectHost = {
+    scene: new Scene(),
+    backTexture: new Texture(),
+    placeholderTexture: new Texture(),
+    canvasOrigin: () => new DOMRect(0, 0, 10000, 10000),
+  };
+  const flight = createCardFlight(host, {
+    objectId: spec.objectId,
+    route: spec.route,
+    from: restingState(board.from, "none", false),
+    front: null,
+    back: host.backTexture,
+    flip: "none",
+    pace: spec.pace,
+    delayMs: 0,
+    wash: null,
+    rest: null,
+    tier: "reduced",
+    board,
+    aim: () => {
+      const pose = board.aim();
+      return pose ? { kind: "provisional", el: null, pose } : { kind: "hold" };
+    },
+    committed: () => true,
+    onRelease: (reason) => {
+      if (reason === "land") board.complete();
+    },
+  });
+  let now = Math.max(performance.now(), board.timing?.leaveAtMs ?? 0);
+  for (let frame = 0; frame < 240; frame++) {
+    now += 16;
+    if (!flight.update(now)) {
+      flight.dispose(false);
+      return;
+    }
+  }
+  flight.dispose(true);
 }
 
 function pendingCastState(pre: GameObject): GameState {
@@ -1060,6 +1108,134 @@ describe("commit-owned cast and arrival", () => {
     });
   });
 
+  function launchLoneFoldedArrival(printedRef?: { oracle_id: string; face_name: string }) {
+    vi.useFakeTimers();
+    layer.supported = true;
+    const { container } = render(<div />);
+    const source = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
+    const ids = [7, 8, 9, 10, 11];
+    const arriving = ids[0];
+    const petitioners = gameObjectFactory.named("Persistent Petitioners").creature(1, 3);
+    const card = printedRef ? petitioners.params({ printed_ref: printedRef }) : petitioners;
+    const other = gameObjectFactory.named("Grizzly Bears").creature(2, 2);
+    const before = ids.map((id) => (id === arriving ? card : other).withId(id).params({
+      zone: id === arriving ? "Graveyard" : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+    }).build());
+    const after = before.map((obj): GameObject => obj.id === arriving
+      ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
+    const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter((id) => id !== arriving) });
+    const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+    const event = { type: "ZoneChanged", data: {
+      object_id: arriving, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    useGameStore.setState({ gameState: pre });
+    currentSnapshot.set(arriving, source.getBoundingClientRect());
+    useAnimationStore.getState().setAnimationNewState(post);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents([event], {
+      preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+    }), 1);
+    renderOverlay();
+    commitPresentedState([event]);
+    const tile = mountAnchor(container, "data-permanent-card", arriving, 300, 200);
+    tile.dataset.objectId = String(arriving);
+    tile.dataset.objectIncarnation = "2";
+    const row = document.createElement("div");
+    row.dataset.battlefieldRow = "creatures";
+    row.dataset.pileLayout = "beside";
+    const badge = document.createElement("button");
+    badge.dataset.permanentCount = "row-total";
+    row.append(tile, badge);
+    container.append(row);
+    act(() => takeCardLanding(arriving, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+    act(() => { vi.advanceTimersByTime(161); });
+    const offer = layer.present.mock.calls
+      .map(([spec]) => spec)
+      .find((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight" && spec.objectId === arriving);
+    return { container, row, tile, badge, offer };
+  }
+
+  it("moves a lone folded arrival's cue to the launcher when its row becomes button-only", () => {
+    const { row, tile, badge, offer } = launchLoneFoldedArrival();
+    const board = offer?.board;
+    if (!offer || !board) throw new Error("expected an offered board flight");
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+    expect(board.aim()).toMatchObject({ x: 320, y: 228, w: 40, h: 56 });
+
+    // The production row unmounts the folded face when it switches to
+    // button-only and keeps only the creature launcher.
+    tile.remove();
+    tile.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    badge.remove();
+    row.dataset.pileLayout = "button";
+    const launcher = document.createElement("button");
+    launcher.type = "button";
+    launcher.setAttribute("data-creature-pile-launcher", "");
+    launcher.dataset.groupedIds = String(X);
+    launcher.getBoundingClientRect = () => new DOMRect(360, 260, 80, 30);
+    Object.defineProperty(launcher, "offsetWidth", { value: 80 });
+    Object.defineProperty(launcher, "offsetHeight", { value: 30 });
+    row.append(launcher);
+
+    act(() => releaseFlightThroughCardFlight(offer));
+    const flashes = [...launcher.querySelectorAll("[data-arrival-flash]")];
+    const bursts = [...particles.summonBurst.mock.calls];
+    const reveals = [...vi.mocked(CardRevealBurst).mock.calls];
+    const veiled = flightVeilCovers(useAnimationStore.getState(), X, "Battlefield");
+    const oldTileFlashed = tile.querySelector("[data-arrival-flash]") !== null;
+    const onLauncher = flashes.every((flash) => launcher.contains(flash));
+    act(() => discardPresentationTail(1));
+    const expected = { x: 400, y: 275 };
+    expect(Math.max(flashes.length, bursts.length, reveals.length)).toBe(1);
+    expect(flashes.length === 0 || (bursts.length === 0 && reveals.length === 0)).toBe(true);
+    expect(onLauncher).toBe(true);
+    expect(bursts.every(([x, y]) => x === expected.x && y === expected.y)).toBe(true);
+    expect(reveals.every(([props]) => props.position.x === expected.x && props.position.y === expected.y)).toBe(true);
+    expect(oldTileFlashed).toBe(false);
+    expect(veiled).toBe(false);
+  });
+
+  it("keeps a lone folded face's art aim while its tile stays mounted", () => {
+    const oracle = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
+    const normal = "https://cards.scryfall.io/normal/front/a/b/ab.jpg";
+    const art = "https://cards.scryfall.io/art_crop/front/a/b/ab.jpg";
+    const warm = vi.spyOn(printings, "warmCardPrintingMetadata").mockReturnValue(undefined);
+    const resident = vi.spyOn(printings, "residentNormalPrinting").mockReturnValue({
+      id: "ab", set: "m15", set_name: "Magic 2015", collector_number: "1", released_at: "2014-07-18",
+      frame: "2015", full_art: false, frame_effects: [], border_color: "black", faces: [{ normal, art_crop: art }],
+    });
+    let board: NonNullable<Extract<CardVfxSpec, { kind: "flight" }>["board"]> | undefined;
+    try {
+      const { tile, offer } = launchLoneFoldedArrival({
+        oracle_id: oracle, face_name: "Persistent Petitioners",
+      });
+      board = offer?.board;
+      if (!board) throw new Error("expected an offered board flight");
+      const flightBoard = board;
+      expect(flightBoard.artAim).toBeTypeOf("function");
+      const crop = document.createElement("img");
+      crop.dataset.permanentArt = "";
+      crop.src = art;
+      crop.getBoundingClientRect = () => new DOMRect(304, 204, 32, 24);
+      const front = document.createElement("img");
+      front.src = normal;
+      for (const img of [front, crop]) {
+        Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 110 }, naturalHeight: { value: 62 } });
+      }
+      tile.append(crop);
+      expect(flightBoard.aim()).toMatchObject({ x: 320, y: 228, w: 40, h: 56 });
+      expect(flightBoard.artAim?.(front)).toMatchObject({
+        pose: { x: 320, y: 216, w: 32, h: 24 },
+        imageAspect: 110 / 62,
+      });
+      expect(warm).not.toHaveBeenCalled();
+    } finally {
+      act(() => { board?.complete(); });
+      act(() => discardPresentationTail(1));
+      warm.mockRestore();
+      resident.mockRestore();
+    }
+  });
+
   it.each([
     ["present with the same incarnation", "present", true],
     ["replaced by another incarnation", "replaced", false],
@@ -1299,6 +1475,40 @@ describe("commit-owned cast and arrival", () => {
       act(() => discardPresentationTail(1));
     },
   );
+
+  it("moves a grouped arrival's cue to the drawer copy when the drawer opens over the mounted representative", () => {
+    const { container, ids, representative, offer } = launchGroupedFifthForestFlight();
+    if (!offer?.board) throw new Error("expected an offered board flight");
+    // The drawer portal mounts above the board while its inline representative
+    // stays mounted underneath.
+    const drawer = document.createElement("div");
+    drawer.setAttribute("role", "dialog");
+    drawer.dataset.battlefieldDrawer = "right";
+    container.append(drawer);
+    const copy = mountAnchor(drawer, "data-permanent-card", ids[0], 500, 100);
+    copy.dataset.objectId = String(ids[0]);
+    copy.dataset.objectIncarnation = "1";
+    copy.dataset.groupedIds = ids.join(" ");
+    copy.dataset.groupedOccurrences = ids.map((id) => `${id}:${id === 11 ? 2 : 1}`).join(" ");
+    expect(representative.isConnected).toBe(true);
+
+    act(() => releaseFlightThroughCardFlight(offer));
+    const flashes = [...copy.querySelectorAll("[data-arrival-flash]")];
+    const bursts = [...particles.summonBurst.mock.calls];
+    const reveals = [...vi.mocked(CardRevealBurst).mock.calls];
+    const veiled = flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield");
+    const coveredFlashed = representative.querySelector("[data-arrival-flash]") !== null;
+    const onCopy = flashes.every((flash) => copy.contains(flash));
+    act(() => discardPresentationTail(1));
+    const expected = { x: 520, y: 128 };
+    expect(Math.max(flashes.length, bursts.length, reveals.length)).toBe(1);
+    expect(flashes.length === 0 || (bursts.length === 0 && reveals.length === 0)).toBe(true);
+    expect(onCopy).toBe(true);
+    expect(bursts.every(([x, y]) => x === expected.x && y === expected.y)).toBe(true);
+    expect(reveals.every(([props]) => props.position.x === expected.x && props.position.y === expected.y)).toBe(true);
+    expect(coveredFlashed).toBe(false);
+    expect(veiled).toBe(false);
+  });
 
   it("shifts a late commit's counter clock for both flights and its Classic fallback", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });

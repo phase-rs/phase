@@ -437,17 +437,66 @@ for (const backend of ["classic", "webgl"] as const) {
       let first: Sample | undefined;
       let last: Sample | undefined;
       let peakAspect = 0;
-      await expect.poll(async () => {
-        await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
-        await page.clock.runFor(FRAME_MS);
-        const { sample, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
-        if (sample) {
-          first ??= sample;
-          last = sample;
-          if (sample.cropped && centeredOnArt(sample)) peakAspect = Math.max(peakAspect, sample.aspect);
-        }
-        return released;
-      }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
+      try {
+        await expect.poll(async () => {
+          await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
+          await page.clock.runFor(FRAME_MS);
+          const { sample, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
+          if (sample) {
+            first ??= sample;
+            last = sample;
+            if (sample.cropped && centeredOnArt(sample)) peakAspect = Math.max(peakAspect, sample.aspect);
+          }
+          return released;
+        }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
+      } catch (failure) {
+        // Keep the assertions and timing intact; only extra evidence on timeout.
+        const diagnosis = await page.evaluate((objectId) => {
+          const tile = document.querySelector<HTMLElement>(`[data-permanent-card="${objectId}"]`);
+          const tileVisibility = tile ? getComputedStyle(tile).visibility : null;
+          const rect = tile?.getBoundingClientRect();
+          const ancestors: Array<{ tag: string; visibility: string; className: string }> = [];
+          for (let node: HTMLElement | null = tile; node && ancestors.length < 8; node = node.parentElement) {
+            ancestors.push({
+              tag: node.tagName.toLowerCase(),
+              visibility: getComputedStyle(node).visibility,
+              className: node.className.slice(0, 160),
+            });
+          }
+          const flights = [...document.querySelectorAll<HTMLElement>("[data-board-card-flight]")].map((node) => ({
+            mode: node.getAttribute("data-board-card-flight"),
+            still: node.hasAttribute("data-board-card-still"),
+            visibility: getComputedStyle(node).visibility,
+            inlineVisibility: node.style.visibility,
+            transform: node.style.transform,
+            clipPath: node.style.clipPath,
+          }));
+          return {
+            tile: tile
+              ? {
+                  connected: tile.isConnected,
+                  visibility: tileVisibility,
+                  inlineVisibility: tile.style.visibility,
+                  className: tile.className,
+                  rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+                }
+              : null,
+            permanentCards: [...document.querySelectorAll("[data-permanent-card]")].map((node) =>
+              node.getAttribute("data-permanent-card")),
+            ancestors,
+            flights,
+            flashes: document.querySelectorAll("[data-arrival-flash]").length,
+            stills: document.querySelectorAll("[data-board-card-still]").length,
+            animations: document.getAnimations().length,
+          };
+        }, ARRIVAL);
+        const probe = await page.evaluate(() => (window as ProbeWindow).arrivalProbe?.());
+        const pollError = failure instanceof Error ? failure.message : String(failure);
+        throw new Error(
+          `${backend} ${scenario}: landing tile was not released; poll=${pollError} probe=${JSON.stringify(probe)} ` +
+          `samples=${JSON.stringify({ first: first ?? null, last: last ?? null })} dom=${JSON.stringify(diagnosis)}`,
+        );
+      }
       expect(first, "the selected renderer must paint a departure while the tile is veiled").toBeDefined();
       expect(first!.cropped).toBe(false);
       expect(Math.abs(first!.flight.x + first!.flight.w / 2 - source.x - source.width / 2)).toBeLessThan(8);
