@@ -26827,6 +26827,7 @@ fn transient_preserves_cast_offer_targets(
             | GrantTrigger { .. }
             | GrantReplacement { .. }
             | RemoveAllAbilities
+            | RemoveSourceAbility { .. }
             | AddType { .. }
             | RemoveType { .. }
             | AddSubtype { .. }
@@ -42623,6 +42624,14 @@ fn activate_with_cost_carrier_inner(
         );
     }
 
+    // CR 606.3: every loyalty activation is recorded, on this route too. It is
+    // reached by a permanent with no loyalty value yet (Robaran Mercenaries).
+    let loyalty_player = ability_def
+        .cost
+        .as_ref()
+        .is_some_and(crate::types::ability::is_loyalty_ability_cost)
+        .then_some(player);
+
     if let Some(ref cost) = ability_def.cost {
         require_locked_activation_cost(carrier.as_deref(), ActivationCostGuardSite::DirectPay)?;
         if variable_speed_payment_range(cost, effective_speed(state, player)).is_some() {
@@ -42682,6 +42691,8 @@ fn activate_with_cost_carrier_inner(
             // not the unpaid suffix that remains after the pause.
             pending.activation_cost_paused_on_draw =
                 crate::game::engine::cost_includes_draw_instruction(cost);
+            // The resumed payment places the ability and records it there.
+            pending.pending_loyalty_activation_player = loyalty_player;
             if let Some(pending) =
                 casting_costs::attach_pending_cast_to_cost_move(state, Box::new(pending))
             {
@@ -42747,6 +42758,9 @@ fn activate_with_cost_carrier_inner(
         events,
     );
     commit_crime_after_stack_placement(state, crime_candidate, player, events);
+    if let Some(activation_player) = loyalty_player {
+        super::planeswalker::record_loyalty_activation(state, source_id, activation_player);
+    }
 
     record_activated_ability_placed(
         state,
@@ -43017,6 +43031,18 @@ pub(crate) fn record_activation_announcement(
         ability.context.loyalty_counters_removed = Some(0);
     }
     bind_activation_provenance(state, source_id, ability_index, ability);
+    // CR 602.2a + CR 113.7a + CR 113.10: "this ability" is the ability being
+    // announced, read from the same live slot the announcement binds. Read
+    // raw from `abilities` (not the cost-concretized
+    // `activation_ability_definition`) because the layer-6 removal compares it
+    // structurally against that same vector.
+    if let Some(announced) = state
+        .objects
+        .get(&source_id)
+        .and_then(|source| source.abilities.get(ability_index))
+    {
+        ability.bind_source_ability_removal_recursive(announced);
+    }
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so
