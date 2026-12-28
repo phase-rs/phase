@@ -1269,6 +1269,13 @@ fn is_plural_arrival_rider(ability: &ResolvedAbility) -> bool {
 /// After settlement the typed arrival result carries that handoff through resume.
 fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
     reads_arrival_controller(ability)
+        || (fight::inherits_fighter(ability)
+            && (ability.context.pending_forwarded_zone_result.is_some()
+                || ability
+                    .context
+                    .forwarded_result_context
+                    .as_ref()
+                    .is_some_and(|result| result.battlefield_arrivals.is_some())))
         || (is_plural_arrival_rider(ability)
             && ability
                 .context
@@ -1287,6 +1294,23 @@ fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
 }
 
 fn forwards_arrival_population(ability: &ResolvedAbility) -> bool {
+    // CR 400.7j + CR 603.12: a return followed by "when you do, it
+    // fights" needs the selected arrival even without generic forwarding.
+    if matches!(
+        ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            ..
+        }
+    ) && matches!(ability.targets.as_slice(), [TargetRef::Object(_)])
+        && ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(fight::inherits_fighter)
+    {
+        return true;
+    }
     forwards_battlefield_move(ability)
         && ability.sub_ability.as_deref().is_some_and(|child| {
             reads_arrival_controller(child)
@@ -1792,6 +1816,14 @@ fn bind_completed_forwarded_zone_result(
     result: ForwardedResultContext,
     producer_events: &[GameEvent],
 ) {
+    // CR 400.7j: both settlement callers matched the top or parent frame.
+    // Bind this single-card arrival there even while delivery owns the top.
+    if let Some(frame) = state.ability_continuation_at_top_or_parent_mut() {
+        if fight::inherits_fighter(&frame.pending.chain) && result.battlefield_arrivals.is_some() {
+            bind_completed_arrival_population(&mut frame.pending.chain, result);
+            return;
+        }
+    }
     let Some((producer, source_set)) = state
         .active_ability_continuation()
         .and_then(|pending| pending.chain.context.pending_forwarded_zone_result.as_ref())
@@ -6856,6 +6888,7 @@ fn try_materialize_reflexive_trigger_inner(
         //   * `should_propagate_parent_targets` — the shared authority, so the
         //     `ExiledBySource` / resolution-timing carve-outs stay in one place.
         if creates_reflexive_trigger
+            && !fight::inherits_fighter(&owned)
             && ability_refs_parent_target(&owned)
             && should_propagate_parent_targets(parent, &owned)
         {
@@ -6863,8 +6896,27 @@ fn try_materialize_reflexive_trigger_inner(
             propagated_parent_targets = true;
         }
         apply_parent_chain_context(&mut owned, parent, effect_context_object, state);
+        fight::bind_token_host_candidate(state, parent, &mut owned);
         reflexive_context_owned = owned;
         &reflexive_context_owned
+    } else {
+        reflexive
+    };
+
+    let mut fighter_owned;
+    let reflexive = if matches!(reflexive.condition, Some(AbilityCondition::WhenYouDo))
+        && matches!(
+            reflexive.effect,
+            Effect::Fight {
+                subject: TargetFilter::ParentTarget | TargetFilter::SpecificObject { .. },
+                ..
+            }
+        ) {
+        fighter_owned = Box::new(reflexive.clone());
+        if !fight::settle_inherited_fighter(state, &mut fighter_owned) {
+            return Ok(Some(ResolutionProgress::Complete));
+        }
+        fighter_owned.as_ref()
     } else {
         reflexive
     };
@@ -7417,6 +7469,7 @@ fn bind_one_sided_fight_subject(child: &mut ResolvedAbility, subject: OneSidedFi
 // selection continues to take precedence.
 fn bind_forwarded_result_targets_for_legacy_effect(child: &mut ResolvedAbility) {
     if !matches!(&child.effect, Effect::GenericEffect { .. })
+        && !fight::inherits_fighter(child)
         && child.reads_chosen_group.is_none()
         && child.targets.is_empty()
         && effect_refs_parent_target(&child.effect)
@@ -38471,7 +38524,8 @@ fn resolve_chain_body(
         // target slot into a reference to the parent's object.
         if progress.is_pending() {
             let mut sub_clone = sub.as_ref().clone();
-            if should_propagate_parent_targets(ability, &sub_clone) {
+            if !fight::inherits_fighter(sub) && should_propagate_parent_targets(ability, &sub_clone)
+            {
                 sub_clone.replace_target_occurrences(inherited_parent_occurrences(ability, sub));
             }
             apply_parent_chain_context(
@@ -38480,6 +38534,7 @@ fn resolve_chain_body(
                 effect_context_object.as_ref(),
                 state,
             );
+            fight::bind_token_host_candidate(state, ability, &mut sub_clone);
             if let Some(snapshots) =
                 paused_damage_snapshots.filter(|_| !is_damage_continuation_node(ability))
             {
