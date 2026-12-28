@@ -4,7 +4,7 @@
 //! (Thoracle/Consult, Isochron/Reversal, Underworld Breach, Food Chain,
 //! Dockside Extortionist storm lines, ...) land in follow-up phases.
 //!
-//! ## Heliod + Walking Ballista (CR 727 unbounded loop closing on lethal)
+//! ## Heliod + Walking Ballista (CR 733.1b unbounded loop closing on lethal)
 //!
 //! Setup: AI controls Heliod, Sun-Crowned and Walking Ballista with at least
 //! one +1/+1 counter on it. AI has access to `{1}{W}` once.
@@ -251,7 +251,7 @@ fn thoracle_consultation_line() -> ComboLine {
     }
 }
 
-/// Kiki-Jiki, Mirror Breaker + Felidar Guardian (CR 727 unbounded creature
+/// Kiki-Jiki, Mirror Breaker + Felidar Guardian (CR 733.1b unbounded creature
 /// generation closing on lethal combat damage).
 ///
 /// Setup: AI controls both. Kiki must have summoning sickness cleared (the

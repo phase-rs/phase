@@ -717,7 +717,7 @@ fn find_legal_targets_with_context(
                     }
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
-                // exile; the CR 722.3c retained prepare copy is not one.
+                // exile; the CR 723.3c retained prepare copy is not one.
                 // CR 607.2a: a pile filter's direct `ExiledBySource` membership
                 // reads the link store once for the exile scan, not once per exile
                 // card.
@@ -3226,7 +3226,7 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
         }
         TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. } => {
             let effective_filter = resolve_tracked_set_sentinel(state, filter.clone());
-            // CR 730.3c (D2 enumeration form): the members, then the components
+            // CR 731.3c (D2 enumeration form): the members, then the components
             // the reader finds under its D7 gate; the retain below is the same
             // predicate (`filter.rs`), read with the same reader.
             let target_ids: Vec<ObjectId> = match &effective_filter {
@@ -4308,7 +4308,7 @@ pub(crate) fn extract_source_from_event(
         // trigger fires from; `source_id` is the permanent tapped for mana.
         GameEvent::TappedForMana { source_id, .. } => Some(*source_id),
         GameEvent::CounterAdded { object_id, .. } => Some(*object_id),
-        // CR 608.2k + CR 714.2e: "that Saga" in "each opponent loses X life …
+        // CR 608.2k + CR 715.2e: "that Saga" in "each opponent loses X life …
         // where X is that Saga's mana value" (Narci, Fable Singer) is an
         // untargeted back-reference to the object the trigger condition named —
         // the Saga whose chapter ability resolved. CR 400.7: this yields the id
@@ -4508,7 +4508,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: the undone cast names no trigger-event subject object.
+        // CR 734.1: the undone cast names no trigger-event subject object.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -5845,7 +5845,7 @@ pub(crate) fn zone_object_ids(state: &GameState, zone: Zone) -> Vec<ObjectId> {
 /// the single card-population authority
 /// [`GameObject::is_card_population_member`](crate::game::game_object::GameObject::is_card_population_member).
 ///
-/// Only `Zone::Exile` is filtered: CR 722.3c keeps a prepared permanent's copy
+/// Only `Zone::Exile` is filtered: CR 723.3c keeps a prepared permanent's copy
 /// there as an exception to CR 704.5e, and that copy is not a card. Every
 /// other zone returns exactly `zone_object_ids`, including stack entries for
 /// activated and triggered abilities, which have no `state.objects` entry.
@@ -5873,26 +5873,13 @@ pub(crate) fn zone_card_ids(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     }
 }
 
-/// Extract all explicit zone restrictions from a target filter, recursing through combinators.
+/// CR 115.2: the zones a target filter names, each once; empty means the
+/// battlefield default. Besides the written `InZone` / `InAnyZone` constraints,
+/// `TargetFilter::ExiledBySource` names exile (CR 607.2a: a card "exiled with" or
+/// "exiled this way" is found only there), so a targeted linked-exile filter
+/// enumerates exile rather than the battlefield.
 pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
-    match filter {
-        TargetFilter::Typed(TypedFilter { properties, .. }) => {
-            let mut explicit_zones = Vec::new();
-            for property in properties {
-                match property {
-                    FilterProp::InZone { zone } => explicit_zones.push(*zone),
-                    FilterProp::InAnyZone { zones } => explicit_zones.extend(zones.iter().copied()),
-                    _ => {}
-                }
-            }
-            explicit_zones
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().flat_map(extract_explicit_zones).collect()
-        }
-        TargetFilter::Not { filter } => extract_explicit_zones(filter),
-        _ => vec![],
-    }
+    filter.extract_zones()
 }
 
 /// CR 608.2c: Find the id of the most recently published non-empty tracked
@@ -6759,7 +6746,7 @@ mod tests {
         TargetFilter::Typed(TypedFilter::creature())
     }
 
-    /// One real Instant card, one non-card copy of a card (the CR 722.3c
+    /// One real Instant card, one non-card copy of a card (the CR 723.3c
     /// retained prepare copy's shape: `is_copy`, not a token, an Instant) and
     /// one Instant token, all owned by P0 in exile; P0 also controls a
     /// creature token on the battlefield. Returns `(state, card, copy, token,
@@ -6808,7 +6795,7 @@ mod tests {
         ids
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: `zone_card_ids` is the card-level
+    /// CR 108.2 + CR 109.1 + CR 723.3c: `zone_card_ids` is the card-level
     /// listing — in exile it drops the non-card copy and the token — while
     /// `zone_object_ids` stays object-level (casting, layers and the CR 800.4a
     /// sweep read every object). Every other zone lists the same ids as
@@ -6881,7 +6868,7 @@ mod tests {
         assert_eq!(zone_card_ids(&state, Zone::Stack), vec![ability_id]);
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: an exile-zone target ("target instant
+    /// CR 108.2 + CR 109.1 + CR 723.3c: an exile-zone target ("target instant
     /// card you own in exile") is a card; the non-card copy and the token are
     /// not offered while the real card is. The battlefield search is untouched:
     /// a battlefield token is a permanent (CR 110.1, CR 111.1) and is offered.

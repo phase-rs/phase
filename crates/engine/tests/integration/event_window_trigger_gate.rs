@@ -185,9 +185,9 @@ fn mongrel_pack_destroyed_by_a_spell_during_combat_makes_four_dogs() {
 /// rechecked — the stacked trigger carries no resolution condition, and it
 /// still resolves when the game has left combat by the time it resolves.
 ///
-/// SYNTHETIC: the phase write models CR 724.2f. Mandate of Peace is
+/// SYNTHETIC: the phase write models CR 725.2f. Mandate of Peace is
 /// implemented (`Effect::EndCombatPhase`), but it exiles every stack object
-/// (CR 724.2b). Only a death during the 724.2 process itself would put a
+/// (CR 725.2b). Only a death during the 725.2 process itself would put a
 /// "during combat" trigger on the stack in postcombat main, and no fixture
 /// produces one, so the mutation is labelled synthetic. Green at base by
 /// construction (base had no gate at all); it guards the design — a bare,
@@ -221,7 +221,7 @@ fn mongrel_pack_trigger_is_not_rechecked_after_combat_ends() {
         entry.kind
     );
 
-    // SYNTHETIC (CR 724.2f model, see doc comment).
+    // SYNTHETIC (CR 725.2f model, see doc comment).
     runner.state_mut().phase = Phase::PostCombatMain;
     runner.resolve_top();
     runner.advance_until_stack_empty();

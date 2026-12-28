@@ -68,7 +68,7 @@ const bolt = (zone: "Hand" | "Stack") => buildGameObject({
   card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
 });
 
-/** CR 733.1: an undone cast returns its card to its origin zone. */
+/** CR 734.1: an undone cast returns its card to its origin zone. */
 const CANCELLED: GameEvent = {
   type: "SpellCastCancelled",
   data: { player_id: 0, object_id: BOLT, returned_to: "Hand" },

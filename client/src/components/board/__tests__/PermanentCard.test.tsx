@@ -1012,7 +1012,7 @@ describe("PermanentCard", () => {
     }
   });
 
-  // CR 732.2a / CR 701.34a: an accepted counter-growth ∞ loop (Kilo proliferate → Pentad
+  // CR 733.2a / CR 701.34a: an accepted counter-growth ∞ loop (Kilo proliferate → Pentad
   // charge) annotates the pumped row in `derived.counter_display`; the pill renders ∞
   // instead of the (still-finite) real count. Matched pair — the ONLY difference between the
   // two cases is the row's `magnitude`, so it is the discriminator.

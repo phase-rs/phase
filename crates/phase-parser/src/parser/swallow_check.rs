@@ -2595,7 +2595,7 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
                 | crate::types::ability::AdditionalCost::Kicker { .. }
                 | crate::types::ability::AdditionalCost::Choice(_))
         )
-        // CR 117.6 + 117.9 + 702.8 + 715.3a: Every variant of
+        // CR 601.2b + 118.9 + 702.8 + 716.3a: Every variant of
         // `SpellCastingOption` is an opt-in player choice — alternative
         // casts, free casts, flash permission, Adventure casts. Their
         // presence in `parsed.casting_options` IS the "you may" capture
@@ -5615,7 +5615,7 @@ fn detect_condition_if(
     //
     //   `ConditionMet`      — there is NO `ConditionMet` variant anywhere. Its only
     //                         matches were the SUBSTRING inside
-    //                         `TriggerCondition::SolveConditionMet`, a CR 719 Case
+    //                         `TriggerCondition::SolveConditionMet`, a CR 720 Case
     //                         solve-condition. So on every card carrying a Case, this
     //                         `Condition_If` expectation was silently discharged by an
     //                         unrelated rule's fact (15/15 pool hits). This is the
@@ -6544,7 +6544,7 @@ fn detect_duration_this_turn(
     if cleaned.contains("if damage is prevented this way") {
         return;
     }
-    // CR 719.2: Case solve conditions are synthesized into the Case
+    // CR 720.3a: Case solve conditions are synthesized into the Case
     // auto-solve trigger after Oracle parsing. When every "this turn"
     // occurrence lives on a "To solve" line, the phrase is a turn-history
     // condition, not an effect duration swallowed by the parser.
@@ -6880,7 +6880,7 @@ fn detect_duration_this_turn(
     //       CR 603.4  ParsedCondition::YouCastSpellCountAtLeast — "only if you've cast
     //                 another spell this turn" (Illusory Angel); the turn scope is
     //                 implicit in the per-turn cast counter.
-    //       CR 719.2  TriggerCondition::SolveConditionMet — a Case solve condition.
+    //       CR 720.3a TriggerCondition::SolveConditionMet — a Case solve condition.
     //       CR 119.3  PlayerFilter per-turn player-history filters.
     if evidence
         .any::<ParsedCondition>(|c| matches!(c, ParsedCondition::YouCastSpellCountAtLeast { .. }))
@@ -15968,12 +15968,12 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         )));
     }
 
-    /// CR 122.1 + CR 603.2 + CR 723.1: Construct a Cosmic Cube parses with zero
+    /// CR 122.1 + CR 603.2 + CR 724.1: Construct a Cosmic Cube parses with zero
     /// Unimplemented across the whole card. The second-draw trigger body (token +
     /// plan counter) is fully supported; the seventh-plan-counter sacrifice
     /// parses; and the reflexive "you control target opponent during their next
     /// turn" rider now lowers to `Effect::ControlNextTurn` via the shared
-    /// turn-control subsystem (CR 723) rather than staying `Unimplemented`. Shape
+    /// turn-control subsystem (CR 724) rather than staying `Unimplemented`. Shape
     /// gate paired with `tests/construct_cosmic_cube_second_draw_token.rs`.
     #[test]
     fn construct_second_draw_body_parses_token_and_plan_counter() {
@@ -15999,7 +15999,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             !def_tree_has_unimplemented(second_draw),
             "the token + plan-counter body must be fully supported"
         );
-        // CR 723.1: the entire card — including the reflexive control-opponent
+        // CR 724.1: the entire card — including the reflexive control-opponent
         // rider — now parses with zero Unimplemented effects.
         let total_unimpl: usize = parsed
             .triggers
@@ -16012,7 +16012,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "every effect on Construct a Cosmic Cube must be supported (control-opponent rider now lowers to ControlNextTurn)"
         );
 
-        // CR 723.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
+        // CR 724.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
         // the discriminating shape assertion. Without the "their next turn"
         // possessive variant in the suffix combinator this would be Unimplemented.
         fn def_tree_has_control_next_turn(def: &AbilityDefinition) -> bool {

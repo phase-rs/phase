@@ -36,7 +36,7 @@ use super::oracle_util::{
     normalize_card_name_refs, parse_mana_symbols, parse_subtype, strip_reminder_text,
 };
 
-/// CR 719.1: Parse a Case's "To solve" condition text into a typed `SolveCondition`.
+/// CR 720.3a: Parse a Case's "To solve" condition text into a typed `SolveCondition`.
 /// Handles "you control no {filter}" and falls back to `Text` for others.
 pub(super) fn parse_solve_condition(text: &str) -> SolveCondition {
     use crate::types::ability::{ControllerRef, FilterProp};
@@ -75,7 +75,7 @@ pub(super) fn parse_solve_condition(text: &str) -> SolveCondition {
         };
     }
 
-    // CR 719.3a: A solve condition is a general game-state condition. Route it
+    // CR 720.3a: A solve condition is a general game-state condition. Route it
     // through the single condition authority (`parse_inner_condition`) so every
     // condition shape the engine already understands (life totals, hand size,
     // control counts, event history, quantity comparisons) makes a Case
@@ -498,7 +498,7 @@ mod solve_condition_tests {
         Comparator, PlayerScope, QuantityExpr, QuantityRef, SolveCondition, StaticCondition,
     };
 
-    // CR 719.3a: "you have no cards in hand" (Case of the Crimson Pulse) decomposes
+    // CR 720.3a: "you have no cards in hand" (Case of the Crimson Pulse) decomposes
     // through the single condition authority into a hand-size comparison.
     #[test]
     fn hand_size_solve_condition_decomposes() {

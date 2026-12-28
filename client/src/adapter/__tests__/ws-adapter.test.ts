@@ -939,7 +939,7 @@ describe("WebSocketAdapter", () => {
       expect(active.waiting_for).toEqual(wait);
       expect(adapter.playerId).toBe(chooser);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
-      expect(wait.data.player).toBe(0);
+      expect(wait.data.player).toBe(name === "CastGuest" ? 1 : 0);
       expect(active.derived?.choice_presentation).toEqual(view);
       const snapshot = await adapter.getSnapshot();
       expect(snapshot.state.waiting_for).toEqual(wait);

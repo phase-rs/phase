@@ -1148,7 +1148,7 @@ fn ai_session_for(state: &GameState) -> Arc<AiSession> {
 /// Resolve the seat whose live prompt owns the requested AI seat's decision.
 /// The requested seat keeps its own decision first, then a controlled owner
 /// it submits for — else nothing: a seat with no decision must get no
-/// proposal, not another seat's (CR 723.5).
+/// proposal, not another seat's (CR 724.5).
 ///
 /// CR 805.5a: on a shared-team priority window every living teammate is
 /// entitled — the window parks on the representative, but any member may
@@ -3005,7 +3005,7 @@ fn initialize_game_inner(
     // thread-local is still clear here and a host game would otherwise be given
     // local debug permissions.
     initialize_debug_permissions(&mut state, kind.is_host());
-    // CR 732.2a: project the immutable match config (incl. the combo-detector opt-in)
+    // CR 733.2a: project the immutable match config (incl. the combo-detector opt-in)
     // onto the runtime `loop_detection` gate via the single engine authority shared
     // with the server path. The detector is player-count-agnostic, so it carries
     // through for local 3-/4-player tables too.
@@ -9360,7 +9360,7 @@ mod restored_card_db_requirements_tests {
     /// Mindslaver targeting P1, and it resolves; P1's next decision before
     /// that turn continues the thread (`msg_2`), so the thread is open when
     /// control starts. The engine then sets `turn_decision_controller` to P2
-    /// itself, at P1's turn (CR 723.1). Both AI seats use one endpoint,
+    /// itself, at P1's turn (CR 724.1). Both AI seats use one endpoint,
     /// account and model, the case in which their requests could otherwise
     /// land in one conversation.
     fn reach_the_turn_mindslaver_controls(log: &mut Vec<engine::types::log::GameLogEntry>) {
@@ -9447,7 +9447,7 @@ mod restored_card_db_requirements_tests {
             &anthropic_reply("msg_2", non_pass_choice(P1)),
         );
 
-        // P1's next turn, which the engine hands to P2 (CR 723.1).
+        // P1's next turn, which the engine hands to P2 (CR 724.1).
         pass_until(log, |state| state.active_player == P1);
         let (controller, waiting_for) =
             with_state(|state| (state.turn_decision_controller, state.waiting_for.clone()))
@@ -9463,7 +9463,7 @@ mod restored_card_db_requirements_tests {
         );
     }
 
-    /// CR 723.1 + CR 723.5, on the printed card. During the turn Mindslaver
+    /// CR 724.1 + CR 724.5, on the printed card. During the turn Mindslaver
     /// hands to P2, P2 makes P1's decisions: the client asks them as P2, the
     /// seat the engine authorizes to submit, and they go out as today's
     /// request, so P2 neither reads nor adds to P1's conversation. That one
@@ -9517,7 +9517,7 @@ mod restored_card_db_requirements_tests {
 
     /// A routing probe, apart from the hand-back sequence: during the turn
     /// Mindslaver hands to P2, P1's decision asked as P1's own seat, which the
-    /// controller never does, is P2's to make (CR 723.5), so P1 is asked
+    /// controller never does, is P2's to make (CR 724.5), so P1 is asked
     /// nothing. The refused build leaves P1's thread as it was.
     #[test]
     fn a_decision_mindslaver_controls_asked_as_its_owners_seat_builds_no_request() {
@@ -9570,7 +9570,7 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
-    /// Issue #10939 under CR 723.1 + CR 723.4 + CR 723.5, on the printed card: during the
+    /// Issue #10939 under CR 724.1 + CR 724.4 + CR 724.5, on the printed card: during the
     /// turn Mindslaver hands to P2, P2 casts P1's Lightning Bolt for P1, and
     /// the target choice is P1's decision, asked as P2. Its options name each
     /// target as P1's board does: P1 is "You" in both, every other seat is
@@ -11490,7 +11490,7 @@ mod legacy_pending_shortcut_take_restore_tests {
         }};
     }
 
-    /// CR 732.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
+    /// CR 733.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
     /// repetitions and restores the same game saved after they were performed.
     #[test]
     fn released_save_owing_an_accepted_take_is_refused_by_the_wasm_restore() {
@@ -11668,7 +11668,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_eq!(pending(&restored).ability.controller, P0);
     }
 
-    // CR 601.3 + CR 733.1: with Leyline gone, nothing lets a bestowed Nimbus Naiad begin in the
+    // CR 601.3 + CR 734.1: with Leyline gone, nothing lets a bestowed Nimbus Naiad begin in the
     // upkeep, so its open proposal is reversed.
     #[test]
     fn legacy_proposal_without_an_open_route_is_reversed() {
@@ -11702,7 +11702,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_restored_at_target_selection(&restored, CastTimingRoute::Permission);
     }
 
-    // CR 601.2d + CR 733.1: dividing Arc Lightning's damage is still part of its proposal, so
+    // CR 601.2d + CR 734.1: dividing Arc Lightning's damage is still part of its proposal, so
     // with Leyline gone the sorcery's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_division_is_reversed() {
@@ -11710,7 +11710,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_reversed(&restored, object_named(&restored, "Arc Lightning"), 3);
     }
 
-    // CR 601.2b + CR 733.1: announcing Blaze's X is part of its proposal, so with Leyline gone the
+    // CR 601.2b + CR 734.1: announcing Blaze's X is part of its proposal, so with Leyline gone the
     // sorcery's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_x_announcement_is_reversed() {
@@ -11718,7 +11718,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_reversed(&restored, object_named(&restored, "Blaze"), 3);
     }
 
-    // CR 601.2b + CR 733.1: Defiler of Vigor's optional life payment is announced in the
+    // CR 601.2b + CR 734.1: Defiler of Vigor's optional life payment is announced in the
     // proposal, so with Leyline gone the creature spell's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_defiler_payment_is_reversed() {
@@ -11993,7 +11993,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert!(!pending.ability.context.alternative_mana_cost_paid);
     }
 
-    // CR 601.3 + CR 733.1: no cost has been paid at Gnarlid Colony's kicker choice, so with
+    // CR 601.3 + CR 734.1: no cost has been paid at Gnarlid Colony's kicker choice, so with
     // Leyline gone its proposal is reversed.
     #[test]
     fn legacy_proposal_at_its_kicker_choice_is_reversed() {
@@ -13301,7 +13301,7 @@ fn build_llm_decision_request_inner(
         };
         let contract = phase_llm::llm_decision_contract(state, semantic_owner);
         // Only the seat the engine authorizes to submit this decision is asked
-        // it: its owner, or the owner's controller (CR 723.5). The `None`
+        // it: its owner, or the owner's controller (CR 724.5). The `None`
         // short-circuit above already refuses every seat with no binding, so
         // the actor half of this guard is now defense-in-depth; the empty
         // domain half still fires. Refused before the standing pass and the
@@ -19159,7 +19159,7 @@ mod hosted_takeback_tests {
         );
     }
 
-    /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
+    /// CR 733.2a: the key proposal body mints an AI seat's due key, its submission applies for a
     /// seat that owns no decision, and nothing is minted once the seat holds its own turns or
     /// while a hosted takeback vote is open.
     #[test]
@@ -19212,7 +19212,7 @@ mod hosted_takeback_tests {
         assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
     }
 
-    /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined
+    /// CR 733.2a: a key is live input, so the host admits it during an open vote; a declined
     /// vote leaves the release standing. Every other action stays frozen.
     #[test]
     fn a_release_during_an_open_vote_is_applied() {
@@ -19274,7 +19274,7 @@ mod hosted_takeback_tests {
         }
     }
 
-    /// CR 732.2a: a P2P host resume releases a guest's persisted key before any action, so a
+    /// CR 733.2a: a P2P host resume releases a guest's persisted key before any action, so a
     /// stale window cannot decide a mandatory loop; Interactive restores carry no key.
     #[test]
     fn a_host_resume_releases_a_guests_loop_recording_key() {
@@ -19874,7 +19874,7 @@ mod teammate_browser_ai_tests {
     /// VM-W1: an explicitly requested P1 is retained on a P0-parked team
     /// window (the reported failure rebound it to P0); a seat with no
     /// decision — an opponent, a controlled subject, a passed member —
-    /// resolves to nothing instead of another seat's proposal (CR 723.5).
+    /// resolves to nothing instead of another seat's proposal (CR 724.5).
     #[test]
     fn ai_semantic_owner_retains_a_teammate_on_a_parked_team_window() {
         use engine::game::turn_control::DecisionBinding;
