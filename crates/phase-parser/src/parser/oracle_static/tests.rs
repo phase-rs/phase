@@ -6855,7 +6855,7 @@ fn static_this_spell_cost_less_self_scoped_in_castable_zones() {
     );
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's variable reduction must retain the
+/// CR 601.2f + CR 716.2: Hearth Elemental's variable reduction must retain the
 /// instant/sorcery/Adventure graveyard predicate and function from hand.
 #[test]
 fn static_hearth_elemental_cost_reduction_includes_adventures() {
@@ -11586,7 +11586,7 @@ fn cant_untap_gate_rejects_every_unenforceable_leaf_at_any_depth() {
         StaticCondition::CastingAsVariant {
             variant: crate::types::game_state_kinds::CastingVariant::Flashback,
         },
-        // CR 725.1: scoped-player designation with no binding authority here.
+        // CR 726.1: scoped-player designation with no binding authority here.
         StaticCondition::IsMonarch {
             player: PlayerScope::ScopedPlayer,
         },
@@ -11642,7 +11642,7 @@ fn cant_untap_gate_passes_through_every_enforceable_leaf() {
         StaticCondition::Not {
             condition: Box::new(StaticCondition::HasEnduringStory),
         },
-        // CR 725.1: controller-scoped designations DO bind.
+        // CR 726.1: controller-scoped designations DO bind.
         StaticCondition::IsMonarch {
             player: PlayerScope::Controller,
         },
@@ -19586,7 +19586,7 @@ fn rogue_class_level_three_play_permission_is_level_gated() {
         &["Enchantment".to_string()],
         &["Class".to_string()],
     );
-    // CR 716.2a: a Class level's abilities apply only at that level or above.
+    // CR 717.2a: a Class level's abilities apply only at that level or above.
     assert!(
         parsed
             .statics
@@ -25803,7 +25803,7 @@ fn control_enchanted_creature() {
     assert_eq!(def2.mode, StaticMode::Continuous);
 }
 
-/// CR 303.4e + CR 613.1b + CR 725.5: "The monarch controls enchanted
+/// CR 303.4e + CR 613.1b + CR 726.5: "The monarch controls enchanted
 /// creature" (Fealty to the Realm pattern) — structural twin of the Control
 /// Magic arm: same affected filter, designation-anchored modification.
 #[test]
@@ -33384,7 +33384,7 @@ fn restrict_search_to_top_does_not_claim_plain_search_effect() {
     );
 }
 
-// --- CR 723.1a + CR 723.5: search-scoped player control ---
+// --- CR 724.1a + CR 724.5: search-scoped player control ---
 
 #[test]
 fn control_players_during_own_library_search_parses_scoped_static() {
@@ -40600,7 +40600,7 @@ fn static_self_dynamic_pump_for_each_other_creature_on_battlefield_with_keyword(
     );
 }
 
-/// CR 701.27g + CR 613.4c: Mutagen Connoisseur's "for each transformed
+/// CR 701.27h + CR 613.4c: Mutagen Connoisseur's "for each transformed
 /// permanent you control" must lower through the production static parser to a
 /// dynamic object count over `FilterProp::Transformed`, not a flat +1/+0 pump.
 #[test]
@@ -48414,6 +48414,104 @@ fn burden_of_proof_otherwise_branch_cannot_block_detectives() {
     );
 }
 
+/// Bonds of Faith, verbatim Oracle text (Scryfall).
+const BONDS_OF_FAITH_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+
+/// CR 508.1c + CR 509.1b + CR 611.3a: Bonds of Faith's Otherwise sentence is
+/// entirely a restriction. Both restrictions are the Aura's own statics, gated on
+/// the enchanted creature not being a Human. Before the fix the sentence was read
+/// as part of the condition, which left one +2/+2 static that always applied.
+#[test]
+fn bonds_of_faith_otherwise_branch_cannot_attack_or_block() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        BONDS_OF_FAITH_ORACLE,
+        "Bonds of Faith",
+        &["Enchant".to_string()],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let line = "Enchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+    let enchanted_creature =
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]));
+    // CR 205.3m: Human is a creature type; "it" is the enchanted creature.
+    let human = StaticCondition::RecipientMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::default().subtype("Human".to_string())),
+    };
+    let not_human = StaticCondition::Not {
+        condition: Box::new(human.clone()),
+    };
+    let expected = [
+        (
+            StaticMode::Continuous,
+            human,
+            vec![
+                ContinuousModification::AddPower { value: 2 },
+                ContinuousModification::AddToughness { value: 2 },
+            ],
+        ),
+        (StaticMode::CantAttack, not_human.clone(), vec![]),
+        (StaticMode::CantBlock, not_human, vec![]),
+    ];
+    assert_eq!(parsed.statics.len(), expected.len(), "{:?}", parsed.statics);
+    for (def, (mode, condition, modifications)) in parsed.statics.iter().zip(expected) {
+        assert_eq!(def.mode, mode);
+        assert_eq!(def.condition, Some(condition));
+        assert_eq!(def.modifications, modifications);
+        assert_eq!(def.affected, Some(enchanted_creature.clone()));
+        assert_eq!(def.description.as_deref(), Some(line));
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no clause may be swallowed; warnings = {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 611.3a: PATTERN 3b reads the Otherwise sentence by re-entering the attached
+/// predicate function. A companion's own condition is conjoined with the
+/// complement gate, and a sentence that function cannot read declines the block.
+#[test]
+fn attached_otherwise_tail_keeps_its_own_condition_or_declines() {
+    // Synthetic: no printed attached-subject Otherwise sentence has a condition of
+    // its own. Nearest printed card, Hunter's Blowgun: "Equipped creature has
+    // deathtouch during your turn. Otherwise, it has reach."
+    let conjoined = super::grammar::parse_enchanted_equipped_predicate(
+        "has deathtouch during your turn. Otherwise, it has reach as long as you control a Mountain.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EquippedBy])),
+        "probe",
+    );
+    assert_eq!(conjoined.len(), 2, "{conjoined:?}");
+    assert_eq!(add_keyword_mods(&conjoined[1]), vec![Keyword::Reach]);
+    assert_eq!(
+        conjoined[1].condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                parse_static_condition("you control a Mountain").expect("the tail's own gate"),
+                StaticCondition::Not {
+                    condition: Box::new(StaticCondition::DuringYourTurn),
+                },
+            ],
+        })
+    );
+
+    // Armament of Nyx, verbatim: its Otherwise sentence is a prevention effect that
+    // no attached arm reads. The head must not be returned alone behind a parsed
+    // condition, because that would hide the lost sentence.
+    let armament = super::grammar::parse_enchanted_equipped_predicate(
+        "has double strike as long as it's an enchantment. Otherwise, prevent all damage that would be dealt by enchanted creature.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])),
+        "probe",
+    );
+    assert_eq!(armament.len(), 1, "{armament:?}");
+    assert!(
+        armament[0]
+            .condition
+            .as_ref()
+            .is_some_and(StaticCondition::contains_unrecognized),
+        "the unread sentence stays a visible gap, got {armament:?}"
+    );
+}
+
 fn outside_your_hand() -> FilterProp {
     // CR 109.5 + CR 400.3: not (in hand AND owned by the controller), via
     // De Morgan — AnyOf[Not(InZone(Hand)), Not(Owned(You))].
@@ -49008,7 +49106,7 @@ fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
     }
 }
 
-/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// CR 716.3a: the full Dark Tutor face text parses to its zone rule and its
 /// spell ability; the parenthesis is not dropped as reminder text.
 #[test]
 fn dark_tutor_face_carries_its_cast_zone_rule() {

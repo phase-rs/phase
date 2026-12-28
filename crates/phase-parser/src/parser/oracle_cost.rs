@@ -1038,6 +1038,19 @@ fn tap_x_head(input: &str) -> OracleResult<'_, (TapStateChange, bool)> {
     .parse(input)
 }
 
+/// CR 107.1c + CR 118.3: "tap any number of untapped" / "untap any number of
+/// tapped". The state word is required and must be the one the verb changes.
+fn tap_any_number_head(input: &str) -> OracleResult<'_, TapStateChange> {
+    let (rest, direction) =
+        terminated(tap_state_cost_direction, tag("any number of ")).parse(input)?;
+    let required_state = if direction.is_tap() {
+        "untapped "
+    } else {
+        "tapped "
+    };
+    value(direction, tag(required_state)).parse(rest)
+}
+
 fn tap_cost_filter(text: &str, count_word: CountWord) -> Option<TargetFilter> {
     let target_text = format!("target {text}");
     let (filter, remainder) = parse_synthetic_target(&target_text);
@@ -1685,6 +1698,27 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         return AbilityCost::Unimplemented {
             description: text.to_string(),
         };
+    }
+
+    // CR 107.1c + CR 118.8 + CR 601.2b: a spell's "tap any number of untapped
+    // creatures you control" (Burn at the Stake, Explosive Singularity). A tail
+    // the filter can't read ("... with total power 10 or greater", Mossbridge
+    // Troll) restricts the payment, so it fails instead of being dropped.
+    if channel == CostChannel::SpellAdditionalCost {
+        if let Some((direction, filter_text)) = nom_on_lower(text, &lower, tap_any_number_head) {
+            return match tap_cost_filter(&filter_text.to_lowercase(), CountWord::Plain)
+                .filter(is_meaningful_tap_x_filter)
+            {
+                Some(filter) => AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::AnyNumber,
+                    filter,
+                    direction,
+                },
+                None => AbilityCost::Unimplemented {
+                    description: text.to_string(),
+                },
+            };
+        }
     }
 
     // CR 701.26a (tap: "Tap an untapped creature you control" / "Tap two
@@ -8018,6 +8052,61 @@ mod untap_cost_class_tests {
         };
         assert!(typed.type_filters.contains(&TypeFilter::Land));
         assert_eq!(typed.controller, Some(ControllerRef::Opponent));
+    }
+
+    /// CR 107.1c + CR 118.8: "any number" survives into the typed cost on the
+    /// additional-cost channel (Burn at the Stake). A restriction the filter can't
+    /// carry fails the parse instead of being dropped: no additional cost prints
+    /// one; the nearest printed card is Mossbridge Troll, an activated ability,
+    /// whose "with total power 10 or greater" the second phrase borrows.
+    #[test]
+    fn tap_any_number_additional_cost_keeps_its_quantity() {
+        let creatures_you_control = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::You),
+        );
+        for (text, direction) in [
+            (
+                "tap any number of untapped creatures you control",
+                TapStateChange::Tap,
+            ),
+            // Not printed as a cost; the head reads both CR 701.26 verbs.
+            (
+                "untap any number of tapped creatures you control",
+                TapStateChange::Untap,
+            ),
+        ] {
+            assert_eq!(
+                parse_single_cost_in(text, CostChannel::SpellAdditionalCost),
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::AnyNumber,
+                    filter: creatures_you_control.clone(),
+                    direction,
+                },
+                "{text}"
+            );
+        }
+        for text in [
+            "tap any number of untapped creatures you control with total power 10 or greater",
+            "tap any number of untapped creatures you control other than this creature with total power 10 or greater",
+        ] {
+            let cost = parse_single_cost_in(text, CostChannel::SpellAdditionalCost);
+            assert!(
+                matches!(cost, AbilityCost::Unimplemented { .. }),
+                "{text}: {cost:?}"
+            );
+        }
+        // The state word must be the one the verb changes.
+        let cost = parse_single_cost_in(
+            "tap any number of tapped creatures you control",
+            CostChannel::SpellAdditionalCost,
+        );
+        assert!(!matches!(
+            cost,
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::AnyNumber,
+                ..
+            }
+        ));
     }
 
     #[test]

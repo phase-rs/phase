@@ -174,7 +174,7 @@ impl<'a> LandReturnPrompt<'a> {
         contract: &'a AiDecisionContract,
         deadline: Deadline,
     ) -> Option<Vec<LandReturnOption<'a>>> {
-        // CR 723.3 + CR 723.5: the submitter may differ from the controller.
+        // CR 724.3 + CR 724.5: the submitter may differ from the controller.
         if contract.state_revision != self.state.state_revision
             || contract.semantic_owner != self.owner
             || contract.authorized_actor

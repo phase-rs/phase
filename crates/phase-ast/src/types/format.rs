@@ -23,7 +23,7 @@ pub enum SideboardPolicy {
 }
 
 impl SideboardPolicy {
-    /// CR 100.4 / CR 100.4a / CR 903.5e: whether `self` can never admit a
+    /// CR 100.4 / CR 100.4a / CR 903.5f: whether `self` can never admit a
     /// larger sideboard than `ceiling` would. `Forbidden` (no sideboard at
     /// all) permits no more than anything; `Unlimited` permits no more than
     /// `Unlimited` only; `Limited(n)` permits no more than any equal-or-looser

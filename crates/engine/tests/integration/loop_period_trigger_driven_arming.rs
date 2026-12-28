@@ -1,5 +1,5 @@
 //! CR 603.3 + CR 608.2 + CR 111.1: a token-minting triggered ability's resolution is traced for
-//! its controller, and the CR 732.2a loop period it repeats is offered.
+//! its controller, and the CR 733.2a loop period it repeats is offered.
 //!
 //! Two boards, because the two cycles carry their choice and their mint at different beats.
 //! Board A (built by `abdel_adrian_animate_dead_altar_board`, driven here and not rebuilt) makes
@@ -103,7 +103,7 @@ fn entries(state: &GameState) -> Vec<engine::game::TraceEntry> {
     engine::game::play_trace_view(state).map_or_else(Vec::new, |view| view.entries)
 }
 
-/// The window's choices: its plays and its optional answers (CR 732.3).
+/// The window's choices: its plays and its optional answers (CR 733.3).
 fn choices(state: &GameState) -> Vec<engine::game::TraceEntry> {
     use engine::game::{AnswerOptionality, EntryKind};
     entries(state)
@@ -292,7 +292,7 @@ fn drive(
     reading
 }
 
-/// CR 603.3 + CR 608.2 + CR 111.1 + CR 732.2a: Board A — the cycle's choice and its mint sit in ONE
+/// CR 603.3 + CR 608.2 + CR 111.1 + CR 733.2a: Board A — the cycle's choice and its mint sit in ONE
 /// triggered ability's resolution (Abdel Adrian's enters trigger exiles any number of other nonland
 /// permanents, then mints a Soldier for each permanent exiled this way). That resolution is traced
 /// for its controller, and the period it repeats is offered.

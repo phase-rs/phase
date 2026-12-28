@@ -1074,7 +1074,7 @@ fn radha_heart_of_keld_census_row_is_retired() {
 /// Case of the Locked Hothouse and Case of the Lost Witness print the same sentence
 /// behind "Solved — ". Both permissions now parse, gated on the Case being solved
 /// (CR 702.169b), so the dropped conjunct their rows cited is gone. Each keeps a
-/// census row, restated to its "To solve" sentence: CR 719.3a reads "At the
+/// census row, restated to its "To solve" sentence: CR 720.3a reads "At the
 /// beginning of your end step, ...", and the synthesized solve trigger is not
 /// limited to its controller's end step. Coverage therefore keeps both faces
 /// unsupported, under that row and nothing else. Runtime witnesses for the Solved
@@ -1637,6 +1637,25 @@ fn counter_card_census_rows_are_retired() {
         ("syncopate", MisparseClass::WrongZone),
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_hand_token_cards.rs`.
+#[test]
+fn hand_token_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bandit's talent", MisparseClass::WrongPlayer),
+        ("borrowed knowledge", MisparseClass::TargetWrong),
+        ("eruth, tormented prophet", MisparseClass::DroppedQualifier),
+        ("flamehold grappler", MisparseClass::WrongDuration),
+        ("gerrard capashen", MisparseClass::TargetWrong),
+        ("kami of bamboo groves", MisparseClass::CostWrong),
+        ("krang, master mind", MisparseClass::WrongCount),
+        ("peel out", MisparseClass::TargetWrong),
+        ("roving actuator", MisparseClass::MissingEffect),
+        ("spyglass siren", MisparseClass::ExtraEffect),
     ] {
         assert_released_census_row_retired(key, class);
     }

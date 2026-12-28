@@ -814,7 +814,7 @@ fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Optio
             };
             (verdict, reason, *object_id, x_manacost)
         }
-        // CR 722.3c: the copy waiting in exile is the spell that is cast. Casting
+        // CR 723.3c: the copy waiting in exile is the spell that is cast. Casting
         // it costs no card, so nothing is lost by a later cast.
         GameAction::CastPreparedCopy { source } => {
             let copy = state

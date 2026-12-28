@@ -1011,6 +1011,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             scope: EffectScope::All,
             target,
         }
+        | Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
     }
@@ -2612,6 +2616,17 @@ pub struct SpellContext {
     /// the copy uses that same information").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_removed_counter_amount: Option<u32>,
+    /// CR 107.1c + CR 601.2b + CR 608.2h: the permanents chosen for this spell's
+    /// "tap any number of untapped creatures you control" cost, as they were when
+    /// chosen. "The number of creatures tapped this way" (Burn at the Stake) and
+    /// "costs {1} less to cast for each creature tapped this way" (Explosive
+    /// Singularity) count them, so the number stays the one paid even if a tapped
+    /// creature leaves the battlefield or another effect taps permanents before
+    /// the spell resolves. `None` = no such cost; `Some` of nothing = none tapped.
+    /// CR 707.10: a copy copies the choices made for the original's costs, so it
+    /// keeps the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_tapped_permanents: Option<Vec<CostPaidObjectSnapshot>>,
     /// CR 606.4 + CR 602.2b: loyalty counters actually removed for this
     /// activation's cost, separate from the all-counter result above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2757,7 +2772,7 @@ pub struct SpellContext {
     /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
     /// also clears the copies stamped on the chain's branches) to record
     /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
-    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 734.1: an
     /// announcement that is undone records and narrates nothing). A copy of a spell is created
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
@@ -2836,7 +2851,7 @@ pub struct SpellContext {
     /// into runtime resolution for keyword-specific events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_tag: Option<AbilityTag>,
-    /// CR 701.27f: The source permanent's transformation generation captured
+    /// CR 701.27g: The source permanent's transformation generation captured
     /// when an activated or triggered ability was put onto the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_transformation_count: Option<u32>,
@@ -6592,7 +6607,7 @@ impl ResolvedAbility {
         self.set_trigger_source_recursive(context);
     }
 
-    /// CR 701.27f: Propagate the source's captured transformation generation
+    /// CR 701.27g: Propagate the source's captured transformation generation
     /// through every branch of an activated or triggered ability.
     pub fn set_source_transformation_count_recursive(&mut self, count: Option<u32>) {
         self.context.source_transformation_count = count;

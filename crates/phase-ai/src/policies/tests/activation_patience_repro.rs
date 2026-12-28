@@ -3006,7 +3006,7 @@ pub(crate) fn add_instant_face(
 }
 
 /// A cast is read by every face it can put on the stack, and a prepared copy by the source's second
-/// face (CR 722.3c). The fronts have no spell ability, so a row's reading can only come from that
+/// face (CR 723.3c). The fronts have no spell ability, so a row's reading can only come from that
 /// face. Each face's Oracle text is verbatim.
 #[test]
 fn held_line_reads_every_face_a_cast_can_put_on_the_stack() {
@@ -3016,9 +3016,9 @@ fn held_line_reads_every_face_a_cast_can_put_on_the_stack() {
         // An Adventure that puts a card on top, and one that mills: passing can't reach either.
         ("Mend the Wilds", MEND_THE_WILDS, Adventure, Phase::Upkeep, Irreproducible),
         ("Free the Fae", "Mill four cards. Then put an instant, sorcery, or Faerie card from among the milled cards into your hand.", Adventure, Phase::Upkeep, Irreproducible),
-        // CR 722.3c: a prepared copy's face, off a permanent, and through its own action.
+        // CR 723.3c: a prepared copy's face, off a permanent, and through its own action.
         ("Bind to Life", "Mill seven cards. Then put a creature card from among them onto the battlefield.", Prepare, Phase::Upkeep, Irreproducible),
-        // CR 720.3d: the shuffle alone: this resolution leaves the library alone.
+        // CR 721.3d: the shuffle alone: this resolution leaves the library alone.
         ("Absorb Essence", "Target creature gets +2/+2 and gains lifelink and hexproof until end of turn. (Then shuffle this card into its owner's library.)", Omen, Phase::Upkeep, Irreproducible),
         // A second face that leaves the draw alone doesn't bar.
         ("Stomp", "Damage can't be prevented this turn. Stomp deals 2 damage to any target.", Adventure, Phase::Upkeep, Reproducible),

@@ -1,4 +1,4 @@
-//! CR 719.3a end-to-end: a Case whose "To solve" condition is a general
+//! CR 720.3a end-to-end: a Case whose "To solve" condition is a general
 //! game-state condition (here "you have no cards in hand", as on Case of the
 //! Crimson Pulse) auto-solves at the controller's end step once the condition
 //! is met.
@@ -9,7 +9,7 @@
 //! evaluator arm returns `false`, so the Case never solved. Routing the
 //! parse through the single condition authority (`parse_inner_condition`)
 //! produces a `SolveCondition::Condition { condition }` that the end-step
-//! evaluator hands to `layers::evaluate_condition` (CR 719.3a).
+//! evaluator hands to `layers::evaluate_condition` (CR 720.3a).
 //!
 //! These tests drive the real engine pipeline (build → synthesized end-step
 //! `SolveCase` trigger → `TriggerCondition::SolveConditionMet` →
@@ -39,7 +39,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::Value;
 
-// CR 719.3a: "To solve" is a general game-state condition; "Solved" grants a
+// CR 720.3a: "To solve" is a general game-state condition; "Solved" grants a
 // dummy keyword-only ability so the line parses, but only the solve trigger
 // matters for these assertions.
 const CRIMSON_PULSE_LIKE: &str =
@@ -91,7 +91,7 @@ fn case_auto_solves_at_end_step_when_condition_met() {
 
     assert!(
         is_solved(&runner, case),
-        "Case must auto-solve at end step when 'you have no cards in hand' is met (CR 719.3a)"
+        "Case must auto-solve at end step when 'you have no cards in hand' is met (CR 720.3a)"
     );
 }
 
@@ -110,7 +110,7 @@ fn case_does_not_solve_when_condition_unmet() {
     assert!(runner.state().objects[&case].case_state.is_some());
     assert!(
         !is_solved(&runner, case),
-        "Case must NOT solve while the solve condition is unmet (CR 719.3a — condition gate)"
+        "Case must NOT solve while the solve condition is unmet (CR 720.3a — condition gate)"
     );
 }
 
@@ -246,7 +246,7 @@ fn has_solve_on_stack(runner: &GameRunner, id: ObjectId) -> bool {
 fn assert_unsolved_crimson_pulse(runner: &GameRunner, id: ObjectId) {
     let object = &runner.state().objects[&id];
     assert_eq!(object.zone, Zone::Battlefield);
-    // CR 707.2a + CR 719.3b: the copy has the solve ability, not the donor's designation.
+    // CR 707.2a + CR 720.3b: the copy has the solve ability, not the donor's designation.
     assert_eq!(object.name, CRIMSON_PULSE);
     assert!(has_solve_ability(object));
     assert!(!is_solved(runner, id));
@@ -364,7 +364,7 @@ fn copy_enchantment_solves_only_with_an_empty_hand_live_and_after_restore() {
             "current save" => reload(save(&live)),
             _ => {
                 let board = reload(save_without_copied_solve_condition(&live, copy));
-                // CR 719.3a: the printed Case takes the current trigger from card data.
+                // CR 720.3a: the printed Case takes the current trigger from card data.
                 let constraints: Vec<_> = board.state().objects[&original]
                     .trigger_definitions
                     .iter_all()
@@ -397,7 +397,7 @@ fn copy_enchantment_solves_only_with_an_empty_hand_live_and_after_restore() {
                 "{branch}: still unsolved in main"
             );
 
-            // CR 719.3a: the beginning of your end step checks the hand-size condition.
+            // CR 720.3a: the beginning of your end step checks the hand-size condition.
             runner.advance_to_end_step();
             assert_eq!(runner.state().phase, Phase::End);
             assert_eq!(runner.state().active_player, P1);
@@ -466,7 +466,7 @@ fn flicker_of_fate_returns_copy_enchantment_unsolved_when_it_declines_to_copy() 
             .unwrap();
         assert_eq!(has_solve_on_stack(&runner, copy), solve_pending);
 
-        // CR 400.7 + CR 719.3b: the returned permanent is a new object. Entering clears the
+        // CR 400.7 + CR 720.3b: the returned permanent is a new object. Entering clears the
         // designation too, so the reset on leaving is covered by the next test.
         let returned = &runner.state().objects[&copy];
         assert_eq!(runner.state().objects[&flicker].zone, Zone::Graveyard);
@@ -484,7 +484,7 @@ fn flicker_of_fate_returns_copy_enchantment_unsolved_when_it_declines_to_copy() 
     }
 }
 
-/// CR 719.3b: a permanent stays solved only until it leaves the battlefield.
+/// CR 720.3b: a permanent stays solved only until it leaves the battlefield.
 #[test]
 fn a_solved_case_destroyed_is_no_longer_solved_in_the_graveyard() {
     let (mut scenario, original) = crimson_pulse_scenario();
@@ -551,7 +551,7 @@ fn crimson_pulse_solves_under_mirrorweave_and_stays_solved_after_cleanup() {
     assert_eq!(runner.state().objects[&original].name, "Grizzly Bears");
     assert!(is_solved(&runner, original));
 
-    // CR 514.2 + CR 719.3b: cleanup ends the copy, not the solve designation.
+    // CR 514.2 + CR 720.3b: cleanup ends the copy, not the solve designation.
     runner.advance_to_upkeep();
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert_eq!(runner.state().active_player, P1);
@@ -563,7 +563,7 @@ fn crimson_pulse_solves_under_mirrorweave_and_stays_solved_after_cleanup() {
     assert!(is_solved(&runner, original));
 }
 
-/// CR 603.4 + CR 719.3a: the Mirror has the condition only while it is a copy of the Case. The
+/// CR 603.4 + CR 720.3a: the Mirror has the condition only while it is a copy of the Case. The
 /// waiting solve trigger keeps it when the Mirror becomes a copy of something else.
 #[test]
 fn a_mirage_mirror_case_still_solves_after_it_becomes_a_copy_of_something_else() {
@@ -629,7 +629,7 @@ fn mirage_mirror_retains_its_solved_designation_after_the_copy_expires() {
     assert_settled(&runner);
     assert!(is_solved(&runner, mirror));
 
-    // CR 514.2 + CR 719.3b: cleanup ends the copy, not the permanent's designation.
+    // CR 514.2 + CR 720.3b: cleanup ends the copy, not the permanent's designation.
     runner.advance_to_upkeep();
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert_eq!(runner.state().active_player, P1);
@@ -672,7 +672,7 @@ fn mythos_token_of_a_solved_case_solves_after_restore_without_the_original() {
         .resolve()
         .assert_zone(&[mythos], Zone::Graveyard);
     assert_settled(&runner);
-    // CR 111.3 + CR 719.3b: the token takes the Case's abilities, not its solved designation.
+    // CR 111.3 + CR 720.3b: the token takes the Case's abilities, not its solved designation.
     let token = runner
         .state()
         .battlefield_phased_in_ids()
@@ -696,7 +696,7 @@ fn mythos_token_of_a_solved_case_solves_after_restore_without_the_original() {
     assert_eq!(restored.state().objects[&original].zone, Zone::Graveyard);
     assert_unsolved_crimson_pulse(&restored, token);
     assert!(restored.state().objects[&token].is_token);
-    // CR 719.3a: now the token solves under its own condition.
+    // CR 720.3a: now the token solves under its own condition.
     restored.advance_to_end_step();
     assert_eq!(restored.state().phase, Phase::End);
     assert!(has_solve_on_stack(&restored, token));
@@ -785,7 +785,7 @@ fn a_solved_case_turned_face_down_shows_the_opponent_solved_but_not_its_conditio
     let state = turned_down.case_state.as_ref().unwrap();
     assert!(state.is_solved && state.solve_condition.is_some());
 
-    // CR 708.2 + CR 719.3b: the condition is printed text; the designation is public.
+    // CR 708.2 + CR 720.3b: the condition is printed text; the designation is public.
     let opponent = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
     let object = serde_json::to_value(&opponent.objects[&case]).unwrap();
     assert_eq!(object["case_state"]["is_solved"], true);
@@ -928,9 +928,9 @@ fn a_waiting_solve_trigger_does_not_mark_a_phased_out_permanent() {
     }
 }
 
-/// CR 113.7a + CR 603.4 + CR 719.3a: the trigger exists without its source's abilities, and its
+/// CR 113.7a + CR 603.4 + CR 720.3a: the trigger exists without its source's abilities, and its
 /// condition is checked again. CR 110.5a + CR 708.2: turning face down changes its status and
-/// characteristics, not which object this is, and CR 719.3b lets any permanent have the solved designation. So the face-down permanent is solved.
+/// characteristics, not which object this is, and CR 720.3b lets any permanent have the solved designation. So the face-down permanent is solved.
 #[test]
 fn a_waiting_solve_trigger_solves_its_source_after_it_is_turned_face_down() {
     for (case, mirrored) in WAITING_CASES {
@@ -951,7 +951,7 @@ fn a_waiting_solve_trigger_solves_its_source_after_it_is_turned_face_down() {
     }
 }
 
-/// CR 603.4 + CR 719.3a: "not solved" is read from the permanent when the trigger resolves. Strionic
+/// CR 603.4 + CR 720.3a: "not solved" is read from the permanent when the trigger resolves. Strionic
 /// Resonator makes a second solve trigger, and the one that resolves last does nothing.
 #[test]
 fn a_second_waiting_solve_trigger_does_nothing_once_the_case_is_solved() {

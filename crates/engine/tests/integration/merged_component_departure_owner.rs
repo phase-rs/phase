@@ -1,4 +1,4 @@
-//! CR 730.3 + CR 603.2c + CR 616.1: a merged permanent's departure belongs to
+//! CR 731.3 + CR 603.2c + CR 616.1: a merged permanent's departure belongs to
 //! the logical owner that announced it. When a component's own replacement
 //! choice parks the split, that owner — the batch of a library placement or the
 //! ChangeZone iteration of an owner shuffle — still collects the departure once,
@@ -79,7 +79,7 @@ use crate::support::shared_card_db;
 const P2: PlayerId = PlayerId(2);
 
 /// Which card the merged permanent keeps as its survivor (the object that stays
-/// on the battlefield, CR 730.2c). Components are delivered topmost first.
+/// on the battlefield, CR 731.2c). Components are delivered topmost first.
 #[derive(Clone, Copy, Debug)]
 enum Pile {
     /// Circuit Mender is the survivor and the topmost component; Brokkos was
@@ -110,7 +110,7 @@ fn add_pile(scenario: &mut GameScenario, owner: PlayerId) -> (ObjectId, ObjectId
     (mender, brokkos)
 }
 
-/// CR 702.140c + CR 730.2: stage the mutate and the commander designation.
+/// CR 702.140c + CR 731.2: stage the mutate and the commander designation.
 fn merge_pile(
     runner: &mut GameRunner,
     pile: Pile,
@@ -134,7 +134,7 @@ fn merge_pile(
     assert_eq!(
         state.objects[&survivor].merged_components,
         vec![mender, brokkos],
-        "CR 730.2a: Circuit Mender is the topmost component"
+        "CR 731.2a: Circuit Mender is the topmost component"
     );
     MergedCommander {
         survivor,
@@ -314,8 +314,8 @@ fn resolution_finished(state: &GameState) {
     );
 }
 
-/// CR 730.3 + CR 603.2c: Totally Lost moves one permanent, so Circuit Mender
-/// triggers once. CR 730.3a: the owner privately orders the cards that enter
+/// CR 731.3 + CR 603.2c: Totally Lost moves one permanent, so Circuit Mender
+/// triggers once. CR 731.3a: the owner privately orders the cards that enter
 /// the library. CR 903.9b: a commander sent to the command zone is not among them.
 #[test]
 fn totally_lost_collects_the_merged_departure_once_for_each_commander_answer() {
@@ -439,7 +439,7 @@ fn unparked_control_triggers(spell_name: &str, pile_shape: Pile, arrange: bool) 
 }
 
 /// Positioned moves see Circuit Mender's ability on either merged pile
-/// (CR 730.2a + CR 603.10a). The non-positioned Chaos Warp control keeps the
+/// (CR 731.2a + CR 603.10a). The non-positioned Chaos Warp control keeps the
 /// existing serial path's observation; each parked run must match its control.
 fn assert_control(spell_name: &str, pile_shape: Pile, control: &[PlayerId]) {
     let expected: &[PlayerId] =
@@ -451,7 +451,7 @@ fn assert_control(spell_name: &str, pile_shape: Pile, control: &[PlayerId]) {
     assert_eq!(control, expected, "{spell_name} {pile_shape:?} control");
 }
 
-/// CR 730.3 + CR 701.24a + CR 608.2c: Chaos Warp's owner shuffle runs through a
+/// CR 731.3 + CR 701.24a + CR 608.2c: Chaos Warp's owner shuffle runs through a
 /// ChangeZone iteration of the owner. Brokkos's CR 903.9b prompt parks the
 /// split; the iteration keeps the original permanent's boundary, so after either
 /// answer (and a save/restore at the prompt) the owner records the departure,
@@ -582,7 +582,7 @@ fn chaos_warp_hands_a_parked_component_back_to_the_owner_iteration() {
     }
 }
 
-/// CR 800.4a + CR 117.2e + CR 730.3: Rebuking Ceremony targets a surviving
+/// CR 800.4a + CR 117.2e + CR 731.3: Rebuking Ceremony targets a surviving
 /// artifact and P1's merged artifact commander; the merged one is placed first.
 /// Brokkos's CR 903.9b prompt parks the split, and P1 — the commander's owner
 /// and the prompt's chooser — concedes. P1's objects leave the game, including
@@ -970,7 +970,7 @@ fn a_losing_chooser_answers_the_prompt_and_the_resolution_finishes_before_the_lo
     steal_for(&mut runner, P1, turn_against, stolen_demon);
 
     cast_until_resolved_or_asked(&mut runner, ceremony, &[pile.survivor, angel]);
-    // CR 401.4 + CR 730.3a: P1 arranges both physical components and the Angel.
+    // CR 401.4 + CR 731.3a: P1 arranges both physical components and the Angel.
     let WaitingFor::EffectZoneChoice {
         player: P1, cards, ..
     } = &runner.state().waiting_for
@@ -1106,7 +1106,7 @@ fn player_loss_after_a_completed_choice_puts_the_departure_triggers_on_the_stack
     );
 }
 
-/// CR 800.4a + CR 730.3 + CR 117.2e: a move no frame announced. Unsummon
+/// CR 800.4a + CR 731.3 + CR 117.2e: a move no frame announced. Unsummon
 /// returns P1's merged commander pile through a single targeted move, so the
 /// component batch is its own owner. Brokkos's CR 903.9b prompt parks it and
 /// P1 concedes: the component the batch still holds leaves the game with P1,
@@ -1155,7 +1155,7 @@ fn unsummon_concession_during_the_prompt_exiles_the_held_component() {
     }
 }
 
-/// CR 800.4a + CR 730.3: the spell's controller concedes while the
+/// CR 800.4a + CR 731.3: the spell's controller concedes while the
 /// owner of the merged pile is choosing. P0's spell leaves with P0; P1's prompt,
 /// the component child and the owner beneath it (a ChangeZone iteration for
 /// Chaos Warp, a batch for Rebuking Ceremony) are untouched, and after P1's
@@ -1238,7 +1238,7 @@ fn spell_controller_concession_during_the_owners_prompt_leaves_nothing_parked() 
     }
 }
 
-/// CR 800.4a + CR 117.2e + CR 730.3: Chaos Warp's owner iteration parks on
+/// CR 800.4a + CR 117.2e + CR 731.3: Chaos Warp's owner iteration parks on
 /// Brokkos's CR 903.9b prompt and the owner — the prompt's chooser — concedes.
 /// Every component leaves the game with P1, and the owner iteration and its
 /// continuation finish within the concession: nothing is parked when priority
@@ -1302,7 +1302,7 @@ fn chaos_warp_owner_concession_during_the_prompt_finishes_before_priority() {
     }
 }
 
-/// CR 800.4a + CR 730.3: another seat concedes while the commander's owner is
+/// CR 800.4a + CR 731.3: another seat concedes while the commander's owner is
 /// choosing. P2's surviving artifact leaves the game with P2 and drops out of
 /// the ceremony; the parked component and its owner are untouched, the prompt
 /// stays with P1, and either answer finishes the ceremony. Under CR 603.10a
@@ -1382,7 +1382,7 @@ fn another_seat_concession_leaves_the_commander_prompt_and_its_owner_intact() {
     }
 }
 
-/// CR 730.3 + CR 603.2c + CR 903.9b: Kor Skyfisher's enters trigger returns a
+/// CR 731.3 + CR 603.2c + CR 903.9b: Kor Skyfisher's enters trigger returns a
 /// permanent its controller chooses at resolution; the merged permanent is
 /// chosen from several, so the move runs through the selected-card loop. The
 /// commander's prompt parks the split — on Brokkos, or on the survivor's own
@@ -1841,7 +1841,7 @@ fn a_second_leaver_in_the_turn_still_retires_its_stolen_observers_retained_trigg
     }
 }
 
-/// CR 800.4a + CR 730.3: another seat concedes while Chaos Warp's owner
+/// CR 800.4a + CR 731.3: another seat concedes while Chaos Warp's owner
 /// iteration is parked on Brokkos's prompt. The prompt, the component child and
 /// the owner iteration beneath it are untouched; either answer finishes the
 /// owner's shuffle and reveal with the merged departure observed once.
@@ -1999,7 +1999,7 @@ fn rebuking_ceremony_schedules_merged_and_ordinary_commander_choices_apnap() {
     }
 }
 
-/// CR 730.3 + CR 903.9b + CR 616.1: a batch owner that is resumed and then
+/// CR 731.3 + CR 903.9b + CR 616.1: a batch owner that is resumed and then
 /// reaches a merged member whose component prompts. Rebuking Ceremony targets
 /// P2's merged commander pile and Karn, Silver Golem (P1's commander); Karn
 /// moves first and parks on P1's choice. After that answer, the resumed batch
@@ -2122,7 +2122,7 @@ fn concession_resume_reaching_a_merged_member_parks_on_its_component() {
     }
 }
 
-/// CR 800.4a + CR 608.2m + CR 730.3: Collision of Realms' per-player pass for
+/// CR 800.4a + CR 608.2m + CR 731.3: Collision of Realms' per-player pass for
 /// the owner of a merged commander pile parks on Brokkos's prompt, and that
 /// owner concedes. The pass the iteration was running leaves with its player, and
 /// the resolution goes on with the pass of the player still in the game: P2's
@@ -2172,7 +2172,7 @@ fn concession_during_a_merged_permanents_owner_pass_goes_on_with_the_next_pass()
     }
 }
 
-/// CR 616.1 + CR 730.3: a synthetic member-level replacement first parks the
+/// CR 616.1 + CR 731.3: a synthetic member-level replacement first parks the
 /// original permanent's own move. The nearest printed analogue is an optional
 /// move replacement such as Rest in Peace's graveyard redirect; no printed card
 /// replaces a move into a library, so this one is staged directly. Answering it
@@ -2267,7 +2267,7 @@ fn resumed_merged_member_settles_once_whether_its_components_park_or_not() {
 
 /// Synthetic: "If the merged permanent would be put into a library, you may
 /// exile it instead." Scoped to the original permanent; the split inherits the
-/// applied record, so its components are not offered it again (CR 730.3d).
+/// applied record, so its components are not offered it again (CR 731.3d).
 fn member_level_library_redirect(survivor: ObjectId) -> ReplacementDefinition {
     ReplacementDefinition::new(ReplacementEvent::Moved)
         .mode(ReplacementMode::Optional { decline: None })

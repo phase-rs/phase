@@ -15,7 +15,7 @@
 //!   controller controls (CR 119.3).
 //!
 //! CR numbers verified against docs/MagicCompRules.txt (pinned edition
-//! September 25, 2026): 107.3a, 111.3, 119.3, 120.3a, 603.2, 606.3, 608.2c.
+//! November 6, 2026): 107.3a, 111.3, 119.3, 120.3a, 603.2, 606.3, 608.2c.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
