@@ -4151,7 +4151,7 @@ fn lower_whenever_event<'a>(
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     // An intervening "if" in a delayed body is read by the chain parser below,
     // so it does not take part in this pin.
-    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.condition_object_antecedent = source_pin
         .is_none()
@@ -18748,8 +18748,9 @@ fn fold_retained_type_into_animation(
         .iter_mut()
         .filter(|definition| static_changes_types(definition))
     {
-        // Appended, never prepended: a `SetCardTypes` before it would drop the
-        // retained type again.
+        // CR 205.1b: the sentence keeps every prior card type, not only the one
+        // it names. Prior creature types are still dropped (#12924).
+        animation::restore_added_card_types(&mut definition.modifications);
         for modification in &retained.modifications {
             if !definition.modifications.contains(modification) {
                 definition.modifications.push(modification.clone());

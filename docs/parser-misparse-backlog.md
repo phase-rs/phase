@@ -1045,7 +1045,6 @@ per-player target announcement.
 - Lupine Prototype
 - Lure of Prey
 - Lurker
-- Lurking Jackals
 - M'Baku, Jabari Chieftain
 - Maarika, Brutal Gladiator
 - Mace of Disruption
@@ -1524,7 +1523,6 @@ per-player target announcement.
 - Ob Nixilis, Unshackled
 - Oblation
 - Ondu Rising
-- Opal Gargoyle
 - Opal Titan
 - Orcish Captain
 - Order of the Alabaster Host
@@ -3143,7 +3141,6 @@ per-player target announcement.
 - Urza's Armor
 - Valkmira, Protector's Shield
 - Varchild, Betrayer of Kjeldor
-- Veil of Birds
 - Vein Ripper
 - Veteran Warleader
 - Vhati il-Dal
@@ -3219,7 +3216,6 @@ per-player target announcement.
 - Glorious Purpose
 - Gorilla War Cry
 - Grievous Wound
-- Hidden Predators
 - Hoarding Broodlord
 - Homarid
 - Honored Hierarch
@@ -3307,7 +3303,6 @@ per-player target announcement.
 - Uvilda, Dean of Perfection
 - Valor's Reach
 - Vampiric Embrace
-- Veiled Crocodile
 - Veiling Oddity
 - Vengeful Ancestor
 - Vexyr, Ich-Tekik's Heir
@@ -3748,7 +3743,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Skyward Spider
 - Snow Devil
 - Soltari Lancer
-- Soul Sculptor
 - Spara's Adjudicators
 - Spectral Cloak
 - Spelljack
