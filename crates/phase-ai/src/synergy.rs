@@ -255,11 +255,12 @@ fn has_recursion(card: &CardFace) -> bool {
     })
 }
 
+// CR 701.18b: Playing a card includes casting a spell.
 fn has_spellcast_trigger(card: &CardFace) -> bool {
     card.triggers.iter().any(|trigger| {
         matches!(
             trigger.mode,
-            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
+            TriggerMode::PlayCard | TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
         )
     })
 }
@@ -268,6 +269,7 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
 mod tests {
     use super::*;
     use engine::game::zones::create_object;
+    use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, PtValue, QuantityExpr, SacrificeCost,
         TargetFilter, TriggerDefinition,
@@ -429,6 +431,33 @@ mod tests {
             pyro_score > 0.0,
             "Spellcast trigger in spell-heavy deck should have synergy: {pyro_score}"
         );
+    }
+
+    #[test]
+    fn endstone_has_spellcast_synergy() {
+        let endstone = parse_oracle_text(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            &[],
+            &["Artifact".into()],
+            &[],
+        );
+        let horn = parse_oracle_text(
+            "Whenever a player plays a land, that player draws a card.",
+            "Horn of Greed",
+            &[],
+            &["Artifact".into()],
+            &[],
+        );
+        assert!(has_spellcast_trigger(&CardFace {
+            triggers: endstone.triggers,
+            ..CardFace::default()
+        }));
+        assert_eq!(horn.triggers[0].mode, TriggerMode::LandPlayed);
+        assert!(!has_spellcast_trigger(&CardFace {
+            triggers: horn.triggers,
+            ..CardFace::default()
+        }));
     }
 
     #[test]
