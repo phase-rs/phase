@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Circuits Act: QuantityRef::DieResultCount gains tally and an optional filter; a count of different results has no filter key, which older peers reject"
+}

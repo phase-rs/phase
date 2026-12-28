@@ -5,14 +5,14 @@ use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
-    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
-    StaticDefinition, TargetFilter, TypeFilter,
+    FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility, RestrictionPlayerScope,
+    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute, CastingVariant,
-    EntryTokenStatus,
+    AbilityResolutionKey, AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute,
+    CastingVariant, EntryTokenStatus,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -1222,7 +1222,7 @@ pub(crate) fn energy_available_for_payment(
         .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
-/// CR 701.26a: Tap `id` to pay a cost, honoring any `StaticMode::CantTap`
+/// CR 701.26a + CR 118.1: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
 /// ("can't become tapped") restriction. Single authority for every cost-driven
 /// creature/permanent tap ({T} activation costs, convoke, crew, station, saddle,
 /// harmonize, tap-N additional costs, {T} mana abilities) so the restriction is
@@ -1237,6 +1237,7 @@ pub(crate) fn energy_available_for_payment(
 /// commit.
 pub(crate) fn tap_permanent_for_cost(
     state: &mut crate::types::game_state::GameState,
+    payer: PlayerId,
     id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -1253,7 +1254,7 @@ pub(crate) fn tap_permanent_for_cost(
     )
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
-        events.push(GameEvent::permanent_tapped(state, id, None));
+        events.push(GameEvent::permanent_tapped(state, id, Some(payer), None));
     }
     Ok(())
 }
@@ -1333,6 +1334,20 @@ pub fn ability_usage_key(
     let definition =
         super::casting::activation_ability_definition(state, source_id, ability_index)?;
     Some(ability_usage_key_for_definition(source_id, &definition))
+}
+
+/// CR 602.2a + CR 113.2c: the key a resolution of `ability` is counted under:
+/// its announced usage key when it carries one, else its source and stamped slot;
+/// an ability with no slot is not counted.
+pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolutionKey> {
+    let ability_index = ability.ability_index?;
+    Some(match ability.announced_usage_key.clone() {
+        Some(key) => AbilityResolutionKey::Activated(key),
+        None => AbilityResolutionKey::Indexed {
+            source: ability.source_id,
+            ability_index,
+        },
+    })
 }
 
 /// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
@@ -1804,9 +1819,10 @@ fn activation_restriction_applies(
                 ))
                 && super::casting::hand_cast_may_begin(state, player, source_id)
         }
-        ActivationRestriction::DuringYourTurn => state.active_player == player,
+        // CR 602.5 + CR 805.4a: on a shared team turn "your turn" is every active team member's.
+        ActivationRestriction::DuringYourTurn => super::players::is_turn_player(state, player),
         ActivationRestriction::DuringYourUpkeep => {
-            state.active_player == player && state.phase == Phase::Upkeep
+            super::players::is_turn_player(state, player) && state.phase == Phase::Upkeep
         }
         // CR 500.1 + CR 506.1: combat-phase activation windows.
         ActivationRestriction::DuringCombat => state.phase.is_combat(),
@@ -1932,16 +1948,17 @@ fn casting_restriction_applies(
         // still belongs to the caster's own team, so `active_player != player`
         // over-permits. Same authority as `ParsedCondition::IsOpponentsTurn`.
         CastingRestriction::DuringOpponentsTurn => super::players::is_opponents_turn(state, player),
-        CastingRestriction::DuringYourTurn => state.active_player == player,
+        // CR 601.3 + CR 805.4a: on a shared team turn "your turn" is every active team member's.
+        CastingRestriction::DuringYourTurn => super::players::is_turn_player(state, player),
         CastingRestriction::DuringYourUpkeep => {
-            state.active_player == player && state.phase == Phase::Upkeep
+            super::players::is_turn_player(state, player) && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringOpponentsUpkeep => {
             super::players::is_opponents_turn(state, player) && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringAnyUpkeep => state.phase == Phase::Upkeep,
         CastingRestriction::DuringYourEndStep => {
-            state.active_player == player && state.phase == Phase::End
+            super::players::is_turn_player(state, player) && state.phase == Phase::End
         }
         CastingRestriction::DuringOpponentsEndStep => {
             super::players::is_opponent(state, player, state.active_player)
@@ -2638,8 +2655,8 @@ fn evaluate_condition_for_granter(
             CommanderOwnership::Own => super::commander::controls_own_commander(state, player),
             CommanderOwnership::Any => super::commander::controls_any_commander(state, player),
         },
-        // CR 102.1: "The active player is the player whose turn it is."
-        ParsedCondition::IsYourTurn => state.active_player == player,
+        // CR 102.1 + CR 805.4a: it is the turn of every member of the active team.
+        ParsedCondition::IsYourTurn => super::players::is_turn_player(state, player),
         // CR 102.3 / CR 805.4a: the active player is on a team other than
         // `player`'s. Delegates to the single team-aware authority, so a turn
         // where a TEAMMATE holds `active_player` (CR 805.4 shared team turns —
@@ -2755,23 +2772,21 @@ fn target_filter_accepts_player(filter: &crate::types::ability::TargetFilter) ->
     }
 }
 
-fn target_ref_matches_spell_targets_filter(
+/// CR 109.2 + CR 110.1: whether one of a spell's targets fits an "if it targets
+/// [filter]" description. "A permanent" or "a creature" is one on the
+/// battlefield, not a card in a graveyard or a spell.
+pub(crate) fn target_ref_matches_spell_targets_filter(
     state: &crate::types::game_state::GameState,
     target: &crate::types::ability::TargetRef,
     filter: &crate::types::ability::TargetFilter,
     context: &super::filter::FilterContext,
 ) -> bool {
-    use crate::types::ability::{TargetFilter, TargetRef};
+    use crate::types::ability::TargetRef;
     match target {
         TargetRef::Player(_) => target_filter_accepts_player(filter),
-        TargetRef::Object(object_id) => match filter {
-            TargetFilter::Player => false,
-            TargetFilter::Or { filters } => filters.iter().any(|branch| match branch {
-                TargetFilter::Player => false,
-                branch => super::filter::matches_target_filter(state, *object_id, branch, context),
-            }),
-            _ => super::filter::matches_target_filter(state, *object_id, filter, context),
-        },
+        TargetRef::Object(object_id) => {
+            super::filter::matches_stack_entry_object_target(state, *object_id, filter, context)
+        }
     }
 }
 
@@ -4856,10 +4871,7 @@ mod tests {
 
     /// CR 102.3 + CR 805.4 + CR 810.2: under shared team turns the turn belongs
     /// to a TEAM, so an upkeep in which a teammate holds `active_player` is the
-    /// activator's OWN team's upkeep and must not open the window. This is
-    /// exactly what the weaker `Not(IsYourTurn)` encoding got wrong — the
-    /// teammate is not the activator, so "not your turn" held and the ability
-    /// became activatable during the activator's own team's upkeep.
+    /// activator's OWN team's upkeep and must not open the window.
     #[test]
     fn opponents_upkeep_activation_gate_denies_own_team_upkeep_in_two_headed_giant() {
         use crate::types::format::FormatConfig;
@@ -4875,8 +4887,7 @@ mod tests {
         };
 
         // Teammate holds `active_player` -> still the activator's own team's
-        // upkeep (CR 805.4a), so activation is denied. This is the regression:
-        // `Not(IsYourTurn)` would have permitted it.
+        // upkeep (CR 805.4a), so activation is denied.
         state.active_player = PlayerId(1);
         assert!(
             !allowed(&state),
@@ -6037,7 +6048,7 @@ mod tests {
         let mut state = crate::types::game_state::GameState::new_two_player(42);
         let restricted = creature_with_cant_tap(&mut state);
         let mut events = Vec::new();
-        let result = tap_permanent_for_cost(&mut state, restricted, &mut events);
+        let result = tap_permanent_for_cost(&mut state, PlayerId(0), restricted, &mut events);
         assert!(
             result.is_err(),
             "a can't-become-tapped creature can't pay a tap cost"
@@ -6070,7 +6081,7 @@ mod tests {
             .core_types
             .push(CoreType::Creature);
         let mut events = Vec::new();
-        assert!(tap_permanent_for_cost(&mut state, plain, &mut events).is_ok());
+        assert!(tap_permanent_for_cost(&mut state, PlayerId(0), plain, &mut events).is_ok());
         assert!(state.objects.get(&plain).unwrap().tapped);
         assert_eq!(events.len(), 1, "unrestricted tap emits PermanentTapped");
     }
@@ -6083,6 +6094,7 @@ mod tests {
         // CR 701.26a: an effect can't tap the creature — process_one_tap no-ops.
         crate::game::effects::tap_untap::process_one_tap(
             &mut state,
+            PlayerId(0),
             restricted,
             restricted,
             &mut events,

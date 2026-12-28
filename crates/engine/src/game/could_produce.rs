@@ -559,6 +559,10 @@ fn hypothetical_productions(state: &GameState, object_id: ObjectId) -> Vec<Hypot
                 let mut resolved = build_resolved_from_def(root, object.id, object.controller);
                 resolved.ability_index = Some(ability_index);
                 resolved.inherit_ability_index_recursive(Some(ability_index));
+                // CR 602.2a: the key a real announcement of this ability binds, on every link.
+                resolved.inherit_announced_usage_key_recursive(
+                    ability_usage_key(state, object.id, ability_index).as_ref(),
+                );
                 let (entry_state, ledger) = resolution_entry_state(
                     state,
                     &resolved,
@@ -613,10 +617,9 @@ fn resolution_entry_state<'a>(
         return (Cow::Borrowed(state), HypotheticalLedger::Live);
     };
     let mut scratch = state.clone();
-    // CR 602.5c: the activation tally is keyed per acquisition. A root built from
-    // its definition carries no announcement capture, so the gate's evaluator
-    // re-derives this same key; a slot that no longer resolves has no key and
-    // reads a count of 0 either way, so nothing is recorded for it.
+    // CR 602.5c: the activation tally is keyed per acquisition. A slot that no
+    // longer resolves has no key and reads a count of 0 either way, so nothing
+    // is recorded for it.
     let activation_key = match entry {
         HypotheticalEntry::Activation => ability_usage_key(&scratch, root.source_id, ability_index),
         HypotheticalEntry::Trigger => None,
@@ -1609,7 +1612,7 @@ mod tests {
         ManaContribution, QuantityRef, SacrificeCost, SiblingCondition, SubAbilityLink,
         TriggerCondition, TriggerDefinition, TypedFilter, UnlessPayModifier,
     };
-    use crate::types::game_state::{ExileLink, ExileLinkKind};
+    use crate::types::game_state::{AbilityResolutionKey, ExileLink, ExileLinkKind};
     use crate::types::identifiers::CardId;
     use crate::types::mana::{ManaColor, ManaCostShard};
     use crate::types::triggers::TriggerMode;
@@ -2378,23 +2381,34 @@ mod tests {
         }
     }
 
-    /// Reads `land` with `(land, 0)` stamped to each of `prior` resolutions
+    /// The resolution key a real activation of `source`'s ability 0 counts under.
+    fn activated_key(state: &GameState, source: ObjectId) -> AbilityResolutionKey {
+        AbilityResolutionKey::Activated(Box::new(
+            ability_usage_key(state, source, 0)
+                .expect("reach-guard: the ability resolves to a usage key"),
+        ))
+    }
+
+    /// Reads `land` with its ability 0 stamped to each of `prior` resolutions
     /// (`None`: no entry), reading the stamp back as the reach-guard.
     fn could_produce_after_resolutions(
         state: &mut GameState,
         land: ObjectId,
         prior: Option<u32>,
     ) -> Vec<ManaType> {
+        let key = activated_key(state, land);
         match prior {
             Some(count) => {
-                state.ability_resolutions_this_turn.insert((land, 0), count);
+                state
+                    .ability_resolutions_this_turn
+                    .insert(key.clone(), count);
             }
             None => {
-                state.ability_resolutions_this_turn.remove(&(land, 0));
+                state.ability_resolutions_this_turn.remove(&key);
             }
         }
         assert_eq!(
-            state.ability_resolutions_this_turn.get(&(land, 0)).copied(),
+            state.ability_resolutions_this_turn.get(&key).copied(),
             prior,
             "reach-guard: the ledger reads the stamped count"
         );
@@ -2931,7 +2945,7 @@ mod tests {
         let ledger = runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seeker, 0))
+            .get(&activated_key(runner.state(), seeker))
             .copied();
         assert_eq!(
             ledger,
