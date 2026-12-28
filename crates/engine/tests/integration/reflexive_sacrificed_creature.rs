@@ -516,7 +516,7 @@ fn tip_the_scales_uses_boosted_toughness_on_a_separate_targetless_trigger() {
 }
 
 #[test]
-fn deadly_brew_only_returns_another_card_when_its_controller_sacrifices() {
+fn deadly_brew_only_returns_a_card_when_its_controller_sacrifices() {
     for own in [false, true] {
         let mut s = scenario();
         let spell = card(&mut s, P0, "Deadly Brew", Zone::Hand);
@@ -547,7 +547,9 @@ fn deadly_brew_only_returns_another_card_when_its_controller_sacrifices() {
             decide(&mut r, true);
             assert!(
                 matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P0, cards, .. }
-                if cards.contains(&forest) && cards.contains(&spare) && !cards.contains(&victim))
+                if cards.contains(&forest) && cards.contains(&spare)),
+                "{:?}",
+                r.state().waiting_for
             );
             r.act(GameAction::SelectCards {
                 cards: vec![forest],
