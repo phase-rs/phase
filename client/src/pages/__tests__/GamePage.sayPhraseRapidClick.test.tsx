@@ -282,8 +282,15 @@ describe("GamePage rapid sayings through the real dispatch queue", () => {
 
     // Both clicks land while the first submission is in flight.
     // Timed sayings are submitted immediately without awaiting the first reply.
-    fireEvent.click(phraseBox());
-    fireEvent.click(phraseBox());
+    // Each click is stamped with the real clock, and a busy machine can stall
+    // between them for longer than the pace window: hold the clock still.
+    const stamp = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      fireEvent.click(phraseBox());
+      fireEvent.click(phraseBox());
+    } finally {
+      stamp.mockRestore();
+    }
     expect(engine.submittedSayings()).toHaveLength(2);
 
     engine.releaseFirst();

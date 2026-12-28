@@ -65,6 +65,8 @@ pub enum ServerMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireFormat {
     GzipEnvelopeV1,
+    /// Text frames over a bound arrive split, every frame but the last prefixed U+001E.
+    ChunkedTextV1,
     /// Future capability advertised by a newer peer. Unknown entries must not
     /// make an otherwise compatible additive handshake fail.
     #[serde(other)]
@@ -246,6 +248,13 @@ pub struct PlayerSlotInfo {
     pub reserved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation_expires_at_ms: Option<u64>,
+}
+
+/// A seat the table waits for, and the seconds left until it lapses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaitedSeat {
+    pub player: PlayerId,
+    pub grace_seconds: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1138,7 +1147,9 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Every viewer of this
         /// authoritative state receives the same revision.
         state_revision: u64,
-        state: GameState,
+        /// Boxed: inline, `GameState` makes every `ServerMessage` value about 20 KB,
+        /// which overflows thread stacks in unoptimized builds. Wire format unchanged.
+        state: Box<GameState>,
         your_player: PlayerId,
         opponent_name: Option<String>,
         #[serde(default)]
@@ -1208,7 +1219,8 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Reused for read-only
         /// snapshots and advanced only by authoritative state transitions.
         state_revision: u64,
-        state: GameState,
+        /// Boxed for the same stack-size reason as `GameStarted::state`.
+        state: Box<GameState>,
         events: Vec<GameEvent>,
         #[serde(default)]
         legal_actions: Vec<GameAction>,
@@ -1354,6 +1366,13 @@ pub enum ServerMessage {
         full_key: Option<FullSessionKey>,
         #[serde(default)]
         player: Option<PlayerId>,
+    },
+    /// Every seat the table waits for, in seat order; replaces any earlier
+    /// list.
+    AwaitedSeats {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_key: Option<FullSessionKey>,
+        seats: Vec<AwaitedSeat>,
     },
     GameOver {
         winner: Option<PlayerId>,
@@ -2427,7 +2446,7 @@ mod tests {
             engine::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(0),
             opponent_name: Some("Opponent".to_string()),
             player_names: vec!["Me".to_string(), "Opponent".to_string()],
@@ -2485,7 +2504,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(1),
             opponent_name: None,
             player_names: vec![],
@@ -3013,6 +3032,21 @@ mod tests {
             ClientMessage::ClientHello { wire_formats, .. }
                 if wire_formats == vec![WireFormat::Unknown]
         ));
+
+        let chunked = r#"{"type":"ClientHello","data":{"client_version":"0.1.0","build_commit":"abc","protocol_version":1,"wire_formats":["ChunkedTextV1","FutureEnvelopeV2"]}}"#;
+        let ClientMessage::ClientHello { wire_formats, .. } =
+            serde_json::from_str::<ClientMessage>(chunked).unwrap()
+        else {
+            panic!("hello expected")
+        };
+        assert_eq!(
+            wire_formats,
+            vec![WireFormat::ChunkedTextV1, WireFormat::Unknown]
+        );
+        assert_eq!(
+            serde_json::to_value(WireFormat::ChunkedTextV1).unwrap(),
+            "ChunkedTextV1"
+        );
     }
 
     #[test]
@@ -4334,6 +4368,7 @@ mod tests {
             colors: vec!["W".to_string()],
             cmc: 1,
             type_line: "Creature — Test".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let second_pull = DraftCardInstance {
@@ -4349,6 +4384,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: "Artifact".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let pool = vec![first_pull.clone(), second_pull.clone()];
@@ -4401,6 +4437,7 @@ mod tests {
             next_pairing_round: 1,
             tournament_format: TournamentFormat::Swiss,
             pod_policy: PodPolicy::Competitive,
+            pick_clock: Some(draft_core::types::PickClockClassification::Inapplicable),
             post_draft_play: DraftKind::Sealed.procedure().post_draft_play,
             deck_submission_open: false,
             pairings: Vec::new(),
@@ -4412,6 +4449,7 @@ mod tests {
             // wire shape.
             shared_stack: None,
             play_first_chooser: None,
+            draft_log: None,
         }
     }
 
@@ -4898,7 +4936,7 @@ mod tests {
     /// `PhysicalContest*` `GameEvent`s, `ClientMessage::ContestClick` and
     /// `ServerMessage::ContestProgress`; a v146 peer cannot parse the new tags, so
     /// it must be refused before it receives v147 state.
-    /// v146: `ConfirmedPeriod` gains `counted_by` (CR 732.2a counted loop offers) and `performance`,
+    /// v146: `ConfirmedPeriod` gains `counted_by` (CR 733.2a counted loop offers) and `performance`,
     /// and a loop offer's `win_kind` becomes optional; a v145 peer drops the field
     /// or cannot parse the offer, so it must be refused before it receives v146 state.
     /// v145: `ParentTargetMissingReason` gains `SearchLibrary` (CR 701.23b),
@@ -4983,8 +5021,8 @@ mod tests {
     /// `outer_declared_players` (CR 603.7a), the players a delayed ability's
     /// creating chain named by group, omitted when empty; amended in place, not
     /// bumped.
-    /// `FilterProp::PrepareSpell` (CR 722.3d), the `scope` field on
-    /// `Effect::BecomePrepared` / `BecomeUnprepared` (CR 722.3a + CR 115.10a),
+    /// `FilterProp::PrepareSpell` (CR 723.3d), the `scope` field on
+    /// `Effect::BecomePrepared` / `BecomeUnprepared` (CR 723.3a + CR 115.10a),
     /// `SpellCastRecord::prepared_copy_source`, `CopiableValues::prepare_face`
     /// and `GameObject::copied_prepare_face` are new in serialized full-game
     /// state; a v122 peer cannot parse the new `FilterProp` tag and would read a
@@ -5279,7 +5317,7 @@ mod tests {
         let build = |rewind_targets: Vec<RewindOption>| ServerMessage::StateUpdate {
             full_key: None,
             state_revision: 4,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             events: vec![],
             legal_actions: vec![],
             auto_pass_recommended: false,
@@ -5516,6 +5554,29 @@ mod tests {
     }
 
     #[test]
+    fn awaited_seats_wire_shape_writes_out_an_empty_list() {
+        let list = |seats| ServerMessage::AwaitedSeats {
+            full_key: Some(FullSessionKey {
+                game_code: "GAME01".to_string(),
+                generation: 1,
+            }),
+            seats,
+        };
+        let one = AwaitedSeat {
+            player: PlayerId(2),
+            grace_seconds: 119,
+        };
+        assert_eq!(
+            serde_json::to_string(&list(vec![one])).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[{"player":2,"grace_seconds":119}]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&list(Vec::new())).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[]}}"#
+        );
+    }
+
+    #[test]
     fn optional_command_correlation_hello_preserves_old_server_fallback() {
         let legacy = serde_json::json!({
             "type": "ServerHello",
@@ -5547,5 +5608,15 @@ mod tests {
             serde_json::to_value(hello).unwrap()["data"]["command_correlation"],
             "CommandIdV1"
         );
+    }
+
+    /// `ServerMessage` is moved by value through the phase-server handlers, and
+    /// unoptimized builds give each temporary its own stack slot. An inline
+    /// `GameState` (about 17 KB) overflowed thread stacks, so keep large
+    /// payloads boxed.
+    #[test]
+    fn server_message_stays_small_on_the_stack() {
+        let size = std::mem::size_of::<ServerMessage>();
+        assert!(size <= 4096, "ServerMessage is {size} bytes");
     }
 }

@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "modern",
   "version": 1,
-  "updated": "2026-12-24T00:00:00Z",
+  "updated": "2026-12-27T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/modern",
   "decks": [
     {
@@ -466,312 +466,6 @@
       ]
     },
     {
-      "name": "Ruby Storm",
-      "author": "MTGGoldfish",
-      "colors": [
-        "B",
-        "R",
-        "W"
-      ],
-      "tags": [
-        "modern"
-      ],
-      "main": [
-        {
-          "count": 2,
-          "name": "Scalding Tarn"
-        },
-        {
-          "count": 1,
-          "name": "Artist's Talent"
-        },
-        {
-          "count": 1,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 4,
-          "name": "Ruby Medallion"
-        },
-        {
-          "count": 1,
-          "name": "Elegant Parlor"
-        },
-        {
-          "count": 4,
-          "name": "Ral, Monsoon Mage"
-        },
-        {
-          "count": 4,
-          "name": "Hex Magic"
-        },
-        {
-          "count": 3,
-          "name": "Past in Flames"
-        },
-        {
-          "count": 1,
-          "name": "Raucous Theater"
-        },
-        {
-          "count": 4,
-          "name": "Pyretic Ritual"
-        },
-        {
-          "count": 4,
-          "name": "Manamorphose"
-        },
-        {
-          "count": 4,
-          "name": "Reckless Impulse"
-        },
-        {
-          "count": 4,
-          "name": "Desperate Ritual"
-        },
-        {
-          "count": 3,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 1,
-          "name": "Sacred Foundry"
-        },
-        {
-          "count": 2,
-          "name": "Twinned Vision"
-        },
-        {
-          "count": 2,
-          "name": "Valakut Awakening"
-        },
-        {
-          "count": 2,
-          "name": "Wish"
-        },
-        {
-          "count": 3,
-          "name": "Arid Mesa"
-        },
-        {
-          "count": 4,
-          "name": "Wrenn's Resolve"
-        },
-        {
-          "count": 3,
-          "name": "Wooded Foothills"
-        },
-        {
-          "count": 1,
-          "name": "Mountain"
-        },
-        {
-          "count": 1,
-          "name": "Mountain"
-        },
-        {
-          "count": 1,
-          "name": "Mountain"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Past in Flames"
-        },
-        {
-          "count": 1,
-          "name": "Grapeshot"
-        },
-        {
-          "count": 1,
-          "name": "Empty the Warrens"
-        },
-        {
-          "count": 4,
-          "name": "Prismatic Ending"
-        },
-        {
-          "count": 3,
-          "name": "Wear // Tear"
-        },
-        {
-          "count": 4,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 1,
-          "name": "Brotherhood's End"
-        }
-      ]
-    },
-    {
-      "name": "Amulet Titan",
-      "author": "MTGGoldfish",
-      "colors": [
-        "G"
-      ],
-      "tags": [
-        "modern"
-      ],
-      "main": [
-        {
-          "count": 1,
-          "name": "Vesuva"
-        },
-        {
-          "count": 4,
-          "name": "Arboreal Grazer"
-        },
-        {
-          "count": 3,
-          "name": "Boseiju, Who Endures"
-        },
-        {
-          "count": 4,
-          "name": "Crumbling Vestige"
-        },
-        {
-          "count": 1,
-          "name": "Cultivator Colossus"
-        },
-        {
-          "count": 1,
-          "name": "Tolaria West"
-        },
-        {
-          "count": 1,
-          "name": "Echoing Deeps"
-        },
-        {
-          "count": 2,
-          "name": "Summoner's Pact"
-        },
-        {
-          "count": 3,
-          "name": "Simic Growth Chamber"
-        },
-        {
-          "count": 1,
-          "name": "Hanweir Battlements"
-        },
-        {
-          "count": 1,
-          "name": "Mirrorpool"
-        },
-        {
-          "count": 1,
-          "name": "Castle Garenbrig"
-        },
-        {
-          "count": 4,
-          "name": "Scapeshift"
-        },
-        {
-          "count": 1,
-          "name": "Roiling Canopy"
-        },
-        {
-          "count": 3,
-          "name": "Primeval Titan"
-        },
-        {
-          "count": 4,
-          "name": "Gruul Turf"
-        },
-        {
-          "count": 3,
-          "name": "Green Sun's Zenith"
-        },
-        {
-          "count": 4,
-          "name": "Spelunking"
-        },
-        {
-          "count": 3,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Urza's Saga"
-        },
-        {
-          "count": 4,
-          "name": "Amulet of Vigor"
-        },
-        {
-          "count": 1,
-          "name": "Yavimaya, Cradle of Growth"
-        },
-        {
-          "count": 1,
-          "name": "Famished Worldsire"
-        },
-        {
-          "count": 3,
-          "name": "Genesis Device"
-        },
-        {
-          "count": 1,
-          "name": "Aftermath Analyst"
-        },
-        {
-          "count": 1,
-          "name": "Shifting Woodland"
-        },
-        {
-          "count": 1,
-          "name": "Dryad Arbor"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Force of Vigor"
-        },
-        {
-          "count": 3,
-          "name": "Trinisphere"
-        },
-        {
-          "count": 1,
-          "name": "Elvish Reclaimer"
-        },
-        {
-          "count": 1,
-          "name": "Ba Sing Se"
-        },
-        {
-          "count": 1,
-          "name": "Bojuka Bog"
-        },
-        {
-          "count": 1,
-          "name": "Insidious Fungus"
-        },
-        {
-          "count": 1,
-          "name": "Endurance"
-        },
-        {
-          "count": 2,
-          "name": "Dismember"
-        },
-        {
-          "count": 1,
-          "name": "The Wandering Minstrel"
-        },
-        {
-          "count": 1,
-          "name": "Vexing Bauble"
-        },
-        {
-          "count": 1,
-          "name": "Otawara, Soaring City"
-        }
-      ]
-    },
-    {
       "name": "Eldrazi Tron",
       "author": "MTGGoldfish",
       "colors": [
@@ -926,6 +620,296 @@
       ]
     },
     {
+      "name": "Amulet Titan",
+      "author": "MTGGoldfish",
+      "colors": [
+        "G"
+      ],
+      "tags": [
+        "modern"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Arboreal Grazer"
+        },
+        {
+          "count": 1,
+          "name": "Tolaria West"
+        },
+        {
+          "count": 3,
+          "name": "Scapeshift"
+        },
+        {
+          "count": 1,
+          "name": "Summoner's Pact"
+        },
+        {
+          "count": 4,
+          "name": "Crumbling Vestige"
+        },
+        {
+          "count": 4,
+          "name": "Simic Growth Chamber"
+        },
+        {
+          "count": 1,
+          "name": "Echoing Deeps"
+        },
+        {
+          "count": 4,
+          "name": "Primeval Titan"
+        },
+        {
+          "count": 1,
+          "name": "Hanweir Battlements"
+        },
+        {
+          "count": 1,
+          "name": "Mirrorpool"
+        },
+        {
+          "count": 4,
+          "name": "Gruul Turf"
+        },
+        {
+          "count": 4,
+          "name": "Green Sun's Zenith"
+        },
+        {
+          "count": 3,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Spelunking"
+        },
+        {
+          "count": 1,
+          "name": "Cultivator Colossus"
+        },
+        {
+          "count": 4,
+          "name": "Urza's Saga"
+        },
+        {
+          "count": 4,
+          "name": "Amulet of Vigor"
+        },
+        {
+          "count": 3,
+          "name": "Boseiju, Who Endures"
+        },
+        {
+          "count": 1,
+          "name": "Otawara, Soaring City"
+        },
+        {
+          "count": 1,
+          "name": "Dryad Arbor"
+        },
+        {
+          "count": 1,
+          "name": "Vesuva"
+        },
+        {
+          "count": 1,
+          "name": "Yavimaya, Cradle of Growth"
+        },
+        {
+          "count": 1,
+          "name": "Roiling Canopy"
+        },
+        {
+          "count": 3,
+          "name": "Genesis Device"
+        },
+        {
+          "count": 1,
+          "name": "Sakura-Tribe Scout"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Skyline Cascade"
+        },
+        {
+          "count": 3,
+          "name": "Dismember"
+        },
+        {
+          "count": 2,
+          "name": "Trinisphere"
+        },
+        {
+          "count": 1,
+          "name": "Ba Sing Se"
+        },
+        {
+          "count": 2,
+          "name": "Relic of Progenitus"
+        },
+        {
+          "count": 2,
+          "name": "Force of Vigor"
+        },
+        {
+          "count": 1,
+          "name": "Choke"
+        },
+        {
+          "count": 1,
+          "name": "Boil"
+        },
+        {
+          "count": 2,
+          "name": "Firespout"
+        }
+      ]
+    },
+    {
+      "name": "Ruby Storm",
+      "author": "MTGGoldfish",
+      "colors": [
+        "B",
+        "R",
+        "W"
+      ],
+      "tags": [
+        "modern"
+      ],
+      "main": [
+        {
+          "count": 2,
+          "name": "Scalding Tarn"
+        },
+        {
+          "count": 1,
+          "name": "Artist's Talent"
+        },
+        {
+          "count": 1,
+          "name": "Blood Crypt"
+        },
+        {
+          "count": 4,
+          "name": "Ruby Medallion"
+        },
+        {
+          "count": 1,
+          "name": "Elegant Parlor"
+        },
+        {
+          "count": 4,
+          "name": "Ral, Monsoon Mage"
+        },
+        {
+          "count": 4,
+          "name": "Hex Magic"
+        },
+        {
+          "count": 3,
+          "name": "Past in Flames"
+        },
+        {
+          "count": 1,
+          "name": "Raucous Theater"
+        },
+        {
+          "count": 4,
+          "name": "Pyretic Ritual"
+        },
+        {
+          "count": 4,
+          "name": "Manamorphose"
+        },
+        {
+          "count": 4,
+          "name": "Reckless Impulse"
+        },
+        {
+          "count": 4,
+          "name": "Desperate Ritual"
+        },
+        {
+          "count": 3,
+          "name": "Bloodstained Mire"
+        },
+        {
+          "count": 1,
+          "name": "Sacred Foundry"
+        },
+        {
+          "count": 2,
+          "name": "Twinned Vision"
+        },
+        {
+          "count": 2,
+          "name": "Valakut Awakening"
+        },
+        {
+          "count": 2,
+          "name": "Wish"
+        },
+        {
+          "count": 3,
+          "name": "Arid Mesa"
+        },
+        {
+          "count": 4,
+          "name": "Wrenn's Resolve"
+        },
+        {
+          "count": 3,
+          "name": "Wooded Foothills"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Past in Flames"
+        },
+        {
+          "count": 1,
+          "name": "Grapeshot"
+        },
+        {
+          "count": 1,
+          "name": "Empty the Warrens"
+        },
+        {
+          "count": 4,
+          "name": "Prismatic Ending"
+        },
+        {
+          "count": 3,
+          "name": "Wear // Tear"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 1,
+          "name": "Brotherhood's End"
+        }
+      ]
+    },
+    {
       "name": "Esper Blink",
       "author": "MTGGoldfish",
       "colors": [
@@ -939,15 +923,15 @@
       "main": [
         {
           "count": 4,
-          "name": "Solitude"
+          "name": "Phelia, Exuberant Shepherd"
+        },
+        {
+          "count": 3,
+          "name": "Flickerwisp"
         },
         {
           "count": 4,
-          "name": "Overlord of the Balemurk"
-        },
-        {
-          "count": 2,
-          "name": "Ephemerate"
+          "name": "Thoughtseize"
         },
         {
           "count": 4,
@@ -955,51 +939,19 @@
         },
         {
           "count": 4,
-          "name": "Flooded Strand"
-        },
-        {
-          "count": 3,
-          "name": "Flickerwisp"
-        },
-        {
-          "count": 1,
-          "name": "Shadowy Backstreet"
-        },
-        {
-          "count": 4,
           "name": "Fatal Push"
+        },
+        {
+          "count": 2,
+          "name": "Ephemerate"
         },
         {
           "count": 2,
           "name": "Plains"
         },
         {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 1,
-          "name": "Meticulous Archive"
-        },
-        {
-          "count": 1,
-          "name": "Watery Grave"
-        },
-        {
-          "count": 1,
-          "name": "Witch Enchanter"
-        },
-        {
-          "count": 2,
-          "name": "Teferi, Time Raveler"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 1,
-          "name": "Boggart Trawler"
+          "count": 4,
+          "name": "Flooded Strand"
         },
         {
           "count": 1,
@@ -1007,7 +959,7 @@
         },
         {
           "count": 2,
-          "name": "Thoughtseize"
+          "name": "Teferi, Time Raveler"
         },
         {
           "count": 1,
@@ -1018,66 +970,82 @@
           "name": "Undercity Sewers"
         },
         {
+          "count": 1,
+          "name": "Shadowy Backstreet"
+        },
+        {
+          "count": 1,
+          "name": "Meticulous Archive"
+        },
+        {
+          "count": 1,
+          "name": "Watery Grave"
+        },
+        {
           "count": 2,
-          "name": "Godless Shrine"
+          "name": "Prismatic Ending"
         },
         {
           "count": 3,
           "name": "Emperor of Bones"
         },
         {
-          "count": 3,
-          "name": "Witch Enchanter"
+          "count": 4,
+          "name": "Solitude"
+        },
+        {
+          "count": 1,
+          "name": "Godless Shrine"
         },
         {
           "count": 4,
-          "name": "Phelia, Exuberant Shepherd"
+          "name": "Overlord of the Balemurk"
         },
         {
-          "count": 2,
+          "count": 4,
           "name": "Quantum Riddler"
         },
         {
           "count": 1,
-          "name": "Quantum Riddler"
+          "name": "Boggart Trawler"
+        },
+        {
+          "count": 4,
+          "name": "Witch Enchanter"
         },
         {
           "count": 1,
-          "name": "Quantum Riddler"
+          "name": "Godless Shrine"
         },
         {
-          "count": 2,
-          "name": "Pest Control"
+          "count": 1,
+          "name": "Swamp"
         }
       ],
       "sideboard": [
         {
-          "count": 4,
-          "name": "Consign to Memory"
+          "count": 2,
+          "name": "Nihil Spellbomb"
         },
         {
           "count": 3,
           "name": "Wrath of the Skies"
         },
         {
-          "count": 1,
-          "name": "Teferi, Time Raveler"
+          "count": 4,
+          "name": "Consign to Memory"
         },
         {
-          "count": 1,
+          "count": 2,
+          "name": "White Orchid Phantom"
+        },
+        {
+          "count": 2,
+          "name": "Clarion Conqueror"
+        },
+        {
+          "count": 2,
           "name": "High Noon"
-        },
-        {
-          "count": 2,
-          "name": "Sanctifier en-Vec"
-        },
-        {
-          "count": 2,
-          "name": "High Noon"
-        },
-        {
-          "count": 2,
-          "name": "Damping Sphere"
         }
       ]
     },
@@ -1224,142 +1192,126 @@
       ],
       "main": [
         {
-          "count": 4,
-          "name": "Fear of Missing Out"
-        },
-        {
-          "count": 4,
-          "name": "Mishra's Bauble"
-        },
-        {
-          "count": 4,
-          "name": "Detective's Phoenix"
-        },
-        {
           "count": 1,
-          "name": "Nihil Spellbomb"
-        },
-        {
-          "count": 1,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 4,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 2,
-          "name": "Unholy Heat"
-        },
-        {
-          "count": 1,
-          "name": "Blood Moon"
-        },
-        {
-          "count": 4,
-          "name": "Street Wraith"
-        },
-        {
-          "count": 4,
-          "name": "Lightning Bolt"
-        },
-        {
-          "count": 2,
-          "name": "Troll of Khazad-dum"
-        },
-        {
-          "count": 2,
-          "name": "Verdant Catacombs"
+          "name": "Blood Crypt"
         },
         {
           "count": 3,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 4,
-          "name": "Moonshadow"
-        },
-        {
-          "count": 2,
           "name": "Swamp"
         },
         {
           "count": 4,
-          "name": "Dark Matter Manipulator"
+          "name": "Boggart Trawler"
         },
         {
-          "count": 1,
-          "name": "Mountain"
+          "count": 3,
+          "name": "Swamp"
+        },
+        {
+          "count": 3,
+          "name": "Fell the Profane"
         },
         {
           "count": 2,
-          "name": "Raucous Theater"
+          "name": "Force of Despair"
         },
         {
           "count": 2,
+          "name": "Graveyard Trespasser"
+        },
+        {
+          "count": 3,
           "name": "Polluted Delta"
         },
         {
           "count": 3,
-          "name": "Blood Crypt"
+          "name": "March of Wretched Sorrow"
         },
         {
           "count": 4,
-          "name": "Nethergoyf"
+          "name": "Necrodominance"
+        },
+        {
+          "count": 4,
+          "name": "Orcish Bowmasters"
         },
         {
           "count": 2,
-          "name": "Marsh Flats"
+          "name": "Inquisition of Kozilek"
+        },
+        {
+          "count": 1,
+          "name": "Raucous Theater"
+        },
+        {
+          "count": 4,
+          "name": "Salt Vampire"
+        },
+        {
+          "count": 2,
+          "name": "Sheoldred, the Apocalypse"
+        },
+        {
+          "count": 2,
+          "name": "Sheoldred's Edict"
+        },
+        {
+          "count": 4,
+          "name": "Soul Spike"
+        },
+        {
+          "count": 4,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 4,
+          "name": "Bloodstained Mire"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 1,
-          "name": "Ingot Chewer"
-        },
-        {
-          "count": 1,
-          "name": "Ob Nixilis, the Adversary"
-        },
-        {
-          "count": 1,
-          "name": "Blood Moon"
-        },
-        {
           "count": 2,
-          "name": "Void Mirror"
-        },
-        {
-          "count": 2,
-          "name": "Glistening Deluge"
+          "name": "Ashiok, Dream Render"
         },
         {
           "count": 1,
           "name": "Nihil Spellbomb"
         },
         {
-          "count": 1,
-          "name": "Inquisition of Kozilek"
+          "count": 2,
+          "name": "Dauthi Voidwalker"
         },
         {
           "count": 1,
-          "name": "Sheoldred, the Apocalypse"
+          "name": "Chalice of the Void"
+        },
+        {
+          "count": 2,
+          "name": "Disruptor Flute"
+        },
+        {
+          "count": 2,
+          "name": "Force of Despair"
         },
         {
           "count": 2,
           "name": "Meltdown"
         },
         {
-          "count": 1,
-          "name": "Liliana, the Last Hope"
+          "count": 2,
+          "name": "Blood Moon"
         },
         {
           "count": 1,
-          "name": "Strategic Betrayal"
+          "name": "The Meathook Massacre"
         }
       ]
     },

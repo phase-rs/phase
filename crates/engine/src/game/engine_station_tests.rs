@@ -401,7 +401,7 @@ fn station_threshold_static_reapplies_and_spacecraft_becomes_creature() {
                     ContinuousModification::SetPower { value: 5 },
                     ContinuousModification::SetToughness { value: 5 },
                 ])
-                .description("CR 721.2b: Spacecraft is an artifact creature at 8+".to_string()),
+                .description("CR 722.2b: Spacecraft is an artifact creature at 8+".to_string()),
         );
     }
 

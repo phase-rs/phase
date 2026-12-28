@@ -12,12 +12,14 @@ use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TypedFilter
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
-use crate::types::game_state::{GameState, WaitingFor, ZoneChangeAnnouncement};
+use crate::types::game_state::{
+    CommanderDamageEntry, GameState, WaitingFor, ZoneChangeAnnouncement,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::statics::{RuleModExemptionAction, StaticMode, StaticModeKind};
+use crate::types::statics::{RuleModExemptionAction, StaticMode};
 use crate::types::zones::Zone;
 
 use super::elimination::{DepartureResume, DepartureTriggers, LookedBackDeparture};
@@ -33,6 +35,13 @@ const LEGEND_RULE_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
 };
 const ZERO_LOYALTY_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
     action: RuleModExemptionAction::ZeroLoyalty,
+};
+// CR 704.5a / CR 704.5b: the two player-loss exemption modes.
+const ZERO_LIFE_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
+    action: RuleModExemptionAction::ZeroLife,
+};
+const EMPTY_LIBRARY_DRAW_EXEMPTION: StaticMode = StaticMode::RuleModExemption {
+    action: RuleModExemptionAction::EmptyLibraryDraw,
 };
 
 fn live_battlefield_object<'a>(
@@ -84,15 +93,15 @@ fn has_siege_type(obj: &crate::game::game_object::GameObject) -> bool {
 fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
     // CR 704.4: a resolution carrier that is paused on a player prompt (an
     // "each opponent may sacrifice" fan-out waiting on the next opponent, for
-    // instance) is reached only by the player-loss safety net in
-    // `reconcile_terminal_result`. The prompt-owning SBAs below (CR 903.9a
+    // instance) is reached only by the sandbox's explicit check; the player-loss
+    // safety net in `reconcile_terminal_result` waits for it. The prompt-owning SBAs below (CR 903.9a
     // commander zone return, CR 704.5j legend rule) would overwrite that
     // paused prompt with their own, orphaning the carrier and its parked frames
     // until `start_next_turn` rejects the turn. Every deferred SBA (CR 704.3)
     // reruns on the ordinary priority-gated pass once the resolution completes;
     // commander eligibility is state-derived, so the owner is still offered the
     // choice then. A carrier inside a Priority window is NOT paused: the
-    // CR 724.1c / CR 724.2c checks run by `end_the_turn` and
+    // CR 725.1c / CR 725.2c checks run by `end_the_turn` and
     // `end_combat_phase` keep their full SBA pass when the effect resolves
     // from the stack. The same effects resolved from an accepted optional
     // prompt (`resolve_optional_effect_decision` runs before the handler
@@ -114,9 +123,9 @@ pub fn check_state_based_actions(state: &mut GameState, events: &mut Vec<GameEve
 }
 
 /// CR 704.3 + CR 117.2e: [`check_state_based_actions`] for the player-loss
-/// safety net, which can run while a resolution is paused on a player's
+/// safety net, which can run while other work is parked on a player's
 /// replacement choice. Reports a departure that canceled that pause, so the
-/// caller finishes the resolution before any player receives priority. The
+/// caller finishes the parked work before any player receives priority. The
 /// count is the tail of deferred triggers collected by this call's departures.
 pub(crate) fn check_state_based_actions_reporting_departure(
     state: &mut GameState,
@@ -364,11 +373,11 @@ fn run_state_based_action_iterations(
 
         // CR 704.4: state-based actions pay no attention to what happens during
         // the resolution of a spell or ability. If a replacement choice is
-        // ALREADY pending when this check runs, resolution is paused mid-event and
+        // ALREADY pending when this check runs, an event is paused midway and
         // the object-destroying SBAs below must not fire against a not-yet-settled
-        // object. The only way to reach here with `pending_replacement` set is
-        // `reconcile_terminal_result`'s player-loss safety net (engine.rs) running
-        // the loop while paused on a CR 616.1 replacement-order choice — e.g. a
+        // object. `reconcile_terminal_result`'s player-loss safety net (engine.rs,
+        // outside a resolution) or the sandbox can reach here with
+        // `pending_replacement` set, at a CR 616.1 replacement-order choice — e.g. a
         // permanent entering as a 0/0 with two order-material "+1/+1 counters" ETB
         // replacements whose application order the controller must choose. Its
         // counters have not landed yet, so running `check_zero_toughness`
@@ -500,7 +509,7 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
-            // CR 704.5s + CR 714.4: If a Saga has lore counters >= its final chapter number,
+            // CR 704.5s + CR 715.4: If a Saga has lore counters >= its final chapter number,
             // and no chapter ability has triggered but not yet left the stack, sacrifice it.
             check_saga_sacrifice(
                 state,
@@ -808,19 +817,40 @@ fn designation_status(
 /// (`analysis::loop_check::live_mandatory_loop_winner`, CR 101.2) and the AI can reuse the same
 /// SBA-layer predicate rather than re-deriving the can't-lose check.
 pub fn player_has_cant_lose(state: &GameState, player_id: PlayerId) -> bool {
-    cant_lose_active_for(state, player_id)
+    team_loss_static_active_for(state, player_id, &StaticMode::CantLoseTheGame)
+}
+
+/// CR 704.5a + CR 704.6a: Does having 0 or less life leave `player_id` in the
+/// game? True under "can't lose the game" (CR 101.2) and under the narrower
+/// "don't lose the game for having 0 or less life" (Phyrexian Unlife), which
+/// leaves every other loss in place.
+///
+/// CR 810.8a: a team that shares a life total loses as a team, so a teammate's
+/// exemption covers both players.
+///
+/// Public so AI and forecast code asks this instead of [`player_has_cant_lose`]
+/// when the question is whether life loss kills the player.
+pub fn player_survives_zero_life(state: &GameState, player_id: PlayerId) -> bool {
+    player_has_cant_lose(state, player_id)
+        || team_loss_static_active_for(state, player_id, &ZERO_LIFE_EXEMPTION)
+}
+
+/// CR 810.8a: [`loss_static_active_for`] for `player_id` or, where life is
+/// shared, a teammate.
+fn team_loss_static_active_for(state: &GameState, player_id: PlayerId, mode: &StaticMode) -> bool {
+    loss_static_active_for(state, player_id, mode)
         || (super::topology::has_shared_life(state, player_id)
             && super::players::teammates(state, player_id)
                 .into_iter()
-                .any(|teammate| cant_lose_active_for(state, teammate)))
+                .any(|teammate| loss_static_active_for(state, teammate, mode)))
 }
 
-/// Single-player check underlying `player_has_cant_lose`: does `player_id`
+/// Single-player check underlying the player-loss predicates: does `player_id`
 /// itself (battlefield permanent, command-zone emblem, or spell-applied
-/// transient effect) have an active `CantLoseTheGame` grant? Does NOT fold in
+/// transient effect) have an active grant of exactly `mode`? Does NOT fold in
 /// teammates — callers needing the CR 810.8a team-wide answer must go through
-/// `player_has_cant_lose`.
-fn cant_lose_active_for(state: &GameState, player_id: PlayerId) -> bool {
+/// [`team_loss_static_active_for`].
+fn loss_static_active_for(state: &GameState, player_id: PlayerId, mode: &StaticMode) -> bool {
     // CR 604.1: O(1) presence gate on the printed-static authority only (the
     // index is built over `game_functioning_statics`, so it has identical
     // battlefield + command-zone scoping). The transient-continuous-effect path
@@ -828,28 +858,23 @@ fn cant_lose_active_for(state: &GameState, player_id: PlayerId) -> bool {
     // `.any()` with a short-circuit conjunction rather than an early return.
     // CR 114.4: `game_active_statics` includes command-zone emblems, so an
     // emblem's "you can't lose the game" (Gideon of the Trials) is honored.
-    let from_permanent = static_kind_present(state, StaticModeKind::CantLoseTheGame) && {
+    let from_permanent = static_kind_present(state, mode.kind()) && {
         crate::game::perf_counters::record_static_full_scan();
         super::functioning_abilities::game_active_statics(state).any(|(obj, def)| {
-            def.mode == StaticMode::CantLoseTheGame
-                && static_affects_player(obj.controller, &def.affected, player_id)
+            def.mode == *mode && static_affects_player(obj.controller, &def.affected, player_id)
         })
     };
-    if from_permanent {
-        return true;
-    }
-    super::static_abilities::transient_grants_static_mode_to_player(
-        state,
-        player_id,
-        &StaticMode::CantLoseTheGame,
-    )
+    from_permanent
+        || super::static_abilities::transient_grants_static_mode_to_player(state, player_id, mode)
 }
 
 /// CR 704.5a/704.5b/704.5c/704.6c: Whether a player-loss SBA would currently
 /// eliminate a living player, or one of the named actors when an actor slice
 /// is present. The check shares the loss reasons and CR 810.8a departure
 /// membership with the SBA loop without applying unrelated SBAs.
-pub(crate) fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]>) -> bool {
+/// This reads the current state only: the seat may recover before state-based
+/// actions are next checked (CR 704.3). Public so the AI can read it.
+pub fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]>) -> bool {
     let losses = player_losses(state);
     match actors {
         None => !losses.is_empty(),
@@ -944,7 +969,8 @@ fn player_losses(state: &GameState) -> BTreeMap<PlayerId, BTreeSet<LossReason>> 
 /// instead" — the loss threshold is checked against `team_life_total`, which
 /// degenerates to `Player::life` in non-team formats.
 ///
-/// CR 104.3b: Skip players protected by CantLoseTheGame.
+/// CR 104.3b: Skip players who survive having 0 or less life
+/// ([`player_survives_zero_life`]).
 ///
 /// Player-phasing exclusion: a phased-out player can't lose the game from
 /// 0-or-less life — they're treated as though they don't exist for SBA
@@ -959,19 +985,26 @@ fn collect_life_losers(state: &GameState) -> Vec<PlayerId> {
         // the life-loss→mill redirect (its life never drops), but this makes
         // "no life total" a hard guarantee independent of the redirect.
         .filter(|p| super::players::LossPool::life(state, p.id).is_some_and(|pool| pool.reached()))
-        .filter(|p| !player_has_cant_lose(state, p.id))
+        .filter(|p| !player_survives_zero_life(state, p.id))
         .map(|p| p.id)
         .collect()
 }
 
 /// CR 704.5b: A player who attempted to draw from an empty library loses the
 /// game. Pure collector (see `collect_life_losers`).
+///
+/// "Don't lose the game for drawing from an empty library" (Mine, Mine, Mine!)
+/// does not extend to a teammate: the condition is about one player's draw, not
+/// a shared total.
 fn collect_draw_from_empty_losers(state: &GameState) -> Vec<PlayerId> {
     state
         .players
         .iter()
         .filter(|p| !p.is_eliminated && p.drew_from_empty_library)
-        .filter(|p| !player_has_cant_lose(state, p.id))
+        .filter(|p| {
+            !player_has_cant_lose(state, p.id)
+                && !loss_static_active_for(state, p.id, &EMPTY_LIBRARY_DRAW_EXEMPTION)
+        })
         .map(|p| p.id)
         .collect()
 }
@@ -1023,19 +1056,26 @@ fn check_commander_zone_return(state: &mut GameState) {
     }
 }
 
-/// CR 704.6c: A player dealt 21+ combat damage by the same commander loses.
-/// Pure collector (see `collect_life_losers`).
-fn collect_commander_damage_losers(state: &GameState) -> Vec<PlayerId> {
-    let threshold = match state.format_config.commander_damage_threshold {
-        Some(t) => t as u32,
-        None => return Vec::new(), // Not a Commander format
-    };
-
-    // CR 104.3b: Skip players protected by CantLoseTheGame.
+/// CR 704.6c + CR 903.10a: every commander that has dealt a player enough combat
+/// damage to lose to it. None in a format without that loss condition.
+pub(super) fn commander_damage_at_limit(
+    state: &GameState,
+) -> impl Iterator<Item = &CommanderDamageEntry> {
+    let limit = state
+        .format_config
+        .commander_damage_threshold
+        .map(u32::from);
     state
         .commander_damage
         .iter()
-        .filter(|entry| entry.damage >= threshold)
+        .filter(move |entry| limit.is_some_and(|limit| entry.damage >= limit))
+}
+
+/// CR 704.6c: A player dealt 21+ combat damage by the same commander loses.
+/// Pure collector (see `collect_life_losers`).
+fn collect_commander_damage_losers(state: &GameState) -> Vec<PlayerId> {
+    // CR 104.3b: Skip players protected by CantLoseTheGame.
+    commander_damage_at_limit(state)
         .map(|entry| entry.player)
         .filter(|pid| !state.eliminated_players.contains(pid))
         .filter(|pid| !player_has_cant_lose(state, *pid))
@@ -1551,7 +1591,7 @@ pub(crate) fn stamp_sba_departures(
 }
 
 /// CR 704.5i / CR 704.5j: exact-action presence gate for one rule-modification
-/// SBA exemption. Both exemptions share `StaticModeKind::RuleModExemption`, so
+/// SBA exemption. Every exemption shares `StaticModeKind::RuleModExemption`, so
 /// the O(1) `StaticModePresence` kind cache is only the first half of the static
 /// gate: `any_functioning_static_mode` checks that a functioning static (CR
 /// 604.1) with the exact action exists. The transient clause stays outside the
@@ -1727,6 +1767,8 @@ fn rule_mod_exemption_subject(
         RuleModExemptionAction::ZeroLoyalty => {
             obj.card_types.core_types.contains(&CoreType::Planeswalker)
         }
+        // CR 704.5a / CR 704.5b: these exempt players, so no permanent is a subject.
+        RuleModExemptionAction::ZeroLife | RuleModExemptionAction::EmptyLibraryDraw => false,
     }
 }
 
@@ -2065,10 +2107,7 @@ fn check_unattached_auras(
                     .as_ref()
                     .filter(|target| should_emit_sba_unattached_event(state, target))
                 {
-                    events.push(GameEvent::Unattached {
-                        attachment_id: id,
-                        old_target: old_target.clone(),
-                    });
+                    events.push(GameEvent::unattached(state, id, old_target.clone()));
                 }
             }
         }
@@ -2149,10 +2188,11 @@ fn check_unattached_equipment(
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
         {
-            events.push(GameEvent::Unattached {
-                attachment_id: equipment_id,
-                old_target: old_target.clone(),
-            });
+            events.push(GameEvent::unattached(
+                state,
+                equipment_id,
+                old_target.clone(),
+            ));
         }
         *any_performed = true;
     }
@@ -2524,7 +2564,7 @@ fn check_zero_defense(
             }
             // CR 704.5v: a Siege is spared while one of its own abilities has
             // triggered but not yet left the stack (on the stack or in the
-            // caller's waiting batch; mirrors the CR 714.4 Saga deferral), so
+            // caller's waiting batch; mirrors the CR 715.4 Saga deferral), so
             // its CR 310.12b victory trigger can resolve.
             !is_source_of_ability_not_yet_left_stack(state, waiting, *id)
         })
@@ -2653,17 +2693,18 @@ fn check_illegal_attachment_unattach(
         //
         // Deliberately hand-mutates rather than routing through
         // `effects::attach::unattach`: that helper flushes layers per object and
-        // records a CR 733 journal command, and neither existing SBA unattach
+        // records a CR 734 journal command, and neither existing SBA unattach
         // path journals or flushes. (The counter and cease SBAs, by contrast, do
         // journal through their own removal paths.)
         if let Some(old_target) = old_target
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
         {
-            events.push(GameEvent::Unattached {
+            events.push(GameEvent::unattached(
+                state,
                 attachment_id,
-                old_target: old_target.clone(),
-            });
+                old_target.clone(),
+            ));
         }
         *any_performed = true;
     }
@@ -2804,7 +2845,7 @@ fn check_battle_protector(
     }
 }
 
-/// CR 704.5s + CR 714.4: Sacrifice Sagas that have reached their final chapter,
+/// CR 704.5s + CR 715.4: Sacrifice Sagas that have reached their final chapter,
 /// unless an ability of this Saga has triggered but not yet left the stack, or a
 /// lore counter was just added (its chapter trigger is not collected yet).
 fn check_saga_sacrifice(
@@ -2835,13 +2876,13 @@ fn check_saga_sacrifice(
                 return false;
             }
 
-            // CR 714.4: not while an ability of this Saga has triggered but not
+            // CR 715.4: not while an ability of this Saga has triggered but not
             // yet left the stack.
             if is_source_of_ability_not_yet_left_stack(state, waiting, *id) {
                 return false;
             }
 
-            // CR 714.4 deferral: A lore counter was just added in this SBA batch —
+            // CR 715.4 deferral: A lore counter was just added in this SBA batch —
             // process_triggers hasn't run yet, so defer sacrifice for one pass.
             let pending_lore_event = events.iter().any(|e| {
                 matches!(
@@ -2946,7 +2987,7 @@ fn check_counter_cancellation(
 /// non-card objects swept by the same removal loop. The stack is excluded for both
 /// so spell copies (and copies of cards resolving as spells) finish resolving
 /// before the next SBA check; the battlefield is legal for a copy of a card
-/// (CR 707.10f) but not for a token off-battlefield. CR 722.3c exempts the linked
+/// (CR 707.10f) but not for a token off-battlefield. CR 723.3c exempts the linked
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
@@ -3187,6 +3228,7 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::proposed_event::DrawEventStage;
     use crate::types::replacements::ReplacementEvent;
+    use crate::types::statics::StaticModeKind;
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
@@ -3377,7 +3419,7 @@ mod tests {
         }
     }
 
-    /// CR 704.4 + CR 903.9a: the player-loss safety net runs SBAs while a
+    /// CR 704.4 + CR 903.9a: a check run directly (the sandbox's) while a
     /// resolution is paused on an opponent's prompt (Fandaniel, Telophoroi
     /// Ascian's "each opponent may sacrifice a nontoken creature" fan-out with
     /// P2 still to answer). The dying player loses, but the commander-zone
@@ -3453,7 +3495,7 @@ mod tests {
         assert!(state.players[1].is_eliminated, "CR 704.5a still fires");
         assert_eq!(
             state.waiting_for, paused_prompt,
-            "the paused resolution prompt must survive the safety-net pass"
+            "the paused resolution prompt must survive the direct check"
         );
         assert!(state.resolving_stack_entry.is_some());
         assert_eq!(state.resolution_stack.len(), 1);
@@ -5217,8 +5259,7 @@ mod tests {
 
     #[test]
     fn sba_object_destroying_suppressed_while_replacement_choice_pending() {
-        // CR 704.4 + CR 616.1: reproduces the reconcile_terminal_result path —
-        // the player-loss safety net runs the SBA loop while resolution is paused
+        // CR 704.4 + CR 616.1: the SBA loop runs directly while an event is paused
         // mid-entry on a replacement-order choice. The concurrent player-loss SBA
         // must still fire, but the object-destroying zero-toughness SBA must NOT
         // run against a permanent still entering as a 0/0 (its counters have not
@@ -5231,8 +5272,9 @@ mod tests {
         // A replacement choice is pending: resolution is paused mid-event. The
         // proposed event's contents are irrelevant here — only `is_some()` matters.
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -5416,8 +5458,9 @@ mod tests {
             remember_identity: None,
         };
         state.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(2),
                 count: 1,
@@ -5976,7 +6019,7 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
         obj.entered_battlefield_turn = Some(state.turn_number);
-        // CR 714.2: add chapter triggers so final_chapter_number() works. The
+        // CR 715.2: add chapter triggers so final_chapter_number() works. The
         // `saga_chapter` provenance is what marks these as chapter abilities —
         // a bare lore threshold is not one (see `saga_chapter_numbers`).
         for ch in 1..=final_chapter {
@@ -6074,7 +6117,7 @@ mod tests {
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
-        // CR 714.4: Saga survives while chapter trigger is on the stack
+        // CR 715.4: Saga survives while chapter trigger is on the stack
         assert!(state.battlefield.contains(&id));
     }
 
@@ -6102,11 +6145,11 @@ mod tests {
 
         check_state_based_actions(&mut state, &mut events);
 
-        // CR 714.4 deferral: triggers haven't been placed yet
+        // CR 715.4 deferral: triggers haven't been placed yet
         assert!(state.battlefield.contains(&id));
     }
 
-    /// CR 704.5s + CR 714.4: a chapter ability parked in the deferred queue has
+    /// CR 704.5s + CR 715.4: a chapter ability parked in the deferred queue has
     /// triggered but not yet left the stack, so its Saga is not sacrificed.
     #[test]
     fn saga_not_sacrificed_with_queued_chapter_trigger() {

@@ -99,6 +99,7 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::TopOfLibraryMatches { .. }
             | StaticCondition::RecipientMatchesFilter { .. }
@@ -196,6 +197,7 @@ pub fn prop_zone_truth(prop: &FilterProp, zone: Option<Zone>) -> SourceZoneTruth
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }

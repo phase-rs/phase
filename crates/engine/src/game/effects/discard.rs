@@ -599,15 +599,13 @@ pub fn resolve(
             // discard ANY card, regardless of which one. CR 118.12: a cost
             // discard is the payment the payer already chose. Whether a
             // Tamiyo-class static lets them choose it is decided at the choice
-            // (Tamiyo's ruling: "you can't choose to sacrifice or discard"; the
-            // gate is missing, #11091), so delivery does not re-read the muzzle.
+            // (`costs::unless_payment_is_choosable`; Tamiyo's ruling: "you can't
+            // choose to sacrifice or discard"), so delivery does not re-read the
+            // muzzle.
             if cause == DiscardCause::Effect
                 && crate::game::static_abilities::forced_action_muzzled(
                     state,
-                    ability
-                        .context
-                        .resolving_controller
-                        .unwrap_or(ability.controller),
+                    ability.cause_controller(),
                     player_id,
                     crate::types::ability::CostCategory::Discards,
                 )
@@ -1116,10 +1114,7 @@ pub(super) fn player_hand_discard_pool(
     // the scoped actor is the player choosing from their hand.
     if crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability
-            .context
-            .resolving_controller
-            .unwrap_or(ability.controller),
+        ability.cause_controller(),
         discard_player,
         crate::types::ability::CostCategory::Discards,
     ) {
@@ -1449,7 +1444,7 @@ pub(crate) enum RandomDiscardOutcome {
 /// effect-caused.
 ///
 /// RNG: `state.rng` — the seeded, replay-deterministic game RNG. Never
-/// `rand::thread_rng()`: a replayed game (and the CR 732.2a loop replay) must
+/// `rand::thread_rng()`: a replayed game (and the CR 733.2a loop replay) must
 /// reproduce the identical discards, and a thread RNG would desync them.
 ///
 /// `cause` is REQUIRED and has no default. Sharing one helper across an effect
@@ -1773,7 +1768,7 @@ mod random_discard_authority_tests {
 
     /// The RNG must be the seeded, replay-deterministic `state.rng` — NOT a
     /// thread RNG. Two games with the same seed must discard the same cards,
-    /// or a replayed game (and the CR 732.2a accept-time loop replay) desyncs.
+    /// or a replayed game (and the CR 733.2a accept-time loop replay) desyncs.
     /// A `thread_rng` implementation passes the count test above but fails this.
     #[test]
     fn discard_at_random_is_seed_deterministic() {

@@ -1,4 +1,4 @@
-//! CR 707.10c + CR 722.3c + CR 702.192a: the copy target walk
+//! CR 707.10c + CR 723.3c + CR 702.192a: the copy target walk
 //! (`WaitingFor::CopyRetarget`).
 //!
 //! One walk shape serves two operations, selected by `CopyChoiceMode`:
@@ -10,7 +10,7 @@
 //!   completion under the reducer's own validator
 //!   (`retarget_completion::RetargetSearch`). Finalization writes the validated
 //!   target result to the corresponding stack payload.
-//! - **Announce** (CR 722.3c / CR 702.192a): a freshly cast copy announces its
+//! - **Announce** (CR 723.3c / CR 702.192a): a freshly cast copy announces its
 //!   targets (CR 601.2c). Nothing can be kept; the offered targets at every step
 //!   come from the production casting walk
 //!   (`build_target_selection_progress_for_ability`), and finalization is the

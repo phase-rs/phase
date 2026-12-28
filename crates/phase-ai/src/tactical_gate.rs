@@ -12,18 +12,21 @@ use engine::game::ability_utils::{
 };
 use engine::game::casting::{
     activated_ability_definitions, activation_source_and_activator_are_structurally_eligible,
-    cast_spell_face_choice_available, effective_spell_cost,
+    cast_spell_face_choice_available, effective_spell_cost, effective_spell_keywords,
     for_each_structurally_selectable_alternate_spell_payload,
     has_potentially_authorizing_object_cast_permission, spell_cost_is_payable_from_pool,
     spell_has_effective_keywords, spell_objects_available_to_cast,
     StructurallySelectableAlternateSpellPayload,
 };
-use engine::game::combat::AttackTarget;
+use engine::game::combat::{tapped_status_bars_block, AttackTarget};
 use engine::game::engine::apply_interaction_for_simulation;
 use engine::game::functioning_abilities::{
     active_replacements, active_trigger_definitions, battlefield_active_triggers,
     game_active_statics, game_functioning_statics,
 };
+use engine::game::game_object::GameObject;
+use engine::game::life_safety::{preview_commit_life_safety, CandidateLifeSafety};
+use engine::game::players;
 use engine::game::quantity::{
     ability_definition_has_only_unbound_variable_quantities_for_pre_cast,
     ability_definition_is_cast_stable_for_pre_cast, additional_cost_is_cast_stable_for_pre_cast,
@@ -41,8 +44,10 @@ use engine::game::triggers::{
 };
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction,
-    ContinuousModification, CostCategory, Effect, PtValue, ResolvedAbility, TargetFilter,
-    TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    CardTypeSetSource, ContinuousModification, ControllerRef, CostCategory, Effect, PtValue,
+    QuantityExpr, QuantityRef, ResolvedAbility, SpellStackToGraveyardReplacement, TargetFilter,
+    TargetRef, TargetSelectionMode, TriggerCondition, TriggerConstraint, TriggerDefinition,
+    TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::GameAction;
@@ -65,6 +70,7 @@ use crate::combat_ai::is_lethal_attack_available;
 use crate::config::AiConfig;
 use crate::context::AiContext;
 use crate::planner::PreparedCandidate;
+use crate::policies::chalice_avoidance::scope_covers_cast_by;
 use crate::policies::context::{
     collect_ability_effects, collect_resolved_abilities, PolicyContext, PolicySweep,
 };
@@ -75,7 +81,7 @@ use crate::policies::effect_classify::{
 use crate::policies::stack_awareness::{
     can_be_destroyed, chain_has_effect, damage_kills, has_pending_removal,
     is_creature_permanent_controlled_by, removal_steps_acting_on, removes_or_damages, stack_damage,
-    will_target_die_from_stack, RemovalStep, StackForecast,
+    will_target_die_from_stack, CounterForecast, CounterWorth, RemovalStep, StackForecast,
 };
 use crate::policies::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
 
@@ -85,6 +91,13 @@ pub enum GateDecision {
     Allow,
     AllowWithPenalty(f64),
 }
+
+/// The penalty on a counterspell that seems to gain the AI nothing
+/// ([`counter_without_gain`]). At the root it weighs 0.35 (`StackResponse`), so
+/// a cast that leads passing by `L` is picked at most 2% of the time when
+/// 0.35 * 50 >= L + 3.9 * T. Among the difficulties that search, the softmax
+/// temperature T is highest at Medium, 1.0, which allows L up to 13.6.
+pub(crate) const NO_GAIN_COUNTER_PENALTY: f64 = -50.0;
 
 #[derive(Debug, Clone)]
 pub struct GatedCandidate {
@@ -123,7 +136,7 @@ struct TacticalFacts {
 impl TacticalFacts {
     fn derive(state: &GameState, ai_player: PlayerId) -> Self {
         let live_stack_response = !state.stack.is_empty();
-        let own_turn = engine::game::turn_control::turn_decision_maker(state) == ai_player;
+        let own_turn = engine::game::turn_control::decides_turn(state, ai_player);
         let window = if live_stack_response {
             TacticalWindow::StackResponse
         } else {
@@ -240,6 +253,9 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
         GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => {
             assess_pre_cast(stack, ctx)
         }
+        GameAction::CastPreparedCopy { .. } if first_action_loses_the_game(ctx) => {
+            GateDecision::Reject
+        }
         GameAction::ChooseX { .. } | GameAction::SelectModes { .. } => {
             assess_counter_announcement(ctx).unwrap_or(GateDecision::Allow)
         }
@@ -312,7 +328,19 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
     }
 }
 
+/// CR 704.5a: the AI loses while paying for the action, before it does anything.
+fn first_action_loses_the_game(ctx: &PolicyContext<'_>) -> bool {
+    matches!(
+        preview_commit_life_safety(ctx.state, ctx.candidate),
+        CandidateLifeSafety::Unsafe { .. }
+    )
+}
+
 fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> GateDecision {
+    if first_action_loses_the_game(ctx) {
+        return GateDecision::Reject;
+    }
+
     if zero_direct_spell_is_safe_to_reject(ctx) {
         return GateDecision::Reject;
     }
@@ -356,7 +384,7 @@ fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> Ga
         }
     }
 
-    // When a lethal attack is available (opponent has no untapped blockers and AI has
+    // When a lethal attack is available (opponent has no creature free to block and AI has
     // enough power to kill them), reject pre-combat main spells. Attacking first is
     // almost always correct — spending mana dorks or convoke creatures before attacking
     // removes them from the attack and misses the lethal window.
@@ -440,7 +468,198 @@ fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> Ga
         }
     }
 
+    // Last, so it hides no rejection above.
+    if counter_without_gain(stack, ctx) {
+        return GateDecision::AllowWithPenalty(NO_GAIN_COUNTER_PENALTY);
+    }
+
     GateDecision::Allow
+}
+
+/// Whether the candidate casts a counterspell that seems to gain the AI nothing:
+/// every legal target is worth nothing to counter ([`CounterWorth::NoGain`]) and
+/// the cast itself pays nothing that is read here. A judgment, because the
+/// payoffs read are not all there are, so it is priced and never rejected: with
+/// Storm Seeker on the stack, casting it just to empty the hand saves the game.
+fn counter_without_gain(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> bool {
+    let GameAction::CastSpell { object_id, .. } = &ctx.candidate.action else {
+        return false;
+    };
+    let (state, ai) = (ctx.state, ctx.ai_player);
+    let Some(spell) = state.objects.get(object_id) else {
+        return false;
+    };
+    if spell.modal.is_some() || spell.additional_cost.is_some() {
+        return false;
+    }
+    let definitions: Vec<_> = modal_spell_mode_ability_refs(spell).collect();
+    let effects: Vec<_> = definitions
+        .iter()
+        .flat_map(|definition| collect_definition_effects_with(definition, ModeWalk::RootOnly))
+        .collect();
+    if !effects.iter().all(|effect| {
+        matches!(
+            effect,
+            Effect::Counter {
+                source_rider: None,
+                countered_spell_zone: None | Some(SpellStackToGraveyardReplacement::Hand),
+                ..
+            } | Effect::Draw {
+                target: TargetFilter::Controller,
+                ..
+            }
+        )
+    }) || definitions.iter().any(|definition| {
+        let resolved = build_resolved_from_def(definition, *object_id, ai);
+        ability_target_legality_needs_chosen_x(&resolved, definition.distribute.as_ref())
+    }) {
+        return false;
+    }
+
+    let counters: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Counter {
+                countered_spell_zone,
+                ..
+            } => Some((effect.target_filter(), countered_spell_zone.as_ref())),
+            _ => None,
+        })
+        .collect();
+    if counters.is_empty() {
+        return false;
+    }
+    let forecast = CounterForecast::for_decision(stack, ctx);
+    // A plain counter never chooses the AI's own spell (`reject_futile_target`).
+    let own_spells_are_no_target = is_pure_counter_payload(&effects);
+    let no_target_gains = counters.into_iter().all(|(filter, redirect)| {
+        let Some(filter) = filter else {
+            return false;
+        };
+        let targets = find_legal_targets(state, filter, ai, *object_id);
+        !targets.is_empty()
+            && targets.iter().all(|target| match target {
+                TargetRef::Object(id) => {
+                    forecast.worth(*id, redirect) == CounterWorth::NoGain
+                        || (own_spells_are_no_target && is_own_stack_spell(state, ai, *id))
+                }
+                TargetRef::Player(_) => false,
+            })
+    });
+    let draws = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Draw { .. }));
+    no_target_gains && !cast_may_pay(state, ai, spell, draws.then_some(TriggerMode::Drawn))
+}
+
+/// Whether casting the counter `spell` may pay `ai` something whatever becomes
+/// of its target. `resolution_event` is what the spell does besides countering;
+/// a trigger of the AI's side on it counts too.
+fn cast_may_pay(
+    state: &GameState,
+    ai: PlayerId,
+    spell: &GameObject,
+    resolution_event: Option<TriggerMode>,
+) -> bool {
+    state.players[ai.0 as usize].hand.iter().any(|id| {
+        *id != spell.id
+            && state
+                .objects
+                .get(id)
+                .is_some_and(|card| object_has_cast_history_keyword(state, card))
+    }) || state
+        .battlefield
+        .iter()
+        .any(|source| synthetic_keyword_spell_cast_trigger_applies(state, *source, ai, spell.id))
+        || battlefield_active_triggers(state).any(|(source, active)| {
+            let definition = active.definition;
+            trigger_definition_functions_in_zone(definition, Zone::Battlefield)
+                && (cast_trigger_may_pay(state, ai, spell, source, definition)
+                    || (resolution_event.as_ref() == Some(&definition.mode)
+                        && !players::is_opponent(state, ai, source.controller)))
+        })
+}
+
+/// Whether `definition`, on the permanent `source`, may trigger when `ai` casts
+/// the counter `spell` and pay it. A trigger counts unless a fact read here rules
+/// it out, so an unread condition counts as met.
+fn cast_trigger_may_pay(
+    state: &GameState,
+    ai: PlayerId,
+    spell: &GameObject,
+    source: &GameObject,
+    definition: &TriggerDefinition,
+) -> bool {
+    let ai_acts = match definition.mode {
+        TriggerMode::SpellCast
+        | TriggerMode::SpellCastOrCopy
+        | TriggerMode::SpellAbilityCast
+        | TriggerMode::PlayCard
+        | TriggerMode::CommitCrime => {
+            scope_covers_cast_by(state, definition, source.controller, ai)
+        }
+        // For this mode the countering player is in `valid_source`.
+        TriggerMode::Countered => {
+            source.controller == ai
+                && matches!(
+                    &definition.valid_source,
+                    Some(TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::You),
+                        ..
+                    }))
+                )
+        }
+        _ => false,
+    };
+    if !ai_acts
+        || trigger_is_proven_irrelevant(spell, definition)
+        || !definition
+            .spell_cast_origin
+            .matches_cast_origin(Some(spell.zone))
+    {
+        return false;
+    }
+    if let Some(TriggerConstraint::NthSpellThisTurn {
+        n,
+        comparator,
+        filter: None,
+    }) = &definition.constraint
+    {
+        // This cast is recorded before the engine counts.
+        let casts = state
+            .spells_cast_this_turn_by_player
+            .get(&ai)
+            .map_or(0, |spells| spells.len());
+        if !comparator.evaluate(casts as i32 + 1, *n as i32) {
+            return false;
+        }
+    }
+    !players::is_opponent(state, ai, source.controller)
+        || definition
+            .execute
+            .as_ref()
+            .is_some_and(|ability| pays_triggering_player(ability))
+}
+
+/// Whether `ability` gives cards, life or tokens to the player whose action
+/// triggered it.
+fn pays_triggering_player(ability: &AbilityDefinition) -> bool {
+    visit_ability_def(ability, &mut |effect| match effect {
+        Effect::Draw {
+            target: TargetFilter::TriggeringPlayer,
+            ..
+        }
+        | Effect::GainLife {
+            player: TargetFilter::TriggeringPlayer,
+            ..
+        }
+        | Effect::Token {
+            owner: TargetFilter::TriggeringPlayer,
+            ..
+        } => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
 }
 
 /// Conservative root-only proof for ordinary casts whose complete direct effect
@@ -573,7 +792,7 @@ fn cast_has_relevant_payoff(
         .get(&caster)
         .map_or(0, |spells| spells.len());
 
-    // CR 502.2a + CR 731.2a + CR 731.2b: with shared team turns, Day/Night reads the most
+    // CR 502.2a + CR 732.2a + CR 732.2b: with shared team turns, Day/Night reads the most
     // spells any one member of the active team cast (`day_night::record_previous_turn`).
     // Whether this cast moves that across a threshold depends on the caster's team and the
     // teammates' own counts, which this narrow check does not model, so a cast by a player
@@ -1076,6 +1295,127 @@ fn accepted_zero_recipient(
 }
 
 fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bool {
+    has_functioning_trigger(state, spell_id, |spell, definition| {
+        !trigger_is_proven_irrelevant(spell, definition)
+    })
+}
+
+/// Whether casting or activating `spell_id` may make an ability trigger.
+///
+/// CR 603.2b: an "at the beginning of" ability triggers because its phase or step
+/// begins, so no commitment causes it. What it reads when it triggers is not asked
+/// here, so a caller may weigh a candidate by this but not forbid it
+/// ([`cast_may_pay_off_elsewhere`] is the check for that).
+///
+/// CR 603.7a: a delayed trigger (Glimpse of Nature) belongs to no object, and what it
+/// waits for is not read, so any one counts.
+pub(crate) fn cast_may_fire_trigger(state: &GameState, spell_id: ObjectId) -> bool {
+    !state.delayed_triggers.is_empty()
+        || has_functioning_trigger(state, spell_id, |spell, definition| {
+            !matches!(definition.mode, TriggerMode::Phase)
+                && !trigger_is_proven_irrelevant(spell, definition)
+        })
+}
+
+/// Whether casting `spell_id` may be worth it even if the spell's own instructions do
+/// nothing. A caller may forbid a cast when this is `false`.
+///
+/// Beyond [`cast_may_fire_trigger`], this counts what the cast itself sets off (CR 601.2i:
+/// cascade, storm, "when you cast this spell"), a card that is used again from the
+/// graveyard, and an "at the beginning of" ability of the caster's that reads what was
+/// cast this turn (Arclight Phoenix). It also counts a cast that is still open to become
+/// something else: the other half of a split card (CR 709.3), or an overload, which
+/// reaches what can't be targeted (CR 702.96b).
+pub(crate) fn cast_may_pay_off_elsewhere(state: &GameState, spell_id: ObjectId) -> bool {
+    let Some(spell) = state.objects.get(&spell_id) else {
+        return true;
+    };
+    let caster = spell.controller;
+    cast_may_fire_trigger(state, spell_id)
+        || cast_spell_face_choice_available(spell)
+        || active_trigger_definitions(state, spell)
+            .any(|active| trigger_definition_functions_in_zone(active.definition, Zone::Stack))
+        || effective_spell_keywords(state, caster, spell_id)
+            .iter()
+            .any(|keyword| {
+                matches!(
+                    keyword,
+                    Keyword::Cascade
+                        | Keyword::Storm
+                        | Keyword::Ripple(_)
+                        | Keyword::Casualty(_)
+                        | Keyword::Conspire
+                        | Keyword::Replicate(_)
+                        | Keyword::Demonstrate
+                        | Keyword::Flashback(_)
+                        | Keyword::JumpStart
+                        | Keyword::Retrace
+                        | Keyword::Escape(_)
+                        | Keyword::Harmonize(_)
+                        | Keyword::Dredge(_)
+                        | Keyword::Overload(_)
+                )
+            })
+        || state.objects.values().any(|object| {
+            object.controller == caster
+                && object.zone != Zone::Library
+                && active_trigger_definitions(state, object).any(|active| {
+                    matches!(active.definition.mode, TriggerMode::Phase)
+                        && trigger_definition_functions_in_zone(active.definition, object.zone)
+                        && trigger_reads_spells_cast_this_turn(active.definition)
+                })
+        })
+}
+
+/// Whether the trigger's condition or its effects count the spells cast this turn.
+/// [`trigger_definition_has_cast_unstable_consumer`] is no substitute: it holds for
+/// almost every "at the beginning of" trigger, Phyrexian Arena's included.
+fn trigger_reads_spells_cast_this_turn(
+    definition: &engine::types::ability::TriggerDefinition,
+) -> bool {
+    let counts_spells = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| {
+            matches!(
+                qty,
+                QuantityRef::SpellsCast {
+                    window: TurnWindow::ThisTurn,
+                    ..
+                } | QuantityRef::DistinctCardTypes {
+                    source: CardTypeSetSource::TurnJournal {
+                        journal: TurnJournalKind::SpellsCast,
+                        ..
+                    }
+                }
+            )
+        })
+    };
+    definition.condition.as_ref().is_some_and(|condition| {
+        condition.any_leaf(|leaf| match leaf {
+            TriggerCondition::QuantityComparison { lhs, rhs, .. } => {
+                counts_spells(lhs) || counts_spells(rhs)
+            }
+            TriggerCondition::CastSpellThisTurn { .. } => true,
+            _ => false,
+        })
+    }) || definition.execute.as_deref().is_some_and(|execute| {
+        collect_definition_effects_with(execute, ModeWalk::All)
+            .into_iter()
+            .any(|effect| {
+                let mut counted = false;
+                effect.for_each_quantity_expr(&mut |expr| counted |= counts_spells(expr));
+                counted
+            })
+    })
+}
+
+fn has_functioning_trigger(
+    state: &GameState,
+    spell_id: ObjectId,
+    is_relevant: fn(
+        &engine::game::game_object::GameObject,
+        &engine::types::ability::TriggerDefinition,
+    ) -> bool,
+) -> bool {
     let Some(spell) = state.objects.get(&spell_id) else {
         return true;
     };
@@ -1085,8 +1425,8 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
         return true;
     }
 
-    let battlefield_relevant = battlefield_active_triggers(state)
-        .any(|(_, active)| !trigger_is_proven_irrelevant(spell, active.definition));
+    let battlefield_relevant =
+        battlefield_active_triggers(state).any(|(_, active)| is_relevant(spell, active.definition));
     if battlefield_relevant {
         return true;
     }
@@ -1098,7 +1438,7 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
         ) && spell_identity_is_available_to_caster(state, spell.controller, object)
             && active_trigger_definitions(state, object).any(|active| {
                 trigger_definition_functions_in_zone(active.definition, object.zone)
-                    && !trigger_is_proven_irrelevant(spell, active.definition)
+                    && is_relevant(spell, active.definition)
             })
     })
 }
@@ -1146,7 +1486,7 @@ fn trigger_is_proven_irrelevant(
             && definition.valid_card == Some(TargetFilter::SelfRef))
 }
 
-fn target_filter_is_proven_disjoint_from_spell(
+pub(crate) fn target_filter_is_proven_disjoint_from_spell(
     filter: &TargetFilter,
     spell: &engine::game::game_object::GameObject,
 ) -> bool {
@@ -1804,11 +2144,14 @@ fn target_choice_penalty(
     let effects = ctx.effects();
 
     // Pumping a tapped creature not participating in combat deals no combat benefit.
-    // CR 508.1d / CR 509.1a: Both attackers and blockers can benefit from pump.
+    // CR 508.1a + CR 509.1a: a tapped creature can't attack, but a nonactive
+    // player's may still block if a static permits it.
     let is_pump = effects.iter().any(|e| matches!(e, Effect::Pump { .. }));
     if is_pump {
         if let Some(object) = ctx.state.objects.get(object_id) {
-            if object.tapped {
+            let may_still_block = object.controller != ctx.state.active_player
+                && !tapped_status_bars_block(ctx.state, object);
+            if object.tapped && !may_still_block {
                 let in_combat = ctx.state.combat.as_ref().is_some_and(|c| {
                     c.attackers.iter().any(|a| a.object_id == *object_id)
                         || c.blocker_to_attacker.contains_key(object_id)

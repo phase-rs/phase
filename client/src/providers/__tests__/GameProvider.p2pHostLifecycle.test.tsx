@@ -28,6 +28,7 @@ type TestP2PHostAdapter = {
   dispose: () => void;
   initialize: () => Promise<void>;
   onEvent: (listener: unknown) => () => void;
+  getPlayerSlots: () => { playerId: number; name: string }[];
 };
 
 const {
@@ -61,6 +62,7 @@ const {
         if (disposed) throw new Error("P2P host adapter has been disposed");
       }),
       onEvent: vi.fn(() => vi.fn()),
+      getPlayerSlots: vi.fn(() => []),
     };
     adapters.push(adapter);
     return adapter;
@@ -433,6 +435,22 @@ describe("GameProvider P2P host lifecycle", () => {
     expect(announcedSince(waiting)).toHaveLength(1);
     listener({ type: "error", message: "the engine stopped" });
     expect(announcedSince(waiting)).toEqual([]);
+  });
+
+  it("restores the seat names from a claimed host after a replay cleared them", async () => {
+    const adapter = createAdapter();
+    vi.mocked(adapter.getPlayerSlots).mockReturnValue([
+      { playerId: 0, name: "Ada" },
+      { playerId: 1, name: "Grace" },
+      { playerId: 2, name: "" },
+    ]);
+    multiplayerStore.playerNames = new Map();
+    takeActiveP2PHost.mockReturnValueOnce(adapter);
+
+    render(<GameProvider gameId="p2p-game" mode="p2p-host"><div /></GameProvider>);
+
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalled());
+    expect(multiplayerStore.playerNames).toEqual(new Map([[0, "Ada"], [1, "Grace"]]));
   });
 
   it("claims seat zero before a pre-game host can replay an identity event", async () => {

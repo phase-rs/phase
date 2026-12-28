@@ -29,14 +29,16 @@ pub(crate) fn parse_typed_you_control(
             // subject. A well-formed single-subject predicate always starts with
             // a verb (get/gets/has/have/gain/gains) right after "you control ",
             // never the conjunction "and" — so a leading "and " means this
-            // positional split guessed wrong and the real subject is compound
-            // (Dune Chanter: "Lands you control and land cards you own that
-            // aren't on the battlefield are Deserts..."). Decline so dispatch
-            // falls through to a handler that resolves the whole compound
-            // subject correctly (`parse_contextual_continuous_subject_static` for
-            // get/has predicates, `parse_subject_additive_type_static` for
-            // are/is predicates) instead of treating the second conjunct as
-            // unparsed predicate noise that `parse_continuous_gets_has`'s lenient
+            // positional split guessed wrong and the real subject is compound.
+            // (Dune Chanter's "Lands you control and land cards you own that
+            // aren't on the battlefield are Deserts..." has this shape, but
+            // `parse_compound_owned_card_type_static` takes it earlier in
+            // dispatch.) Decline so dispatch falls through to a handler that
+            // resolves the whole compound subject correctly
+            // (`parse_contextual_continuous_subject_static` for get/has
+            // predicates, `parse_subject_additive_type_static` for are/is
+            // predicates) instead of treating the second conjunct as unparsed
+            // predicate noise that `parse_continuous_gets_has`'s lenient
             // `parse_additive_type_clause` fallback can scan past
             // and silently drop.
             if tag::<_, _, OracleError<'_>>("and ")
@@ -335,10 +337,17 @@ pub(crate) fn parse_typed_you_control(
                 } else if let Some(base) = bulk_type_subject_base(descriptor) {
                     TargetFilter::Typed(base.controller(ControllerRef::You))
                 } else if is_capitalized_words(descriptor) {
+                    // CR 109.2: a leading "Each"/"All" ranges over the permanents of
+                    // the subtype and is no part of its name (Depala, Pilot
+                    // Exemplar: "Each Vehicle you control").
+                    let descriptor_tp = TextPair::new(descriptor, &desc_lower);
+                    let noun = nom_tag_tp(&descriptor_tp, "each ")
+                        .or_else(|| nom_tag_tp(&descriptor_tp, "all "))
+                        .map_or(descriptor, |rest_tp| rest_tp.original);
                     // CR 205.3m: Normalize plural subtypes to canonical singular form
-                    let subtype_name = parse_subtype(descriptor)
+                    let subtype_name = parse_subtype(noun)
                         .map(|(canonical, _)| canonical)
-                        .unwrap_or_else(|| descriptor.trim_end_matches('s').to_string());
+                        .unwrap_or_else(|| noun.trim_end_matches('s').to_string());
                     TargetFilter::Typed(
                         typed_filter_for_subtype(&subtype_name).controller(ControllerRef::You),
                     )
@@ -1823,6 +1832,81 @@ mod attachment_subject_tests {
                 ContinuousModification::AddPower { value: 2 },
                 ContinuousModification::AddToughness { value: 0 },
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod subject_descriptor_tests {
+    use super::*;
+
+    fn assert_affects_controlled(line: &str, subject: TypedFilter) -> StaticDefinition {
+        let parsed = parse_static_line(line).expect(line);
+        assert_eq!(
+            parsed.affected,
+            Some(TargetFilter::Typed(subject.controller(ControllerRef::You))),
+            "{line}"
+        );
+        parsed
+    }
+
+    /// SHAPE — CR 109.2: "Each"/"All" ranges over the permanents of a subtype and
+    /// is no part of its name (Ekthi, Contaminator Priest; Skeletal Swarming; Rin
+    /// and Seri, Inseparabler; Depala, Pilot Exemplar).
+    #[test]
+    fn quantified_subtype_subjects_name_the_bare_subtype() {
+        for (line, subject) in [
+            (
+                "Each Equipment you control has living weapon.",
+                TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".into()),
+            ),
+            (
+                "Each Skeleton you control has trample, attacks each combat if able, and gets +X/+0, where X is the number of other Skeletons you control.",
+                TypedFilter::creature().subtype("Skeleton".into()),
+            ),
+            (
+                "All Cats you control are Dogs in addition to their other types.",
+                TypedFilter::creature().subtype("Cat".into()),
+            ),
+        ] {
+            assert_affects_controlled(line, subject);
+        }
+
+        let depala = assert_affects_controlled(
+            "Each Vehicle you control gets +1/+1 as long as it's a creature.",
+            TypedFilter::new(TypeFilter::Artifact).subtype("Vehicle".into()),
+        );
+        assert_eq!(
+            depala.condition,
+            Some(StaticCondition::RecipientMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+            })
+        );
+    }
+
+    /// SHAPE — CR 205.3b + CR 205.3m: two creature types named back to back are two
+    /// requirements (Broodwarden); "Time Lord" is one type of two words.
+    #[test]
+    fn adjacent_subtypes_are_separate_requirements() {
+        assert_eq!(
+            typed_filter_for_subtype("Time Lord"),
+            TypedFilter::creature().subtype("Time Lord".into())
+        );
+        assert_affects_controlled(
+            "Eldrazi Spawn creatures you control get +2/+1.",
+            TypedFilter::creature()
+                .subtype("Eldrazi".into())
+                .subtype("Spawn".into()),
+        );
+    }
+
+    /// SHAPE — CR 700.6: historic is a quality, not a subtype (On the Shoulders of
+    /// Giants).
+    #[test]
+    fn historic_subject_is_a_quality() {
+        assert_affects_controlled(
+            "Historic creatures you control have flying.",
+            TypedFilter::creature().properties(vec![FilterProp::Historic]),
         );
     }
 }

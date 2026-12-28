@@ -3,6 +3,7 @@ import {
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
+import { arrivalArtAim } from "../arrivalArt.ts";
 import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardLanding.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
@@ -42,7 +43,7 @@ export const presentBoardFlight = (
   const event = effect.event;
   if (event.type !== "SpellCast" && event.type !== "StackPushed" && event.type !== "ZoneChanged"
     && event.type !== "SpellCastCancelled") return false;
-  // CR 733.1: a cancelled cast leaves from the copy held in the stack slot (the
+  // CR 734.1: a cancelled cast leaves from the copy held in the stack slot (the
   // pending cast hold), else from the stack entry/tab pose, when the stack is shown.
   const cancelling = event.type === "SpellCastCancelled";
   const post = useAnimationStore.getState().animationNewState;
@@ -107,7 +108,7 @@ export const presentBoardFlight = (
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
-  const launch = (aim: () => CardPose | null): boolean => {
+  const launch = (aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"]): boolean => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
       return false;
@@ -117,6 +118,7 @@ export const presentBoardFlight = (
     context.classic.spawnCastArc(startFace, mode, spec.pace, {
       objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
       flight: spec,
+      artAim,
       timing: context.boardTiming,
       launchPlacement: placementAtLaunch,
       ...(waitForAim && { waitForAim }),
@@ -141,8 +143,22 @@ export const presentBoardFlight = (
         return;
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
-      else if (spec.arrivalOnly || !from) playCardLanding(surface, spec.pace, snapshotSeq, context.presentationLifetime);
-      else launch(() => viewportCardPose(surface));
+      else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
+      else {
+        let alone = true;
+        for (const other of presentedEvents ?? []) {
+          if (((other.type === "ZoneChanged" && other.data.to === "Battlefield") || other.type === "TokenCreated")
+            && other.data.object_id !== objectId) {
+            alone = false;
+            break;
+          }
+        }
+        const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
+          && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
+        const artAim = alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
+          ? arrivalArtAim(surface, gameState?.objects[objectId], context.presentationLifetime) : undefined;
+        launch(() => viewportCardPose(surface), artAim);
+      }
     }, releaseVeil);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or

@@ -77,6 +77,7 @@ export default defineConfig({
     __SCRYFALL_PRINTINGS_URL__: JSON.stringify("/scryfall-printings.json"),
     __SCRYFALL_PRINTINGS_SINGLETONS_URL__: JSON.stringify("/scryfall-printings-singletons.json"),
     __SCRYFALL_SETS_URL__: JSON.stringify("/scryfall-sets.json"),
+    __SET_LIST_URL__: JSON.stringify("/set-list.json"),
     __DRAFT_POOLS_URL__: JSON.stringify("/draft-pools.json"),
     __DECKS_URL__: JSON.stringify("/decks.json"),
     __CARD_DATA_URL__: JSON.stringify("/card-data.json"),
@@ -134,6 +135,10 @@ export default defineConfig({
     exclude: ["src/**/*.integration.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
     pool: "threads",
+    // The default 5 s is shorter than real work takes on a busy machine: a synchronous source scan on the default has
+    // run 8.0 s there, where GitHub's slowest test on the default takes about 2.9 s. A test that really hangs is
+    // reported this much later. Tests that set their own limit keep it.
+    testTimeout: 15_000,
     coverage: {
       enabled: !coverageExplicitlyDisabled,
       provider: "v8",

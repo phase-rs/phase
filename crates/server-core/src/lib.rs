@@ -64,9 +64,9 @@ pub use p2p_backup_guard::{
 };
 pub use persist::{restored_draft_lobby_register_request, PersistedLobbyMeta, PersistedSession};
 pub use protocol::{
-    AiSeatRequest, ClientMessage, CurrentTerminalDelivery, DeckChoice, DeckData, LobbyGame,
-    PlayerSlotInfo, SeatKind, SeatMutation, SeatView, ServerMessage, TerminalBootstrapRequest,
-    TerminalCredential, TerminalDeliveryId, TerminalMatchDisplay,
+    AiSeatRequest, AwaitedSeat, ClientMessage, CurrentTerminalDelivery, DeckChoice, DeckData,
+    LobbyGame, PlayerSlotInfo, SeatKind, SeatMutation, SeatView, ServerMessage,
+    TerminalBootstrapRequest, TerminalCredential, TerminalDeliveryId, TerminalMatchDisplay,
 };
 pub use reconnect::ReconnectManager;
 pub use seat_mutation_wire_guard::guard_seat_mutation;

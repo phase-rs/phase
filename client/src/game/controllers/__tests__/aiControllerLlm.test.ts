@@ -431,6 +431,7 @@ describe("LLM-driven AI seats", () => {
   it("routes a persisted default through request, transport, binding and dispatch for an unbound seat", async () => {
     const id = useLlmStore.getState().addProfile({
       provider: "OpenAi", model: "gpt-5", apiKey: "default-key", enabled: true,
+      maxOutputTokens: 8000,
     });
     useLlmStore.getState().setDefaultOpponentProfileId(id);
     expect(useLlmStore.getState().seatBindings[0]).toBeUndefined();
@@ -470,7 +471,9 @@ describe("LLM-driven AI seats", () => {
       "Hard", 1, expect.any(String), "[]", 0, ANY_CLOCK,
     );
     const endpointJson = buildLlmDecisionRequest.mock.calls[0]?.[2] ?? "";
-    expect(JSON.parse(endpointJson)).toMatchObject({ provider: "OpenAi", apiKey: "default-key" });
+    expect(JSON.parse(endpointJson)).toMatchObject({
+      provider: "OpenAi", apiKey: "default-key", maxOutputTokens: 8000,
+    });
     expect(llmMocks.executeLlmRequest).toHaveBeenCalledWith(HTTP_SPEC, expect.anything());
     expect(getAiActionProposalFromLlmResponse).toHaveBeenCalledWith(
       1, "default-fp", null, "OpenAi", 200, '{"choice":1}', ANY_CLOCK,
@@ -1415,7 +1418,7 @@ describe("LLM seats on a message thread", () => {
   });
 
   it("asks a decision for a seat another seat controls as the controlling seat, with its profile", async () => {
-    // CR 723.5: while P2 controls P1's turn, P2 makes P1's decisions, and the
+    // CR 724.5: while P2 controls P1's turn, P2 makes P1's decisions, and the
     // engine names P2 as the seat that submits them (`priority_player`).
     const owner = useLlmStore.getState().addProfile({
       name: "Owner", model: "gpt-5", apiKey: "owner-key", enabled: true,

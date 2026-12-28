@@ -129,7 +129,7 @@ pub fn resolve(
     // above into `resolve_all`, a non-targeting battlefield sweep with no
     // referent to pin.
     //
-    // `flip_permanent.rs` (CR 701.28a: converting follows CR 701.27a–f) CARRIES
+    // `flip_permanent.rs` (CR 701.28a: converting follows CR 701.27a–g) CARRIES
     // THE SAME DEFECT, STILL LIVE. This is a DEFERRAL, NOT A DIVERGENCE: the two
     // modules are not making different choices, one of them simply has not been
     // fixed yet. It is the SAME MECHANISM, not an analogous one —
@@ -172,19 +172,19 @@ pub fn resolve(
         return Ok(());
     }
 
-    // CR 701.27c: If a spell or ability instructs a player to transform a
+    // CR 701.27d: If a spell or ability instructs a player to transform a
     // permanent that isn't represented by a DOUBLE-FACED TOKEN OR A double-faced
     // card, nothing happens. (The `?` on `transform_permanent` below is retained
     // deliberately — DW#6 in the PR body, the deferred question of whether a
     // non-double-faced subject should keep propagating an error here or become
-    // the silent CR 701.27c no-op the rule describes. This change alters WHICH
+    // the silent CR 701.27d no-op the rule describes. This change alters WHICH
     // object can reach that error: for Runo / Delver / Sidequest it REMOVES one, because
     // the old positional subject was an off-battlefield card (the library for
     // Runo and Delver, the hand for Sidequest). The suite-wide scan found
     // no new reachability, which is evidence for the defer, not proof.)
     let object_id = match subjects.as_slice() {
         [object_id] => *object_id,
-        // CR 400.7 + CR 701.27f: no bound object — either the printed no-target
+        // CR 400.7 + CR 701.27g: no bound object — either the printed no-target
         // self-transform, or a `SelfRef` whose source is no longer current,
         // which `resolved_targets` reports as an EMPTY list. Both land on
         // `source_id` and are then filtered by `self_transform_is_stale` below,
@@ -212,7 +212,7 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 701.27f + CR 701.28e: A self-transform (or convert) instruction does
+/// CR 701.27g + CR 701.28f: A self-transform (or convert) instruction does
 /// nothing if the source is no longer the object that put the ability on the
 /// stack (CR 400.7), or has already transformed or converted since then. The
 /// resolver and the optional-effect feasibility check both ask this.
@@ -237,8 +237,8 @@ pub(crate) fn self_transform_is_stale(
 /// CR 608.2d: "you may transform/convert ~" cannot be chosen when doing so is
 /// impossible: the source left or already transformed (`self_transform_is_stale`),
 /// or `transform::can_transform` — the reducer's own authority — says the
-/// instruction would do nothing (no other face, CR 701.27c + CR 701.28c, e.g. a
-/// nontoken copy of the card; or a "can't transform" effect, CR 701.28f).
+/// instruction would do nothing (no other face, CR 701.27d + CR 701.28d, e.g. a
+/// nontoken copy of the card; or a "can't transform" effect, CR 701.28g).
 pub(crate) fn optional_self_transform_is_impossible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -253,7 +253,7 @@ pub(crate) fn optional_self_transform_is_impossible(
 /// enumerates the resolved population filter over the battlefield and turns each
 /// matching permanent over, mirroring `tap_untap::resolve_all`.
 ///
-/// CR 701.27a + CR 701.27c: "all X" matches mostly SINGLE-FACED permanents, but
+/// CR 701.27a + CR 701.27d: "all X" matches mostly SINGLE-FACED permanents, but
 /// only permanents represented by double-faced tokens/cards can transform, and a
 /// permanent that can't transform does nothing. The matched population is
 /// therefore PRE-FILTERED to double-faced permanents (the authoritative
@@ -277,13 +277,13 @@ fn resolve_all(
         .filter(|id| {
             crate::game::filter::matches_target_filter(state, *id, &effective_filter, &ctx)
         })
-        // CR 701.27a + CR 701.27c: only double-faced permanents can transform;
+        // CR 701.27a + CR 701.27d: only double-faced permanents can transform;
         // every other match does nothing (never an error).
         .filter(|id| state.objects.get(id).is_some_and(is_double_faced_permanent))
         .collect();
 
     for obj_id in matching {
-        // CR 701.27c: never `?`-propagate — a permanent that can't transform
+        // CR 701.27d: never `?`-propagate — a permanent that can't transform
         // (CantTransform static, meld, or a filtered-in edge) is a per-object
         // no-op, so a single failure must not abort the remaining population.
         let _ = transform_permanent(state, obj_id, events);
@@ -370,7 +370,7 @@ mod tests {
             strive_cost: None,
             casting_restrictions: vec![],
             casting_options: vec![],
-            // CR 712.16: a transform DFC records the Transform layout on its back
+            // CR 712.7: a transform DFC records the Transform layout on its back
             // face so `is_double_faced_permanent` recognizes it (the mass-transform
             // resolver pre-filters on that authority).
             layout_kind: Some(crate::types::card::LayoutKind::Transform),
@@ -499,7 +499,7 @@ mod tests {
 
         assert!(
             state.objects[&source_id].transformed,
-            "CR 701.27f: the second self-transform instruction must be ignored"
+            "CR 701.27g: the second self-transform instruction must be ignored"
         );
         assert_eq!(state.objects[&source_id].name, "Phyrexian Token");
         assert_eq!(
@@ -655,7 +655,7 @@ mod tests {
 
         assert!(
             state.objects[&source_id].transformed,
-            "CR 701.27f: a delayed self-transform must be ignored if its source transformed since the delayed ability was created"
+            "CR 701.27g: a delayed self-transform must be ignored if its source transformed since the delayed ability was created"
         );
         assert_eq!(state.objects[&source_id].transformation_count, 1);
     }
@@ -871,7 +871,7 @@ mod tests {
         );
     }
 
-    /// B2 (issue #6403, CR 701.27c): "all X" matches mostly SINGLE-FACED
+    /// B2 (issue #6403, CR 701.27d): "all X" matches mostly SINGLE-FACED
     /// permanents. A single-faced Human in the population must NOT abort
     /// resolution — the DFC transforms, the non-DFC does nothing. Reverting the
     /// `resolve_all` DFC pre-filter (letting `transform_permanent`'s "no back
@@ -900,7 +900,7 @@ mod tests {
         let mut events = Vec::new();
 
         resolve(&mut state, &ability, &mut events)
-            .expect("a non-DFC Human in the population must not error (CR 701.27c)");
+            .expect("a non-DFC Human in the population must not error (CR 701.27d)");
 
         assert!(
             state.objects[&dfc_human].transformed,
@@ -908,11 +908,11 @@ mod tests {
         );
         assert!(
             !state.objects[&single_human].transformed,
-            "the single-faced Human is untouched (CR 701.27c)"
+            "the single-faced Human is untouched (CR 701.27d)"
         );
     }
 
-    /// CR 201.5 + CR 701.27a + CR 701.27c: a printed self-transform handed ONLY a
+    /// CR 201.5 + CR 701.27a + CR 701.27d: a printed self-transform handed ONLY a
     /// player target transforms its own source.
     ///
     /// SEMANTIC WIDENING — deliberate, and this is its rule basis. Before this
@@ -932,7 +932,7 @@ mod tests {
     ///
     /// CR 201.5 settles what the subject is: the printed name binds the ability's
     /// source, so the handed player was never a candidate subject. CR 701.27a then
-    /// turns that source over, and CR 701.27c names the ONLY thing that stops it —
+    /// turns that source over, and CR 701.27d names the ONLY thing that stops it —
     /// a permanent not represented by a double-faced token or a double-faced card
     /// does nothing. Nothing in the rules makes a stray player target abort a
     /// printed self-transform, so `InvalidParam` was the wrong outcome, not a

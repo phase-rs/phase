@@ -845,7 +845,7 @@ pub fn resolve(
                 && pins_object_anaphor
                 && ability.context.forwarded_result_context.is_none()
         });
-        // CR 730.3 + CR 730.3c + CR 609.3: a merged permanent's departure made
+        // CR 731.3 + CR 731.3c + CR 609.3: a merged permanent's departure made
         // several objects, and "it" finds all of them. Bind each component
         // the departure split out now, while the departure is still the
         // current event, so a survivor that moves again cannot hide them.
@@ -1245,12 +1245,20 @@ pub fn resolve(
             }
         }
         delayed_ability.set_trigger_source_recursive(source_context);
+        // CR 603.7d + CR 603.7e: the delayed ability is controlled by the player
+        // who controlled its creator as it resolved. The source-context setter
+        // stamps the source's controller, which is another player when the creator
+        // is a copy of a triggered ability (CR 707.10: Return the Favor on
+        // Ashling, the Limitless).
+        delayed_ability.set_ability_controller_recursive(
+            ability.original_controller.unwrap_or(ability.controller),
+        );
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.
     let copied_face = crate::game::token_presets::token_face(state, ability).cloned();
     delayed_ability.set_copied_face_recursive(copied_face);
 
-    // CR 701.27f: A delayed triggered ability may transform its source only if
+    // CR 701.27g: A delayed triggered ability may transform its source only if
     // that permanent has not transformed or converted since the delayed
     // ability was created. Capture the generation here, not when it fires.
     let source = state
@@ -1425,7 +1433,7 @@ fn creation_event_subject(
     })
 }
 
-/// CR 730.3c + CR 609.3: whether the delayed payload's root operation can carry
+/// CR 731.3c + CR 609.3: whether the delayed payload's root operation can carry
 /// several returned objects through a pause. Only `ChangeZone`'s targeted loop
 /// stashes its unprocessed members in `PendingChangeZoneIteration.remaining` and
 /// resumes them after a choice; `Bounce` is deliberately excluded because it
@@ -3374,8 +3382,10 @@ mod tests {
 
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: ObjectId(7),
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         });
         assert_eq!(triggering_source_destination_zone(&state), None);
     }
@@ -6232,7 +6242,7 @@ mod tests {
         }
     }
 
-    /// G1-G5 — CR 603.7c + CR 400.7e + CR 730.3c: the creation-referent binding
+    /// G1-G5 — CR 603.7c + CR 400.7e + CR 731.3c: the creation-referent binding
     /// (arrival pin, merged components) acts only for a phase-delayed payload
     /// inside the parent-target arm's own pin gate, for a referent the creation
     /// event supplied, and adds components only for a resumable `ChangeZone`

@@ -425,14 +425,11 @@ fn split_token_except_clause<'a>(
     let mut extra_keywords = Vec::new();
     let mut additional_modifications = Vec::new();
     match super::become_copy_except::parse_except_clause(&except_lower, card_name, ctx) {
-        Some((_, modifications)) => {
-            for modification in modifications {
-                match modification {
-                    ContinuousModification::AddKeyword { keyword } => extra_keywords.push(keyword),
-                    other => additional_modifications.push(other),
-                }
-            }
-        }
+        Some((_, modifications)) => push_token_copy_exceptions(
+            modifications,
+            &mut extra_keywords,
+            &mut additional_modifications,
+        ),
         // A clause that is *only* a literal name override (no other recognised
         // body) still yields the rename — don't discard it.
         None if name_override.is_none() => return (head, Vec::new(), Vec::new()),
@@ -443,6 +440,22 @@ fn split_token_except_clause<'a>(
         additional_modifications.push(ContinuousModification::SetName { name });
     }
     (head, extra_keywords, additional_modifications)
+}
+
+/// CR 707.9a: route a token copy's exceptions into the two fields
+/// `Effect::CopyTokenOf` keeps for them: keyword grants in `extra_keywords`,
+/// everything else in `additional_modifications`.
+pub(super) fn push_token_copy_exceptions(
+    modifications: Vec<ContinuousModification>,
+    extra_keywords: &mut Vec<Keyword>,
+    additional_modifications: &mut Vec<ContinuousModification>,
+) {
+    for modification in modifications {
+        match modification {
+            ContinuousModification::AddKeyword { keyword } => extra_keywords.push(keyword),
+            other => additional_modifications.push(other),
+        }
+    }
 }
 
 /// CR 201.5c + CR 707.9b: peel a literal `"<possessive> name is <X>"`

@@ -1,4 +1,4 @@
-//! CR 111.1 + CR 704.5g + CR 732.2a (issue #10192): A token minted during a loop period is
+//! CR 111.1 + CR 704.5g + CR 733.2a (issue #10192): A token minted during a loop period is
 //! growth, not a spent driving resource. When it enters with damage marked on it (e.g.,
 //! Marauding Raptor dealing 2 damage to each entering creature), the period offer sign check
 //! (`period_sign_check` -> `driving_resources_non_decreasing`) must restrict its per-object
@@ -104,7 +104,7 @@ fn drive_recast_to_offer(
     false
 }
 
-/// CR 111.1 + CR 704.5g + CR 732.2a (issue #10192): When an optional token-growth loop mints a
+/// CR 111.1 + CR 704.5g + CR 733.2a (issue #10192): When an optional token-growth loop mints a
 /// token that enters with damage marked on it (Marauding Raptor dealing 2 damage to each entering
 /// Saproling token, which survives at 3/3 under Glorious Anthem + Gaea's Anthem), `period_sign_check`
 /// must exclude the newly minted token's entry damage and offer the loop as unbounded rather than
@@ -213,7 +213,7 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
     );
 }
 
-/// CR 704.5g + CR 732.2a (issue #10192 control): damage accumulating on PERMANENTS THAT PERSIST
+/// CR 704.5g + CR 733.2a (issue #10192 control): damage accumulating on PERMANENTS THAT PERSIST
 /// across the compared frames is a spent driving resource, so the newly-minted-token exclusion
 /// must not over-exclude it.
 ///
@@ -228,7 +228,7 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
 /// survives every compared frame, exactly the shape that the minted-token exclusion must NOT hide.
 ///
 /// The offer is asserted unconditionally: a counted loop this shape must still be offered (CR
-/// 732.2a permits "a loop that repeats a specified number of times"), and the offer must be the
+/// 733.2a permits "a loop that repeats a specified number of times"), and the offer must be the
 /// bounded one — counted, with empty unbounded axes. Suppressing shortcut offers entirely would
 /// leave the loop unprompted and must fail here.
 #[test]
@@ -300,7 +300,7 @@ fn persisting_permanent_damage_is_never_offered_unbounded() {
             }
         }
     }
-    // CR 704.5g + CR 732.2a: the offer is unconditional — a counted loop of this shape must still
+    // CR 704.5g + CR 733.2a: the offer is unconditional — a counted loop of this shape must still
     // be offered (a loop that repeats a specified number of times), so suppressing shortcut
     // offers entirely cannot satisfy the control.
     assert!(
@@ -364,7 +364,7 @@ fn persisting_permanent_damage_is_never_offered_unbounded() {
     );
 }
 
-/// CR 111.1 + CR 704.5g + CR 732.2a (issue #10192): Optional "Enrage — you may create a token copy"
+/// CR 111.1 + CR 704.5g + CR 733.2a (issue #10192): Optional "Enrage — you may create a token copy"
 /// loop (Sprouting Phytohydra + Marauding Raptor + Glorious Anthem) where each newly minted
 /// 1/3 Phytohydra token enters with 2 damage marked and prompts "you may create a token that's a
 /// copy". Verifies `period_sign_check` sees an unbounded offer rather than `Spend`.

@@ -459,6 +459,7 @@ fn prevention_events(events: &[GameEvent]) -> Vec<(ObjectId, &TargetRef, u32)> {
                 source_id,
                 target,
                 amount,
+                ..
             } => Some((*source_id, target, *amount)),
             _ => None,
         })

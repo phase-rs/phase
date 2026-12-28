@@ -45,7 +45,7 @@ function makeState(
   return buildGameState({
     objects: buildObjectMap(...objects),
     ring_bearer: ringBearer,
-    // CR 732.2a: engine-authored ∞-pile membership (mirrors DerivedViews::unbounded_pile).
+    // CR 733.2a: engine-authored ∞-pile membership (mirrors DerivedViews::unbounded_pile).
     derived: unboundedPile ? { unbounded_pile: unboundedPile } : undefined,
   });
 }
@@ -129,7 +129,7 @@ describe("groupAttackers", () => {
     expect(stacks.every((s) => s.isUnboundedPile === false)).toBe(true);
   });
 
-  // CR 732.2a: the rebuilt AttackerStack must carry `isUnboundedPile` from
+  // CR 733.2a: the rebuilt AttackerStack must carry `isUnboundedPile` from
   // groupByName so the picker renders `∞`. Reachable because the ∞ pile is a
   // persistent object-id snapshot (derived_views.rs re-filters only on battlefield
   // membership, not `tapped`), so a member that untaps on a later turn can attack.

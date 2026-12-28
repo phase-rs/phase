@@ -764,7 +764,7 @@ fn token_member_attrs(
     })
 }
 
-fn propose_token_member(
+pub(crate) fn propose_token_member(
     state: &GameState,
     ability: &ResolvedAbility,
     effect: &Effect,
@@ -2055,7 +2055,7 @@ fn apply_create_token_batch(
         let entry_timestamp = state.next_timestamp();
 
         // CR 614.1: the post-replacement tapped state, resolved once so the
-        // shared body installs the same value a CR 733 replay will.
+        // shared body installs the same value a CR 734 replay will.
         let resulting_tapped = enter_tapped.resolve(spec.tapped);
         let turn_number = state.turn_number;
         let created_reference = state.objects.get_mut(&obj_id).map(|obj| {
@@ -2071,7 +2071,7 @@ fn apply_create_token_batch(
         });
 
         // CR 303.4i: settle whether this entrant is created at all, BEFORE the
-        // CR 733 birth is journaled (the journal is append-only — a birth
+        // CR 734 birth is journaled (the journal is append-only — a birth
         // recorded here could not be retracted) and before anything the game can
         // observe is emitted. Same decide/act split as the copy seam in
         // `token_copy.rs` and the liminal seam in
@@ -2092,7 +2092,7 @@ fn apply_create_token_batch(
             continue;
         }
 
-        // CR 733: journal the settled creation, after the body borrow ends.
+        // CR 734: journal the settled creation, after the body borrow ends.
         // Counters, the attacking entry, and any later status change journal
         // through their OWN families, so this command covers the birth only.
         if let Some(object) = created_reference {
@@ -2587,7 +2587,7 @@ pub(crate) fn ensure_changeling_cda(object: &mut GameObject) {
 /// CR 111.1 + CR 113.3d: Installs an ordinary token's body onto `object`.
 ///
 /// Single authority for the ordinary-token body, shared by the resolve path and
-/// the CR 733 replay applier so the two cannot drift. Operates on a `&mut
+/// the CR 734 replay applier so the two cannot drift. Operates on a `&mut
 /// GameObject` rather than on `GameState`, so it serves both orderings: the
 /// resolve path inserts first and mutates in place, while replay builds a
 /// detached object and inserts it afterwards.
@@ -2720,7 +2720,7 @@ pub(crate) fn materialize_token_spec_body(
 ///
 /// Single authority for the copy-token body, shared by BOTH production copy
 /// seams (the liminal build in `token_copy::apply_copy_token_*` and the direct
-/// `create_object` path) and by the CR 733 replay applier, so no two of them can
+/// `create_object` path) and by the CR 734 replay applier, so no two of them can
 /// drift. Like `materialize_token_spec_body` it operates on a `&mut GameObject`
 /// rather than on `GameState`, which is what lets one implementation serve the
 /// liminal build-then-insert ordering and the direct insert-then-build ordering.
@@ -2778,7 +2778,7 @@ pub(crate) fn materialize_token_copy_body(
     // (CR 707.9a/b/d). The non-liminal seam folds its deferred stamps onto the
     // stored face itself, right after this call.
     if let Some(faces) = &copy.double_faced {
-        // CR 707.8a + CR 722.2b + CR 709.5b: the copied values' prepare spell or Room half is
+        // CR 707.8a + CR 723.2b + CR 709.5b: the copied values' prepare spell or Room half is
         // kept beside the other face, which takes `back_face`.
         object.double_faced_token_alternative =
             crate::game::printed_cards::stored_alternative_of_values(&values);
@@ -2791,19 +2791,22 @@ pub(crate) fn materialize_token_copy_body(
                 ResolvedCopyBodyModifications::NoExceptions
                 | ResolvedCopyBodyModifications::DeferredToUnjournaledSeam { .. } => (&[], &[]),
             };
-        object.back_face = Some(super::token_copy::fold_copy_exceptions_into_face(
+        let (hidden, perpetual_base) = super::token_copy::fold_copy_exceptions_into_face(
             &faces.hidden,
+            faces.hidden_perpetual_base_pt,
             &copy.additional_modifications,
             &copy.extra_keywords,
             stamped,
             all_creature_types,
-        ));
+        );
+        object.back_face = Some(hidden);
+        object.set_stored_perpetual_base(perpetual_base);
         match faces.up {
-            // CR 712.8d: the front face is up.
+            // CR 712.6c: the front face is up.
             CopiedFaceUp::Front => {}
-            // CR 712.8e: a transformed permanent's back face is up.
+            // CR 712.6d: a transformed permanent's back face is up.
             CopiedFaceUp::TransformedBack => object.transformed = true,
-            // CR 712.8f: a modal double-faced permanent's back face is up. CR 707.8a:
+            // CR 712.6e: a modal double-faced permanent's back face is up. CR 707.8a:
             // also when the copied values are a Room's; `room::live_face_door` then
             // reads the halves from the slot above, not from this orientation.
             CopiedFaceUp::ModalBack => object.modal_back_face = true,
@@ -2829,18 +2832,31 @@ pub(crate) fn materialize_token_copy_body(
 /// `token_copy::fold_copy_exceptions_into_face` to a double-faced copy's stored
 /// face (CR 707.8a), so the grant has one authority.
 pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Keyword]) {
-    for kw in keywords {
-        let already_live = object.keywords.contains(kw); // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
-        if !already_live {
-            object.keywords.push(kw.clone());
-        }
-        if !object.base_keywords.contains(kw) {
-            object.base_keywords.push(kw.clone());
+    for keyword in keywords {
+        add_copy_exception_keyword(object, keyword);
+    }
+}
+
+/// CR 707.9a: one keyword a copy exception adds, live and base, with what
+/// printing that keyword would bring: Changeling's characteristic-defining ability
+/// (CR 702.73a + CR 604.3a; Dominion Infiltration) and equip's activated ability
+/// (CR 702.6a). The single authority for stamping such a keyword onto a copy
+/// object. A keyword the copied values already had keeps the ability they had.
+pub(crate) fn add_copy_exception_keyword(object: &mut GameObject, keyword: &Keyword) {
+    // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
+    if !object.keywords.contains(keyword) {
+        object.keywords.push(keyword.clone());
+    }
+    if !object.base_keywords.contains(keyword) {
+        object.base_keywords.push(keyword.clone());
+        for abilities in [&mut object.abilities, &mut object.base_abilities] {
+            crate::database::synthesis::install_copy_exception_equip_ability(
+                keyword,
+                &object.mana_cost,
+                abilities,
+            );
         }
     }
-    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
-    // characteristic-defining ability (Dominion Infiltration's "a copy of that
-    // creature, except it has changeling").
     ensure_changeling_cda(object);
 }
 
@@ -3191,7 +3207,7 @@ pub(crate) fn continue_liminal_copy_token_batch_after_counter_pause(
 /// immediately above the CR 303.4f/g consult, and nothing more. In particular it
 /// does NOT roll back `state.next_object_id`: the id was drawn by
 /// `reserve_liminal_token_object` and is recorded as a high-water mark on every
-/// sibling token's CR 733 birth command (`resulting_next_object_id`), so
+/// sibling token's CR 734 birth command (`resulting_next_object_id`), so
 /// rewinding the allocator would make a later replay reuse a burnt id.
 pub(crate) fn uncreate_unentered_aura_token(
     state: &mut GameState,
@@ -3205,7 +3221,7 @@ pub(crate) fn uncreate_unentered_aura_token(
     // This is the un-entry of a token that CR 303.4g or CR 303.4i says was never
     // created, not a CR 400.7 zone change: there is no from-zone, no destination
     // zone, and nothing may observe it — the whole point is that no `ZoneChanged`,
-    // `TokenCreated`, or CR 733 birth record is produced for an entry the rules
+    // `TokenCreated`, or CR 734 birth record is produced for an entry the rules
     // deny. Routing it through `zone_pipeline` would manufacture exactly the
     // observable event this arm exists to suppress.
     // allow-raw-zone: undoes a CR 303.4g/CR 303.4i-denied token entry; not a CR 400.7 zone change, so no ZoneChanged may be emitted.
@@ -3345,7 +3361,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     // latch were made before it entered and rode the event; install them on
     // the projection before the birth command is built (mirrors the ZoneChange
     // delivery fold in `zone_pipeline.rs`).
-    // CR 733: capture the same answers for the birth command BEFORE the fold
+    // CR 734: capture the same answers for the birth command BEFORE the fold
     // moves `enter_with_choices`. Read from the event slot rather than back
     // off the projection, so the record does not depend on projection history.
     let recorded_entry_choices: Vec<ChosenAttribute> =
@@ -3355,7 +3371,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     }
     let owner = entry.object.projected().owner;
 
-    // CR 733: the settled copy-token birth journals at the single liminal insert
+    // CR 734: the settled copy-token birth journals at the single liminal insert
     // seam. `copy_resume` is `Some` for every production liminal entry of kind
     // Token (`token_copy.rs` is the only production constructor), so this covers
     // the whole liminal copy path. Counters, the attacking entry, and later
@@ -3500,7 +3516,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     // The entry is denied — there is no arm that lets the entrant stay on the
     // battlefield unattached for the CR 704.5m state-based action to sweep,
     // because the rule says this entry never happens. Rewound before anything
-    // observes it: no CR 733 birth record (`birth_command` is still unrecorded
+    // observes it: no CR 734 birth record (`birth_command` is still unrecorded
     // here), no `TokenCreated`, no battlefield `ZoneChanged`, and no
     // `last_created_token_ids` row.
     if matches!(
@@ -11828,7 +11844,7 @@ mod tests {
                     entry.command,
                     Some(crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_))
                 )),
-            "CR 733: no birth is journaled for a token that isn't created"
+            "CR 734: no birth is journaled for a token that isn't created"
         );
         // CR 111.1: the anaphora slot names the tokens THIS effect created, so
         // it is republished as this batch's list (empty here) rather than left

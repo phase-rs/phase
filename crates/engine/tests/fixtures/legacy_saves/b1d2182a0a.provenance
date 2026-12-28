@@ -1,0 +1,273 @@
+Frozen saves from before `GameObject::linked_color` existed, for the linked
+"As this enters, choose a color" / "a spell of the chosen color" pair.
+
+- b1d2182a0a/chosen_color_board.json.gz: P0 controls Diamond Mare (chose Red), a
+  Clone of it (Green), a Quasiduplicate token of it (Blue) and Koh, the Face
+  Stealer, who exiled a second Diamond Mare. In P0's hand: Quasiduplicate and four
+  textless free instants (red, green, blue, colorless). Priority, empty stack.
+- b1d2182a0a/chosen_color_rite_batch.json.gz: P0 controls Diamond Mare (chose Red)
+  and is resolving a kicked Rite of Replication on it, saved at the first token's
+  color prompt. The same four instants are in P0's hand.
+
+frozen; never regenerate with a newer engine. Their value is that they are
+byte-for-byte what the older engine wrote. Its parser dropped "of the chosen
+color", so the saved triggers have no color condition.
+
+Generating commit: b1d2182a0a689b54e665c1ae88697b9606b532a7 (upstream main)
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18)
+Card data: that commit's own card-data export; its Diamond Mare record was added
+  to tests/fixtures/integration_cards/d.jsonl for the run (the other cards were
+  already there).
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/b1d2182a0a/chosen_color_board.json.gz
+  gzip size: 41619 bytes
+  gzip SHA-256: 9a3f9746bc0fb8142c1dc72f5db079f16031c6a44edb1acc4a33a4b775c27ffc
+  uncompressed JSON: 781670 bytes, SHA-256
+    1919d5eccc5a05210bf4d628d6b06ba84f5fb07e8db9c691a94e9bb9a92757b5
+  compressed with `gzip -9n`.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/b1d2182a0a/chosen_color_rite_batch.json.gz
+  gzip size: 17605 bytes
+  gzip SHA-256: 58d0d4bfc0692113f2c726e90215c09544a6196007d03f496a681c3b25f1d83c
+  uncompressed JSON: 299142 bytes, SHA-256
+    90f71e26600a5cc7f3a1140f6dfef1528d5ef4067c6a48d9ec5e0c474d8fa543
+  compressed with `gzip -9n`.
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with `serde_json::to_string`.
+
+Command (bash, in a clean worktree checked out at the commit above, with the
+generator below added as
+crates/engine/tests/integration/zz_chosen_color_fixture_gen.rs and a matching
+`mod zz_chosen_color_fixture_gen;` line in main.rs):
+
+  cargo test -p phase-engine --features proptest --test integration \
+    zz_generate_chosen_color_old_saves -- --nocapture
+
+The run itself used the same name filter over every target of the crate.
+
+Observed on that run (asserted by the generator before it writes): the Mare, the
+Clone and the token each trigger on a red, a green, a blue and a colorless spell;
+Koh, who has not gained the trigger, on none. In the second save the Mare triggers
+on all four.
+
+Generator source (its output directory is replaced by <out>):
+
+//! Scratch generator for the frozen pre-`GameObject::linked_color` saves. Not for commit.
+//! Run on a clean worktree of b1d2182a0a as
+//! crates/engine/tests/integration/zz_chosen_color_fixture_gen.rs with a matching
+//! `mod zz_chosen_color_fixture_gen;` line in main.rs, and with that commit's own
+//! exported Diamond Mare record added to tests/fixtures/integration_cards/d.jsonl.
+use super::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("the committed card fixture")
+}
+
+fn board(mana: &[(ManaType, usize)]) -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Island", Zone::Library, db());
+        }
+    }
+    let units = mana
+        .iter()
+        .flat_map(|(color, count)| {
+            (0..*count).map(|_| ManaUnit::new(*color, ObjectId(0), false, vec![]))
+        })
+        .collect();
+    scenario.with_mana_pool(P0, units);
+    scenario
+}
+
+/// Textless free instants: red, green, blue, colorless.
+fn fillers(scenario: &mut GameScenario) -> [ObjectId; 4] {
+    [
+        vec![ManaColor::Red],
+        vec![ManaColor::Green],
+        vec![ManaColor::Blue],
+        vec![],
+    ]
+    .map(|colors| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Filler", true, "")
+            .with_color(colors)
+            .id()
+    })
+}
+
+/// Answer prompts until the stack is empty at priority, or until a color prompt
+/// when `color` is `None`.
+fn drive(runner: &mut GameRunner, target: Option<ObjectId>, color: Option<&str>) {
+    for _ in 0..60 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::TargetSelection { .. }
+            | WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: target.map(TargetRef::Object),
+            },
+            WaitingFor::NamedChoice { .. } => match color {
+                Some(color) => GameAction::ChooseOption {
+                    choice: color.to_string(),
+                },
+                None => return,
+            },
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("answer the prompt");
+    }
+    panic!("did not settle");
+}
+
+/// Per color, the sources whose trigger went on the stack.
+fn reading(
+    runner: &mut GameRunner,
+    spells: [ObjectId; 4],
+    sources: &[(&str, ObjectId)],
+) -> Vec<String> {
+    let mut seen: Vec<String> = sources.iter().map(|_| String::new()).collect();
+    for (spell, letter) in spells.into_iter().zip(['R', 'G', 'U', 'C']) {
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("cast the probe");
+        if let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() {
+            runner
+                .act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                })
+                .expect("order the triggers");
+        }
+        for (slot, (_, id)) in seen.iter_mut().zip(sources) {
+            if runner.state().stack.iter().any(|e| e.source_id == *id) {
+                slot.push(letter);
+            }
+        }
+        drive(runner, None, None);
+    }
+    sources
+        .iter()
+        .zip(seen)
+        .map(|((name, id), letters)| format!("{name} {id:?}: {letters}"))
+        .collect()
+}
+
+fn write(name: &str, runner: &mut GameRunner) {
+    runner.state_mut().capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let dir = "<out>";
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(format!("{dir}/{name}"), &json).unwrap();
+    println!(
+        "GEN[{name}] written ({} bytes) waiting={}",
+        json.len(),
+        runner.waiting_for_kind()
+    );
+}
+
+#[test]
+fn zz_generate_chosen_color_old_saves() {
+    // The board: a Mare (Red), a Clone of it (Green), a Quasiduplicate token of
+    // it (Blue), and Koh, who exiled another Mare.
+    {
+        let mut scenario = board(&[
+            (ManaType::Blue, 6),
+            (ManaType::Black, 2),
+            (ManaType::Colorless, 12),
+        ]);
+        let mare = scenario.add_real_card(P0, "Diamond Mare", Zone::Hand, db());
+        let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db());
+        let koh = scenario.add_real_card(P0, "Koh, the Face Stealer", Zone::Hand, db());
+        let quasi =
+            [(); 2].map(|()| scenario.add_real_card(P0, "Quasiduplicate", Zone::Hand, db()));
+        let exiled = scenario.add_real_card(P0, "Diamond Mare", Zone::Battlefield, db());
+        let before = fillers(&mut scenario);
+        let after = fillers(&mut scenario);
+        let mut runner = scenario.build();
+        drop(runner.cast(koh).commit());
+        drive(&mut runner, Some(exiled), None);
+        assert_eq!(runner.state().objects[&exiled].zone, Zone::Exile);
+        drop(runner.cast(mare).commit());
+        drive(&mut runner, None, Some("Red"));
+        drop(runner.cast(clone).commit());
+        drive(&mut runner, Some(mare), Some("Green"));
+        drop(runner.cast(quasi[0]).target_object(mare).commit());
+        drive(&mut runner, Some(mare), Some("Blue"));
+        let token = runner
+            .state()
+            .objects
+            .values()
+            .find(|o| o.is_token && o.zone == Zone::Battlefield)
+            .expect("the token")
+            .id;
+        let sources = [
+            ("mare", mare),
+            ("clone", clone),
+            ("token", token),
+            ("koh", koh),
+        ];
+        let seen = reading(&mut runner, before, &sources);
+        println!("GEN[board] before saving: {seen:?}");
+        println!(
+            "GEN[board] ids exiled={exiled:?} quasiduplicate={:?} probes={after:?}",
+            quasi[1]
+        );
+        for (line, all) in seen.iter().zip([true, true, true, false]) {
+            assert_eq!(line.ends_with(": RGUC"), all, "{seen:?}");
+        }
+        write("chosen_color_board.json", &mut runner);
+    }
+    // A kicked Rite of Replication on a Mare (Red), at the first token's prompt.
+    {
+        let mut scenario = board(&[(ManaType::Blue, 2), (ManaType::Colorless, 9)]);
+        let mare = scenario.add_real_card(P0, "Diamond Mare", Zone::Hand, db());
+        let rite = scenario.add_real_card(P0, "Rite of Replication", Zone::Hand, db());
+        let before = fillers(&mut scenario);
+        let after = fillers(&mut scenario);
+        let mut runner = scenario.build();
+        drop(runner.cast(mare).commit());
+        drive(&mut runner, None, Some("Red"));
+        let seen = reading(&mut runner, before, &[("mare", mare)]);
+        println!("GEN[rite] before saving: {seen:?} probes={after:?}");
+        assert!(seen[0].ends_with(": RGUC"), "{seen:?}");
+        drop(
+            runner
+                .cast(rite)
+                .target_object(mare)
+                .accept_optional()
+                .commit(),
+        );
+        drive(&mut runner, Some(mare), None);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { .. }
+        ));
+        let tokens = runner.state().objects.values().filter(|o| o.is_token);
+        println!(
+            "GEN[rite] stored tokens={} liminal={:?}",
+            tokens.count(),
+            runner.state().liminal_entries.keys().collect::<Vec<_>>()
+        );
+        write("chosen_color_rite_batch.json", &mut runner);
+    }
+}

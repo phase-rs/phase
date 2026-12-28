@@ -1,4 +1,4 @@
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, LinkedColor};
 use crate::game::layers::compute_current_copiable_values;
 use crate::game::printed_cards::{apply_card_face_to_object, install_copiable_values_as_base};
 use crate::game::quantity::resolve_quantity_with_targets;
@@ -249,6 +249,15 @@ pub(super) fn resolve_with_named_card(
                     // conjured object (escalates to Full if it sources effects/etc.).
                     crate::game::layers::mark_layers_entered(state, obj_id);
 
+                    // CR 607.2d: this loop cannot pause for "as this enters, choose
+                    // a color", so a permanent that owed the choice is marked apart
+                    // from one that made none (CR 607.5a).
+                    if owes_entry_color_choice(state, obj_id) {
+                        if let Some(obj) = state.objects.get_mut(&obj_id) {
+                            obj.linked_color = LinkedColor::Legacy;
+                        }
+                    }
+
                     // CR 603.6a: Conjuring places a card from outside the game
                     // directly onto the battlefield — a zone change from `None`.
                     // Emit `ZoneChanged { from: None, to: Battlefield }` (in addition to
@@ -341,6 +350,21 @@ pub(super) fn resolve_with_named_card(
     });
 
     Ok(())
+}
+
+/// CR 614.12 + CR 614.12a: whether the permanent `id`, just placed on the
+/// battlefield, has "as this enters, choose a color" once the continuous effects
+/// that apply to it do (Dress Down removes it). Read on a copy of the state, so
+/// the entry itself sees the same layers as before.
+fn owes_entry_color_choice(state: &GameState, id: ObjectId) -> bool {
+    use crate::game::replacement::current_self_enter_color_choice;
+
+    if current_self_enter_color_choice(state, id).is_none() {
+        return false;
+    }
+    let mut board = state.clone();
+    crate::game::layers::flush_layers(&mut board);
+    current_self_enter_color_choice(&board, id).is_some()
 }
 
 /// CR 707.2: Resolve a duplicate-conjure reference to the name of the card being

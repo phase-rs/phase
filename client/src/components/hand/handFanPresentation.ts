@@ -5,6 +5,7 @@ import { springAtSpeed } from "../../animation/cardCarry.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
+import type { GameMode } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
 import type { FilterKey, SortKey } from "../modal/cardChoice/gridSelection.ts";
@@ -90,8 +91,16 @@ export const DRAWER_CARD_BOX_CLASS = "aspect-[5/7] w-full";
 export const DRAWER_REORDER_STRIP_CLASS = "mt-1 flex flex-wrap items-center justify-center gap-1";
 export const DRAWER_REORDER_BUTTON_BOX_CLASS = "min-h-11 min-w-11";
 
-export function drawerOrderIsEditable(sort: SortKey, filter: FilterKey, displayedCount: number): boolean {
-  return sort === "none" && filter === "none" && displayedCount > 1;
+/** The viewer's sort and filter organize their own hand. A watched hand shows every card, in its player's order. */
+export function handOrganization(
+  sort: SortKey, filter: FilterKey, gameMode: GameMode | null,
+): { sort: SortKey; filter: FilterKey } {
+  return gameMode === "spectate" ? { sort: "none", filter: "none" } : { sort, filter };
+}
+
+export function drawerOrderIsEditable(sort: SortKey, filter: FilterKey, displayedCount: number, gameMode: GameMode | null): boolean {
+  // A watcher moves nobody's cards.
+  return gameMode !== "spectate" && sort === "none" && filter === "none" && displayedCount > 1;
 }
 
 export interface HandFanVerticalMetrics {
@@ -244,8 +253,8 @@ export function slimHandCardTransition(
   };
 }
 
-/** A leaving card keeps its place in the fan until this is over, so it does not
- *  wait for the spring's slow end. */
+/** A leaving card is shown until this is over, so it does not wait for the
+ *  spring's slow end. */
 export function slimHandCardExit(moves: boolean, speed: number) {
   return { opacity: 0, scale: 0.8, transition: moves ? { duration: 0.33 * speed, ease: "easeOut" as const } : { duration: 0 } };
 }
@@ -287,7 +296,8 @@ function sliverTest(card: HTMLElement, reach: number): (y: number) => boolean {
   if (document.querySelector("[data-hand-hold-patch]")) return () => true;
   const near = HOLD_PATCH_TIP_PX + reach * HOLD_PATCH_TIP_ROUNDING;
   const tips = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card]"))
-    .filter((other) => other !== card)
+    // A leaving card is painted out of the way and the page's hit test never finds it.
+    .filter((other) => other !== card && !other.closest("[inert]"))
     .flatMap((other) => [other.querySelector("[data-card-carry]") ?? other, ...other.querySelectorAll("[data-fan-badge]")])
     .flatMap((part) => {
       const { top, bottom } = part.getBoundingClientRect();
@@ -380,9 +390,10 @@ export function handHoldPatchGeometry(
   const layerRect = layer.getBoundingClientRect();
   const cardWidth = card?.offsetWidth ?? layerRect.width;
   if (!(cardWidth > 0)) return undefined;
-  const covering = card?.parentElement?.nextElementSibling?.querySelector<HTMLElement>(
-    "[data-hand-card], [data-zone-fan-card], [data-fan-edge]",
-  ) ?? null;
+  let next = card?.parentElement?.nextElementSibling;
+  // A leaving card covers nothing: the one after it moves up.
+  while (next?.hasAttribute("inert")) next = next.nextElementSibling;
+  const covering = next?.querySelector<HTMLElement>("[data-hand-card], [data-zone-fan-card], [data-fan-edge]") ?? null;
   const nextMargin = covering ? Number.parseFloat(getComputedStyle(covering).marginLeft) || 0 : 0;
   const strip = cardWidth + Math.min(0, nextMargin);
   const cardLeft = card?.offsetLeft ?? 0;

@@ -4,7 +4,7 @@ use nom::character::complete::{multispace0, one_of, satisfy, space0, space1};
 use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
-use nom::multi::{many0, many_till};
+use nom::multi::{many0, many_till, separated_list1};
 use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
@@ -33,8 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ParseContext, PlayerAntecedents,
-    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -933,6 +933,25 @@ pub fn parse_target_with_ctx<'a>(text: &'a str, ctx: &mut ParseContext) -> (Targ
     (filter, rest)
 }
 
+/// CR 115.1 + CR 115.4: a declaration that is not itself a damage instruction
+/// must spell the "any target" domain out, because bare `Any` there means "no
+/// target".
+pub(crate) fn parse_chosen_target_with_ctx<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    let (filter, rest) = parse_target_with_ctx(text, ctx);
+    let lower = text.to_lowercase();
+    let printed_any_target = nom_on_lower(text, &lower, |input| {
+        value((), tag::<_, _, OracleError<'_>>("any target")).parse(input)
+    })
+    .is_some();
+    if filter == TargetFilter::Any && printed_any_target {
+        return (any_target_population(vec![]), rest);
+    }
+    (filter, rest)
+}
+
 /// CR 201.2 + CR 115.1: "target <type> not named <card name>" restricts the
 /// target slot by name ("target nonland permanent not named Detention Sphere",
 /// "target permanent not named Clever Conjurer"). It names a card, not the
@@ -975,6 +994,28 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
         other => restrict(other),
     };
     (restricted, after)
+}
+
+/// CR 115.1 + CR 303.4b: "target Aura attached to a creature" (Devout Harpist,
+/// Seedling Charm) describes the target by the object it is on, so the host is
+/// part of the target's own filter. "Attached to it" and "attached to that
+/// creature" name one particular object and stay in the remainder for the
+/// effect layer.
+fn parse_target_attachment_host_suffix<'a>(
+    mut filter: TargetFilter,
+    rest: &'a str,
+    ctx: &ParseContext,
+) -> (TargetFilter, &'a str) {
+    let lower = rest.to_lowercase();
+    if let TargetFilter::Typed(typed) = &mut filter {
+        if let Some((prop, after)) = nom_on_lower(rest, &lower, |input| {
+            preceded(space1, |i| parse_descriptive_attachment_tail(i, ctx)).parse(input)
+        }) {
+            typed.properties.push(prop);
+            return (filter, after);
+        }
+    }
+    (filter, rest)
 }
 
 /// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
@@ -1478,8 +1519,7 @@ fn parse_target_with_referent<'a>(
             if let Some(pinned) = ctx
                 .demonstrative_object_ref
                 .as_deref()
-                .and_then(DemonstrativeObjectPin::object_filter)
-                .cloned()
+                .and_then(|pin| pin.object_named_by(&filter))
             {
                 return (pinned, rem, syntax);
             }
@@ -1847,6 +1887,7 @@ fn parse_target_with_referent<'a>(
             fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        let (filter, rest) = parse_target_attachment_host_suffix(filter, rest, ctx);
         let (filter, rest) = fold_graveyard_target_card_class_exclusion(filter, rest);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
         // object-headed coordinated list whose later leg is a player
@@ -1889,6 +1930,17 @@ fn parse_target_with_referent<'a>(
         ))
         .parse(input)
     }) {
+        // CR 608.2k + CR 120.1: in an active-voice damage condition the subject
+        // is the dealer, so "the other" is the damaged object.
+        let filter = if ctx.object_pronoun_role == ObjectPronounRole::ObjectOnly
+            && matches!(
+                ctx.demonstrative_object_ref.as_deref(),
+                Some(DemonstrativeObjectPin::Object(TargetFilter::EventTarget))
+            ) {
+            TargetFilter::EventTarget
+        } else {
+            filter
+        };
         return (filter, rest, syntax);
     }
 
@@ -3118,7 +3170,7 @@ fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> boo
 /// battlefield zone class was already checked, while spell/card-only type
 /// leaves and a bare `Kindred` card (which may not have another permanent type)
 /// do not. A `AnyOf` disjunction qualifies only when every branch does.
-fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Artifact
         | TypeFilter::Battle
@@ -5126,10 +5178,7 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Ok((rest, prop)) = parse_same_name_suffix(&lower[pos..]) {
-        properties.push(prop);
-        pos = lower.len() - rest.len();
-    }
+    pos = fold_same_name_suffix(&lower, pos, &mut properties);
 
     if controller.is_none()
         && !properties
@@ -5296,13 +5345,15 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" — plain type-list
-    // exclusion (Scourglass: "Destroy all permanents except for artifacts and
-    // lands"; Elspeth Tirel: "except for lands and tokens"), distinct from the
-    // predicate-based "except those that" clause immediately above. Tried only
-    // when that block didn't match — "except those "/"other than those " vs
-    // "except for " diverge at the 8th character of "except ", so the two are
-    // mutually exclusive.
+    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" and
+    // "<type> other than <type-list>" — plain type-list exclusion (Scourglass:
+    // "Destroy all permanents except for artifacts and lands"; Moonmist:
+    // "creatures other than Werewolves and Wolves"), distinct from the
+    // predicate-based "except those that" clause immediately above. The
+    // self-reference/attached-host reader and the "those that" block run first.
+    // "other than those …" also matches this head when that block declines, but
+    // "those" is not in the CR 205.3 subtype vocabulary, so the list reader
+    // declines the whole clause.
     {
         let rem = lower[pos..].trim_start();
         let ws = lower[pos..].len() - rem.len();
@@ -5400,6 +5451,19 @@ fn parse_type_phrase_folding_unbound<'a>(
         &mut controller,
         provenance_time,
     );
+
+    // CR 201.2 + CR 400.1: the same-name suffix may also follow the zone phrase
+    // ("land on the battlefield with the same name as the exiled card").
+    if !properties.iter().any(|prop| {
+        matches!(
+            prop,
+            FilterProp::SameName
+                | FilterProp::SameNameAsParentTarget
+                | FilterProp::SameNameAsExiledBySource
+        )
+    }) {
+        pos = fold_same_name_suffix(&lower, pos, &mut properties);
+    }
 
     // Check "of the chosen type" / "of that type" suffix (Cavern of Souls,
     // Metallic Mimic; Selfless Safewright). CR 205.3m + CR 608.2c: "of that
@@ -5984,9 +6048,9 @@ fn parse_type_phrase_folding_unbound<'a>(
 
     // CR 406.6: Compose the typed filter with the exile-link constraint when
     // the singular "exiled with ~" suffix was present. Runtime evaluation of
-    // `TargetFilter::And` requires every inner filter to match (game/filter.rs
-    // line 347), and `extract_in_zone` surfaces `Zone::Exile` from the
-    // `ExiledBySource` arm so the resolver scans the correct zone.
+    // `TargetFilter::And` requires every inner filter to match, and
+    // `TargetFilter::extract_in_zone` / `extract_zones` report `Zone::Exile` for
+    // the `ExiledBySource` arm, so resolvers and target enumeration scan exile.
     let filter = if exiled_by_source {
         TargetFilter::And {
             filters: vec![filter, TargetFilter::ExiledBySource],
@@ -7065,6 +7129,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -10554,6 +10619,9 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
 ///     Pulse, the Echoing cycle, Bile Blight, Homing Lightning, Detention Sphere.
 ///     Without it the secondary mass effect drops the name constraint and
 ///     degrades into an unconditional board wipe.
+///   * "the exiled card" / "a card exiled with ~" / "a card exiled with this
+///     <type>" → the names of the source's linked exile
+///     (`FilterProp::SameNameAsExiledBySource`, CR 607.1 + CR 607.2a + CR 201.2a).
 pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = (multispace0, tag("with the same name as ")).parse(input)?;
     alt((
@@ -10566,8 +10634,40 @@ pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp
             FilterProp::SameNameAsParentTarget,
             (tag("that "), parse_same_name_referent_noun),
         ),
+        value(
+            FilterProp::SameNameAsExiledBySource,
+            terminated(
+                alt((
+                    value((), tag("the exiled card")),
+                    value(
+                        (),
+                        (
+                            tag("a card exiled with "),
+                            alt((
+                                value((), tag("~")),
+                                value((), (tag("this "), parse_same_name_referent_noun)),
+                            )),
+                        ),
+                    ),
+                )),
+                // "the exiled cards" is a different, plural referent.
+                not(satisfy(|c: char| c.is_alphanumeric())),
+            ),
+        ),
     ))
     .parse(rest)
+}
+
+/// CR 201.2: consume a same-name suffix at `lower[pos..]` into `properties`,
+/// returning the position after it (`pos` unchanged when there is none).
+fn fold_same_name_suffix(lower: &str, pos: usize, properties: &mut Vec<FilterProp>) -> usize {
+    match parse_same_name_suffix(&lower[pos..]) {
+        Ok((rest, prop)) => {
+            properties.push(prop);
+            lower.len() - rest.len()
+        }
+        Err(_) => pos,
+    }
 }
 
 /// CR 205: The permanent-type noun naming the "same name" referent ("that
@@ -11421,6 +11521,17 @@ pub(crate) fn parse_shared_quality_clause<'a>(
     // plural head ("X cards that each share a color with …") — the same
     // per-object predicate as "that shares".
     let (rest, _) = opt(tag::<_, _, Vbe>("each ")).parse(rest)?;
+    parse_shared_quality_predicate(rest, ctx)
+}
+
+/// The predicate half of [`parse_shared_quality_clause`]: the relation verb,
+/// the shared quality and the optional "with <reference>", for callers whose
+/// subject is not introduced by "that" ("if it shares a card type with ...").
+pub(crate) fn parse_shared_quality_predicate<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, FilterProp, OracleError<'a>> {
+    type Vbe<'a> = OracleError<'a>;
     let (rest, relation) = alt((
         value(
             SharedQualityRelation::DoesNotShare,
@@ -11442,7 +11553,7 @@ pub(crate) fn parse_shared_quality_clause<'a>(
             Ok((rest, relation))
         },
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (rest, _) = opt(alt((tag::<_, _, Vbe>("a "), tag("at least one ")))).parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
     let (rest, reference) = opt(nom::sequence::preceded(tag::<_, _, Vbe>(" with "), |i| {
@@ -11834,6 +11945,27 @@ pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 303.4b + CR 701.3a: "attached to a <kind>" names the kind of object an
+/// attachment is on. Shared by the relative clause ("that's attached to a
+/// permanent", Aura Graft) and the bare target qualifier ("target Aura
+/// attached to a creature", Devout Harpist).
+fn parse_descriptive_attachment_tail<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, FilterProp> {
+    let (host, _) = tag("attached to ").parse(input)?;
+    let (filter, rest) =
+        parse_descriptive_attachment_host(host, ctx).ok_or_else(|| oracle_err(input))?;
+    Ok((
+        rest,
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(filter),
+            },
+        },
+    ))
+}
+
 /// CR 303.4b + CR 701.3a: an indefinite type phrase describes a class of
 /// attached-to objects. Contextual and player referents use their own grammar.
 fn parse_descriptive_attachment_host<'a>(
@@ -11899,22 +12031,12 @@ pub(crate) fn parse_that_clause_suffix<'a>(
 
     // CR 303.4b + CR 701.3a: "that's attached to a creature" tests the
     // object the attachment is on, independently of the attachment's type.
-    if let Some(((filter, rest), negated)) =
+    if let Some((rest, prop, negated)) =
         parse_relative_clause_intro(trimmed).and_then(|(after_intro, _, negated)| {
-            let (after_relation, _) = tag::<_, _, OracleError<'_>>("attached to ")
-                .parse(after_intro)
-                .ok()?;
-            Some((
-                parse_descriptive_attachment_host(after_relation, ctx)?,
-                negated,
-            ))
+            let (rest, prop) = parse_descriptive_attachment_tail(after_intro, ctx).ok()?;
+            Some((rest, prop, negated))
         })
     {
-        let prop = FilterProp::AttachedTo {
-            to: AttachmentReferent::Host {
-                filter: Box::new(filter),
-            },
-        };
         let prop = if negated {
             FilterProp::Not {
                 prop: Box::new(prop),
@@ -12205,7 +12327,7 @@ pub(crate) fn parse_that_clause_suffix<'a>(
         }
     }
 
-    // CR 715.2a: "that has an Adventure" / "that have an Adventure" — an
+    // CR 716.2a: "that has an Adventure" / "that have an Adventure" — an
     // adventurer card has the alternative characteristics of an Adventure spell
     // even while it is using its normal face. Reuse the shared relative-clause
     // property path so spell filters and ordinary target filters agree on the
@@ -12488,7 +12610,7 @@ fn parse_historic_relative_clause_suffix(
     Some((vec![prop], consumed))
 }
 
-fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
+pub(crate) fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, first) = nom_filter::parse_color_predicate_atom(input)?;
     if !matches!(first, FilterProp::HasColor { .. }) {
         return Ok((rest, first));
@@ -12546,16 +12668,24 @@ fn parse_except_for_head(input: &str) -> OracleResult<'_, ()> {
     value((), tag("except for")).parse(input)
 }
 
-fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
-    terminated(parse_except_for_head, tag(" ")).parse(input)
+/// The head of a type-list exclusion suffix: "except for " or "other than ".
+fn parse_type_list_exclusion_head(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        terminated(parse_except_for_head, tag(" ")),
+        value((), tag("other than ")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 205.2b: "<type> except for <type-1>[, <type-2>]* and <type-N>"
 /// — a plain type-list exclusion suffix (Scourglass: "Destroy all permanents
 /// except for artifacts and lands"; Elspeth Tirel: "except for lands and
-/// tokens"). Distinct from `parse_that_isnt_subtype_suffix`/the "except those
-/// that <relative-clause>" suffix in `parse_type_phrase_folding_with_ctx`, which
-/// handle predicate-based exclusions, not bare type lists.
+/// tokens"). "other than `<type-list>`" is the second spelling of the same head
+/// (Moonmist: "creatures other than Werewolves and Wolves"), with the same list
+/// grammar and decline rules. Distinct from
+/// `parse_that_isnt_subtype_suffix`/the "except those that <relative-clause>"
+/// suffix in `parse_type_phrase_folding_with_ctx`, which handle predicate-based
+/// exclusions, not bare type lists.
 ///
 /// Reuses `classify_negation` per list item — it already produces
 /// `TypeFilter::Non(..)`-wrapped types and the matching `FilterProp`s
@@ -12600,7 +12730,7 @@ fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
 fn parse_except_for_type_list_suffix(
     text: &str,
 ) -> Option<(Vec<TypeFilter>, Vec<FilterProp>, usize)> {
-    let (mut rest, ()) = parse_except_for_type_list_head(text).ok()?;
+    let (mut rest, ()) = parse_type_list_exclusion_head(text).ok()?;
     let mut consumed = text.len() - rest.len();
     let mut neg_types = Vec::new();
     let mut props = Vec::new();
@@ -12786,9 +12916,12 @@ pub(crate) fn parse_except_for_qualified_subset<'a>(
 ///
 /// Narrows the population by the parsed exclusion, or declines.
 ///
+/// Both spellings of the head ("except for", "other than") are covered by the
+/// parse and by the guard.
+///
 /// THREE outcomes, and the distinction between the last two is load-bearing:
 ///
-/// 1. **No `except for` tail** — returns `Some(filter)` unchanged. The path every
+/// 1. **No exclusion tail** — returns `Some(filter)` unchanged. The path every
 ///    mass return without an exclusion takes.
 /// 2. **Tail present and parsed** — the negations are pushed into the population
 ///    by [`narrow_population_for_exclusion`], which distributes over `Or`/`And`
@@ -12825,11 +12958,13 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // situations, and conflating them is a silent-widening bug (raised in review
     // of PR #8336):
     //
-    //   1. There is no "except for" tail at all. The population is unchanged —
-    //      the path every mass return without an exclusion takes.
+    //   1. There is no "except for"/"other than" tail at all. The population is
+    //      unchanged — the path every mass return without an exclusion takes.
     //   2. There IS a tail, and the parser REJECTED it: a card name or
     //      designation ("except for Mageta"), a mixed list containing one, or
     //      trailing text the grammar does not model.
+    //
+    // Both spellings of the head are probed.
     //
     // In case 2 the parser has recognized a rules-bearing exception and thrown it
     // away. Returning the population unchanged would emit a mass return BROADER
@@ -12851,8 +12986,7 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // `scan_at_word_boundaries` matches at word starts only. The corpus has
     // three mass returns carrying an exclusion (Whelming Wave, Slinn Voda,
     // Cyclone Summoner), and all three place it at offset 0.
-    if nom_primitives::scan_at_word_boundaries(&lowered, parse_except_for_type_list_head).is_some()
-    {
+    if nom_primitives::scan_at_word_boundaries(&lowered, parse_type_list_exclusion_head).is_some() {
         return None;
     }
     Some(filter)
@@ -13056,20 +13190,21 @@ fn parse_any_target<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a
         Ok((rest, parse_that_isnt_subtype_suffix(rest)))
     })?;
     if let Some((negated_types, consumed)) = negated_suffix {
-        // CR 115.4 + CR 205.3: spell "any target" out as a player or a
-        // creature, planeswalker or battle, and exclude the subtype from the
-        // permanents only; a player has no subtypes, so every player stays
-        // legal.
-        let mut permanent = TypedFilter::any_target_permanent();
-        permanent.type_filters.extend(negated_types);
-        return Some((
-            TargetFilter::Or {
-                filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
-            },
-            &rest[consumed..],
-        ));
+        return Some((any_target_population(negated_types), &rest[consumed..]));
     }
     Some((TargetFilter::Any, rest))
+}
+
+/// CR 115.4: "any target" spelled out as a player or a creature, planeswalker
+/// or battle.
+fn any_target_population(excluded: Vec<TypeFilter>) -> TargetFilter {
+    // CR 205.3: a subtype exclusion applies to the permanents only; a player
+    // has no subtypes, so every player stays legal.
+    let mut permanent = TypedFilter::any_target_permanent();
+    permanent.type_filters.extend(excluded);
+    TargetFilter::Or {
+        filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+    }
 }
 
 /// One "[a/an] <Subtype>" leg of a relative-clause subtype list. Returns the
@@ -13560,7 +13695,7 @@ fn typed(
 /// The remainder includes any trailing text after the zone word (e.g., " face down").
 fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a str)> {
     // Must start with "the top " or "the bottom "
-    let (after_position, _is_top) =
+    let (after_position, is_top) =
         if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("the top ").parse(lower) {
             (rest, true)
         } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("the bottom ").parse(lower) {
@@ -13569,12 +13704,13 @@ fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilt
             return None;
         };
 
-    // Optional number: "three ", "two ", "x ", etc. — skip it, we only care about the zone.
-    let after_number = if let Ok((rest, _)) = nom_primitives::parse_number_or_x(after_position) {
-        rest.trim_start()
-    } else {
-        after_position
-    };
+    // Optional number: "three ", "two ", "x ", etc.
+    let (after_number, counted) =
+        if let Ok((rest, _)) = nom_primitives::parse_number_or_x(after_position) {
+            (rest.trim_start(), true)
+        } else {
+            (after_position, false)
+        };
 
     // Optional type word before "card"/"cards": "creature card", "instant card", etc.
     // CR 109.2a: "creature card" and similar descriptions restrict which
@@ -13677,11 +13813,19 @@ fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilt
         for word in [zone_word, zone_plural] {
             if let Ok((zone_rest, _)) = tag::<_, _, OracleError<'_>>(word).parse(after_possessive) {
                 let consumed = lower.len() - zone_rest.len();
+                // CR 404.2: a graveyard is face up and ordered, so an uncounted
+                // "the top [type] card" of one is a specific card.
+                let mut properties = vec![FilterProp::InZone { zone: *zone }];
+                if is_top && !counted && *zone == Zone::Graveyard {
+                    properties.push(FilterProp::TopmostInGraveyard {
+                        among: type_filters_vec.clone(),
+                    });
+                }
                 return Some((
                     TargetFilter::Typed(TypedFilter {
                         controller,
                         type_filters: type_filters_vec.clone(),
-                        properties: vec![FilterProp::InZone { zone: *zone }],
+                        properties,
                     }),
                     &text[consumed..],
                 ));
@@ -13970,6 +14114,26 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
     Some((props, leading_ws + lower.len() - rest.len()))
 }
 
+/// CR 601.2a + CR 400.1: where a spell is cast from: "from your graveyard or
+/// from exile". One entry per zone, with the owner its possessive names.
+/// CR 109.5 + CR 400.3: "your graveyard" holds the cards you own; the exile
+/// zone is shared, so a possessive never carries over to it.
+/// A qualifier a cost filter can't answer ("their", "that player's") is an error.
+pub(crate) fn parse_cast_origin_zones(
+    i: &str,
+) -> OracleResult<'_, Vec<(Option<ControllerRef>, Zone)>> {
+    separated_list1(
+        tag(" or "),
+        map_opt(parse_zone_phrase_entry, |(qual, zone)| match qual {
+            ZoneQual::Plain => Some((None, zone)),
+            ZoneQual::You => Some((Some(ControllerRef::You), zone)),
+            ZoneQual::Owner(owner @ ControllerRef::Opponent) => Some((Some(owner), zone)),
+            ZoneQual::Owner(_) | ZoneQual::OtherPoss | ZoneQual::ChosenPlayer => None,
+        }),
+    )
+    .parse(i)
+}
+
 /// CR 601.2a: The zones a spell can be cast from, excluding the named allowed
 /// zone. Used for the "can't cast spells from anywhere other than <zone>"
 /// PROHIBITION (`CantCastFrom`'s prohibited-zone list). Cast-origin FILTERS ("spell you
@@ -14014,11 +14178,11 @@ fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<Filt
 /// words they accept — the continuation used to carry its own copy of the
 /// grammar and its own copy of the `on`-check. It is not the repo's only zone
 /// phrase grammar: `oracle_nom::condition::parse_zone_phrase` keeps its own
-/// preposition/qualifier table, `oracle_nom::quantity::parse_commander_zone_disjunction`
-/// is a verbatim tag for one phrase, and `oracle_effect::mod`'s
-/// `put_hand_graveyard_origin_zones` is a verbatim table for the
-/// prepositionless list. Consolidating those onto this entry is a separate
-/// change.
+/// preposition/qualifier table, and
+/// `oracle_nom::quantity::parse_commander_zone_disjunction` is a verbatim tag for
+/// one phrase. Consolidating those onto this entry is a separate change. The
+/// prepositionless hand/graveyard list the put and exile verbs read
+/// ([`parse_your_hand_or_graveyard_origin`]) is composed from this entry.
 ///
 /// Oracle text writes the battlefield with "on" and every other zone with "in"
 /// or "from" — CR 110.1 is why ("a permanent is a card or token ON the
@@ -14137,15 +14301,16 @@ fn parse_zone_suffix_nom(
     //   became a `many0` — so "from your hand or graveyard" (34 printed cards
     //   whose second zone omits its preposition) keeps declining HERE instead of
     //   half-reading the hand alone. Only part of that sub-class is covered
-    //   elsewhere: `oracle_effect::mod`'s `put_hand_graveyard_origin_zones` is a
-    //   verbatim-phrase table reaching just the hand/graveyard spellings, 17 of
-    //   the 34 are outside it, and 11 of the 34 are `supported: false` — e.g.
-    //   Soulless Jailer ("Players can't cast noncreature spells from graveyards
-    //   or exile"), whose single coverage gap IS that line. Generalizing the
-    //   continuation's preposition to `opt` would retire that table and cover
-    //   the whole sub-class; that is a separate change with its own 34-card
-    //   measurement, deliberately not folded in here. Declining is still the
-    //   right behavior for THIS grammar — an honest gap beats half a zone list.
+    //   elsewhere: `parse_your_hand_or_graveyard_origin`, composed from this
+    //   entry for the put and exile verbs, reads just the hand/graveyard
+    //   spellings, 17 of the 34 are outside them, and some of the 34 are
+    //   `supported: false` — e.g. Soulless Jailer ("Players can't cast
+    //   noncreature spells from graveyards or exile"), whose single coverage gap
+    //   IS that line. Generalizing the continuation's preposition to `opt` would
+    //   let this grammar cover the whole sub-class; that is a separate change
+    //   with its own 34-card measurement, deliberately not folded in here.
+    //   Declining is still the right behavior for THIS grammar — an honest gap
+    //   beats half a zone list.
     // * "and" does not commit. After a zone phrase it far more often joins the
     //   next instruction ("exile target card from a graveyard and put an oil
     //   counter on this creature") than another zone phrase. Measured over every
@@ -14252,6 +14417,44 @@ fn parse_single_zone_entry(i: &str) -> OracleResult<'_, (Vec<FilterProp>, Option
     )
     .parse(i)?;
     Ok((i, lower_zone_qual(FilterProp::InZone { zone }, &qual)))
+}
+
+/// CR 400.1 + CR 109.5: "from your hand or graveyard" (either order, "or" /
+/// "and/or"): one possessive over two of the controller's own zones, in printed
+/// order. Composes the shared zone entry, zone words and qualifier lowering.
+pub(crate) fn parse_your_hand_or_graveyard_origin(
+    i: &str,
+) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>)> {
+    let (i, (qual, zones)) = verify(
+        map(
+            (
+                preceded(peek(tag("from ")), parse_zone_phrase_entry),
+                delimited(
+                    alt((tag(" and/or "), tag(" or "))),
+                    parse_zone_word,
+                    peek_zone_boundary,
+                ),
+            ),
+            |((qual, first), second)| (qual, [first, second]),
+        ),
+        |(qual, zones): &(ZoneQual, [Zone; 2])| {
+            *qual == ZoneQual::You
+                && matches!(
+                    zones,
+                    [Zone::Hand, Zone::Graveyard] | [Zone::Graveyard, Zone::Hand]
+                )
+        },
+    )
+    .parse(i)?;
+    Ok((
+        i,
+        lower_zone_qual(
+            FilterProp::InAnyZone {
+                zones: zones.to_vec(),
+            },
+            &qual,
+        ),
+    ))
 }
 
 /// CR 109.2 + CR 110.1: a zone-less leg is a battlefield permanent. A union of
@@ -14933,6 +15136,91 @@ mod tests {
                 filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
             },
         }));
+    }
+
+    #[test]
+    fn target_aura_attached_to_a_kind_keeps_its_host() {
+        let creature = TypedFilter::creature();
+        let own_creature = TypedFilter::creature().controller(ControllerRef::You);
+        let land = TypedFilter::land();
+        for (name, core_type, text, host) in [
+            (
+                "Devout Harpist",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature.",
+                &creature,
+            ),
+            (
+                "Miracle Worker",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature you control.",
+                &own_creature,
+            ),
+            (
+                "Savaen Elves",
+                "Creature",
+                "{G}{G}, {T}: Destroy target Aura attached to a land.",
+                &land,
+            ),
+            (
+                "Piety Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Destroy target Aura attached to a creature.\n\
+                 • Target Soldier creature gets +2/+2 until end of turn.\n\
+                 • Creatures you control gain vigilance until end of turn.",
+                &creature,
+            ),
+            (
+                "Seedling Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Return target Aura attached to a creature to its owner's hand.\n\
+                 • Regenerate target green creature.\n\
+                 • Target creature gains trample until end of turn.",
+                &creature,
+            ),
+            (
+                "Pyramids",
+                "Artifact",
+                "{2}: Choose one —\n\
+                 • Destroy target Aura attached to a land.\n\
+                 • The next time target land would be destroyed this turn, \
+                 remove all damage marked on it instead.",
+                &land,
+            ),
+        ] {
+            let parsed = super::super::oracle::parse_oracle_text(
+                text,
+                name,
+                &[],
+                &[core_type.to_owned()],
+                &[],
+            );
+            let first = &parsed.abilities[0];
+            let ability = first.mode_abilities.first().unwrap_or(first);
+            let (Effect::Destroy { target, .. } | Effect::Bounce { target, .. }) =
+                ability.effect.as_ref()
+            else {
+                panic!(
+                    "{name}: expected the printed verb, got {:?}",
+                    ability.effect
+                );
+            };
+            assert_eq!(
+                target,
+                &TargetFilter::Typed(
+                    TypedFilter::default()
+                        .subtype("Aura".to_string())
+                        .properties(vec![FilterProp::AttachedTo {
+                            to: AttachmentReferent::Host {
+                                filter: Box::new(TargetFilter::Typed(host.clone()))
+                            },
+                        }])
+                ),
+                "{name}"
+            );
+        }
     }
 
     const CHAIN_STATES: [ChainPriorPublishers; 3] = [
@@ -16129,6 +16417,100 @@ mod tests {
         );
     }
 
+    /// CR 205.3a + CR 608.2c (issue #6899): "other than <type-list>" is the second
+    /// spelling of the type-list exclusion head, so every listed type becomes an
+    /// ANDed negation and the clause is consumed whole.
+    #[test]
+    fn parse_type_phrase_other_than_type_list() {
+        let subtype = |name: &str| TypeFilter::Non(Box::new(TypeFilter::Subtype(name.to_string())));
+        for (input, expected) in [
+            (
+                "creatures other than Werewolves and Wolves",
+                vec![TypeFilter::Creature, subtype("Werewolf"), subtype("Wolf")],
+            ),
+            (
+                "creatures other than Phyrexians",
+                vec![TypeFilter::Creature, subtype("Phyrexian")],
+            ),
+            (
+                "creatures other than Krakens, Leviathans, and Octopuses",
+                vec![
+                    TypeFilter::Creature,
+                    subtype("Kraken"),
+                    subtype("Leviathan"),
+                    subtype("Octopus"),
+                ],
+            ),
+            (
+                "permanents other than artifacts and lands",
+                vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Artifact)),
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+            ),
+        ] {
+            let (filter, rest) = parse_type_phrase_folding(input);
+            assert_eq!(rest, "", "{input:?} must be consumed");
+            let tf = typed_leg(&filter).expect("expected typed filter");
+            assert_eq!(tf.type_filters, expected, "{input:?}");
+        }
+    }
+
+    /// Issue #6899: an "other than" tail that is not a readable type list is
+    /// refused whole: the filter stays the bare head noun and the suffix stays
+    /// unconsumed. `parse_type_phrase_other_than_type_list` proves the same arm
+    /// is reachable.
+    #[test]
+    fn parse_type_phrase_other_than_non_type_list_unchanged() {
+        for suffix in [
+            "other than Mageta",
+            "other than Krakens and Mageta",
+            "other than Serpentine",
+            "other than a basic land",
+            "other than basic land cards",
+            "other than creatures you control with flying",
+        ] {
+            let input = format!("creature {suffix}");
+            let expected_rest = format!(" {suffix}");
+            assert_eq!(
+                parse_type_phrase_folding(&input),
+                (
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    expected_rest.as_str()
+                ),
+                "{input:?} must not gain an exclusion or consume the suffix"
+            );
+        }
+    }
+
+    /// CR 205.3a + CR 608.2c (issue #6899): an "other than" tail after a mass
+    /// population narrows it when the list is readable and declines otherwise.
+    #[test]
+    fn other_than_exclusion_narrows_or_declines_a_mass_population() {
+        let population = || {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                ..Default::default()
+            })
+        };
+
+        let narrowed = apply_except_for_type_list_exclusion(population(), " other than Krakens.")
+            .expect("a readable list must narrow");
+        assert_eq!(
+            typed_leg(&narrowed).expect("typed").type_filters,
+            vec![
+                TypeFilter::Creature,
+                TypeFilter::Non(Box::new(TypeFilter::Subtype("Kraken".to_string()))),
+            ]
+        );
+
+        assert!(
+            apply_except_for_type_list_exclusion(population(), " other than Mageta.").is_none(),
+            "a present-but-rejected exclusion tail must decline the effect"
+        );
+    }
+
     /// CR 201.2 (issue #2016): the "named <CardName>" suffix must terminate the
     /// card name at the enclosing clause boundary instead of swallowing the
     /// trailing predicate or controller suffix. Tests the boundary class, not a
@@ -16187,6 +16569,55 @@ mod tests {
         // Period still ends the name.
         let (name, _) = named_of("a creature named Storm Crow.");
         assert_eq!(name, "Storm Crow");
+    }
+
+    /// CR 607.2a: both printed forms of the linked-exile referent; the plural
+    /// "the exiled cards" is a different referent.
+    #[test]
+    fn same_name_suffix_reads_linked_exile_referent() {
+        for referent in [
+            "the exiled card",
+            "a card exiled with ~",
+            "a card exiled with this creature",
+        ] {
+            let text = format!("with the same name as {referent}");
+            assert_eq!(
+                parse_same_name_suffix(&text).ok(),
+                Some(("", FilterProp::SameNameAsExiledBySource)),
+                "{text}"
+            );
+        }
+        assert!(parse_same_name_suffix("with the same name as the exiled cards").is_err());
+    }
+
+    /// CR 201.2 + CR 400.1: the same-name suffix is read after a zone phrase too.
+    #[test]
+    fn same_name_suffix_follows_a_zone_phrase() {
+        for (referent, expected) in [
+            ("the exiled card", FilterProp::SameNameAsExiledBySource),
+            ("that card", FilterProp::SameNameAsParentTarget),
+            ("~", FilterProp::SameName),
+        ] {
+            let text = format!("land on the battlefield with the same name as {referent}");
+            let (filter, rest) = parse_type_phrase_folding(&text);
+            assert_eq!(rest, "", "{text}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("{text}: expected a typed filter, got {filter:?}");
+            };
+            assert_eq!(typed.type_filters, vec![TypeFilter::Land], "{text}");
+            assert!(
+                typed.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Battlefield
+                }),
+                "{text}: {:?}",
+                typed.properties
+            );
+            assert!(
+                typed.properties.contains(&expected),
+                "{text}: {:?}",
+                typed.properties
+            );
+        }
     }
 
     /// CR 201.2 + CR 400.1: A locative "in <zone>" / "on the battlefield" count
@@ -19517,9 +19948,14 @@ mod tests {
             TargetFilter::Typed(
                 TypedFilter::creature()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::InZone {
-                        zone: Zone::Graveyard
-                    }])
+                    .properties(vec![
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        },
+                        FilterProp::TopmostInGraveyard {
+                            among: vec![TypeFilter::Creature]
+                        },
+                    ])
             )
         );
         assert_eq!(rest.trim(), "");
@@ -19584,12 +20020,72 @@ mod tests {
                 TypedFilter::default()
                     .subtype("Spirit".to_string())
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::InZone {
-                        zone: Zone::Graveyard
-                    }])
+                    .properties(vec![
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        },
+                        FilterProp::TopmostInGraveyard {
+                            among: vec![TypeFilter::Subtype("Spirit".to_string())]
+                        },
+                    ])
             )
         );
         assert_eq!(rest.trim(), "");
+    }
+
+    /// Whether the parsed phrase ranks its card by graveyard position.
+    fn ranks_by_graveyard_position(filter: &TargetFilter) -> bool {
+        matches!(
+            filter,
+            TargetFilter::Typed(tf) if tf
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::TopmostInGraveyard { .. }))
+        )
+    }
+
+    #[test]
+    fn counted_or_library_top_phrase_has_no_graveyard_position() {
+        for text in [
+            "the top two cards of your graveyard",
+            "the top card of your library",
+        ] {
+            let (f, rest) = parse_target(text);
+            assert!(matches!(f, TargetFilter::Typed(_)), "{text}: {f:?}");
+            assert_eq!(rest.trim(), "", "{text}");
+            assert!(!ranks_by_graveyard_position(&f), "{text}: {f:?}");
+        }
+    }
+
+    /// Necratog and Alms reach the same phrase parser through their costs. The
+    /// assertion ignores the cost variant, which is not a support claim.
+    #[test]
+    fn exile_top_of_graveyard_cost_filter_carries_the_position() {
+        use crate::parser::oracle_cost::parse_oracle_cost;
+        use crate::types::ability::{AbilityCost, Effect};
+
+        for text in [
+            "Exile the top creature card of your graveyard",
+            "{1}, Exile the top card of your graveyard",
+        ] {
+            let cost = parse_oracle_cost(text);
+            let parts: Vec<&AbilityCost> = match &cost {
+                AbilityCost::Composite { costs } => costs.iter().collect(),
+                single => vec![single],
+            };
+            let ranked = parts.iter().any(|part| match part {
+                AbilityCost::EffectCost { effect } => matches!(
+                    effect.as_ref(),
+                    Effect::ChangeZone { target, .. } if ranks_by_graveyard_position(target)
+                ),
+                AbilityCost::Exile {
+                    filter: Some(filter),
+                    ..
+                } => ranks_by_graveyard_position(filter),
+                _ => false,
+            });
+            assert!(ranked, "{text}: {cost:?}");
+        }
     }
 
     #[test]
@@ -19601,6 +20097,23 @@ mod tests {
                 TypedFilter::card().properties(vec![FilterProp::HasKeywordKind {
                     value: KeywordKind::Flashback,
                 },])
+            )
+        );
+    }
+
+    /// CR 702.1d: Arcbound Overseer's "with modular" means any modular ability.
+    #[test]
+    fn with_modular_suffix_uses_keyword_kind_filter() {
+        let (filter, rest) = parse_type_phrase_folding("creature you control with modular");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::HasKeywordKind {
+                        value: KeywordKind::Modular,
+                    }])
             )
         );
     }

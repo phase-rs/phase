@@ -10,7 +10,7 @@
 //! parenthesis is the card's only statement of the rule. It lowers like
 //! Haakon's exclusive permission (#10512): the face's own graveyard permission
 //! plus `CastingRestriction::OnlyFromZones { [Graveyard], OwnGraveyard }`.
-//! CR 715.3a: when casting an adventurer card as an Adventure, only the
+//! CR 716.3a: when casting an adventurer card as an Adventure, only the
 //! alternative characteristics are evaluated to see if it can be cast, so the
 //! face's restriction refuses the hand cast and its permission opens the
 //! graveyard cast. The resolved spell is exiled ("Then exile it."), and nothing
@@ -154,7 +154,7 @@ fn pass_until_prompt_or_empty(r: &mut GameRunner) {
     panic!("the stack must resolve or prompt");
 }
 
-/// CR 601.3 + CR 715.3a: Dark Tutor's restriction refuses the hand cast. With
+/// CR 601.3 + CR 716.3a: Dark Tutor's restriction refuses the hand cast. With
 /// only its cost available, Hela in hand is neither offered nor castable.
 #[test]
 fn dark_tutor_cannot_be_cast_from_hand() {
@@ -184,7 +184,7 @@ fn dark_tutor_cannot_be_cast_from_hand() {
     assert_eq!(r.state().players[0].mana_pool.total(), 3, "no mana spent");
 }
 
-/// CR 715.3a: from hand only Hela can be cast. With both costs available, the
+/// CR 716.3a: from hand only Hela can be cast. With both costs available, the
 /// face choice lists Hela alone, a forced Dark Tutor choice is refused, and Hela
 /// resolves.
 #[test]
@@ -227,7 +227,7 @@ fn only_hela_casts_from_hand() {
     assert_eq!(r.state().objects[&hela].name, HELA);
 }
 
-/// CR 601.3 + CR 715.3a: from its owner's graveyard only the Dark Tutor face is
+/// CR 601.3 + CR 716.3a: from its owner's graveyard only the Dark Tutor face is
 /// offered; it resolves (search, lose 3 life) and is exiled, and Hela can't then
 /// be cast from exile.
 #[test]

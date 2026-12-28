@@ -1,9 +1,39 @@
 import { useLayoutEffect } from "react";
 
 import { screenScale } from "../utils/screenScale.ts";
+import { translateX } from "./boardColumnInsets.ts";
 
 /** Clear space kept between the band and the piles widget or the action rail. */
 const MIN_GAP_PX = 12;
+
+/** Where a card stands in its slot. A held card, or one on its way home, is painted elsewhere, and one
+ *  that just got a new slot still has the shift from its old one: neither makes the hand wider. */
+function slotBox(card: HTMLElement): { left: number; right: number } {
+  const { left, right } = card.getBoundingClientRect();
+  const shift = translateX(card);
+  return { left: left - shift, right: right - shift };
+}
+
+let recentre: (() => void) | null = null;
+
+/** Let `button` travel from where it was painted to where it now is, as the row's own transition would.
+ *  Added to any glide still running, so that a second card does not restart it. */
+function glide(button: HTMLElement, from: DOMRect): void {
+  const to = button.getBoundingClientRect();
+  // Painted pixels for each CSS pixel: the screen may be scaled.
+  const step = (from.left - to.left) / (to.width / button.offsetWidth || 1);
+  if (!step || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  button.animate?.([{ translate: `${step}px 0` }, { translate: "0px 0" }], { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)", composite: "add" });
+}
+
+/**
+ * Centre the band for a hand that just got wider or narrower, from the layout effect of that render. When the
+ * band's centre moves, the hand's row takes its new place at once: the cards then make room and follow the row
+ * in one movement, where a row gliding on its own would carry them back and forth. The bar keeps its glide.
+ */
+export function centreBandWithHand(): void {
+  recentre?.();
+}
 
 /**
  * Centres the hand's fan and the bar's strip together with equal gaps in the free room. Piles on the left
@@ -78,13 +108,13 @@ export function useBandCentring(active: boolean): void {
       const baseCentre = roomCentre + (padLeft - padRight) / 2;
       const boardBox = board?.getBoundingClientRect();
       const boardCentre = boardBox && boardBox.width > 0 ? boardBox.left + boardBox.width / 2 : roomCentre;
-      const slotBox = slot.getBoundingClientRect();
+      const barBox = slot.getBoundingClientRect();
       const handBox = hand?.getBoundingClientRect();
-      const bandTop = Math.min(slotBox.top, handBox?.top ?? slotBox.top);
-      const bandBottom = Math.max(slotBox.bottom, handBox?.bottom ?? slotBox.bottom);
+      const bandTop = Math.min(barBox.top, handBox?.top ?? barBox.top);
+      const bandBottom = Math.max(barBox.bottom, handBox?.bottom ?? barBox.bottom);
       // The hand's box is its fan plus 1rem each side, but the fan's end cards turn outward and their painted corners
-      // reach past that box: the reach is the cards' own span. The strip is the row plus its even padding (14 per 30px of height).
-      const cards = hand ? Array.from(hand.querySelectorAll<HTMLElement>("[data-hand-card]"), (card) => card.getBoundingClientRect()) : [];
+      // reach past that box: the reach is the cards' own span, without one that is leaving. The strip is the row plus its even padding (14 per 30px of height).
+      const cards = hand ? Array.from(hand.querySelectorAll<HTMLElement>("[data-hand-card]")).filter((card) => !card.closest("[inert]")).map(slotBox) : [];
       const reach = cards.length > 0 ? Math.max(...cards.map((box) => box.right)) - Math.min(...cards.map((box) => box.left)) : 0;
       const fan = Math.max(handBox?.width ?? 0, reach);
       const row = frame?.getBoundingClientRect();
@@ -137,11 +167,28 @@ export function useBandCentring(active: boolean): void {
         : boardCentre - baseCentre;
       root.style.setProperty("--band-centre-shift", `${shift}px`);
     }
+    recentre = () => {
+      const row = document.querySelector<HTMLElement>('[data-slim-hand-band] [data-flex-zone="playerHandRow"]');
+      // The organizer button rides in the row and no card carries it along: it takes the row's glide itself.
+      const button = row?.querySelector<HTMLElement>("[data-hand-organizer]");
+      const from = button?.getBoundingClientRect();
+      const before = root.style.getPropertyValue("--band-centre-shift");
+      measureAndSettle();
+      // A target that stayed put needs no jump: a glide already running is left to finish.
+      if (row && root.style.getPropertyValue("--band-centre-shift") !== before) {
+        row.style.transition = "none";
+        // Read the new place while no transition applies, so that none starts.
+        void row.offsetLeft;
+        row.style.transition = "";
+      }
+      if (button && from) glide(button, from);
+    };
     measureAndSettle();
     const mounts = new MutationObserver(measureAndSettle);
     mounts.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", measureAndSettle);
     return () => {
+      recentre = null;
       observer?.disconnect();
       widgetMoves.disconnect();
       mounts.disconnect();

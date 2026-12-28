@@ -9,7 +9,8 @@ import {
   exportAuthoritativeGameStateZip,
 } from "../../services/gameStateExport.ts";
 import { downloadCurrentReplay } from "../../services/replayExport.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 
@@ -56,7 +57,7 @@ function actionCount(actions: GameAction[], type: GameAction["type"]): number {
 function currentPromptSummary({
   waitingFor,
   gameState,
-  playerId,
+  ownSeat,
   canActForWaitingState,
   legalActions,
   legalActionsByObject,
@@ -65,7 +66,7 @@ function currentPromptSummary({
 }: {
   waitingFor: WaitingFor | null;
   gameState: GameState | null;
-  playerId: number;
+  ownSeat: number | undefined;
   canActForWaitingState: boolean;
   legalActions: GameAction[];
   legalActionsByObject: Record<string, GameAction[]>;
@@ -76,7 +77,7 @@ function currentPromptSummary({
   if (waitingFor.type === "GameOver") return t("help.prompt.gameOver");
 
   if (waitingFor.type === "MulliganDecision") {
-    const entry = waitingFor.data.pending.find((e) => e.player === playerId);
+    const entry = waitingFor.data.pending.find((e) => e.player === ownSeat);
     if (entry) {
       return entry.phase.type === "BottomCards"
         ? t("help.prompt.mulliganBottom")
@@ -91,7 +92,7 @@ function currentPromptSummary({
   }
 
   if (waitingFor.type === "OpeningHandBottomCards") {
-    return waitingFor.data.pending.some((entry) => entry.player === playerId)
+    return waitingFor.data.pending.some((entry) => entry.player === ownSeat)
       ? t("help.prompt.openingHandBottom")
       : t("help.prompt.openingHandWait");
   }
@@ -152,7 +153,7 @@ export function HelpSheet() {
   const legalActions = useGameStore((s) => s.legalActions);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const autoPassRecommended = useGameStore((s) => s.autoPassRecommended);
-  const playerId = usePlayerId();
+  const ownSeat = useOwnSeat();
   const canActForWaitingState = useCanActForWaitingState();
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
   const troubleshootingButtonRef = useRef<HTMLButtonElement>(null);
@@ -218,7 +219,7 @@ export function HelpSheet() {
   const summary = currentPromptSummary({
     waitingFor,
     gameState,
-    playerId,
+    ownSeat,
     canActForWaitingState,
     legalActions,
     legalActionsByObject,

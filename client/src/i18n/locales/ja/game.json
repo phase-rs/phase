@@ -6,7 +6,8 @@
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
   "animation": {
-    "hiddenCard": "非公開のカード"
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
   },
   "priorZoneChoices": {
     "heading": "これまでの選択",
@@ -44,6 +45,10 @@
     "confirm": "ショートカットを実行",
     "accept": "受け入れる",
     "shorten": "短縮",
+    "shortenExplain": "短縮すると、指定した場所が新しい終了地点になります。ショートカットがそこで終わった場合、提案とは異なるゲーム上の選択をしなければなりません。その選択を今決める必要はありません。",
+    "watchSubtitle": "{{proposer}}がループのショートカットを提案しました。{{responder}}が受け入れるか短縮するのを待っています。",
+    "shortenedBy": "{{player}}が短縮しました。",
+    "inFlight": "ゲームを更新しています…",
     "decline": "ショートカットを拒否",
     "withoutEnd": "終わりなく繰り返す。すべてのプレイヤーが受け入れた場合、ゲームは引き分けになる。",
     "fixedCount_one": "最大1回繰り返す。",
@@ -1681,6 +1686,8 @@
       "subtitleUpTo_other": "最大{{count}}枚のカードを選択して{{destination}}",
       "subtitleManaValueUpTo_one": "マナ総量の合計が{{value}}以下になるよう最大{{count}}枚のカードを選択して{{destination}}",
       "subtitleManaValueUpTo_other": "マナ総量の合計が{{value}}以下になるよう最大{{count}}枚のカードを選択して{{destination}}",
+      "subtitleMatchUpTo_one": "記載された記述ごとに1枚ずつ、最大{{count}}枚のカードを選択",
+      "subtitleMatchUpTo_other": "記載された記述ごとに1枚ずつ、最大{{count}}枚のカードを選択",
       "destinationTop": "上に置く の あなたの ライブラリー",
       "destinationBattlefield": "の上へ 戦場",
       "destinationHand": "あなたの手札へ",
@@ -1747,8 +1754,11 @@
     },
     "outsideGame": {
       "title": "サイドボードから選択",
+      "titleRevealed": "公開されたカードから選択",
       "subtitleExact": "{{count}}枚を選択",
-      "subtitleUpTo": "最大{{count}}枚を選択"
+      "subtitleUpTo": "最大{{count}}枚を選択",
+      "subtitleDifferentNames": "異なる名前のカードを{{count}}枚選択",
+      "subtitleUpToDifferentNames": "異なる名前のカードを最大{{count}}枚選択"
     },
     "chooseFromZone": {
       "title": "カードを選択",
@@ -2114,8 +2124,8 @@
     },
     "revealUntilBottom": {
       "title": "残りを一番下に並べる",
-      "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
-      "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
+      "subtitle_one": "カード{{count}}枚をあなたのライブラリーの一番下に置く",
+      "subtitle_other": "カード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
       "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
     },
     "libraryArrangement": {
@@ -2343,6 +2353,62 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "choose": "コストを選択",
+    "cast": {
+      "mana": "マナ・コストを使う",
+      "decline": "このコストを選ばない",
+      "base": "{{cost}}のコストを使う",
+      "waive": "マナ・コストを支払わずに唱える",
+      "other": "代替コストを使う",
+      "energy": "エネルギーを{{amount}}点支払う",
+      "evidence": "証拠収集{{amount}}を行う",
+      "life_one": "ライフを{{count}}点支払う",
+      "life_few": "ライフを{{count}}点支払う",
+      "life_many": "ライフを{{count}}点支払う",
+      "life_other": "ライフを{{count}}点支払う",
+      "color": {
+        "one": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        },
+        "two": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        }
+      },
+      "you": {
+        "title": "{{spell}}をどう唱えますか？",
+        "one": "あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "two": "あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する"
+      },
+      "player": {
+        "title": "{{player}}は{{spell}}をどう唱えますか？",
+        "one": "{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "two": "{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する"
+      }
+    },
     "offspring": {
       "question": "新生コスト{{cost}}を支払いますか？",
       "pay": "新生コストを支払う",
@@ -2363,6 +2429,18 @@
       },
       "more": "もう1回支払う（合計{{total}}回）",
       "stop": "{{declared}}回で止める"
+    },
+    "teamwork": {
+      "question": "チームワーク{{power}}を使う？",
+      "pay": "チームワーク{{power}}を使う",
+      "description": "あなたがコントロールしている望む数のクリーチャーを、パワーの合計が{{power}}以上になるようにタップする",
+      "without": "チームワークを使わずに続ける"
+    },
+    "conspire": {
+      "question": "共謀する？",
+      "pay": "共謀する",
+      "description": "あなたがコントロールしていてそれぞれこの呪文と共通の色を持つアンタップ状態のクリーチャー２体をタップする",
+      "without": "共謀せずに続ける"
     },
     "casualty": {
       "question": "犠牲{{power}}を支払う？",
@@ -2756,6 +2834,60 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "{{cost}}を支払ってカードを１枚引きますか？",
+    "payDrawQuestion_few": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawQuestion_many": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawQuestion_other": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawPlayerQuestion_one": "{{player}}に{{cost}}を支払ってカードを１枚引いてもらいますか？",
+    "payDrawPlayerQuestion_few": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDrawPlayerQuestion_many": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDrawPlayerQuestion_other": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDraw_one": "{{cost}}を支払ってカードを１枚引く",
+    "payDraw_few": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDraw_many": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDraw_other": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDrawPlayer_one": "{{player}}に{{cost}}を支払ってカードを１枚引いてもらう",
+    "payDrawPlayer_few": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payDrawPlayer_many": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payDrawPlayer_other": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payGainQuestion_one": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_few": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_many": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_other": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainPlayerQuestion_one": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_few": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_many": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_other": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGain_one": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_few": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_many": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_other": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGainPlayer_one": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_few": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_many": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_other": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payUntapQuestion": "{{cost}}を支払って{{source}}をアンタップしますか？",
+    "payUntapPlayerQuestion": "{{player}}に{{cost}}を支払って{{source}}をアンタップしてもらいますか？",
+    "payUntap": "{{cost}}を支払って{{source}}をアンタップする",
+    "payUntapPlayer": "{{player}}に{{cost}}を支払って{{source}}をアンタップしてもらう",
+    "payTransformQuestion": "{{cost}}を支払って{{source}}を変身させますか？",
+    "payTransformPlayerQuestion": "{{player}}に{{cost}}を支払って{{source}}を変身させてもらいますか？",
+    "payTransform": "{{cost}}を支払って{{source}}を変身させる",
+    "payTransformPlayer": "{{player}}に{{cost}}を支払って{{source}}を変身させてもらう",
+    "createTreasure_one": "宝物・トークン１つを生成する",
+    "createTreasure_few": "宝物・トークン{{count}}個を生成する",
+    "createTreasure_many": "宝物・トークン{{count}}個を生成する",
+    "createTreasure_other": "宝物・トークン{{count}}個を生成する",
+    "letCreateTreasure_one": "{{player}}に宝物・トークン１つを生成させる",
+    "letCreateTreasure_few": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "letCreateTreasure_many": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "letCreateTreasure_other": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "payQuestion": "{{cost}}を支払いますか？",
+    "payPlayerQuestion": "{{player}}に{{cost}}を支払わせますか？",
+    "pay": "{{cost}}を支払う",
+    "dontPay": "支払わない",
+    "payPlayer": "{{player}}に{{cost}}を支払わせる",
+    "declinePlayer": "{{player}}に断らせる",
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",
       "lookAtTop_few": "上から{{count}}枚を見る",
@@ -2936,9 +3068,12 @@
     "title": "対象を変更",
     "scopeSingle": "呪文の新しい対象を1つ選択",
     "scopeMulti": "呪文の新しい対象を選択",
+    "scopeNamed": "{{target}}に変更する対象を1つ選択",
     "subtitle": "{{scope}}。現在：{{current}}",
     "confirm": "確認",
     "badgeNewTarget": "新しい対象",
+    "badgeReplaced": "{{target}}に変更",
+    "positionLabel": "対象{{index}}",
     "slotLabel": "対象{{index}}：{{current}} → {{chosen}}",
     "unselected": "変更なし",
     "keep": "維持"
@@ -3033,6 +3168,7 @@
   "outsideGame": {
     "fromExile": "追放領域から",
     "fromCompanion": "相棒から",
+    "fromBasicLandSupply": "基本土地の供給から",
     "fromSideboard": "サイドボードから",
     "fromBoosterPack": "{{setCode}}ブースターパックから",
     "fromCubeBoosterPack": "キューブ・ブースターパックから"

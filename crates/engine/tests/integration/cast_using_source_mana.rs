@@ -674,7 +674,7 @@ fn a_same_named_copy_answers_only_for_its_own_mana() {
     assert_eq!(gnome_soldiers(&runner), 1);
 }
 
-/// CR 712.18: transforming does not make a new object, so the real Thousand Moons Smithy answers
+/// CR 712.15: transforming does not make a new object, so the real Thousand Moons Smithy answers
 /// for its own mana once it is Barracks, through the back face's printed trigger.
 #[test]
 fn real_smithy_transforms_and_triggers_from_its_back_face() {
@@ -1273,7 +1273,7 @@ fn a_waterbend_tap_cannot_fund_a_mana_ability() {
     assert_eq!(tap_markers(&board.runner), 1, "the tap was not spent");
 }
 
-/// CR 733.1: withdrawing the activation undoes the tap made toward it, marker and all.
+/// CR 734.1: withdrawing the activation undoes the tap made toward it, marker and all.
 #[test]
 fn cancelling_a_waterbend_activation_untaps_the_helper() {
     let mut board = ascension_board();
@@ -1294,7 +1294,7 @@ fn cancelling_a_waterbend_activation_untaps_the_helper() {
     assert!(board.runner.state().stack.is_empty());
 }
 
-/// CR 733.1: the same for a spell: its cast reversal restores the tap.
+/// CR 734.1: the same for a spell: its cast reversal restores the tap.
 #[test]
 fn cancelling_a_waterbend_cast_untaps_barracks() {
     let mut board = spirit_board();
@@ -1796,6 +1796,9 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                     WaitingFor::DeclareAttackers {
                         player: _,
                         valid_attacker_ids: _,
+                        declarer_valid_attacker_ids: _,
+                        valid_attacker_ids_by_owner: _,
+                        reopened_reason: _,
                         valid_attack_targets: _,
                         valid_attack_targets_by_attacker: _,
                         attacker_constraints: _,

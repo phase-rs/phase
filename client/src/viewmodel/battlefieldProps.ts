@@ -31,7 +31,7 @@ function groupKey(
 ): string {
   const kw = obj.keywords.map((k) => typeof k === "string" ? k : JSON.stringify(k)).sort().join(",");
   const colors = [...obj.color].sort().join("");
-  // CR 122.1 + CR 732.2a: the group identity for counters is the engine's RENDERED rows, not the
+  // CR 122.1 + CR 733.2a: the group identity for counters is the engine's RENDERED rows, not the
   // raw map — two permanents that render different pills must not collapse into one representative,
   // and an `∞`-marked member must never hide behind an unmarked one. The engine already orders the
   // rows deterministically (`∞` first, then CounterType order), so this is a straight join, never a
@@ -51,7 +51,11 @@ function groupKey(
   const tokenPreset = obj.token_image_ref?.preset_id ?? "";
   const isToken = obj.is_token ?? false;
   const isCommander = obj.is_commander ?? false;
-  const legacyKey = `${publicName(obj)}|${obj.tapped}|${obj.face_down}|${obj.flipped}|${obj.transformed}|${obj.power}|${obj.toughness}|${obj.loyalty}|${obj.damage_marked}|${obj.has_summoning_sickness}|${obj.class_level ?? ""}|${colors}|${kw}|${counters}|${tokenRules}|${tokenPreset}|${isToken}|${isCommander}`;
+  // CR 702.26: phased-out permanents render differently (ethereal-plane tint), so they must not
+  // hide behind a phased-in copy. Absent means phased in; the cause (Directly/Indirectly) does not
+  // affect the look, so only the status joins the key.
+  const phase = obj.phase_status?.status ?? "PhasedIn";
+  const legacyKey = `${publicName(obj)}|${obj.tapped}|${obj.face_down}|${obj.flipped}|${obj.transformed}|${obj.power}|${obj.toughness}|${obj.loyalty}|${obj.damage_marked}|${obj.has_summoning_sickness}|${obj.class_level ?? ""}|${colors}|${kw}|${counters}|${tokenRules}|${tokenPreset}|${isToken}|${isCommander}|${phase}`;
   if (!showOwnerPrintings) return legacyKey;
   const lookup = cardImageLookup(obj);
   const p = lookup.ownerPrinting;
@@ -74,7 +78,7 @@ export interface GroupedPermanent {
   count: number;
   representative: CardViewProps;
   /**
-   * CR 732.2a: every member of this group is part of an accepted object-growth
+   * CR 733.2a: every member of this group is part of an accepted object-growth
    * loop's engine-authored "∞ pile", so the group renders `∞` instead of `×N`.
    */
   isUnboundedPile: boolean;

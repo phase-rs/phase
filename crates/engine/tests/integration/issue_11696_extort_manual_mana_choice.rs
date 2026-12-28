@@ -1485,7 +1485,7 @@ fn advance_to_main_phase_of(runner: &mut GameRunner, player: PlayerId) {
     panic!("never reached {player:?}'s precombat main phase");
 }
 
-/// CR 723.5 + CR 605.3b: P0 activates Mindslaver ("{4}, {T}, Sacrifice
+/// CR 724.5 + CR 605.3b: P0 activates Mindslaver ("{4}, {T}, Sacrifice
 /// Mindslaver: You control target player during that player's next turn.")
 /// targeting P1. During P1's controlled turn P0 casts Giant Growth for P1, who
 /// controls Blind Obedience (Extort), and taps P1's Plains at the offer. The

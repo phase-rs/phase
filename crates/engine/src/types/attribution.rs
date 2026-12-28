@@ -49,7 +49,9 @@ pub enum EffectRef {
 /// Rebuilt fresh on every layers evaluation alongside the other derived state
 /// (keywords, abilities, P/T). The frontend reads this to render attribution
 /// tooltips ("Flying — from Akroma's Memorial") without inferring source from
-/// name-diffing. Game logic never reads this; it's display metadata only.
+/// name-diffing. The layer pass reads it too: to find off-battlefield objects
+/// the last pass changed, and to tell whether an ability its source has lost in
+/// layer 6 removed itself there, so that its effect had started (CR 613.6).
 ///
 /// Excluded from this side-table by design:
 /// - CR 613.4c counter-derived P/T modifications (layer 7e) — counters are

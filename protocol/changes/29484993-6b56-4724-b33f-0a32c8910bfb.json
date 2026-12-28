@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "full"
+  ],
+  "reason": "ServerMessage gains AwaitedSeats, the complete list of seats a Full table waits for; the client shows a countdown only from it, so an older server would show none"
+}

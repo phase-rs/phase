@@ -1,125 +1,28 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import type { WaitingFor } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
+import { isClickThroughDialog, isDialogVisibleFor } from "../../viewmodel/dialogPrompts.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
-import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
+import { DialogPeekCtx, PromptDialogCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
 import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
-// `WaitingFor` variants that do NOT render a centered dialog/overlay.
-// Board-level interactions (Priority, combat declarations) and pre-game
-// flows render inline on the board rather than as a centered modal.
-//
-// NOTE: combat damage *assignment* (`AssignCombatDamage` / `AssignBlockerDamage`)
-// is deliberately ABSENT — unlike attacker/blocker declaration, it renders a
-// centered `ChoiceOverlay` modal (via `CardChoiceModal` → `DamageAssignmentModal`).
-// Listing it here would leave the host un-anchored (`className=""`), so the
-// modal's `fixed inset-0 z-50` would be trapped inside framer-motion's
-// transform stacking context and paint BELOW the board/HUD/hand (see the
-// anchoring contract on lines 114-123). Centered modals must stay out of this set.
-const NON_DIALOG_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> = new Set<WaitingFor["type"]>([
-  "Priority",
-  "DeclareAttackers",
-  "DeclareBlockers",
-  "MulliganDecision",
-  "OpeningHandBottomCards",
-  "BetweenGamesSideboard",
-  "BetweenGamesChoosePlayDraw",
-  "ChooseStartingPlayer",
-  "GameOver",
-  // Eye to Eye / Mouth to Mouth render their own full-screen ContestOverlay.
-  "PhysicalContest",
-]);
+export { CLICK_THROUGH_WAITING_FOR_TYPES, isClickThroughWaitingFor } from "../../viewmodel/dialogPrompts.ts";
 
-// `WaitingFor` variants whose UI deliberately uses `pointer-events: none` so
-// the player can click cards on the battlefield to pick targets. The host
-// MUST stay out of the way for these — wrapping them in a viewport-sized
-// `fixed inset-0` host would intercept clicks before they reach the board.
-// These dialogs also don't surface a peek button (the overlay is already
-// translucent and click-through), so peek isn't relevant for them.
-//
-// Exported so `GamePage` can use the same predicate to gate `<TargetingOverlay />`
-// (single source of truth — adding a new click-through WaitingFor only needs
-// editing one place, and the typed set forces compile-time validity).
-export const CLICK_THROUGH_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> = new Set<WaitingFor["type"]>([
-  "TargetSelection",
-  "TriggerTargetSelection",
-  "CopyTargetChoice",
-  "CopyRetarget",
-  "ExploreChoice",
-  "PopulateChoice",
-  "ReturnAsAuraTarget",
-  "EquipTarget",
-  "ChooseTokenHost",
-  "UntapChoice",
-  "ChooseUntapSubset",
-  "ChooseObjectsSelection",
-  // CR 509.4: choose which attacker a token entering blocking blocks — a board
-  // pick answered with `ChooseTarget`, so clicks must reach the battlefield.
-  "EntryBlockingAttackerChoice",
-]);
+/** Longer than a dialog's own closing fade at the slowest pacing. */
+const ANSWERED_EXIT_MS = 1000;
 
-// CR 118.3 + CR 605.3b: a `PayCost` prompt is click-through only for the
-// TapCreatures kind (the player taps creatures on the battlefield). All other
-// cost kinds surface a modal in `CardChoiceModal` and must stay host-wrapped.
-export function isClickThroughWaitingFor(
-  waitingFor: WaitingFor | null | undefined,
-  objects?: Record<ObjectId, GameObject | undefined>,
-): boolean {
-  if (!waitingFor) return false;
-  // CR 115.7: only a one-target retarget uses the board-picker. An `All`
-  // retarget renders RetargetChoiceModal, whose card choices and confirmation
-  // button need the host to retain pointer events.
-  if (waitingFor.type === "RetargetChoice") {
-    return waitingFor.data.scope.type === "Single";
-  }
-  // CR 601.2c + CR 115.1: a copy announcement's announcing-opponent election
-  // is a modal choice, not a board pick.
-  if (waitingFor.type === "CopyRetarget" && waitingFor.data.announcer_election) {
-    return false;
-  }
-  // CR 608.2d: only a single-pick object selection is a board pick; a
-  // multi-pick selection renders ProliferateModal, whose toggles and Confirm
-  // need the host's pointer events.
-  if (waitingFor.type === "ChooseObjectsSelection" && waitingFor.data.max !== 1) return false;
-  if (CLICK_THROUGH_WAITING_FOR_TYPES.has(waitingFor.type)) return true;
-  return getBoardChoiceView(waitingFor, objects) != null;
-}
-
-function isDialogVisibleFor(waitingFor: WaitingFor | null | undefined): boolean {
-  if (!waitingFor) return false;
-  return !NON_DIALOG_WAITING_FOR_TYPES.has(waitingFor.type);
-}
-
-function isClickThroughDialog(
-  waitingFor: WaitingFor | null | undefined,
-  objects?: Record<ObjectId, GameObject | undefined>,
-): boolean {
-  if (!waitingFor) return false;
-  if (isClickThroughWaitingFor(waitingFor, objects)) return true;
-  // Any `ManaPayment` panel is click-through. The host still anchors the panel
-  // at `fixed inset-0 z-40` (so it can't be trapped beneath the board), but
-  // click-through marks it `pointer-events: none` so board taps reach the
-  // battlefield — the panel's own controls re-enable events.
-  //
-  // Manual payment of plain/hybrid mana DOES need board interaction: the player
-  // taps their own lands and clicks mana-pool pips behind the panel to pay. (In
-  // auto mode an unambiguous cast finalizes before any panel is shown, so a
-  // `ManaPayment` WaitingFor only ever reaches the UI when board taps are live.)
-  // Convoke/improvise (CR 702.51a / CR 702.126a), which additionally tap
-  // creatures/artifacts, are a subset of this same click-through behavior.
-  return waitingFor.type === "ManaPayment" || waitingFor.type === "ManaAbilityManaPayment";
-}
-
-export function DialogHost({ children }: { children: ReactNode }) {
+/** `children` are the engine's prompts; `viewers` are the dialogs the player
+ *  opens, which stay in use while an answered prompt is out of reach. */
+export function DialogHost({ children, viewers }: { children: ReactNode; viewers?: ReactNode }) {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
   // Only treat a `WaitingFor` as a host-anchored dialog when the local
@@ -177,7 +80,42 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // `pointer-events: none`, so its buttons are dead and clicks fall through to the
   // board/hand behind it. While such a modal is up the player interacts with it,
   // not the board, so suppress click-through to restore pointer events.
-  const clickThrough = isClickThroughDialog(waitingFor, objects) && !hasUiDialog;
+  const promptClickThrough = isClickThroughDialog(waitingFor, objects);
+  const clickThrough = promptClickThrough && !hasUiDialog;
+  // An answered prompt's dialog is out of sight while its animations play, and
+  // through its own exit once the next board lands, so it never shows again.
+  const answeredPrompt = useUiStore((s) => s.answeredPrompt);
+  const setAnsweredPrompt = useUiStore((s) => s.setAnsweredPrompt);
+  const noPacing = usePreferencesStore(
+    (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects === 0,
+  );
+  const instantFade = shouldReduceMotion || noPacing;
+  const answered = answeredPrompt != null && !promptClickThrough
+    && (answeredPrompt === waitingFor || !(isDialogVisibleFor(waitingFor) && canActForWaitingState));
+  // A boolean, so prompts that follow in quick succession don't restart the wait.
+  const passed = answeredPrompt != null && answeredPrompt !== waitingFor;
+  useEffect(() => {
+    if (!passed) return;
+    const timer = setTimeout(() => setAnsweredPrompt(null), ANSWERED_EXIT_MS);
+    return () => clearTimeout(timer);
+  }, [passed, setAnsweredPrompt]);
+  // `inert` drops focus to the page. A prompt that stands after all gets it back.
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const heldFocusRef = useRef<{ type: WaitingFor["type"]; element: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    if (answered) {
+      const element = lastFocusRef.current;
+      heldFocusRef.current = element && answeredPrompt ? { type: answeredPrompt.type, element } : null;
+      return;
+    }
+    const held = heldFocusRef.current;
+    heldFocusRef.current = null;
+    if (!held || held.type !== useGameStore.getState().waitingFor?.type) return;
+    const active = document.activeElement;
+    if (held.element.isConnected && (active == null || active === document.body)) held.element.focus();
+    // Only the change of `answered` matters; the prompt is read when it happens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answered]);
   // BASE INVARIANT: every visible prompt is anchored in this viewport-level
   // DialogHost stacking context, so no prompt can ever be trapped beneath the
   // board. The board grid is its own lower stacking context; framer-motion
@@ -251,7 +189,22 @@ export function DialogHost({ children }: { children: ReactNode }) {
             : { type: "spring", stiffness: 320, damping: 32 }
         }
       >
-        {children}
+        {/* Kept mounted, so a prompt that stands after all has its selection.
+            The fade is set only on the way out, so what returns is at full
+            strength at once. The host stays hit-testable and catches taps. */}
+        <div
+          className={[
+            answered ? "opacity-0" : "",
+            answered && !instantFade ? "transition-opacity duration-150" : "",
+          ].filter(Boolean).join(" ")}
+          inert={answered}
+          onFocusCapture={(event) => {
+            lastFocusRef.current = event.target as HTMLElement;
+          }}
+        >
+          <PromptDialogCtx.Provider value>{children}</PromptDialogCtx.Provider>
+        </div>
+        {viewers}
       </motion.div>
       {showPeekTab ? (
         <PeekRestoreTab

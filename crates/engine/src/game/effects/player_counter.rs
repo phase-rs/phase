@@ -3,13 +3,111 @@ use std::collections::HashSet;
 use super::life::{self, LifeChangeUnrepresentable};
 use crate::game::{quantity, replacement};
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetRef};
+use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, UnrepresentablePolicy,
 };
-use crate::types::player::{PlayerCounterKind, PlayerId};
+use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolved_commands::ResolvedPlayerEdit;
+
+/// CR 122.1 + CR 107.14: A kind of counter a player can have. Energy counters
+/// live in their own player field and have their own placement path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlayerCounterSource {
+    Kind(PlayerCounterKind),
+    Energy,
+}
+
+const PLAYER_COUNTER_KINDS: [PlayerCounterKind; 4] = [
+    PlayerCounterKind::Poison,
+    PlayerCounterKind::Experience,
+    PlayerCounterKind::Rad,
+    PlayerCounterKind::Ticket,
+];
+
+impl PlayerCounterSource {
+    fn all() -> impl Iterator<Item = Self> {
+        PLAYER_COUNTER_KINDS
+            .into_iter()
+            .map(Self::Kind)
+            .chain([Self::Energy])
+    }
+
+    /// CR 122.1: the kinds of counter `player` has.
+    pub(super) fn present_on(player: &Player) -> Vec<Self> {
+        Self::all()
+            .filter(|source| source.count_on(player) > 0)
+            .collect()
+    }
+
+    /// CR 810.10d: the kinds of counter `player` has, counting the poison counters
+    /// their team shares (CR 810.10).
+    pub(super) fn present_on_player_or_team(state: &GameState, player: &Player) -> Vec<Self> {
+        Self::all()
+            .filter(|source| match source {
+                Self::Kind(PlayerCounterKind::Poison) => {
+                    crate::game::players::team_poison_total(state, player.id) > 0
+                }
+                Self::Kind(
+                    PlayerCounterKind::Experience
+                    | PlayerCounterKind::Rad
+                    | PlayerCounterKind::Ticket,
+                )
+                | Self::Energy => source.count_on(player) > 0,
+            })
+            .collect()
+    }
+
+    pub(super) fn count_on(self, player: &Player) -> u32 {
+        match self {
+            Self::Kind(kind) => player.player_counter(&kind),
+            Self::Energy => player.energy,
+        }
+    }
+
+    /// The name this kind carries through a counter-kind choice, whose options
+    /// are `CounterType`s. The name alone does not say who has the counter; the
+    /// choice's referent does.
+    pub(super) fn counter_type(self) -> CounterType {
+        CounterType::Generic(match self {
+            Self::Kind(kind) => kind.to_string(),
+            Self::Energy => "energy".to_string(),
+        })
+    }
+
+    /// Inverse of [`Self::counter_type`]; `None` for a kind no player can have.
+    pub(super) fn from_counter_type(counter_type: &CounterType) -> Option<Self> {
+        Self::all().find(|source| source.counter_type() == *counter_type)
+    }
+
+    /// The addition of `count` of these counters to `player_id` by a resolving
+    /// effect of `actor`. CR 122.1 + CR 614.1a: replacement effects can modify it.
+    pub(super) fn addition(
+        self,
+        actor: PlayerId,
+        player_id: PlayerId,
+        count: u32,
+    ) -> PendingCounterAddition {
+        let cause = CounterCause::ResolvingEffect;
+        match self {
+            Self::Kind(counter_kind) => PendingCounterAddition::Player {
+                actor,
+                player_id,
+                counter_kind,
+                count,
+                cause,
+            },
+            Self::Energy => PendingCounterAddition::Energy {
+                actor,
+                player_id,
+                count,
+                cause,
+            },
+        }
+    }
+}
 
 /// The replacement-aware outcome of attempting to add player counters.
 ///
@@ -639,6 +737,24 @@ mod tests {
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::zones::Zone;
+
+    /// CR 122.1 + CR 107.14: each player counter kind survives the round trip
+    /// through its choice name, and an object-only kind names none of them.
+    #[test]
+    fn player_counter_source_round_trips_its_choice_name() {
+        let sources: Vec<_> = PlayerCounterSource::all().collect();
+        assert_eq!(sources.len(), PLAYER_COUNTER_KINDS.len() + 1);
+        for source in sources {
+            assert_eq!(
+                PlayerCounterSource::from_counter_type(&source.counter_type()),
+                Some(source)
+            );
+        }
+        assert_eq!(
+            PlayerCounterSource::from_counter_type(&CounterType::Generic("charge".to_string())),
+            None
+        );
+    }
 
     fn make_ability(
         counter_kind: PlayerCounterKind,

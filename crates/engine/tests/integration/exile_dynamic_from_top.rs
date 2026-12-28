@@ -103,6 +103,7 @@ them. Until the end of your next turn, you may play that card.";
 
     // Trigger event: Feldon dealt 3 damage. "that many" reads this amount.
     runner.state_mut().current_trigger_event = Some(GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ObjectId(9999),
         target: TargetRef::Object(feldon),
         amount: 3,

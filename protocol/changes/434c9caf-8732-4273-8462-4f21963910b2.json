@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "draft",
+    "full"
+  ],
+  "reason": "DraftPlayerView adds bounded pick history and referenced card metadata. The draft protocol bump requires matching P2P host and guest versions for joins and reconnects."
+}
