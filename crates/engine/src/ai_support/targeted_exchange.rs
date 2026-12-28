@@ -1801,6 +1801,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![grant_fight_static()],
                     triggers: vec![],
                 },
@@ -1814,6 +1815,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![],
                     triggers: vec![emblem_trigger],
                 },
@@ -1831,6 +1833,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![],
                     triggers: vec![trigger_unless_pay],
                 },

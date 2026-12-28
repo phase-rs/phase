@@ -2416,9 +2416,10 @@ pub struct CyclingOccurrence {
 /// a target that afterwards changes controller or leaves still qualified or
 /// didn't exactly as it did when the ability was activated.
 ///
-/// Mana abilities (CR 605) are not journaled, manual or automatic: every
-/// supported reader is target-gated, and a mana ability has no target (CR
-/// 605.1a). An untargeted "first activated ability" reader that counts mana
+/// Mana abilities (CR 605) are not journaled, manual or automatic: no
+/// supported reader can count one. A mana ability has no target and is never a
+/// loyalty ability (CR 605.1a), and the other readers are gated on a target, a
+/// keyword or a loyalty ability. An untargeted "first activated ability" reader that counts mana
 /// abilities (Tezzeret, Betrayer of Flesh) needs mana-ability history first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityActivationRecord {
@@ -5569,6 +5570,9 @@ pub struct PendingContinuation {
     )]
     pub predecessor_look:
         crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// CR 118.12a: This tail follows an already answered "unless" payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unless_payment_choice: Option<AutoMayChoice>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5735,6 +5739,14 @@ pub struct PendingExileFromTopUntil {
 }
 
 impl PendingContinuation {
+    /// CR 118.12 + CR 118.12a: Completing the penalty cannot change the payment answer.
+    pub(crate) fn record_effect_completion(&mut self, performed: bool) {
+        if self.unless_payment_choice.is_none() {
+            self.chain
+                .set_optional_effect_performed_recursive(performed);
+        }
+    }
+
     /// Install a `player_scope` clause's detached-tail sidecar. `None` keeps the
     /// sidecar [`Self::new`] cloned from the resolving clause, if any.
     pub(crate) fn install_player_scope_tail(&mut self, scope: Option<PendingPlayerScopeTail>) {
@@ -5758,6 +5770,7 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            unless_payment_choice: None,
             pending_look: Default::default(),
             predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
@@ -11294,11 +11307,12 @@ impl PendingBatchDeliveries {
 
     /// CR 608.2c + CR 406.6: a ChangeZone population is one instruction performed
     /// by one player (`PendingChangeZoneIteration::performed_by`, a required
-    /// field), and the only writer of its member requests
-    /// (`change_zone_member_requests`) records that player on every request, so
-    /// each member of a population carrying the ChangeZone completion has a
-    /// performer. A current save that lacks it would restore and then silently
-    /// lose who exiled the card, so it is refused at the import boundary.
+    /// field), and every writer of its member requests
+    /// (`change_zone_member_requests`, `bounce::return_slot_requests`) records
+    /// that player on every request, so each member of a population carrying the
+    /// ChangeZone completion has a performer. A current save that lacks it would
+    /// restore and then silently lose who exiled the card, so it is refused at
+    /// the import boundary.
     /// Other staged families (the Destroy population) move objects no player
     /// performs and keep `performed_by: None`; they are not constrained.
     fn validate_change_zone_population_performer(
@@ -11421,9 +11435,11 @@ impl PendingBatchDeliveries {
         }
         if member.merged_departure.is_some()
             && (member.request.cause != PendingBatchZoneChangeCause::MergedComponentRouting
-                || member.request.destination != Zone::Library)
+                || !matches!(member.request.destination, Zone::Library | Zone::Hand))
         {
-            return Err("a staged merge departure requires a physical library request".into());
+            return Err(
+                "a staged merge departure requires a physical library or hand request".into(),
+            );
         }
         let approved_object = |event: &ProposedEvent| match event {
             ProposedEvent::ZoneChange {
@@ -27923,6 +27939,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -30203,6 +30220,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
+        state.restore_legacy_sacrifice_payment()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
@@ -30226,6 +30244,7 @@ impl PersistedGameState {
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
             checkpoint.state.restore_discard_nouns()?;
+            checkpoint.state.restore_legacy_sacrifice_payment()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -38606,6 +38625,17 @@ fn resolution_payment_transaction_wire_version() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameEnd {
     pub winner: Option<PlayerId>,
+    pub cause: GameEndCause,
+}
+
+/// What ended the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEndCause {
+    /// CR 104.2 + CR 104.3 + CR 104.4a: the game's own win, loss and draw conditions.
+    Rules,
+    /// CR 104.4b + CR 732.4: a loop of mandatory actions the engine declared a draw; CR 732.2a +
+    /// CR 704.5a: or one it ended for the winner its repetitions decide.
+    MandatoryLoop,
 }
 
 /// Serde skip predicate for `GameState::stack_bound_reveals`: an empty lease
@@ -39131,11 +39161,80 @@ impl Serialize for GameState {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let serialize = || GameState::serialize(self, serializer);
         if self.viewer_serialization.is_some() {
-            crate::types::ability::without_printed_clauses(serialize)
+            crate::types::ability::without_printed_clauses(|| {
+                without_client_unread_journals(serialize)
+            })
         } else {
             serialize()
         }
     }
+}
+
+impl GameState {
+    /// A projection serialized with the client-unread journals it keeps in memory.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn to_value_with_client_unread_journals(&self) -> serde_json::Result<serde_json::Value> {
+        let mut state = self.clone();
+        if state.viewer_serialization.take().is_some() {
+            crate::types::ability::without_printed_clauses(|| serde_json::to_value(&state))
+        } else {
+            serde_json::to_value(&state)
+        }
+    }
+}
+
+thread_local! {
+    static OMIT_CLIENT_UNREAD_JOURNALS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Omits from the serialization every collection that records past game events or departed
+/// objects, is appended per event or departed object, is cleared no earlier than a step boundary,
+/// and is read by no client; derive anything that reads one from the in-memory state first.
+fn without_client_unread_journals<T>(serialize: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OMIT_CLIENT_UNREAD_JOURNALS.set(self.0);
+        }
+    }
+    let _restore = Restore(OMIT_CLIENT_UNREAD_JOURNALS.replace(true));
+    serialize()
+}
+
+fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
+    OMIT_CLIENT_UNREAD_JOURNALS.get()
+}
+
+fn omit_client_unread_or_empty_vec<T>(journal: &[T]) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_im_vector<T: Clone>(journal: &im::Vector<T>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_im_hash_map<K, V, S>(journal: &im::HashMap<K, V, S>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_im_hash_set<T, S>(journal: &im::HashSet<T, S>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_hash_map<K, V, S>(journal: &HashMap<K, V, S>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_hash_set<T, S>(journal: &HashSet<T, S>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_counter_ledger(journal: &CounterAddedLedger) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
+fn omit_client_unread_or_empty_entry_observations(journal: &BattlefieldEntryObservations) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
 }
 
 declare_game_state! {
@@ -39221,7 +39320,7 @@ declare_game_state! {
     /// Resolved-rules journal for exact mana provenance and P2 mana commands.
     /// It is serialized so a restored game retains the command operands needed
     /// by later retained-prefix replay.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     pub resolved_rules_journal: ResolvedRulesJournal,
     /// CR 611.2e: which writer produced this state's ability onsets. Serialized unconditionally
     /// (no `skip_serializing_if`) by every writer — the derived serializer, both persistence
@@ -39659,6 +39758,10 @@ declare_game_state! {
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
+    /// CR 603.3b: which triggered entries went onto the stack together. Live-only: never
+    /// persisted, compared, or shown.
+    #[serde(skip, default)]
+    pub(crate) trigger_placements: crate::game::play_trace::TriggerPlacements,
     /// Live-only authority for the finite pre-cast shortcut. It is absent from
     /// raw/public serialization; trusted persistence uses the explicit codec
     /// envelope in `game::precast_copy_shortcut`.
@@ -39869,7 +39972,7 @@ declare_game_state! {
 
     /// CR 608.2c: Object sets a resolving ability publishes for its own later
     /// instructions to name ("those cards", "that creature").
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub tracked_object_sets: im::HashMap<TrackedSetId, Vec<ObjectId>>,
 
@@ -39949,7 +40052,7 @@ declare_game_state! {
     /// resolves is still produced by that instruction. Members are absent only
     /// where the producer names no "<verb>ed this way" action at all, and those
     /// are read by `caused_by: None` references.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_causes: im::HashMap<TrackedSetId, im::HashMap<ObjectId, ThisWayCause>>,
 
@@ -39957,7 +40060,7 @@ declare_game_state! {
     /// to that incarnation's snapshot. A live observation reads the object by
     /// id, until a later producing departure replaces it and its cause.
     /// Unstamped selections and legacy saves keep the live-or-cache fallback.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_origins:
         im::HashMap<TrackedSetId, im::HashMap<ObjectId, TrackedMemberOrigin>>,
@@ -39967,7 +40070,7 @@ declare_game_state! {
     /// alone cannot represent "shuffle your empty graveyard into your library";
     /// this sidecar preserves that participant so the cause-filtered owner
     /// consumer still performs the shuffle.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub tracked_set_participants: HashMap<TrackedSetId, Vec<(PlayerId, ThisWayCause)>>,
 
@@ -39998,7 +40101,7 @@ declare_game_state! {
     /// would-be amount before replacement/prevention modification, CR 120.4b);
     /// cleared when the object leaves the battlefield so a flickered object
     /// starts with a clean slate.
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_set")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub objects_that_dealt_damage: HashSet<ObjectId>,
 
@@ -40422,20 +40525,20 @@ declare_game_state! {
     // Trigger constraint tracking keyed by exact source incarnation + occurrence.
     /// CR 603.2: once-each-turn limits spent by triggering
     /// (`OncePerTurn { spent_by: Triggering }`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub triggers_fired_this_turn: HashSet<TriggerDefinitionRef>,
     /// CR 603.4: Per-trigger fire counts for MaxTimesPerTurn constraint.
     /// Tracks how many times each exact occurrence has fired this turn.
     #[serde(
         default,
-        skip_serializing_if = "HashMap::is_empty",
+        skip_serializing_if = "omit_client_unread_or_empty_hash_map",
         with = "crate::types::deterministic_serde::hash_map_entries"
     )]
     pub trigger_fire_counts_this_turn: HashMap<TriggerDefinitionRef, u32>,
     /// CR 603.2: Tracks per-opponent-per-turn firing for
     /// OncePerOpponentPerTurn. Keyed by exact occurrence and opponent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub triggers_fired_this_turn_per_opponent: HashSet<(TriggerDefinitionRef, PlayerId)>,
     /// CR 603.2h: (trigger definition, player) pairs — that player, controlling that
@@ -40445,10 +40548,10 @@ declare_game_state! {
     /// `upfront_optional_gate` authority). Cleared at turn start. Boxed: populated only
     /// once a CR 603.2h ability's action is taken, so it keeps `GameState`'s inline size
     /// inside the `game_state_size` stack budget.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub trigger_indicated_actions_this_turn: Box<HashSet<(TriggerDefinitionRef, PlayerId)>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub triggers_fired_this_game: HashSet<TriggerDefinitionRef>,
     /// CR 603.4 + CR 607.1c: Exact triggered-ability occurrences (CR 113.2c:
@@ -40462,7 +40565,7 @@ declare_game_state! {
     /// `trigger_definition_ref` and never write. Cleared in `start_next_turn`;
     /// cleared, not preserved, by the loop-shortcut resource projection (see
     /// `project_out_resources`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub triggered_abilities_added_mana_this_turn: HashSet<(TriggerDefinitionRef, PlayerId)>,
     #[serde(
@@ -40504,7 +40607,7 @@ declare_game_state! {
     /// "Activate only once each turn" crew restriction. Crew is not an
     /// `abilities[]` entry, so it cannot use `activated_abilities_this_turn`
     /// (keyed by [`AbilityUsageKey`]). Cleared at turn start.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub crew_activated_this_turn: HashSet<ObjectIncarnationRef>,
     /// CR 702.122a: Vehicles whose `KeywordAction::Crew` stack entry has
@@ -40522,7 +40625,7 @@ declare_game_state! {
     /// resolved restores the UEOT transient without the marker, so the guard may
     /// permit one bounded redundant crew before the first re-crew writes the
     /// marker (mirrors the accepted `crew_activated_this_turn` legacy default).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub crew_resolved_this_turn: HashSet<ObjectIncarnationRef>,
     /// CR 702.122b + CR 702.122c: every (Vehicle, crewer) pair this turn — a
@@ -40533,13 +40636,13 @@ declare_game_state! {
     /// incarnation (CR 400.7): a Vehicle or creature that left and returned is a
     /// new object and matches none of its predecessor's records. Read by
     /// `FilterProp::CrewedThisTurn`. Cleared at turn start.
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_set")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub crew_history_this_turn: HashSet<crate::game::crew_payment::CrewHistoryPair>,
     /// CR 701.14a + CR 701.14b: incarnations of creatures that fought this turn,
     /// recorded only when the fight actually happens. Read by
     /// `FilterProp::FoughtThisTurn`. Cleared at turn start.
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_set")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub creatures_fought_this_turn: HashSet<ObjectIncarnationRef>,
     /// CR 606.1 + CR 606.3 + CR 603.4: Per-player count of loyalty-ability
@@ -40548,9 +40651,8 @@ declare_game_state! {
     /// resolves onto the stack (CR 606.1: loyalty abilities are a subset of
     /// activated abilities; the activation event happens at announcement, not
     /// resolution — which matches the CR 603.4 "this turn" history reading).
-    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for intervening-if
-    /// conditions like The Chain Veil's "if you activated a loyalty ability of
-    /// a planeswalker this turn". Cleared at turn start.
+    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no
+    /// source filter (Kiora of Salt and Sand). Cleared at turn start.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub loyalty_abilities_activated_this_turn: HashMap<PlayerId, u32>,
@@ -40570,7 +40672,7 @@ declare_game_state! {
     /// turn") and prevents re-prompting in extra combat phases. Cleared at turn
     /// start. Distinct from the exert *cost* path (a `CantUntap` transient), this
     /// set is the authoritative "was exerted this turn" record.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exerted_this_turn: std::collections::HashSet<ObjectId>,
     /// CR 701.26 + CR 603.4: Count of times each object became tapped this turn,
@@ -40591,7 +40693,7 @@ declare_game_state! {
     /// is re-attributed only when the saved board proves no undone tap is in it.
     #[serde(
         default,
-        skip_serializing_if = "std::collections::HashMap::is_empty",
+        skip_serializing_if = "omit_client_unread_or_empty_hash_map",
         with = "object_incarnation_tally_map"
     )]
     pub object_tap_count_this_turn: std::collections::HashMap<ObjectIncarnationRef, u32>,
@@ -40606,7 +40708,7 @@ declare_game_state! {
     /// `FirstTimeObjectCountersAddedThisTurn` correct. Deliberately EXCLUDED from
     /// `impl PartialEq` (mirrors `object_tap_count_this_turn`): a per-turn
     /// observational counter must not perturb board-equality.
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub object_counter_placement_count_this_turn: std::collections::HashMap<ObjectId, u32>,
     /// CR 508.1g + CR 508.2: Declaration events (e.g. `AttackersDeclared`) held
@@ -40630,7 +40732,7 @@ declare_game_state! {
     /// Cleared in `start_next_turn` alongside other per-turn counters.
     #[serde(
         default,
-        skip_serializing_if = "im::HashMap::is_empty",
+        skip_serializing_if = "omit_client_unread_or_empty_im_hash_map",
         with = "tuple_key_map"
     )]
     pub ability_resolutions_this_turn: im::HashMap<(ObjectId, usize), u32>,
@@ -40639,7 +40741,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub graveyard_cast_permissions_used: HashSet<ObjectId>,
     /// CR 110.4 + CR 601.2a: Tracks which permanent-type slots a
@@ -40653,7 +40755,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub graveyard_cast_permissions_used_per_type: HashSet<(ObjectId, super::card_type::CoreType)>,
     /// CR 110.4: Transient slot stashed by the ChoosePermanentTypeSlot dispatch
@@ -40667,7 +40769,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub hand_cast_free_permissions_used: HashSet<ObjectId>,
     /// CR 118.9 + CR 601.2b: Tracks which once-per-turn `CastWithAlternativeCost`
@@ -40677,7 +40779,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub alt_cost_grant_permissions_used: HashSet<ObjectId>,
     /// CR 602.2 + CR 601.2i: Per-player history of the NON-MANA activated
@@ -40702,7 +40804,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exile_play_permissions_used: HashSet<ObjectId>,
     /// CR 601.2a + CR 608.2c + CR 611.2a: Tracks `single_use` `PlayFromExile`
@@ -40714,7 +40816,7 @@ declare_game_state! {
     /// entire (possibly multi-turn) duration window, so this set is NOT cleared
     /// per turn — it is pruned only when the grant itself expires
     /// (`layers::prune_*_casting_permissions` clears stale tracked-set entries).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exile_play_single_use_consumed: HashSet<TrackedSetId>,
     /// CR 601.2a + CR 113.6b: Tracks `OncePerTurn` `StaticMode::ExileCastPermission`
@@ -40726,7 +40828,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub exile_cast_permissions_used: HashSet<ObjectId>,
     /// CR 601.2a + CR 401.5: Tracks `OncePerTurn`
@@ -40740,7 +40842,7 @@ declare_game_state! {
     /// CR 400.7: a source's entry also ends when that source leaves the
     /// battlefield (`zones::apply_zone_exit_cleanup`), so an object that
     /// returns has its own.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub top_of_library_cast_permissions_used: HashSet<ObjectId>,
     /// CR 113.6b + CR 601.2a: Per-turn rolling list of cards that have been
@@ -40759,7 +40861,7 @@ declare_game_state! {
     /// with ~" filter. This map is the turn-scoped slice and is consulted
     /// only by `StaticMode::ExileCastPermission` and similar per-turn
     /// permissions.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub cards_exiled_with_source_this_turn: HashMap<ObjectId, Vec<ObjectId>>,
     /// CR 702.94a + CR 603.11: Per-player first-card-drawn-this-turn tracking for
@@ -40775,7 +40877,7 @@ declare_game_state! {
     /// Object IDs of cards actually drawn this turn, per player. Cards remain
     /// in this list even if they later leave hand; consumers filter by current
     /// zone when presenting choices.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub cards_drawn_this_turn: HashMap<PlayerId, Vec<ObjectId>>,
     /// CR 702.94a + CR 603.11: FIFO queue of miracle reveal offers accumulated
@@ -40802,23 +40904,23 @@ declare_game_state! {
     /// between turns, so name-filtered "this game" queries (Approach of the
     /// Second Sun's "another spell named {LITERAL} this game") can scan the
     /// full game-scope history.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub spells_cast_this_game_by_player: HashMap<PlayerId, im::Vector<SpellCastRecord>>,
     /// Completed cycling activations in placement order, keyed by activator.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub cycles_completed_this_game_by_player: HashMap<PlayerId, im::Vector<CyclingRecord>>,
     /// Per-player spell cast history this turn.
     /// Each entry records the spell's relevant characteristics at cast time,
     /// enabling data-driven filtered counting at resolution.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub spells_cast_this_turn_by_player: HashMap<PlayerId, im::Vector<SpellCastRecord>>,
     /// Per-player land play origin history this turn.
     /// Mirrors `Player::lands_played_this_turn` when origin-sensitive
     /// conditions need to distinguish hand plays from exile/graveyard plays.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub lands_played_this_turn_by_player: HashMap<PlayerId, im::Vector<LandPlayRecord>>,
     #[serde(default)]
@@ -40827,7 +40929,7 @@ declare_game_state! {
     /// CR 603.4: Typed player-action events performed this turn. This is the
     /// turn-scoped counterpart to `player_actions_this_way`, preserving repeated
     /// actions for count-style conditions while reusing `PlayerActionKind`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_vec")]
     pub player_actions_this_turn: Vec<(PlayerId, PlayerActionKind)>,
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
@@ -40880,7 +40982,7 @@ declare_game_state! {
     /// turn, the defending players it attacked. This is the source-specific
     /// counterpart to `attacked_defenders_this_turn` for text like "each player
     /// this creature attacked this turn" (Angel of Destiny).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map_of_hash_set")]
     pub creature_attacked_defenders_this_turn: HashMap<ObjectId, HashSet<PlayerId>>,
     /// CR 509.1g + CR 400.7 + CR 500.8: The turn-scoped counterpart to
@@ -40888,7 +40990,7 @@ declare_game_state! {
     /// every combat phase of the turn — effects can add phases to a turn
     /// (CR 500.8), so this ledger is not limited to a single combat's worth of
     /// records.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub creature_blocked_attackers_this_turn: HashSet<BlockHistoryPair>,
     /// CR 500.1 + CR 500.8: steps begun this turn, keyed by step, including the
@@ -40899,18 +41001,18 @@ declare_game_state! {
     pub steps_started_this_turn: StepTally,
     /// CR 508.1a: Object IDs of creatures declared as attackers this turn.
     /// Persists after combat ends for post-combat filtering.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub creatures_attacked_this_turn: HashSet<ObjectId>,
     /// CR 508.1a + CR 608.2c: Declaration-time attacker snapshots for filtered
     /// post-combat queries ("attacked with a token/commander/Dinosaur this
     /// turn"). Persists after combat ends because attackers may have left the
     /// battlefield by resolution.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_vec")]
     pub attacker_declarations_this_turn: Vec<AttackDeclarationRecord>,
     /// CR 509.1a: Object IDs of creatures declared as blockers this turn.
     /// Persists after combat ends for post-combat filtering.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub creatures_blocked_this_turn: HashSet<ObjectId>,
     #[serde(default)]
@@ -40926,9 +41028,9 @@ declare_game_state! {
     pub players_who_flipped_coins_this_turn: HashSet<PlayerId>,
     /// CR 111.2: Token creation snapshots this turn, preserving creation-time
     /// characteristics for filtered "tokens you created this turn" quantities.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_vector")]
     pub created_tokens_this_turn: im::Vector<ZoneChangeRecord>,
-    #[serde(default, skip_serializing_if = "CounterAddedLedger::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_counter_ledger")]
     pub counter_added_this_turn: CounterAddedLedger,
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
@@ -40942,10 +41044,10 @@ declare_game_state! {
     /// CR 701.21a: Sacrificed permanent snapshots this turn, preserving
     /// event-time characteristics for filtered "you sacrificed [quality] this
     /// turn" conditions and quantities.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_vector")]
     pub sacrificed_permanents_this_turn: im::Vector<ZoneChangeRecord>,
     /// CR 400.7: Zone-change snapshots this turn, enabling data-driven condition queries.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_vector")]
     pub zone_changes_this_turn: im::Vector<ZoneChangeRecord>,
     /// CR 603.10 + CR 603.6a + CR 611.3c: each battlefield entry's entrant as it existed
     /// immediately after its entry event — continuous effects applied, later instructions of the
@@ -40955,7 +41057,7 @@ declare_game_state! {
     /// through `GameState::battlefield_entry_observation`. An entry with no row was never settled,
     /// and enter observers read the live entrant (or its record). Engine-internal: stripped from
     /// every viewer projection.
-    #[serde(default, skip_serializing_if = "BattlefieldEntryObservations::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_entry_observations")]
     pub battlefield_entry_observations: BattlefieldEntryObservations,
     /// CR 608.2c + CR 603.6a: the length of `zone_changes_this_turn` at each instruction boundary
     /// (`effects::settle_entries_before_instruction` past its pending-choice guard, whether or
@@ -40975,24 +41077,24 @@ declare_game_state! {
     /// ledger, zeroed with it by the loop projection
     /// (`analysis::resource::project_out_resources`), validated and remapped by the persisted
     /// restore.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_vec")]
     pub instruction_boundary_marks: Vec<usize>,
     /// CR 603.2c: Batched zone-change triggers already collected for
     /// `(definition_ref, recorded_turn_number, turn_zone_change_index)`. Prevents a second
     /// `process_triggers` pass over the same `ZoneChanged` events from
     /// stacking duplicate batched triggers (issue #3866) without suppressing a
     /// later distinct leave by the same object in the same turn.
-    #[serde(default, skip_serializing_if = "im::HashSet::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_set")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_set")]
     pub batched_zone_change_trigger_fired: im::HashSet<(TriggerDefinitionRef, u32, usize)>,
     /// CR 403.3: Battlefield entry snapshots this turn, enabling data-driven ETB queries.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_vector")]
     pub battlefield_entries_this_turn: im::Vector<BattlefieldEntryRecord>,
     /// CR 120.1: Damage records this turn for "was dealt damage by" condition queries.
     /// Backed by `im::Vector` so `GameState::clone()` structurally shares the
     /// `DamageRecord` snapshots (each holds a `String` + several `Vec`s) instead
     /// of deep-copying them on the AI-search hot path.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     pub damage_dealt_this_turn: im::Vector<DamageRecord>,
     /// CR 120.1 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10 + CR 800.4i:
     /// Damage records from the immediately preceding completed turn, latched
@@ -41000,18 +41102,18 @@ declare_game_state! {
     /// turn-skip early returns. Backed by `im::Vector` for structural sharing
     /// on AI-search clones and boxed to keep `GameState` within its stack
     /// budget (`game_state_size.rs`, mirroring `replacement_continuations`);
-    /// always serialized, including empty: a present `[]` records a quiet prior
-    /// turn, while absence identifies a pre-field writer whose prior-turn
-    /// history is unavailable.
-    #[serde(default)]
+    /// always serialized outside a viewer projection, including empty: a present
+    /// `[]` records a quiet prior turn, while absence identifies a pre-field
+    /// writer whose prior-turn history is unavailable.
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     pub damage_dealt_last_turn: Box<im::Vector<DamageRecord>>,
     /// CR 608.2i: First delivered hit for each distinct player damage fact.
     /// Cleanup leaves this game-long ledger intact.
-    /// Always serialized, including known-empty history.
-    #[serde(default)]
+    /// Always serialized outside a viewer projection, including known-empty history.
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     pub player_damage_history: Arc<im::Vector<PlayerDamageHistoryEntry>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_vector")]
     pub creatures_exploited_this_turn: im::Vector<ExploitRecord>,
     /// CR 702.173a + CR 608.2i: Set of players P such that, at some point this
     /// turn, a creature controlled by P that was an Assassin OR a commander
@@ -41061,7 +41163,7 @@ declare_game_state! {
     /// incarnation's history, so entries are never pruned at zone exit.
     /// Cleared at turn start. Legacy saves keyed by bare `ObjectId` load as
     /// `LEGACY_INCARNATION`, which matches no live object.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub modal_modes_chosen_this_turn: HashSet<(ObjectIncarnationRef, usize)>,
     /// Modal modes chosen this game per source incarnation: (source, mode_index).
@@ -41069,7 +41171,7 @@ declare_game_state! {
     /// CR 400.7 + CR 603.10a: keyed by exact incarnation exactly like
     /// `modal_modes_chosen_this_turn`; never pruned (bounded by modes chosen).
     /// Legacy saves keyed by bare `ObjectId` load as `LEGACY_INCARNATION`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub modal_modes_chosen_this_game: HashSet<(ObjectIncarnationRef, usize)>,
 
@@ -42237,14 +42339,14 @@ declare_game_state! {
     /// CR 400.7: Last Known Information cache.
     /// Populated before zone changes for objects leaving the battlefield.
     /// Cleared on phase/step transitions via `advance_phase()`.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub lki_cache: im::HashMap<ObjectId, LKISnapshot>,
     /// CR 608.2h + CR 707.2: Full copiable-values LKI for objects that leave a
     /// public zone. Ordinary `LKISnapshot` is intentionally filter-shaped and
     /// does not carry ability definitions; copy effects need the complete
     /// copiable surface when the copy source later ceases to exist.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub lki_copiable_values: im::HashMap<ObjectId, CopiableValues>,
 
@@ -42253,7 +42355,7 @@ declare_game_state! {
     /// resolution paths that carry an incarnation use this history so a later
     /// departure of a re-entered object cannot overwrite the earlier object's LKI.
     /// Cleared with `lki_cache` on phase/step transitions.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub lki_by_incarnation: im::HashMap<ObjectId, im::HashMap<u64, LKISnapshot>>,
     /// CR 400.7 + CR 608.2h + CR 707.2: `lki_copiable_values` keyed by exact
@@ -42264,7 +42366,7 @@ declare_game_state! {
     /// (`token_copy::copy_source`), so a later object under the same storage id
     /// (a flickered or returned card) can neither supply nor overwrite them.
     /// Cleared with `lki_by_incarnation` on step transitions.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub lki_copiable_values_by_incarnation:
         im::HashMap<ObjectId, im::HashMap<u64, CopiableValues>>,
@@ -42276,7 +42378,7 @@ declare_game_state! {
     /// spell-cast trigger's spell has left the stack. Cleared at step transitions by
     /// `clear_departed_stack_records`, with its ability siblings
     /// `departed_activated_abilities` and `departed_triggered_abilities`.
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub departed_stack_spells: im::HashMap<ObjectId, im::HashMap<u64, DepartedStackSpell>>,
 
@@ -42292,7 +42394,7 @@ declare_game_state! {
     /// projection (`visibility::redact_hidden_identity_side_tables` drops a record whose
     /// source is hidden from the viewer; the live-stack redaction loops redact every
     /// record it keeps).
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub departed_activated_abilities: im::HashMap<ObjectId, StackEntry>,
 
@@ -42308,7 +42410,7 @@ declare_game_state! {
     /// projection (`visibility::redact_hidden_identity_side_tables` drops a record whose
     /// source is hidden from the viewer; the live-stack redaction loops redact every
     /// record it keeps).
-    #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map")]
     pub departed_triggered_abilities: im::HashMap<ObjectId, StackEntry>,
 
@@ -42325,7 +42427,7 @@ declare_game_state! {
     /// a step), each bounded to that departure's incarnations, so a later
     /// incarnation of the same id never reads it (CR 400.7).
     /// Cleared on phase/step transitions via `advance_phase()`.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_map")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub linked_exile_lki: HashMap<ObjectId, Vec<LinkedExileLki>>,
 
@@ -46209,6 +46311,12 @@ pub struct PostReplacementDrain {
     /// unless a retire hands it on to the drain that owns the rest of the entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_entrants: Vec<crate::types::identifiers::ObjectIncarnationRef>,
+
+    /// CR 614.11a + CR 121.6b: the draw sequence this continuation interrupted. Its
+    /// remaining draws wait until the continuation is complete. `None` when the
+    /// continuation interrupted no draw; a draw it makes itself is not named here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_draw: Option<DrawSequenceFrameId>,
 }
 
 /// CR 608.2c: where the producer tail waits for its staged population.
@@ -46344,6 +46452,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
+            interrupted_draw: None,
         }
     }
 
@@ -46362,6 +46471,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
+            interrupted_draw: None,
         }
     }
 
@@ -46463,6 +46573,16 @@ impl PostReplacementDrainStack {
     /// Append later approved consultation drains in order.
     pub(crate) fn append_retained(&mut self, mut other: Self) {
         self.drains.append(&mut other.drains);
+    }
+
+    /// Whether a continuation beneath the resident is still running, so the
+    /// resident's work is nested inside it.
+    pub(crate) fn has_dispatching_beneath_resident(&self) -> bool {
+        self.drains
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|drain| matches!(drain.status, DrainStatus::Dispatching))
     }
 
     /// The innermost drain, whatever its status. Event-context reads (CR 615.5)
@@ -48589,6 +48709,20 @@ impl GameState {
             )
     }
 
+    /// CR 614.11a + CR 608.2c: inserts a later instruction of the interrupted draw's
+    /// own resolution outside that draw and the continuation that interrupted it.
+    pub(crate) fn insert_ability_continuation_outside_interrupted_draw(
+        &mut self,
+        pending: PendingContinuation,
+    ) -> Result<(), ResolutionStackError> {
+        let choose_zone_trigger_context = pending.trigger_context.clone();
+        self.resolution_stack
+            .insert_ability_continuation_outside_interrupted_draw(AbilityContinuationFrame {
+                pending,
+                choose_zone_trigger_context,
+            })
+    }
+
     /// Reads the continuation immediately outside an active paused
     /// post-replacement/draw pair without disturbing the pair's adjacency.
     pub fn outer_ability_continuation_of_active_post_replacement_draw(
@@ -50461,9 +50595,10 @@ impl GameState {
     /// a fresh inner PostReplacement frame.
     pub fn install_post_replacement_drain(
         &mut self,
-        drain: PostReplacementDrain,
+        mut drain: PostReplacementDrain,
         policy: ResidentDrainPolicy,
     ) -> bool {
+        drain.interrupted_draw = self.active_draw_sequence().map(|frame| frame.frame_id);
         if let Some(drains) = self.active_post_replacement_drains_mut() {
             return drains.install(drain, policy);
         }
@@ -50505,6 +50640,8 @@ impl GameState {
     /// not rewind its allocator. This is the sole general post-replacement
     /// abandonment path; it never searches through an unrelated child frame.
     pub fn abandon_active_replacement_tails(&mut self) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|_| true);
         match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(mut frame)) => {
                 self.resolution_stack
@@ -50553,10 +50690,14 @@ impl GameState {
     /// Thought Reflection's "draw two cards instead") stays in place and
     /// resumes.
     ///
-    /// It reads the same two shapes the blunt form does, the active
-    /// post-replacement frame and its one direct child, and never searches
-    /// deeper.
+    /// It reads the same shapes the blunt form does, the active post-replacement
+    /// frame and its one direct child, once the interrupting replacement's own
+    /// waiting instructions are off the draw, and never searches deeper.
     pub fn abandon_active_replacement_tails_of(&mut self, leaving: &HashSet<PlayerId>) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|frame| {
+                leaving.contains(&frame.pending.chain.controller)
+            });
         let child = match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(frame)) => Some(frame),
             Some(_) => None,
@@ -50606,10 +50747,17 @@ impl GameState {
     }
 
     /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
-    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// active draw (whatever else of a replacement is on top of the draw it interrupted), holds a
+    /// continuation that a leaving player controls: the shapes
     /// [`Self::abandon_active_replacement_tails_of`] reads.
     pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
         use super::resolution::ResolutionFrame;
+        if self
+            .resolution_stack
+            .interrupted_draw_replacement_belongs_to(leaving)
+        {
+            return true;
+        }
         let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
         let tail = self
             .resolution_stack
@@ -51391,13 +51539,12 @@ impl GameState {
             return true;
         }
 
-        // A tail park can push more than one frame above the batch, so the fixed
+        // A tail park can push more than one frame above the owner, so the fixed
         // parent/child relation is not enough; the unique-member search is.
         occurrence = None;
         let matched = if let Some(paused) = self
             .resolution_stack
-            .paused_batch_delivery_mut_for_member(member, approved_event)
-            .and_then(|owner| owner.paused_current.as_mut())
+            .paused_delivery_mut_for_member(member, approved_event)
         {
             occurrence = paused.settle_delivery(delivery_events, terminal_completion);
             true
@@ -53066,6 +53213,91 @@ impl GameState {
         }
     }
 
+    /// CR 118.12 + CR 118.12a: completing the penalty cannot pay the cost.
+    /// Older writers stripped the modifier from the executing clone and did
+    /// not save the answer on its tail. The sacrifice batch itself can carry
+    /// a synthetic template, so identify the instruction by its successor.
+    fn restore_legacy_sacrifice_payment(&mut self) -> Result<(), PersistedRestoreError> {
+        use super::ability::Effect;
+
+        let Some(batch) = &self.pending_player_scope_sacrifice_choice else {
+            return Ok(());
+        };
+        let detached = match self.resolution_stack.active_predecessor() {
+            Some(ResolutionFrame::UnlessCompletion(report)) => Some(report.source_id()),
+            _ => None,
+        };
+        let Some(frame) = self.resolution_stack.active_ability_continuation_mut() else {
+            return Ok(());
+        };
+        let pending = &mut frame.pending;
+        if pending.unless_payment_choice.is_some() || !batch.completion.spans_replacement_pause {
+            return Ok(());
+        }
+        let tail = &pending.chain;
+        let ambiguous = || {
+            PersistedRestoreError::InvalidPerPlayerChoice(
+                "cannot identify the payment for a paused sacrifice".into(),
+            )
+        };
+        let rebuilt;
+        let root = if let Some(entry) = &self.resolving_stack_entry {
+            // A permanent spell with no ability has no payment to recover.
+            let Some(root) = entry.ability() else {
+                return Ok(());
+            };
+            root
+        } else {
+            // Nonspells can retire at the payment prompt. The adjacent report
+            // identifies the payment, and the tail retains its exact trigger.
+            let definition = tail
+                .triggered_definition()
+                .and_then(|def| def.execute.as_deref());
+            if definition.is_none() && detached.is_none() && batch.resolving_entry.is_none() {
+                return Ok(());
+            }
+            rebuilt = crate::game::ability_utils::build_resolved_from_def(
+                definition.ok_or_else(ambiguous)?,
+                tail.source_id,
+                tail.controller,
+            );
+            &rebuilt
+        };
+        let sacrifices = std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .filter(|node| matches!(node.effect, Effect::Sacrifice { .. }));
+        if !sacrifices.clone().any(|node| node.unless_pay.is_some()) {
+            return Ok(());
+        }
+        let mut matching = sacrifices.filter(|node| {
+            node.sub_ability
+                .as_ref()
+                .is_some_and(|next| next.effect == tail.effect && next.condition == tail.condition)
+        });
+        let instruction = matching.next().ok_or_else(ambiguous)?;
+        let same_resolution = match &self.resolving_stack_entry {
+            Some(entry) => batch.resolving_entry == Some(entry.id) && detached.is_none(),
+            None => batch.resolving_entry.is_none() && detached == Some(tail.source_id),
+        };
+        if !same_resolution
+            || matching.next().is_some()
+            || batch.ability.source_id != tail.source_id
+            || instruction.source_id != tail.source_id
+            || (matches!(
+                instruction.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ) && batch.completion.announced != [tail.source_id])
+        {
+            return Err(ambiguous());
+        }
+        if instruction.unless_pay.is_some() {
+            pending.unless_payment_choice = Some(AutoMayChoice::Decline);
+        }
+        Ok(())
+    }
+
     /// CR 701.9c: restore the discard noun a writer from before the field
     /// existed left out of a paused discard batch or a `DiscardChoice` prompt.
     ///
@@ -53414,6 +53646,7 @@ impl GameState {
             static_mode_presence: crate::types::statics::StaticModePresence::all_present(),
             loop_decision_tally: LoopDecisionTally::default(),
             play_trace: None,
+            trigger_placements: Default::default(),
             precast_shortcut_runtime: PrecastShortcutRuntime::default(),
             life_safety_probe: Box::default(),
             next_timestamp: 1,
@@ -55901,6 +56134,20 @@ impl GameState {
     }
 
     pub(crate) fn retain_carrier_referenced_lki(&mut self) {
+        let referenced_lki = self.carrier_referenced_lki();
+        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
+            .into_iter()
+            .filter_map(|(object_id, mut history)| {
+                history.retain(|incarnation, _| {
+                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
+                });
+                (!history.is_empty()).then_some((object_id, history))
+            })
+            .collect();
+    }
+
+    /// The object incarnations whose last-known records a carrier can still read.
+    pub(crate) fn carrier_referenced_lki(&mut self) -> HashSet<ObjectIncarnationRef> {
         // CR 104.4b + CR 732.2a: incarnation-versioned LKI is historical support
         // state, not independently loop-material state. Retain only snapshots
         // reachable from trigger-event carriers that can still resume or resolve
@@ -56020,15 +56267,7 @@ impl GameState {
             }
         }
 
-        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
-            .into_iter()
-            .filter_map(|(object_id, mut history)| {
-                history.retain(|incarnation, _| {
-                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
-                });
-                (!history.is_empty()).then_some((object_id, history))
-            })
-            .collect();
+        referenced_lki
     }
 
     /// CR 104.4b + CR 608.2h: the source incarnations whose last-known copiable
@@ -56505,6 +56744,7 @@ impl GameState {
                 | GameEvent::ShortcutRepetition { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast carries no incarnation pin.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -56904,6 +57144,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no entered-incarnation record.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -57097,6 +57338,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no record incarnation pins.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -58334,6 +58576,7 @@ impl GameState {
             static_mode_presence: _,
             loop_decision_tally: _,
             play_trace: _,
+            trigger_placements: _,
             precast_shortcut_runtime: _,
             // Un-card (no CR entry): engine-minted u64 identity and host-stamped
             // u64/u32 progress — no object or incarnation id, so it is out of
@@ -59821,6 +60064,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // A monotone counter: comparing it would split every recurring position.
         loop_decision_tally: _,
         play_trace: _,
+        // Analysis bookkeeping keyed by stack entry id, outside the position.
+        trigger_placements: _,
         precast_shortcut_runtime: _,
         life_safety_probe: _,
         next_timestamp: _,
@@ -74369,8 +74614,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     condition: None,
                     trigger_event: Some(GameEvent::PermanentTapped {
                         object_id: pyromancer,
+                        player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     description: None,
                     source_name: String::new(),
@@ -78022,8 +78269,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 draw_one(x),
                 Some(GameEvent::PermanentTapped {
                     object_id: x,
+                    player: None,
                     caused_by: None,
                     incarnation: Some(named),
+                    origin: None,
                 }),
             );
             state
@@ -79009,8 +79258,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let mut state = GameState::new_two_player(7);
             let tapped = GameEvent::PermanentTapped {
                 object_id: pyromancer,
+                player: None,
                 caused_by: None,
                 incarnation: Some(incarnation),
+                origin: None,
             };
             let context = ResolvingTriggerContext {
                 event: kind.is_multiple_of(2).then(|| tapped.clone()),
@@ -79312,8 +79563,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ),
                     trigger_event: Some(GameEvent::PermanentTapped {
                         object_id: pyromancer,
+                        player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -79386,8 +79639,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         unsettled.deferred_entry_events.push(ParkedEntry::pending(
             GameEvent::PermanentTapped {
                 object_id: ObjectId(50),
+                player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             None,
         ));
@@ -95050,5 +95305,317 @@ mod prevented_display_tests {
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 2));
         total.merge(share(3, 1));
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 0));
+    }
+}
+
+#[cfg(test)]
+mod client_unread_journal_tests {
+    use super::*;
+    use crate::database::CardDatabase;
+    use crate::game::crew_payment::CrewHistoryPair;
+    use crate::game::derived_views::ClientGameStateRef;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    use crate::types::ability::{
+        Effect, ResolvedAbility, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+    };
+    use crate::types::events::PlayerActionKind;
+    use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
+
+    /// Every field whose `skip_serializing_if` names an `omit_client_unread` predicate.
+    const MEMBERS: &[&str] = &[
+        "zone_changes_this_turn",
+        "created_tokens_this_turn",
+        "battlefield_entries_this_turn",
+        "battlefield_entry_observations",
+        "instruction_boundary_marks",
+        "batched_zone_change_trigger_fired",
+        "sacrificed_permanents_this_turn",
+        "spells_cast_this_turn_by_player",
+        "spells_cast_this_game_by_player",
+        "lands_played_this_turn_by_player",
+        "cycles_completed_this_game_by_player",
+        "cards_drawn_this_turn",
+        "cards_exiled_with_source_this_turn",
+        "player_actions_this_turn",
+        "lki_cache",
+        "lki_copiable_values",
+        "lki_by_incarnation",
+        "lki_copiable_values_by_incarnation",
+        "linked_exile_lki",
+        "departed_stack_spells",
+        "departed_activated_abilities",
+        "departed_triggered_abilities",
+        "damage_dealt_this_turn",
+        "damage_dealt_last_turn",
+        "player_damage_history",
+        "objects_that_dealt_damage",
+        "creatures_exploited_this_turn",
+        "counter_added_this_turn",
+        "object_counter_placement_count_this_turn",
+        "object_tap_count_this_turn",
+        "ability_resolutions_this_turn",
+        "attacker_declarations_this_turn",
+        "creature_attacked_defenders_this_turn",
+        "creature_blocked_attackers_this_turn",
+        "creatures_attacked_this_turn",
+        "creatures_blocked_this_turn",
+        "creatures_fought_this_turn",
+        "crew_activated_this_turn",
+        "crew_resolved_this_turn",
+        "crew_history_this_turn",
+        "exerted_this_turn",
+        "modal_modes_chosen_this_turn",
+        "modal_modes_chosen_this_game",
+        "trigger_fire_counts_this_turn",
+        "triggers_fired_this_turn",
+        "triggers_fired_this_game",
+        "triggers_fired_this_turn_per_opponent",
+        "triggered_abilities_added_mana_this_turn",
+        "trigger_indicated_actions_this_turn",
+        "graveyard_cast_permissions_used",
+        "graveyard_cast_permissions_used_per_type",
+        "hand_cast_free_permissions_used",
+        "alt_cost_grant_permissions_used",
+        "exile_play_permissions_used",
+        "exile_play_single_use_consumed",
+        "exile_cast_permissions_used",
+        "top_of_library_cast_permissions_used",
+        "resolved_rules_journal",
+        "tracked_object_sets",
+        "tracked_set_member_causes",
+        "tracked_set_member_origins",
+        "tracked_set_participants",
+    ];
+
+    /// One Sprout Swarm cast with buyback, convoked by a Llanowar Elves, resolved on the four-seat
+    /// token board.
+    fn sprout_swarm_cast() -> GameState {
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let mut scenario = GameScenario::new_n_player(4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            "Witherbloom, the Balancer",
+            "Chatterfang, Squirrel General",
+            "Doubling Season",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        let elves: Vec<_> = (0..3)
+            .map(|_| scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, &db))
+            .collect();
+        for seat in 0..4 {
+            for _ in 0..60 {
+                scenario.add_real_card(PlayerId(seat), "Forest", Zone::Library, &db);
+            }
+        }
+        let sprout = scenario.add_real_card(P0, "Sprout Swarm", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        runner
+            .cast(sprout)
+            .accept_optional()
+            .convoke_with(&[elves[0]])
+            .commit()
+            .resolve();
+        let state = runner.state().clone();
+        assert_eq!(state.spells_cast_this_turn, 1);
+        assert!(
+            state.objects[&sprout].zone == Zone::Hand,
+            "buyback returned it"
+        );
+        state
+    }
+
+    /// Puts one entry into each member the cast board leaves empty and skips when empty.
+    fn fill_empty_members(state: &mut GameState) {
+        let object = state.objects[&state.battlefield[0]].clone();
+        let id = object.id;
+        let incarnation = ObjectIncarnationRef::of(id, object.incarnation);
+        let trigger = TriggerDefinitionRef {
+            source: incarnation,
+            occurrence: TriggerDefinitionOccurrenceRef::Printed {
+                base_set: TriggerBaseSetInstanceRef::INITIAL,
+                printed_index: 0,
+            },
+        };
+        let entry = StackEntry {
+            id,
+            source_id: id,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: id,
+                ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), id, P0)),
+            },
+        };
+        state.ability_resolutions_this_turn.insert((id, 0), 1);
+        state
+            .attacker_declarations_this_turn
+            .push(AttackDeclarationRecord {
+                object_id: id,
+                incarnation: None,
+                ordinal_this_turn: None,
+                lki: object.snapshot_public_characteristics(),
+                is_token: false,
+                is_commander: false,
+            });
+        state
+            .batched_zone_change_trigger_fired
+            .insert((trigger.clone(), 0, 0));
+        state.battlefield_entry_observations.insert(
+            0,
+            TriggerSourceContext::counters_only_projection(HashMap::new()),
+        );
+        state.cards_drawn_this_turn.insert(P0, vec![id]);
+        state
+            .cards_exiled_with_source_this_turn
+            .insert(id, vec![id]);
+        state.counter_added_this_turn.insert(
+            CounterAddedRecord {
+                actor: P0,
+                object_id: id,
+                incarnation: None,
+                counter_type: CounterType::Plus1Plus1,
+                count: 1,
+                name: object.name.clone(),
+                core_types: Vec::new(),
+                subtypes: Vec::new(),
+                supertypes: Vec::new(),
+                keywords: Vec::new(),
+                colors: Vec::new(),
+                mana_value: 0,
+                controller: P0,
+                owner: P0,
+            },
+            NonZeroU32::MIN,
+        );
+        state
+            .creatures_exploited_this_turn
+            .push_back(ExploitRecord {
+                exploiter: id,
+                exploiter_incarnation: None,
+                sacrificed: id,
+                sacrificed_incarnation: None,
+            });
+        state.creatures_fought_this_turn.insert(incarnation);
+        state.crew_history_this_turn.insert(CrewHistoryPair {
+            vehicle: incarnation,
+            crewer: incarnation,
+        });
+        state.cycles_completed_this_game_by_player.insert(
+            P0,
+            im::Vector::unit(CyclingRecord {
+                name: object.name.clone(),
+                turn: 1,
+            }),
+        );
+        state.departed_activated_abilities.insert(id, entry.clone());
+        state.departed_stack_spells.insert(
+            id,
+            im::HashMap::unit(
+                1,
+                DepartedStackSpell {
+                    entry: entry.clone(),
+                    object: Box::new(object.clone()),
+                },
+            ),
+        );
+        state.departed_triggered_abilities.insert(id, entry);
+        state.instruction_boundary_marks.push(0);
+        state.linked_exile_lki.insert(
+            id,
+            vec![LinkedExileLki {
+                departed: 1,
+                successor: 2,
+                snapshot: Vec::new(),
+            }],
+        );
+        state.object_counter_placement_count_this_turn.insert(id, 1);
+        state.objects_that_dealt_damage.insert(id);
+        state
+            .player_actions_this_turn
+            .push((P0, PlayerActionKind::Scry));
+        let sacrificed = state.zone_changes_this_turn[0].clone();
+        state.sacrificed_permanents_this_turn.push_back(sacrificed);
+        state
+            .tracked_set_member_causes
+            .insert(TrackedSetId(1), im::HashMap::unit(id, ThisWayCause::Exiled));
+        state.tracked_set_member_origins.insert(
+            TrackedSetId(1),
+            im::HashMap::unit(
+                id,
+                TrackedMemberOrigin {
+                    departed_from: Some(Zone::Battlefield),
+                    departure_incarnation: 1,
+                },
+            ),
+        );
+        state
+            .tracked_set_participants
+            .insert(TrackedSetId(1), vec![(P0, ThisWayCause::Exiled)]);
+        state.trigger_fire_counts_this_turn.insert(trigger, 1);
+    }
+
+    /// Asserts the projection serializes as its in-memory content minus the members; returns the
+    /// members that content carries.
+    fn assert_trims_exactly_the_members(projection: &GameState) -> BTreeSet<&'static str> {
+        let viewer = serde_json::to_value(projection).unwrap();
+        let Value::Object(mut plain) = projection.to_value_with_client_unread_journals().unwrap()
+        else {
+            panic!("a game state serializes as an object");
+        };
+        let carried = MEMBERS
+            .iter()
+            .copied()
+            .filter(|member| plain.remove(*member).is_some())
+            .collect();
+        assert_eq!(viewer, Value::Object(plain));
+        carried
+    }
+
+    #[test]
+    fn viewer_projections_omit_exactly_the_client_unread_journals() {
+        let raw = sprout_swarm_cast();
+        let seated = filter_state_for_viewer(&raw, P0);
+        let board = assert_trims_exactly_the_members(&seated);
+        for journal in [
+            "zone_changes_this_turn",
+            "created_tokens_this_turn",
+            "spells_cast_this_turn_by_player",
+        ] {
+            assert!(board.contains(journal), "the cast board fills {journal}");
+        }
+        let unseated = assert_trims_exactly_the_members(&filter_state_for_unseated_viewer(&raw));
+        assert!(unseated.contains("zone_changes_this_turn") && unseated.is_subset(&board));
+
+        let raw_value = serde_json::to_value(&raw).unwrap();
+        for journal in &board {
+            assert!(
+                raw_value.get(journal).is_some(),
+                "raw state keeps {journal}"
+            );
+        }
+
+        let wire = serde_json::to_value(ClientGameStateRef::wrap_filtered(&raw, &seated, Some(P0)))
+            .unwrap();
+        let wire_state = wire["state"].as_object().expect("wire state object");
+        assert!(wire_state.contains_key("objects"));
+        let leaked: Vec<_> = MEMBERS
+            .iter()
+            .filter(|member| wire_state.contains_key(**member))
+            .collect();
+        assert!(leaked.is_empty(), "client wire carries {leaked:?}");
+
+        let mut filled = seated.clone();
+        fill_empty_members(&mut filled);
+        let filled = assert_trims_exactly_the_members(&filled);
+        let unobserved: Vec<_> = MEMBERS
+            .iter()
+            .filter(|member| !filled.contains(**member))
+            .collect();
+        assert!(
+            unobserved.is_empty(),
+            "members empty on both legs, so their omission is unobserved: {unobserved:?}"
+        );
     }
 }

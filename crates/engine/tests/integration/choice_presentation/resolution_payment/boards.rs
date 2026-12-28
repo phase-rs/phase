@@ -48,6 +48,18 @@ pub fn resolve_trigger(r: &mut GameRunner, source: ObjectId) {
     panic!("missing trigger from {source:?}");
 }
 
+pub fn activate_vault(r: &mut GameRunner, source: ObjectId) {
+    // CR 605.3b: The activated mana ability resolves immediately.
+    r.act(GameAction::ActivateAbility {
+        source_id: source,
+        ability_index: 0,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(r.state().objects[&source].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 3);
+}
+
 pub struct Board {
     pub r: GameRunner,
     pub source: ObjectId,
@@ -56,7 +68,21 @@ pub struct Board {
 }
 
 pub fn board(db: &CardDatabase, name: &str, p: PlayerId, seats: u8, spare: usize) -> Board {
+    board_with(db, name, p, seats, spare, None)
+}
+
+pub fn board_with(
+    db: &CardDatabase,
+    name: &str,
+    p: PlayerId,
+    seats: u8,
+    spare: usize,
+    extra: Option<(PlayerId, &str)>,
+) -> Board {
     let mut s = GameScenario::new_n_player(seats, 42);
+    if let Some((controller, permanent)) = extra {
+        s.add_real_card(controller, permanent, Zone::Battlefield, db);
+    }
     let (owner, spell, base) = match name {
         "Horn of Plenty" => (P1, Some("Memnite"), vec![]),
         "Smothering Tithe" => (
@@ -64,7 +90,7 @@ pub fn board(db: &CardDatabase, name: &str, p: PlayerId, seats: u8, spare: usize
             Some("Reach Through Mists"),
             vec!["Island"],
         ),
-        "Dawn of Hope" | "Well of Lost Dreams" | "Markov Purifier" => {
+        "Dawn of Hope" | "Well of Lost Dreams" | "Markov Purifier" | "Oloro, Ageless Ascetic" => {
             (p, Some("Revitalize"), vec!["Plains", "Plains"])
         }
         _ => (p, None, vec![]),
@@ -126,7 +152,8 @@ pub fn board(db: &CardDatabase, name: &str, p: PlayerId, seats: u8, spare: usize
         st.priority_player = P1;
         st.waiting_for = WaitingFor::Priority { player: P1 };
         if name == "Mana Vault" {
-            st.objects.get_mut(&source).unwrap().tapped = true;
+            pass(&mut r);
+            activate_vault(&mut r, source);
         }
     }
     resolve_trigger(&mut r, source);

@@ -820,6 +820,7 @@ fn roll_then_gain_per_created() -> Effect {
 /// payload whose `affected` reads the live created-token ledger (CR 611.3a).
 fn emblem_pumping_created() -> Effect {
     Effect::CreateEmblem {
+        kind: Default::default(),
         statics: vec![StaticDefinition::continuous()
             .affected(TargetFilter::LastCreated)
             .modifications(vec![ContinuousModification::AddPower { value: 1 }])],

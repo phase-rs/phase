@@ -28,7 +28,7 @@ import { paymentFrame } from "../../adapter/__tests__/resolutionPaymentFixture";
  * `OptionalEffectModal` appears. The class under test is "two seats
  * dispatching the same action type across a multi-stage prompt sequence".
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -177,7 +177,7 @@ function GameDialogHarness() {
             waitingFor={waitingFor}
             objects={objects}
             presentation={presentation}
-            dispatch={() => {}}
+            dispatch={action => dispatchAction(action, 0)}
           />
         )}
     </DialogHost>
@@ -233,7 +233,29 @@ describe("issue #459 — optional + targeted landfall trigger prompt sequence", 
       await dispatchAction({ type: "PassPriority" }, 1);
     });
     expect(script.delivered.map(row => row.actor)).toEqual([0, 1]);
-    expect(screen.getByRole("button", { name: "Don't pay" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pay 2 to draw a card" })).toBeInTheDocument();
+    const show = (frame: ReturnType<typeof paymentFrame>) => {
+      const state = baseState(frame.wait, []);
+      state.derived = { ...state.derived, choice_presentation: frame.view } as GameState["derived"];
+      act(() => { useGameStore.setState({ gameState: state, waitingFor: frame.wait }); });
+    };
+    const plain = paymentFrame("Dawn");
+    Object.assign(plain.view.question, { consequence: null });
+    show(plain);
+    expect(screen.getByRole("button", { name: "Pay 2" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /to draw/ })).toBeNull();
+    const broken = paymentFrame("Dawn");
+    Reflect.deleteProperty(broken.view.question, "consequence");
+    show(broken);
+    expect(screen.getByRole("button", { name: "Yes" })).toBeInTheDocument();
+    expect(document.querySelector("[aria-current=step]")).toBeNull();
+    act(() => { useGameStore.setState({ gameState: baseState(PRIORITY_P0, []), waitingFor: PRIORITY_P0 }); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const next = paymentFrame("TitheLocal");
+    next.view.interaction_id = "payment.0.2" as typeof next.view.interaction_id;
+    show(next);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /create a Treasure token/ })); });
+    expect(script.delivered.slice(2)).toEqual([{ actor: 0, action: { type: "DecideOptionalEffect", data: { accept: false } } }]);
   });
 
   it("delivers both seats' PassPriority across the intervening priority round", async () => {
