@@ -784,6 +784,7 @@ mod tests {
                 pending: CombatTaxPending::Attack {
                     attacks: Vec::new(),
                     bands: Vec::new(),
+                    required_attackers: Vec::new(),
                 },
             }),
             None,

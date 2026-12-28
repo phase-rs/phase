@@ -1025,6 +1025,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         legacy_unmarked_placement_queue,
         legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
+        legacy_unrecorded_attack_requirements,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
         ring_level,
@@ -1196,7 +1197,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
-        missing_player_damage_history,
+        missing_player_damage_history, legacy_unrecorded_attack_requirements,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,

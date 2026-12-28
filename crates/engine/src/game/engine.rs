@@ -33038,6 +33038,7 @@ mod minted_battlefield_set_tests {
             blocker_to_attacker: [(id, vec![id])].into(),
             creature_attacked_defenders_this_combat: [(id, HashSet::from([PlayerId(1)]))].into(),
             attacking_incarnations_this_combat: [pin(id)].into(),
+            required_attacker_incarnations_this_combat: [pin(id)].into(),
             creature_blocked_attackers_this_combat: [BlockHistoryPair {
                 blocker: pin(id),
                 attacker: pin(id),

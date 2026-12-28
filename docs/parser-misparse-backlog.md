@@ -924,7 +924,6 @@ per-player target announcement.
 - Fight for the Throne
 - Filigree Fracture
 - Finale of Devastation
-- Firkraag, Cunning Instigator
 - Firmament Sage
 - First Response
 - Flutterfox

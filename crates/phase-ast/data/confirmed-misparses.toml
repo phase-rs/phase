@@ -925,6 +925,7 @@ face = [
   { key = "judge unworthy", class = "wrong_object", clauses = ["Judge Unworthy deals damage equal to that card's mana value to that creature."] },
   { key = "jurin, leading the charge", class = "missing_effect", clauses = ["Jurin must be blocked if able.", "Whenever Jurin attacks, each creature you control attacking a player gets +1/+0 until end of turn for each creature that player controls."] },
   { key = "justice", class = "wrong_object", clauses = ["Whenever a red creature or spell deals damage, this enchantment deals that much damage to that creature's or spell's controller."] },
+  # The trigger now needs an attacked opponent; “attacking that opponent” still lets the controller choose any legal defender.
   { key = "kaalia of the vast", class = "trigger_wrong", clauses = ["Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent."] },
   { key = "kaervek's hex", class = "missing_effect", clauses = ["and an additional 1 damage to each green creature."] },
   { key = "kamahl's will", class = "target_wrong", clauses = ["Choose target creature you don't control.", "Each creature you control deals damage equal to its power to that creature."] },
