@@ -11989,7 +11989,7 @@ fn spell_record_matches_property(
                 && match owner {
                     None => true,
                     Some(ControllerRef::You) => record.from_zone_owner.is_none_or(|o| o == controller),
-                    // The ordinal filter guard and the cost parser refuse other owners.
+                    // The ordinal filter guard refuses other owners.
                     Some(
                         ControllerRef::Opponent
                         | ControllerRef::ScopedPlayer

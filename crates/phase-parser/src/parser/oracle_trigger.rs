@@ -27137,9 +27137,7 @@ fn parse_cast_origin_zone(input: &str) -> OracleResult<'_, Option<Zone>> {
 
 /// CR 601.2a + CR 400.1 + CR 109.5: Read the cast-origin zone and any explicit
 /// owner. Hand refers to the caster's hand. Shared zones carry no owner.
-pub(crate) fn parse_cast_origin(
-    input: &str,
-) -> OracleResult<'_, (Option<Zone>, Option<ControllerRef>)> {
+fn parse_cast_origin(input: &str) -> OracleResult<'_, (Option<Zone>, Option<ControllerRef>)> {
     alt((
         value((None, None), tag("anywhere")),
         value(
