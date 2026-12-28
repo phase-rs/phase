@@ -39013,6 +39013,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, static_mode_presence) => {};
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
+    ($view:ident, $live:ident, remote_ability_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, exile_window_memo) => {};
@@ -39837,6 +39838,21 @@ declare_game_state! {
     /// It is intentionally excluded from equality like the other layer caches.
     #[serde(skip, default)]
     pub(crate) remote_type_layer_recipients: im::HashSet<ObjectId>,
+
+    /// CR 613.1f + CR 611.3b: Remote recipients whose live Layer-6
+    /// ability-layer characteristics (keywords, abilities, triggers, static
+    /// and replacement definitions) were derived by a continuous effect in
+    /// the preceding evaluation. The next full pass restores these objects
+    /// to their printed ability baseline before applying the new effect set,
+    /// so an effect that stops applying (for example Yixlid Jailer leaving
+    /// the battlefield) restores the abilities of cards it had stripped.
+    ///
+    /// Like `remote_type_layer_recipients`, this is an engine-only derived
+    /// cache. It is rebuilt directly by the layer application pipeline and
+    /// reconstructed from the serialized attribution side-table on the first
+    /// post-deserialization pass, and is intentionally excluded from equality.
+    #[serde(skip, default)]
+    pub(crate) remote_ability_layer_recipients: im::HashSet<ObjectId>,
 
     /// CR 613.6: the static abilities (source, definition index) whose effect
     /// started to apply in the last full layer pass, also when it had nothing to
@@ -53676,6 +53692,7 @@ impl GameState {
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
             remote_type_layer_recipients: im::HashSet::new(),
+            remote_ability_layer_recipients: im::HashSet::new(),
             started_static_effects: im::HashSet::new(),
             day_night: None,
             spells_cast_this_turn: 0,
@@ -58611,6 +58628,7 @@ impl GameState {
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
+            remote_ability_layer_recipients: _,
             started_static_effects: _,
             day_night: _,
             most_spells_cast_by_one_previous_active_player: _,
@@ -60097,6 +60115,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
+        remote_ability_layer_recipients: _,
         started_static_effects: _,
         day_night: _,
         spells_cast_this_turn: _,
