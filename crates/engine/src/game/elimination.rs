@@ -3776,6 +3776,17 @@ fn abandon_pending_zone_change_member_for_player_left(
         .resolution_stack
         .visit_active_zone_change_owners_mut(|owner| match owner {
             ZoneChangeOwnerMut::Batch(pending) => {
+                // CR 800.4a: a deferred remainder is not among the kept
+                // requests. Retire the departing card from both tails.
+                if let Some(crate::types::game_state::BatchCompletion::RevealRestPile {
+                    rest_cards,
+                    clear_markers,
+                    ..
+                }) = &mut pending.completion
+                {
+                    rest_cards.retain(|id| *id != identity.object_id);
+                    clear_markers.retain(|id| *id != identity.object_id);
+                }
                 pending.remaining.retain(|id| *id != identity.object_id);
                 pending
                     .requests

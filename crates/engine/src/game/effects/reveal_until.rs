@@ -515,12 +515,9 @@ fn resolve_reveal(
                     // entry request, so the delivery tail places it in combat
                     // before triggers are collected, and it survives a pause.
                     req.mods.enters_attacking = enters_attacking;
-                    // CR 110.2a: each player puts the hit from their own library into play.
-                    let controller = controller_override.or((!reveals.is_empty()).then_some(seat));
-                    match controller {
-                        Some(controller) => req.under_control_of(controller),
-                        None => req,
-                    }
+                    // CR 110.2a: the revealing player puts the card onto the
+                    // battlefield unless the instruction names a controller.
+                    req.under_control_of(controller_override.unwrap_or(seat))
                 }
                 // CR 614.6 + CR 701.24a: a kept card sent back to the library
                 // keeps the effect's historical bottom placement; this is a

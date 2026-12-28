@@ -6,7 +6,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -193,6 +193,92 @@ fn entry_choice_defers_both_piles_through_restore() {
             let obj = &game.state().objects[&hit];
             assert_eq!((obj.zone, obj.controller), (Zone::Battlefield, seat));
         }
+    }
+}
+
+#[test]
+fn concession_during_entry_retires_only_the_departing_players_pile() {
+    const P2: PlayerId = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 42);
+    let spell = setup(&mut s);
+    let [first, second] = targets(&mut s);
+    let third = card(&mut s, P2, "Memnite", Zone::Battlefield);
+    let piles = [
+        (P0, "Savannah Lions"),
+        (P1, "Voice of All"),
+        (P2, "Grizzly Bears"),
+    ]
+    .map(|(seat, name)| ["Island", name, "Forest"].map(|n| card(&mut s, seat, n, Zone::Library)));
+    let mut r = s.build();
+    r.cast(spell)
+        .target_objects(&[first, second, third])
+        .commit();
+    let mut events = pass_pair(&mut r);
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    assert_eq!(
+        reveals(&events),
+        [P0, P1, P2].map(|seat| (seat, piles[seat.0 as usize][..2].to_vec()))
+    );
+    // CR 614.1c + CR 104.3a: P2 can concede during P1's as-enters choice.
+    let WaitingFor::NamedChoice {
+        player: P1,
+        options,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected Voice of All's color choice");
+    };
+    let choice = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("blue"))
+        .expect("blue is available")
+        .clone();
+    r.act(GameAction::Concede { player_id: P2 }).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::NamedChoice { player: P1, .. }
+    ));
+    r.act(GameAction::ChooseOption { choice }).unwrap();
+    done(&r, spell);
+    // CR 800.4a: neither the pending hit nor the deferred miss can return.
+    assert!(library(&r, P2).is_empty());
+    for id in piles[2] {
+        assert!(r.state().exile.contains(&id));
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+    // CR 608.2c + CR 110.2a: both surviving players finish the instruction.
+    assert_eq!(
+        r.state().objects[&piles[1][1]].chosen_color(),
+        Some(ManaColor::Blue)
+    );
+    for (seat, [miss, hit, deep]) in [P0, P1].into_iter().zip(piles) {
+        assert_eq!(library(&r, seat), [deep, miss]);
+        let obj = &r.state().objects[&hit];
+        assert_eq!((obj.zone, obj.controller), (Zone::Battlefield, seat));
+    }
+}
+
+#[test]
+fn shared_library_hits_enter_under_each_revealing_players_control() {
+    let mut s = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    let spell = setup(&mut s);
+    let victims = targets(&mut s);
+    let hits = ["Savannah Lions", "Grizzly Bears"].map(|n| card(&mut s, P0, n, Zone::Library));
+    let mut r = s.build();
+    assert_eq!(library(&r, P1), hits);
+    for hit in hits {
+        assert_eq!(r.state().objects[&hit].owner, P0);
+    }
+    let result = r.cast(spell).target_objects(&victims).resolve();
+    let shown = reveals(result.events());
+    done(&r, spell);
+    assert_eq!(shown.len(), 2);
+    assert_ne!(shown[0].0, shown[1].0);
+    // CR 110.2a: the player putting each card onto the battlefield controls it.
+    for ((seat, cards), hit) in shown.into_iter().zip(hits) {
+        assert_eq!(cards, [hit]);
+        let obj = &r.state().objects[&hit];
+        assert_eq!((obj.zone, obj.controller), (Zone::Battlefield, seat));
     }
 }
 
