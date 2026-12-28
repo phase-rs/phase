@@ -2803,7 +2803,17 @@ export type KickerFamily =
   | { type: "Single" }
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
+export type OtherwiseCost = { type: "ManaCost" } | { type: "NextAlternative" };
+export type CastingCostOperand =
+  | { type: "Mana"; cost: ManaCost }
+  | { type: "WithoutPayingManaCost" }
+  | { type: "Life"; amount: number }
+  | { type: "ExileFromHand"; color: ManaColor; count: number; life: number | null }
+  | { type: "Energy"; amount: number }
+  | { type: "CollectEvidence"; amount: number };
+
 export type ChoiceQuestion =
+  | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
       type: "PayKeywordCost";
@@ -4584,6 +4594,8 @@ export type GameEvent =
   | { type: "TurnedFaceDown"; data: { object_id: ObjectId } }
   | { type: "CardsRevealed"; data: { player: PlayerId; card_ids?: ObjectId[]; card_names: string[] } }
   | { type: "Regenerated"; data: { object_id: ObjectId } }
+  | { type: "PermanentPhasedOut"; data: { object_id: ObjectId; indirect: boolean } }
+  | { type: "PermanentPhasedIn"; data: { object_id: ObjectId } }
   | {
       type: "CombatDamageDealtToPlayer";
       data: { player_id: PlayerId; source_amounts?: [ObjectId, number][]; total_damage: number };
