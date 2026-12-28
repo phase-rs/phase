@@ -8802,8 +8802,8 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
 }
 
-/// CR 120.1 + CR 120.9: Sum the matching damage or aggregate separate
-/// source or recipient totals.
+/// CR 120.1: Sum the matching damage or aggregate separate source or
+/// recipient totals.
 fn resolve_damage_dealt_this_turn<'a>(
     matching: impl Iterator<Item = &'a DamageRecord>,
     aggregate: AggregateFunction,
@@ -8833,7 +8833,7 @@ fn resolve_damage_dealt_this_turn<'a>(
     }
 }
 
-/// CR 608.2i: Filter the turn's damage records by the source at damage time,
+/// CR 608.2i: Filter the selected turn's damage records by the source at damage time,
 /// recipient, and kind of damage.
 #[allow(clippy::too_many_arguments)]
 fn matching_damage_records<'a>(

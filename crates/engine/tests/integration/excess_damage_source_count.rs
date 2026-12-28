@@ -98,7 +98,7 @@ fn cast_excess(runner: &mut GameRunner, split: ObjectId, expected: usize) {
         .commit();
     assert_eq!(outcome.state().objects[&split].name, "Excess");
     let outcome = outcome.resolve();
-    // CR 702.127a: the aftermath half resolves from the graveyard and exiles.
+    // CR 702.127a: cast from the graveyard with aftermath, it is exiled as it leaves the stack.
     outcome.assert_zone(&[split], Zone::Exile);
     assert!(outcome.state().stack.is_empty());
     assert!(matches!(
