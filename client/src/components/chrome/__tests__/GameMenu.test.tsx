@@ -47,6 +47,13 @@ describe("GameMenu", () => {
     useUiStore.setState({ gameMenuOpen: false });
   });
 
+  it("omits the empty View section on a two-player board", () => {
+    renderGameMenu({ multiplayerBoardLayout: undefined, onToggleMultiplayerBoardLayout: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    expect(screen.getByText("Tools")).toBeInTheDocument();
+    expect(screen.queryByText("View")).not.toBeInTheDocument();
+  });
+
   it("renders the split/legacy board layout toggle inside the menu", () => {
     const { onToggleMultiplayerBoardLayout } = renderGameMenu();
 

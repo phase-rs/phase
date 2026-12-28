@@ -3795,6 +3795,7 @@ fn markerless_rest(rest: TerminalRest, core_type: CoreType, zone: Zone) -> (Game
                 source: None,
                 applied: Default::default(),
                 event_source: None,
+                event_source_incarnation: None,
                 event_target: None,
                 event_amount: None,
                 damage_offered: None,
