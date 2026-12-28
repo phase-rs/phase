@@ -32922,10 +32922,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // every instruction, and a new top-level resolution cannot inherit a
     // prior resolution's "that kind" if no such instruction is reached.
     state.chosen_counter_kind_this_resolution = None;
-    // CR 608.2d: same reasoning, one axis over — a new top-level
-    // resolution cannot inherit a prior resolution's announced colour.
-    state.chosen_color_this_resolution = None;
-    // CR 608.2c: nor a prior resolution's "that color".
+    // CR 608.2c + CR 608.2d: nor a prior resolution's announced colour ("that color").
     state.named_color_this_resolution = None;
     // CR 607.2d + CR 608.2c: nor a prior resolution's "that label" — a
     // recycled self-or-others scheme's fresh answer must not inherit the label

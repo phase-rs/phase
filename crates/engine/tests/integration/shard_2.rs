@@ -346,6 +346,7 @@ mod choose_another_target_player;
 mod choose_flip_context_coverage;
 mod choose_from_zone_exiled_this_way_anaphor;
 mod chord_of_calling;
+mod chosen_color_latched_grants;
 mod chosen_color_object_filter;
 mod chosen_color_rechoose_same_source;
 mod chosen_number_opponent_restriction;
