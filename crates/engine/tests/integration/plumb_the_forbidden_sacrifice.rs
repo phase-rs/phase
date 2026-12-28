@@ -2117,6 +2117,8 @@ fn finish_turn(runner: &mut GameRunner) {
                 attacks: vec![],
                 bands: vec![],
             },
+            // The copy from casualty may keep the target of the spell.
+            WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             other => panic!("unexpected prompt {other:?}"),
         };
