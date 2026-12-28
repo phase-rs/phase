@@ -27,7 +27,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::display_only::rules_projection;
-use engine::types::game_state::{GameState, StackEntryKind, TransientContinuousEffect, WaitingFor};
+use engine::types::game_state::{
+    AbilityResolutionKey, GameState, StackEntryKind, TransientContinuousEffect, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
@@ -334,12 +336,7 @@ pub(crate) fn repeat_gains_nothing(
     activation: &GameAction,
     ability: &AbilityDefinition,
 ) -> bool {
-    let &GameAction::ActivateAbility {
-        source_id,
-        ability_index,
-        ..
-    } = activation
-    else {
+    let &GameAction::ActivateAbility { source_id, .. } = activation else {
         return false;
     };
     let pending: Vec<ObjectId> = state
@@ -380,6 +377,11 @@ pub(crate) fn repeat_gains_nothing(
         return false;
     }
     let repeat_entry = with.stack.back().map(|entry| entry.id);
+    let repeat_key = with
+        .stack
+        .back()
+        .and_then(|entry| entry.ability())
+        .and_then(engine::game::restrictions::ability_resolution_key);
     let mut activated = with.clone();
     activated.stack.pop_back();
     let Some(with) = settle_pending(with, repeat_entry.as_slice()) else {
@@ -402,7 +404,7 @@ pub(crate) fn repeat_gains_nothing(
     flush_layers(&mut without);
     // `without` is copied from the board the repeat resolved on, so anything
     // else resolving it did would be in both lines.
-    if !left_only_its_effects(activated, &without, (source_id, ability_index)) {
+    if !left_only_its_effects(activated, &without, repeat_key) {
         return false;
     }
     match (
@@ -421,7 +423,7 @@ pub(crate) fn repeat_gains_nothing(
 fn left_only_its_effects(
     mut activated: GameState,
     without: &GameState,
-    repeat_key: (ObjectId, usize),
+    repeat_key: Option<AbilityResolutionKey>,
 ) -> bool {
     // The counters the repeat's own effects draw their ids and timestamps
     // from.
@@ -434,10 +436,10 @@ fn left_only_its_effects(
     activated.priority_player = without.priority_player;
     activated.waiting_for = without.waiting_for.clone();
     // The repeat's own resolution is counted.
-    if let Some(&count) = without.ability_resolutions_this_turn.get(&repeat_key) {
-        activated
-            .ability_resolutions_this_turn
-            .insert(repeat_key, count);
+    if let Some(key) = repeat_key {
+        if let Some(&count) = without.ability_resolutions_this_turn.get(&key) {
+            activated.ability_resolutions_this_turn.insert(key, count);
+        }
     }
     // Reset before every top-level resolution, so on `activated` they may
     // still hold an earlier resolution's values.

@@ -534,8 +534,8 @@ pub struct PolicyPenalties {
     #[serde(default = "default_untap_untapped_penalty")]
     pub untap_untapped_penalty: f64,
     /// Penalty for non-lethal removal aimed at a tapped opponent creature during
-    /// the pre-combat main phase — a tapped creature can't block, so there is no
-    /// urgency advantage over waiting. Consumed by `AntiSelfHarmPolicy`.
+    /// the pre-combat main phase — unless a static lets it block while tapped, it
+    /// can't block, so there is no urgency advantage over waiting. Consumed by `AntiSelfHarmPolicy`.
     #[serde(default = "default_tapped_removal_no_urgency_penalty")]
     pub tapped_removal_no_urgency_penalty: f64,
     /// CR 119.4: Per-point cost of a self-inflicted pay-life activation cost,

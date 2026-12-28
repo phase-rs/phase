@@ -254,80 +254,17 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     "elvish soultiller",
     // ---- parse-blocked commutes (underneath the mis-parse, the structure
     // commutes) ----
-    // Event-object-routed "it becomes X" transformation grants: these 16 cards
-    // (17 triggers — hidden stag has two) parse the self-transformation ("it
-    // becomes ...") as a GenericEffect Continuous grant with target null and
-    // nested affected=TriggeringSource (AST measured on all 17 triggers), so
-    // each grant lands on the SHARED event object (the spell/land/entering
-    // creature) instead of the source — an "it"-pronoun mis-target that needs
-    // its own card-fix (see the issue #8500 full-db diagnosis). UNDERNEATH
-    // it, the S2 structure commutes: each copy's SourceMatchesFilter gate
-    // reads its OWN type (disjoint across siblings, and unaffected by grants
-    // that hit the event object rather than either copy), and both copies'
-    // grants are byte-identical modification lists (Set P/T, AddType, ...)
-    // applied to the same object — idempotent under the layer system, with no
-    // counters/piles/choices consumed. The spell-characteristic reads
-    // (veiled sentry's EventSource-MV P/T, opal titan's spell-color
-    // protection) are frozen event reads no sibling writes. The prompt is
-    // conservative: the event-object characteristics+membership write (the
-    // ability_rw.rs GenericEffect arm) defeats the disjointness rows.
-    // Hidden Ancients: SpellCast/Enchantment trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden ancients",
-    // Hidden Herd: LandPlayed/nonbasic-land trigger, Enchantment self-gate —
-    // idempotent shared-land grant, commutes (proof in section banner).
-    "hidden herd",
-    // Hidden Gibbons: SpellCast/Instant trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden gibbons",
-    // Hidden Spider: SpellCast/flying-Creature trigger, Enchantment
-    // self-gate — idempotent shared-spell grant, commutes (banner).
-    "hidden spider",
-    // Hidden Guerrillas: SpellCast/Artifact trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden guerrillas",
-    // Hidden Stag: LandPlayed ×2 triggers (opponent-land/Enchantment-gate +
-    // own-land/Creature-gate) — both carry the shared-land grant shape and
-    // both commute per the banner (hence two diff lines, one ledger row).
-    "hidden stag",
-    // Opal Champion: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal champion",
-    // Opal Titan: SpellCast/Creature trigger, Enchantment self-gate, plus a
-    // frozen spell-color protection read — idempotent grant, commutes.
-    "opal titan",
-    // Opal Gargoyle: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal gargoyle",
-    // Opal Acrolith: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal acrolith",
-    // Opal Caryatid: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal caryatid",
-    // Opal Archangel: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal archangel",
-    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate, plus a
-    // frozen EventSource-MV P/T read — idempotent grant, commutes (banner).
+    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate. It parses
+    // "it becomes ..." as a GenericEffect Continuous grant with
+    // affected=TriggeringSource, so the grant lands on the shared spell instead
+    // of the source. The parser holds it there on purpose: the animation is
+    // sized by the spell's mana value, and on a kept enchantment type every
+    // later cast would re-size it (CR 205.1a type replacement, issue #9648).
+    // UNDERNEATH it, the structure commutes: each copy's SourceMatchesFilter
+    // gate reads its OWN type, both grants are byte-identical modification
+    // lists applied to the same object, and the EventSource-MV P/T is a frozen
+    // event read no sibling writes. The prompt is conservative.
     "veiled sentry",
-    // Veiled Apparition: SpellCast(any) trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "veiled apparition",
-    // Veil of Birds: SpellCast(any) trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "veil of birds",
-    // Lurking Skirge: ChangesZone (creature→opponent-graveyard) trigger,
-    // Enchantment self-gate — idempotent grant on the shared dead creature,
-    // commutes (proof in section banner).
-    "lurking skirge",
-    // Romulan Bird-of-Prey: SpellCast(noncreature) + Not(SourceMatchesFilter
-    // Creature) per-source gate + PutCounter charge×2 → TriggeringSource (AST
-    // measured; Oracle "it" = the spacecraft — mistargeted to the cast spell,
-    // separate card-fix). Gates are disjoint per-copy reads; both copies add
-    // 2 charge to the SAME spell — additive (2+2 either order) — and the gate
-    // re-check reads only the copy's own type. Commutes.
-    "romulan bird-of-prey",
     // Tactical Officer: YouAttack + EventTime(PropertyAggregate power GE 8)
     // fire-time gate (evaluated at trigger time; the GE quantity is monotone
     // within the group — each copy's +1/+1 only raises total power, so a
@@ -429,9 +366,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // folded in here. The `over_prompt_hit members` line printed above the
     // assertion names the consumed set directly, so the next maintainer need not
     // re-derive it.
-    // UPDATE (Nov 2026 full-db reconciliation, issue #8500): those 18 landed
-    // as their own rows in this const (the "event-object-routed
-    // transformation grants" section plus "impending disaster").
+    // UPDATE (Nov 2026 full-db reconciliation, issue #8500): those 18 landed as
+    // their own rows in this const. The "it becomes ..." rows other than
+    // "veiled sentry" were removed once their "it" named the source (#12851).
     "biowaste blob",
     // ---- dynamic P/T read of frozen or per-source objects (CR 603.10a) ----
     // Token P/T = total power of the co-departed batch: a frozen LKI read no sibling's
