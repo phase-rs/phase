@@ -81,7 +81,7 @@ fn scute_board(extra: &str, order: TriggerOrderFn, db: &CardDatabase) -> ScuteBo
     }
 }
 
-/// Performs one repetition of `board` by hand and reads the offer it gets: CR 732.2a, the count
+/// Performs one repetition of `board` by hand and reads the offer it gets: CR 733.2a, the count
 /// is the repetitions its take performs.
 fn scute_offer(board: &mut ScuteBoard) -> u32 {
     repeat_until_shortcut_offered(&mut board.runner, board.gardener, 0, &mut board.answers, 1);
@@ -98,7 +98,7 @@ fn scutes(state: &GameState) -> usize {
     named_on_battlefield(state, "Scute Swarm")
 }
 
-/// CR 732.2a + CR 732.2c: beside Doubling Season, each repetition triples the Scutes (Scute Swarm:
+/// CR 733.2a + CR 733.2c: beside Doubling Season, each repetition triples the Scutes (Scute Swarm:
 /// "create a token that's a copy of this creature"; Doubling Season doubles each token created),
 /// so each repetition resolves more than the last; the offer states the repetitions its take
 /// performs, and the take performs all of them.
@@ -113,7 +113,7 @@ fn doubling_season_scute_loop_takes_the_offered_count() {
     assert_eq!(scutes(board.runner.state()), before * 3usize.pow(n));
 }
 
-/// CR 732.2a + CR 732.2c: beside Altar of the Brood ("Whenever another permanent you control
+/// CR 733.2a + CR 733.2c: beside Altar of the Brood ("Whenever another permanent you control
 /// enters, each opponent mills a card."), each repetition doubles the Scutes, and P1 mills one card
 /// for Azorius Chancery and one for each Scute it made.
 #[test]
@@ -134,7 +134,7 @@ fn altar_of_the_brood_scute_loop_mills_for_each_copy_of_the_offered_count() {
     assert_eq!(library_size(board.runner.state(), P1), library - milled);
 }
 
-/// CR 732.2a + CR 732.2c: beside Chatterfang, Squirrel General ("If one or more tokens would be
+/// CR 733.2a + CR 733.2c: beside Chatterfang, Squirrel General ("If one or more tokens would be
 /// created under your control, those tokens plus that many 1/1 green Squirrel creature tokens are
 /// created instead."), each repetition doubles the Scutes and makes one Squirrel beside each
 /// Scute it makes.
@@ -174,7 +174,7 @@ fn place_on_battlefield(
     id
 }
 
-/// CR 111.1 + CR 732.2c: Midnight Guard ("Whenever another creature enters, untap this
+/// CR 111.1 + CR 733.2c: Midnight Guard ("Whenever another creature enters, untap this
 /// creature.") enchanted with Presence of Gond ("Enchanted creature has "{T}: Create a 1/1 green
 /// Elf Warrior creature token.""), beside Chatterfang, makes an Elf Warrior and a Squirrel each
 /// repetition, two token classes; an accepted shortcut delivers both, once per repetition.
@@ -228,7 +228,7 @@ fn resolutions(state: &GameState, events: &[GameEvent], marker: ObjectId) -> Vec
         .collect()
 }
 
-/// CR 603.3b + CR 732.2a: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin creature tokens, where X
+/// CR 603.3b + CR 733.2a: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin creature tokens, where X
 /// is the number of Goblins you control.") beside Intruder Alarm ("Whenever a creature enters,
 /// untap all creatures.") and Soul Warden ("Whenever another creature enters, you gain 1 life.")
 /// doubles its Goblins each repetition, so each ordering prompt holds more triggers than the one

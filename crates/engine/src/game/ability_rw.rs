@@ -116,6 +116,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{CopyRetargetPermission, CopyTargetReferent};
 use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -2130,7 +2131,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::FirstCombatPhaseOfTurn
         | TriggerCondition::HasMaxSpeed
-        // CR 725.1: no `legacy_player_scope` classifier exists, and both scopes
+        // CR 726.1: no `legacy_player_scope` classifier exists, and both scopes
         // the parser can emit (`Controller`, `ScopedPlayer`) have non-legacy
         // `ControllerRef` analogues, so the monarch subject axis stays here.
         | TriggerCondition::IsMonarch { .. }
@@ -2290,7 +2291,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::DayNightIs { .. }
         | StaticCondition::CastVariantPaid { .. }
         | StaticCondition::ClassLevelGE { .. }
-        // CR 725.1: no `legacy_player_scope` classifier exists; see the
+        // CR 726.1: no `legacy_player_scope` classifier exists; see the
         // `legacy_trigger_condition` sibling arm for the same reasoning.
         | StaticCondition::IsMonarch { .. }
         // CR 508.5: same current-family subject scopes as the monarch's.
@@ -3283,7 +3284,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
-        // CR 613.1b + CR 725.5: designation-anchored control carries no
+        // CR 613.1b + CR 726.5: designation-anchored control carries no
         // frozen event-context tag (scalar designation payload only).
         | ContinuousModification::ChangeControllerToDesignation { .. }
         | ContinuousModification::SetBasicLandType { .. }
@@ -3418,7 +3419,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::ReassembleContraptionOnSprocket { target, .. }
         | Effect::ApplySticker { target, .. }
         | Effect::RememberCard { target, .. }
-        // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
+        // CR 726.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
         | Effect::DiscardCard { target, .. }
@@ -6707,7 +6708,7 @@ fn rw_effect(
         // ---- Stack (StackShape) ----
         Effect::CopySpell {
             target,
-            retarget: _,
+            retarget,
             copier: _,
             additional_modifications: _,
             starting_loyalty_from_casualty_sacrifice: _,
@@ -6720,6 +6721,19 @@ fn rw_effect(
             // copies commute (Pyromancer Ascension / Ominous Lockbox / Curse of
             // Echoes / Locus of Enlightenment).
             let mut p = ext_write(StateKind::StackShape);
+            match retarget {
+                CopyRetargetPermission::KeepOriginalTargets
+                | CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
+                // CR 707.10e: Legality depends on the event spell and the live source.
+                CopyRetargetPermission::Specified {
+                    referent: CopyTargetReferent::SourcePermanent,
+                } => {
+                    p.merge(reads_event_live());
+                    p.merge(member_bound_read());
+                    p.reads_board = KindSet::ALL;
+                }
+            }
             if !matches!(
                 target,
                 TargetFilter::SelfRef
@@ -6981,7 +6995,7 @@ fn rw_effect(
         // event-context ref there retains the batch prompt (CR 603.10a).
         Effect::Goad { target }
         | Effect::GoadAll { target }
-        // Scope-invariant by design (CR 722.3a): the mass form is a write to each
+        // Scope-invariant by design (CR 723.3a): the mass form is a write to each
         // population member, and the `Other` kind conflicts with every read, so
         // both scopes are fail-closed alike.
         | Effect::BecomePrepared { target, scope: _ }
@@ -7038,7 +7052,7 @@ fn rw_effect(
         // orders it against same-event writers of that scheme instead of
         // auto-ordering.
         Effect::SetSchemeInMotion { target: _ } => (reads_event_live(), None),
-        // CR 725.1 + CR 725.3: the designation write, plus the chosen-target
+        // CR 726.1 + CR 726.3: the designation write, plus the chosen-target
         // write axis — "target opponent becomes the monarch" writes to a player
         // named by a CR 115.1 target slot, exactly like `Effect::ExtraTurn`.
         Effect::BecomeMonarch { target } => {
@@ -8028,7 +8042,7 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
 
 fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
     match x {
-        // CR 725.1: the monarch designation itself is global state with no
+        // CR 726.1: the monarch designation itself is global state with no
         // member/event binding; the read profile is entirely determined by the
         // subject scope, classified through the shared `PlayerScope` walker.
         TriggerCondition::IsMonarch { player } => rw_player_scope(player),
@@ -8210,7 +8224,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
 
 fn rw_static_condition(x: &StaticCondition) -> RwProfile {
     match x {
-        // CR 725.1: see the `rw_trigger_condition` sibling — the read profile is
+        // CR 726.1: see the `rw_trigger_condition` sibling — the read profile is
         // entirely determined by the monarch subject scope.
         StaticCondition::IsMonarch { player } => rw_player_scope(player),
         // CR 508.5: see the `TriggerCondition::IsDefendingPlayer` arm — the
@@ -8741,11 +8755,15 @@ fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, ChoiceType, CombatHistoryScope, Comparator, CountScope,
         LetterQuery, PropertyAggregate, PtValue, ReciprocalZoneChoiceRole, TargetSelectionMode,
         ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
     };
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
 
     use crate::game::test_fixtures::mana_fixture_roles;
 
@@ -11332,6 +11350,27 @@ mod tests {
             conflicts(&neg, &se()),
             "live board operand × revealed card ⇒ conflict"
         );
+    }
+
+    // CR 707.10e: A board change can invalidate the copy.
+    #[test]
+    fn ivy_copy_reads_live_legality() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ivy = s.add_real_card(P0, "Ivy, Gleeful Spellthief", Zone::Battlefield, db);
+        let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        s.with_mana_pool(P0, vec![ManaUnit::new(ManaType::Green, ivy, false, vec![])]);
+        let mut r = s.build();
+        r.cast(growth).target_object(bears).commit();
+        let trigger = r.state().stack.last().unwrap();
+        assert_eq!(trigger.source_id, ivy);
+        let mut profile = ability_rw_profile(trigger.ability().unwrap());
+        assert!(profile.reads_event_live && profile.reads_member_bound());
+        assert!(profile.writes_external.stack_shape && !profile.writes_external.set_membership);
+        profile.merge(ext_write(StateKind::SetMembership));
+        assert!(profiles_conflict(&profile, &se()));
     }
 
     /// §L9 (CR 707.10 + CR 115.7): a `CopySpell` targeting `TriggeringSource` /

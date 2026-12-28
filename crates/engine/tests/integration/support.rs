@@ -517,7 +517,7 @@ pub fn offered_shortcut_count(state: &GameState) -> u32 {
     }
 }
 
-/// CR 732.2b + CR 732.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
+/// CR 733.2b + CR 733.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
 pub fn accept_shortcut(runner: &mut GameRunner, n: u32) -> Vec<GameEvent> {
     runner
         .act(GameAction::DeclareShortcut {

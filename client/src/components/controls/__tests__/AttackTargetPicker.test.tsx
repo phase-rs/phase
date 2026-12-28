@@ -294,7 +294,7 @@ describe("AttackTargetPicker", () => {
     ]);
   });
 
-  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 732.2a)", () => {
+  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 733.2a)", () => {
     // Two same-size, distinct-name groups; only pile membership differs, so the
     // badge (∞ vs ×2) is decided solely by derived.unbounded_pile. Dropping the
     // combat.ts thread OR the StackLabel ternary regresses ∞ → ×2 and this fails.
@@ -388,7 +388,7 @@ describe("AttackTargetPicker", () => {
     expect(screen.queryAllByText("stun x2")).toHaveLength(0);
   });
 
-  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 732.2a)", () => {
+  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 733.2a)", () => {
     // The MED regression: `groupKey` splits these two attackers because their engine counter
     // rows differ, but with a raw-map-fed StackLabel both stacks render an IDENTICAL name and
     // an IDENTICAL `charge x1` chip — a split with no visible cause. The counters maps are

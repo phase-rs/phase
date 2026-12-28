@@ -1,4 +1,4 @@
-//! CR 702.16p + CR 733.1: canceling an unfinished cast restores what its
+//! CR 702.16p + CR 734.1: canceling an unfinished cast restores what its
 //! payments changed, and a restored permanent keeps the protection start
 //! snapshot it had. The snapshot is fixed "when the protection effect starts
 //! to apply", not when the cancellation rebuilds layers.

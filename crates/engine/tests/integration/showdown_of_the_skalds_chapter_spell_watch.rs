@@ -12,8 +12,8 @@
 //! Every test casts the printed Saga from hand and walks real turns with public
 //! actions only (cast, play a land, choose a target, declare no attackers or
 //! blockers, pass priority):
-//!   - CR 714.3a: the Saga enters with a lore counter, so chapter I triggers
-//!     (CR 714.2b). CR 714.3c: P0 adds one lore counter as each of their
+//!   - CR 715.3a: the Saga enters with a lore counter, so chapter I triggers
+//!     (CR 715.2b). CR 715.3c: P0 adds one lore counter as each of their
 //!     precombat main phases begins, so chapter II and then chapter III
 //!     trigger on P0's next two turns.
 //!   - CR 611.2a: chapter I's permission lasts as long as stated, through the
@@ -27,7 +27,7 @@
 //!     on the opponent's turn) adds no counter.
 //!   - CR 603.7a: the watcher is created by the chapter ability's resolution;
 //!     it is not printed on the Saga, so chapter III's watcher keeps working
-//!     after CR 714.4 sacrifices the Saga. (CR 603.7e: its source is the Saga
+//!     after CR 715.4 sacrifices the Saga. (CR 603.7e: its source is the Saga
 //!     and its controller is P0, who controlled the chapter ability.)
 //!   - "you cast": the opponent's spell does not trigger it.
 
@@ -222,7 +222,7 @@ fn cast_in_end_step(runner: &mut GameRunner, instant: ObjectId, target: ObjectId
     );
 }
 
-/// Walk to P0's turn `turn`, where CR 714.3c adds the lore counter that
+/// Walk to P0's turn `turn`, where CR 715.3c adds the lore counter that
 /// triggers `chapter`, and resolve that chapter ability.
 fn walk_to_chapter(runner: &mut GameRunner, saga: ObjectId, turn: u32, chapter: u32) {
     // CR 117.3a: the chapter ability is on the stack when P0 first receives
@@ -232,14 +232,14 @@ fn walk_to_chapter(runner: &mut GameRunner, saga: ObjectId, turn: u32, chapter: 
     assert_eq!(
         lore(runner, saga),
         chapter,
-        "CR 714.3c: a lore counter as P0's precombat main phase begins"
+        "CR 715.3c: a lore counter as P0's precombat main phase begins"
     );
     assert_eq!(
         runner.state().stack.back().unwrap().source_id,
         saga,
-        "CR 714.2b: the chapter ability triggered"
+        "CR 715.2b: the chapter ability triggered"
     );
-    // CR 714.4: the Saga is not sacrificed while its chapter ability is on the
+    // CR 715.4: the Saga is not sacrificed while its chapter ability is on the
     // stack, even at its final chapter.
     assert_eq!(zone(runner, saga), Zone::Battlefield);
     resolve_stack(runner);
@@ -256,7 +256,7 @@ fn cast_showdown(runner: &mut GameRunner, saga: ObjectId) {
     assert_eq!(
         lore(runner, saga),
         1,
-        "CR 714.3a: it enters with a lore counter"
+        "CR 715.3a: it enters with a lore counter"
     );
 }
 
@@ -429,7 +429,7 @@ fn chapter_three_watcher_outlives_the_sacrificed_saga_and_ends_with_its_turn() {
     walk_to_chapter(&mut runner, saga, first + 2, 2);
 
     walk_to_chapter(&mut runner, saga, first + 4, 3);
-    // CR 714.4: once chapter III has left the stack, the Saga is sacrificed.
+    // CR 715.4: once chapter III has left the stack, the Saga is sacrificed.
     assert_eq!(
         zone(&runner, saga),
         Zone::Graveyard,

@@ -3307,7 +3307,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[saga], Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 714.3a: The first lore counter triggered chapter I and created its Wizard.
+    // CR 715.3a: The first lore counter triggered chapter I and created its Wizard.
     let wizard = runner
         .state()
         .battlefield

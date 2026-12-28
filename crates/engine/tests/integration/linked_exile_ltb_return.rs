@@ -384,7 +384,7 @@ fn worldgorger_animate_dead_loop_keeps_stack_bounded_with_detection_off() {
     );
 }
 
-/// Mutates `rider` onto `host` on the battlefield (CR 730.2); mutate casting is
+/// Mutates `rider` onto `host` on the battlefield (CR 731.2); mutate casting is
 /// not under test.
 fn merge(runner: &mut GameRunner, rider: ObjectId, host: ObjectId) {
     let state = runner.state_mut();
@@ -400,12 +400,12 @@ fn assert_returned_unmerged(state: &GameState, ids: &[ObjectId], label: &str) {
         assert_eq!(obj.controller, P1, "{label}: {id:?} under its owner");
         assert!(
             obj.merged_components.is_empty() && obj.split_from_merge_survivor.is_none(),
-            "{label}: {id:?} returns as a separate, unmerged object (CR 730.3)"
+            "{label}: {id:?} returns as a separate, unmerged object (CR 731.3)"
         );
     }
 }
 
-/// CR 607.2a + CR 730.3c: Oblivion Ring's LTB finds every object its
+/// CR 607.2a + CR 731.3c: Oblivion Ring's LTB finds every object its
 /// exiled merged permanent became, and only those: Journey to Nowhere's merged
 /// pile, co-located in exile, stays there.
 #[test]
@@ -455,7 +455,7 @@ fn class_ltb_return_brings_back_every_merged_component_of_its_own_pile() {
     );
 }
 
-/// CR 607.2a + CR 730.3c: Admonition Angel's "return all cards exiled
+/// CR 607.2a + CR 731.3c: Admonition Angel's "return all cards exiled
 /// with it" brings back every component of a merged permanent it exiled.
 #[test]
 fn admonition_angel_return_brings_back_every_merged_component() {
@@ -575,7 +575,7 @@ fn koh_returns_the_permanent_exiled_by_its_granted_landfall_trigger() {
     );
 }
 
-/// CR 400.7 + CR 607.2a + CR 730.3c: a component split from a merged
+/// CR 400.7 + CR 607.2a + CR 731.3c: a component split from a merged
 /// permanent is found only through the survivor's incarnation that split it.
 /// Once that survivor changes zones again (graveyard, battlefield, then a
 /// second, linked exile), the linked return brings back the survivor alone.

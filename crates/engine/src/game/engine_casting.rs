@@ -36,14 +36,14 @@ pub(super) struct CastStartBoundary {
     from_action_boundary: CastUndoLists,
 }
 
-/// CR 601.2h + CR 733.1: how one admitted action of an incomplete cast
+/// CR 601.2h + CR 734.1: how one admitted action of an incomplete cast
 /// enters the cast's reversal record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CastUndoAction {
     /// An ordinary casting action. Its journal may show part of the total
     /// cost being paid (CR 601.2h).
     Casting,
-    /// CR 733.1: the player reverses a mana ability they activated while
+    /// CR 734.1: the player reverses a mana ability they activated while
     /// casting. Mana abilities are activated before costs are paid
     /// (CR 601.2g), so reversing one pays no cost: it never begins the
     /// cast's inverse, and folds into one an earlier payment began.
@@ -208,7 +208,7 @@ impl CastUndoAction {
 /// Which serialization a cast-undo capture produces.
 #[derive(Clone, Copy)]
 enum CastUndoForm {
-    /// CR 733.1: the exact serialization, display-only data included, so a
+    /// CR 734.1: the exact serialization, display-only data included, so a
     /// cancelled cast restores every value.
     Exact,
     /// CR 104.4b + CR 203.1 + CR 206.1: the rules projection of the typed value,
@@ -334,7 +334,7 @@ pub(crate) fn in_confirmed_take() -> bool {
     CONFIRMED_TAKE.with(|flag| flag.get())
 }
 
-/// CR 732.2a + CR 733.1: while a confirmed take replays its recorded choices, the take's own
+/// CR 733.2a + CR 734.1: while a confirmed take replays its recorded choices, the take's own
 /// snapshot is the undo authority, so no cast installs a per-cast reversal.
 #[must_use]
 pub(crate) struct ConfirmedTakeGuard(bool);
@@ -387,7 +387,7 @@ impl Drop for CastUndoBoundaryGuard {
     }
 }
 
-/// CR 601.2a + CR 733.1: retain the precise pre-announcement point as changes
+/// CR 601.2a + CR 734.1: retain the precise pre-announcement point as changes
 /// relative to the existing action boundary, rather than cloning another game.
 pub(super) fn remember_cast_start(
     state: &GameState,
@@ -435,7 +435,7 @@ pub(super) fn remember_cast_start(
     })
 }
 
-/// CR 733.1: restore the whole cast's payments before consuming its cleanup.
+/// CR 734.1: restore the whole cast's payments before consuming its cleanup.
 /// Bad client answers remain ordinary rejected actions; callers use this only
 /// for an explicit cancel or a typed failure of the casting procedure.
 pub(super) fn restore_spell_cast_before_cancel(
@@ -466,7 +466,7 @@ pub(super) fn restore_spell_cast_before_cancel(
         // activations and let the ordinary cancellation remove the declaration.
         return Ok(());
     }
-    // CR 733.1: a library disclosure, shuffle or non-stack transfer cannot
+    // CR 734.1: a library disclosure, shuffle or non-stack transfer cannot
     // be undone. Keep that payment window intact rather than pretend to cancel.
     if reversal.library_undo_forbidden {
         state.spell_cast_reversal = Some(reversal);
@@ -483,7 +483,7 @@ pub(super) fn restore_sparse_cast_fields(
     undo: &[SpellCastUndo],
     parent: Option<ObjectId>,
 ) -> Result<(), EngineError> {
-    // CR 733.1: cancellation applies the restoration list only.
+    // CR 734.1: cancellation applies the restoration list only.
     let mut value = cast_undo_value(state, CastUndoForm::Exact)?;
     let mut changed = std::collections::BTreeSet::new();
     for edit in undo.iter().rev() {
@@ -493,7 +493,7 @@ pub(super) fn restore_sparse_cast_fields(
         changed.insert(field.clone());
         apply_cast_undo(&mut value, edit)?;
     }
-    // CR 601.2 + CR 733.1: records made after the inverse's base, by the abandoned proposal or
+    // CR 601.2 + CR 734.1: records made after the inverse's base, by the abandoned proposal or
     // the cancel, survive its splices but lie past the allocators it restores.
     if let Some(journal) = value.get_mut(JOURNAL_KEY) {
         crate::types::resolved_commands::ResolvedRulesJournal::retain_allocated_serialized(journal)
@@ -555,7 +555,7 @@ pub(super) fn restore_sparse_cast_fields(
     Ok(())
 }
 
-/// CR 733.1: whether the open cast can still be reversed, given what this action did since
+/// CR 734.1: whether the open cast can still be reversed, given what this action did since
 /// `journal_start`. "Players may not reverse actions that moved cards to a library", and the
 /// inverse has to take back every payment.
 pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -> bool {
@@ -566,7 +566,7 @@ pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -
         && !cast_has_library_barrier(state, journal_start)
 }
 
-/// CR 616.1 + CR 733.1: the inverse begins with the action that makes the first payment. Until
+/// CR 616.1 + CR 734.1: the inverse begins with the action that makes the first payment. Until
 /// then, notes at the end of each action whether anything waits for a choice, a mana ability
 /// included. An inverse that begins there can't take it back.
 pub(super) fn note_cast_undo_start(state: &mut GameState) {
@@ -648,7 +648,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         })
 }
 
-/// CR 733.1: record the inverse of one admitted action using its existing
+/// CR 734.1: record the inverse of one admitted action using its existing
 /// boundary snapshot. Only changed values survive this call; no game snapshot
 /// is retained in the casting descriptor or written into a save. Only members
 /// that can differ from the boundary are serialized (`CastUndoMembers`); the
@@ -669,7 +669,7 @@ pub(super) fn record_spell_cast_undo(
     match role {
         CastUndoAction::Casting => note_spell_cost_mutations(state, action_start),
         CastUndoAction::ManaAbilityReversal => {
-            // CR 733.1: reversing a mana ability is no payment (CR 601.2h), so it is
+            // CR 734.1: reversing a mana ability is no payment (CR 601.2h), so it is
             // never evidence of a cost mutation. After a real payment it is still
             // recorded below, folded into that payment's inverse.
         }
@@ -741,7 +741,7 @@ pub(super) fn record_spell_cast_undo(
     Ok(())
 }
 
-/// CR 602.2b + CR 733.1: fold one admitted action into the inverse back to an open
+/// CR 602.2b + CR 734.1: fold one admitted action into the inverse back to an open
 /// activation's proposal start, or drop the inverse once the activation is not `open`.
 pub(super) fn settle_activation_reversal(
     state: &mut GameState,
@@ -764,7 +764,7 @@ pub(super) fn settle_activation_reversal(
     Ok(())
 }
 
-/// CR 733.1: the inverse edits that turn `after` back into `before` once the
+/// CR 734.1: the inverse edits that turn `after` back into `before` once the
 /// `folded` inverse of earlier steps is replayed onto `before`. `build` makes
 /// both values; the fold and the diff are the same whichever builder is used.
 fn cast_undo_edits(
@@ -788,7 +788,7 @@ fn cast_undo_edits(
     Ok(edits)
 }
 
-/// CR 733.1: replace the reversal's inverse with one action's. The journal
+/// CR 734.1: replace the reversal's inverse with one action's. The journal
 /// start moves to that action only while no earlier inverse is retained.
 fn store_cast_undo(root: &mut SpellCastReversal, action_start: usize, edits: CastUndoLists) {
     if root.undo.is_empty() {
@@ -797,7 +797,7 @@ fn store_cast_undo(root: &mut SpellCastReversal, action_start: usize, edits: Cas
     edits.install(root);
 }
 
-/// CR 733.1 + CR 800.4a: a concession is independent of a casting payment.
+/// CR 734.1 + CR 800.4a: a concession is independent of a casting payment.
 /// Rebase its inverse through the ordinary reducer, so canceling the spell can
 /// never restore a departed player or remove the departure's journal entries.
 /// The reconstructed state is local to this call, never part of the descriptor.
@@ -815,7 +815,7 @@ pub(super) fn preserve_independent_cast_action(
         return Ok(());
     }
     if !root.cost_mutations {
-        // CR 616.1 + CR 733.1: a payment that waited for a choice can go on when a player leaves.
+        // CR 616.1 + CR 734.1: a payment that waited for a choice can go on when a player leaves.
         // The inverse begins after this action, so it can't take that payment back.
         // CR 601.2g: if the cast still waits for its mana payment, only a mana ability went on, and
         // the rest of that ability is no payment for the spell.
@@ -855,7 +855,7 @@ pub(super) fn preserve_independent_cast_action(
     Ok(())
 }
 
-/// CR 733.1 + CR 800.4a: a concession is independent of an open activation. Rebase its inverse
+/// CR 734.1 + CR 800.4a: a concession is independent of an open activation. Rebase its inverse
 /// through the ordinary reducer, so reversing the activation can never restore a departed
 /// player or remove the departure's journal entries.
 pub(super) fn preserve_independent_activation_action(
@@ -948,7 +948,7 @@ fn cannot_record_cast_undo(error: serde_json::Error) -> EngineError {
 /// Serialized `GameState` key of the resolved-rules journal, a cast-undo value member.
 const JOURNAL_KEY: &str = "resolved_rules_journal";
 
-/// CR 733.1: the members of a pair of game states a cast's inverse can need.
+/// CR 734.1: the members of a pair of game states a cast's inverse can need.
 /// A member the two states hold in the same allocations serializes identically
 /// in both, so leaving it out of both values removes no inverse edit.
 #[derive(Debug, PartialEq, Eq)]
@@ -1221,7 +1221,7 @@ fn deck_pools_share_storage(before: &[PlayerDeckPool], after: &[PlayerDeckPool])
             .all(|(before, after)| before.shares_storage_with(after))
 }
 
-/// CR 733.1: the cast-undo value of `state` restricted to `members`. It equals
+/// CR 734.1: the cast-undo value of `state` restricted to `members`. It equals
 /// [`cast_undo_value`] with the omitted members removed and the `Only` objects
 /// kept.
 fn cast_undo_projected_value(
@@ -1253,7 +1253,7 @@ fn cast_undo_projected_value(
     if (members.journal_entries_from > 0 || members.journal_nodes_from > 0)
         && !members.shared.contains(JOURNAL_KEY)
     {
-        // CR 733.1: items both states hold unchanged produce no edit, and `collect_cast_undo`
+        // CR 734.1: items both states hold unchanged produce no edit, and `collect_cast_undo`
         // never splices inside a common prefix, so writing them null in both values keeps every
         // edit.
         let journal = form
@@ -1595,7 +1595,7 @@ impl Drop for CastUndoReferenceCheck {
     }
 }
 
-/// CR 733.1: under [`CastUndoReferenceCheck`], compare the reversal this
+/// CR 734.1: under [`CastUndoReferenceCheck`], compare the reversal this
 /// record stores with the one the complete-state comparison stores.
 #[cfg(feature = "test-support")]
 fn check_cast_undo_reference(
@@ -1634,7 +1634,7 @@ fn check_cast_undo_reference(
     assert_eq!(
         stored(edits),
         stored(&reference),
-        "CR 733.1: the changed-member cast-undo record diverged from the complete-state record"
+        "CR 734.1: the changed-member cast-undo record diverged from the complete-state record"
     );
     super::perf_counters::record_cast_undo_reference_check();
     if cast_start.is_some() {
@@ -1642,7 +1642,7 @@ fn check_cast_undo_reference(
     }
 }
 
-/// CR 733.1 + CR 601.2a: under [`CastUndoReferenceCheck`], compare the
+/// CR 734.1 + CR 601.2a: under [`CastUndoReferenceCheck`], compare the
 /// cast-start boundary built from changed members with the one the
 /// complete-state comparison builds.
 #[cfg(feature = "test-support")]
@@ -1664,7 +1664,7 @@ fn check_cast_start_reference(
     assert_eq!(
         lists.as_ref().map_err(ToString::to_string),
         reference.as_ref().map_err(ToString::to_string),
-        "CR 733.1: the changed-member cast-start boundary diverged from the complete-state boundary"
+        "CR 734.1: the changed-member cast-start boundary diverged from the complete-state boundary"
     );
     super::perf_counters::record_cast_start_boundary_check();
 }
@@ -1705,7 +1705,7 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
     EngineError::InvalidAction(format!("Invalid cast undo object rules: {error}"))
 }
 
-/// CR 733.1: whether `after` is the game `before` was, apart from what a cancelled
+/// CR 734.1: whether `after` is the game `before` was, apart from what a cancelled
 /// activation leaves behind (the allocators and the journal), the identity of floating mana
 /// (a land untapped and tapped again adds the same mana) and the activation counts nothing
 /// reads, the order of a hand, and each
@@ -2102,7 +2102,7 @@ pub(super) fn cancel_pending_cast(
     // dispose of its offered card/misses and resume the parked parent exactly
     // once.  No other cast has such a cleanup: a madness or miracle cast
     // returns to its offer, and the rest return to Priority.
-    // CR 733.1: return the announcement carrier from action-local custody
+    // CR 734.1: return the announcement carrier from action-local custody
     // before replaying its inverse. No events of the undone input are staged.
     super::announcement_triggers::end_action(state, &[]);
     let resolution_cleanup = match pending_cast.casting_permission_index {
@@ -2133,7 +2133,7 @@ pub(super) fn cancel_pending_cast(
             index,
         )?;
     }
-    // CR 733.1: retain the pending owner's shape until inverse edits have
+    // CR 734.1: retain the pending owner's shape until inverse edits have
     // restored it, then retire that owner together with the announcement.
     if state.pending_cast.as_ref().is_some_and(|pending| {
         pending.object_id == pending_cast.object_id
@@ -2159,7 +2159,7 @@ pub(super) fn cancel_pending_cast(
     Ok(offer.unwrap_or(WaitingFor::Priority { player }))
 }
 
-/// CR 733.1 + CR 733.2: the "may cast" offer a madness or miracle cast was made from
+/// CR 734.1 + CR 734.2: the "may cast" offer a madness or miracle cast was made from
 /// (CR 702.35a, CR 702.94a). Reversing the cast returns its caster there, to redo it in a legal
 /// way or decline. The journal holds the offer as it was shown, latched cost included, and keeps
 /// it while the cast is live (`GameState::retire_repetition_journal`).
@@ -2259,7 +2259,7 @@ pub(crate) fn restore_legacy_cast_timing_routes(
         .map(|_| CastTimingRoute::AlternativeCost));
     match route {
         None if proposal_open && !timing_open_without_flash => {
-            // CR 601.3 + CR 733.1: nothing allows this cast to begin now, so the incomplete
+            // CR 601.3 + CR 734.1: nothing allows this cast to begin now, so the incomplete
             // proposal is reversed.
             let next =
                 cancel_pending_cast(state, player, &pending, &mut Vec::new()).map_err(|error| {
@@ -2883,7 +2883,7 @@ pub(super) fn handle_collect_evidence_cancel(
         }
         // CR 605.3a permits the inner mana-ability activation during the
         // enclosing payment. Phase lets the player withdraw at this unpaid cost
-        // prompt and reuses the CR 733.1 reversal path for that inner activation
+        // prompt and reuses the CR 734.1 reversal path for that inner activation
         // only, through its saved resume; the enclosing payment window or
         // activation continues unchanged.
         CollectEvidenceResume::ManaAbility {
@@ -3129,7 +3129,7 @@ mod tests {
         }
     }
 
-    // CR 733.1 + CR 104.4b: the cast-start boundary keeps both inverses, so a
+    // CR 734.1 + CR 104.4b: the cast-start boundary keeps both inverses, so a
     // printing concealed before the cast start folds out of both lists and the
     // comparison list never holds a printing.
     #[test]
@@ -3178,7 +3178,7 @@ mod tests {
         });
     }
 
-    // CR 733.1 + CR 104.4b: composing the prior inverse into the next action's
+    // CR 734.1 + CR 104.4b: composing the prior inverse into the next action's
     // boundary gives the same lists, in both forms, as one direct diff.
     #[test]
     fn folded_inverse_equals_the_direct_inverse_in_both_forms() {
@@ -3207,7 +3207,7 @@ mod tests {
         assert!(!holds_any_printing(comparison));
     }
 
-    // CR 733.1: a descriptor saved before the comparison list existed gains none
+    // CR 734.1: a descriptor saved before the comparison list existed gains none
     // through any composition step.
     #[test]
     fn a_legacy_descriptor_gains_no_comparison_list() {
@@ -3269,7 +3269,7 @@ mod tests {
         lists
     }
 
-    // CR 733.1 + CR 104.4b: two records that are equal as rules data but differ in
+    // CR 734.1 + CR 104.4b: two records that are equal as rules data but differ in
     // a display-only printing give each form its own splice position, and each list
     // is exact in its own representation.
     #[test]
@@ -3407,7 +3407,7 @@ mod tests {
         assert_eq!(members.fate("players"), EntryFate::Kept);
     }
 
-    /// CR 733.1: a folded edit that addresses a journal item lowers that list's
+    /// CR 734.1: a folded edit that addresses a journal item lowers that list's
     /// window to it, so the windowed edits equal the complete ones.
     #[test]
     fn changed_members_window_the_journal_below_a_folded_edit() {
@@ -3457,7 +3457,7 @@ mod tests {
         }
     }
 
-    /// CR 733.1: a journal item changed below both states' lengths starts its
+    /// CR 734.1: a journal item changed below both states' lengths starts its
     /// list's window, so the windowed edits equal the complete ones.
     #[test]
     fn changed_members_window_the_journal_at_an_item_changed_in_place() {
@@ -3624,7 +3624,7 @@ mod tests {
         );
     }
 
-    /// CR 733.1: a member both states hold in the same storage is omitted; one
+    /// CR 734.1: a member both states hold in the same storage is omitted; one
     /// written since, or named by a folded edit, is kept. The changed-member
     /// edits equal the complete ones in each case.
     #[test]
@@ -3754,7 +3754,7 @@ mod tests {
         );
     }
 
-    /// CR 733.1: an object an earlier step wrote is shared by this step's
+    /// CR 734.1: an object an earlier step wrote is shared by this step's
     /// boundary and result, yet its folded inverse must survive. The
     /// changed-member edits equal the complete ones; identity alone does not.
     #[test]
@@ -3807,7 +3807,7 @@ mod tests {
         assert_ne!(without_fold.ok(), Some(complete));
     }
 
-    /// CR 733.1: a step that removes one object and adds another, after an
+    /// CR 734.1: a step that removes one object and adds another, after an
     /// earlier step's folded edit named an object absent from both sides of
     /// it. This reaches the one-sided arms of `ObjectMap::unshared_ids` and
     /// `ObjectMap::restricted_to`'s skip of absent ids together, and the

@@ -1953,7 +1953,7 @@ fn shared_team_untap_printed_cards_cover_active_teammate_phasing_optional_freeze
     }
 }
 
-/// CR 723.5 + CR 805.8: In 4-player Two-Headed Giant, when P2 resolves
+/// CR 724.5 + CR 805.8: In 4-player Two-Headed Giant, when P2 resolves
 /// Mindslaver targeting P1 on Team 0 (P0/P1), P1's Vedalken Shackles
 /// `UntapChoice` on Team 0's turn projects P2 as `unique_authorized_submitter`,
 /// rejects P1's answer, and accepts P2's answer through to Upkeep.
@@ -2048,7 +2048,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
     assert_eq!(
         engine::game::derived_views::derive_views(runner.state(), None).unique_authorized_submitter,
         Some(P2),
-        "CR 723.5 + CR 805.8: engine must project Mindslaver controller P2 as unique_authorized_submitter"
+        "CR 724.5 + CR 805.8: engine must project Mindslaver controller P2 as unique_authorized_submitter"
     );
 
     // P1 is NOT authorized to submit the answer.
@@ -2062,7 +2062,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
     );
     assert!(
         p1_attempt.is_err(),
-        "CR 723.5: controlled teammate P1 must not be allowed to answer UntapChoice"
+        "CR 724.5: controlled teammate P1 must not be allowed to answer UntapChoice"
     );
 
     // P2 IS authorized and advances the untap step to Upkeep.
@@ -2074,7 +2074,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
             untap: false,
         },
     )
-    .expect("CR 723.5 + CR 805.8: Mindslaver controller P2 must answer P1's UntapChoice");
+    .expect("CR 724.5 + CR 805.8: Mindslaver controller P2 must answer P1's UntapChoice");
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
         runner.state().objects[&shackles].tapped,

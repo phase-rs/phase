@@ -591,9 +591,9 @@ pub(crate) fn parse_filter_scoped_cant_be_activated(
 /// possessive type phrase ("planeswalkers'") is parsed generically via the shared
 /// `nom_target::parse_type_phrase`, so `source_filter = Typed(Planeswalker)` for
 /// this card and the same combinator would emit any other possessive type. That
-/// permanent axis is belt-and-suspenders: paired with `kind = Some(Loyalty)` it
-/// also declines to block a theoretical non-planeswalker granted a loyalty
-/// ability. `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
+/// permanent axis is required: paired with `kind = Some(Loyalty)` it leaves
+/// alone a loyalty ability of a permanent that isn't a planeswalker (CR 606.3;
+/// Grand Master of Flowers at seven loyalty). `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
 /// an activated ability with a loyalty symbol in its cost); runtime
 /// classification routes through the single-authority `is_loyalty_ability_cost`
 /// in `casting.rs::is_blocked_by_cant_be_activated`.
@@ -796,7 +796,7 @@ pub(crate) fn is_control_players_during_own_library_search(lower: &str) -> bool 
     .is_some()
 }
 
-/// CR 723.1a + CR 723.5: Parse the class that controls scoped players only
+/// CR 724.1a + CR 724.5: Parse the class that controls scoped players only
 /// while they search their own libraries. The scope remains parameterized so
 /// this is an engine building block rather than an Opposition Agent special
 /// case.
@@ -3195,7 +3195,7 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
 /// The stack reuses the Adventure exile destination for this Vengeance spell.
 /// Every printed member is an Adventure face, whose
 /// own permission the engine reads when the card is cast as an Adventure
-/// (CR 715.3a).
+/// (CR 716.3a).
 ///
 /// Fails closed on the zone: the engine reads an Adventure face's own permission
 /// only from its owner's graveyard (`casting::adventure_face_own_graveyard_permission`),
