@@ -1338,7 +1338,6 @@ per-player target announcement.
 - Blastfire Bolt
 - Blinding Beam
 - Blizzard Specter
-- Bloodcrazed Hoplite
 - Bloodscent
 - Blot Out
 - Boggart Harbinger
@@ -2264,7 +2263,6 @@ per-player target announcement.
 - River Heralds' Boon
 - Rowan's Grim Search
 - Rushed Rebirth
-- Sage of Hours
 - Sasaya's Essence
 - Say Its Name
 - Search for Glory
@@ -3122,7 +3120,6 @@ per-player target announcement.
 - Tataru Taru
 - Team Spirit
 - Tectonic Instability
-- Teferi, Temporal Pilgrim
 - Tempest Caller
 - Temporal Distortion
 - Tezzeret, Master of Metal

@@ -7723,14 +7723,13 @@ fn bind_parent_chain_context(
     // its parent; its instructions are followed in order during a single
     // resolution. Propagate the parent's `ability_index` so chain-level
     // `AbilityCondition::AbilityUseCountThisTurn` gates can identify "this ability"
-    // when evaluated on a chained sub-ability. The per-turn resolution counter is
-    // keyed on `(source_id, ability_index)`; without this the sub carries no
-    // index and the gate always evaluates false, so e.g. Nissa, Resurgent
-    // Animist's "Then if this is the second time this ability has resolved this
-    // turn, reveal ..." never fires its second-resolution half. Sub-abilities
-    // always resolve at depth > 0, so propagating the index never causes a
-    // spurious counter bump (that happens only at the depth-0 top-level
-    // resolution). Guarded on `is_none()` to never clobber an explicit index.
+    // when evaluated on a chained sub-ability. A link with no index has no
+    // resolution key, so without this the gate always evaluates false, so e.g.
+    // Nissa, Resurgent Animist's "Then if this is the second time this ability
+    // has resolved this turn, reveal ..." never fires its second-resolution
+    // half. Sub-abilities always resolve at depth > 0, so propagating the index
+    // never causes a spurious counter bump (that happens only at the depth-0
+    // top-level resolution). Guarded on `is_none()` to never clobber an explicit index.
     child.inherit_ability_index(parent.ability_index);
     // CR 608.2c: a sub-ability is part of the same printed ability instance
     // as its parent — the announced usage key is their shared identity, so a
@@ -7738,9 +7737,7 @@ fn bind_parent_chain_context(
     // reads the same acquisition budget as the root. Mirrors the index block
     // above, including its no-clobber guard: an explicitly keyed node keeps
     // its own.
-    if child.announced_usage_key.is_none() {
-        child.announced_usage_key = parent.announced_usage_key.clone();
-    }
+    child.inherit_announced_usage_key(parent.announced_usage_key.as_deref());
     // CR 608.2c + CR 109.4: Carry the resolution-scoped chosen-players list
     // down the chain so `ControllerRef::ChosenPlayer { index }` resolves against
     // players chosen by earlier `Choose(Player)` instructions in the same resolution
@@ -15163,6 +15160,7 @@ fn static_mode_reads_filter_population(
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -15224,6 +15222,9 @@ pub(crate) fn continuous_modification_reads_filter_population(
         | ContinuousModification::GrantAbility { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index, not a filter, keyword, mode or
+        // quantity — it names no population.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -22474,62 +22475,117 @@ pub(crate) fn tracked_set_publication_mode(
 }
 
 fn controller_ref_participant(
+    state: &GameState,
     ability: &ResolvedAbility,
     controller: &ControllerRef,
 ) -> Option<PlayerId> {
     match controller {
-        ControllerRef::You => Some(ability.controller),
         ControllerRef::ScopedPlayer => ability.scoped_player,
-        _ => None,
+        _ => crate::game::filter::ability_controller_ref_player(state, ability, controller),
+    }
+}
+
+fn effect_origin_is_private_zone(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        } | Effect::ChangeZoneAll {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        }
+    )
+}
+
+fn effect_is_private_zone_mass_move(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZoneAll {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        }
+    )
+}
+
+/// Population filter for prospective owner-library shuffle subject derivation.
+/// `Effect::target_filter` returns `None` for mass effects (`ChangeZoneAll`)
+/// because they do not declare target slots, so read `ChangeZoneAll::target`
+/// directly here.
+fn prospective_subject_filter(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::ChangeZoneAll { target, .. } => Some(target),
+        _ => effect.target_filter(),
     }
 }
 
 fn collect_filter_participants(
+    state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
     participants: &mut Vec<PlayerId>,
 ) {
     match filter {
         TargetFilter::Typed(typed) => {
-            let private_zone = typed.properties.iter().any(|property| {
-                matches!(
-                    property,
-                    FilterProp::InZone {
-                        zone: Zone::Hand | Zone::Library | Zone::Graveyard
-                    }
-                ) || matches!(property, FilterProp::InAnyZone { zones } if zones.iter().all(|zone| *zone != Zone::Battlefield))
-            });
+            let private_zone = effect_origin_is_private_zone(&ability.effect)
+                || typed.properties.iter().any(|property| {
+                    matches!(
+                        property,
+                        FilterProp::InZone {
+                            zone: Zone::Hand | Zone::Library | Zone::Graveyard
+                        }
+                    ) || matches!(property, FilterProp::InAnyZone { zones } if !zones.is_empty() && zones.iter().all(|zone| *zone != Zone::Battlefield))
+                });
             if private_zone {
                 if let Some(player) = typed
                     .controller
                     .as_ref()
-                    .and_then(|controller| controller_ref_participant(ability, controller))
+                    .and_then(|controller| controller_ref_participant(state, ability, controller))
                 {
                     participants.push(player);
                 }
             }
             for property in &typed.properties {
                 if let FilterProp::Owned { controller } = property {
-                    if let Some(player) = controller_ref_participant(ability, controller) {
+                    if let Some(player) = controller_ref_participant(state, ability, controller) {
                         participants.push(player);
                     }
                 }
             }
         }
+        TargetFilter::Controller
+        | TargetFilter::Owner
+        | TargetFilter::Player
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ScopedPlayer
+            if effect_is_private_zone_mass_move(&ability.effect) =>
+        {
+            if let Some(player) = change_zone::change_zone_all_player_scope(state, ability, filter)
+            {
+                participants.push(player);
+            }
+        }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             for filter in filters {
-                collect_filter_participants(ability, filter, participants);
+                collect_filter_participants(state, ability, filter, participants);
             }
         }
         TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
-            collect_filter_participants(ability, filter, participants)
+            collect_filter_participants(state, ability, filter, participants)
         }
         _ => {}
     }
 }
 
-/// Derive the players named by a prospective producer from its typed scope and
-/// from the owners of the finalized object subjects.
+/// CR 701.24c-e + CR 400.3: Derive the players named by a prospective producer
+/// from the owners of the finalized object subjects and from any owner-scoped
+/// or private-zone population filter. Battlefield populations selected by
+/// controller (such as "shuffle each nonland permanent they control into its
+/// owner's library") do not add the controller or inherited player targets —
+/// only the moved objects' owners participate.
 pub(crate) fn prospective_subject_participants(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -22539,15 +22595,8 @@ pub(crate) fn prospective_subject_participants(
         .iter()
         .filter_map(|id| state.objects.get(id).map(|object| object.owner))
         .collect();
-    participants.extend(ability.targets.iter().filter_map(|target| match target {
-        TargetRef::Player(player) => Some(*player),
-        _ => None,
-    }));
-    if ability.player_scope.is_some() {
-        participants.extend(ability.scoped_player);
-    }
-    if let Some(filter) = ability.effect.target_filter() {
-        collect_filter_participants(ability, filter, &mut participants);
+    if let Some(filter) = prospective_subject_filter(&ability.effect) {
+        collect_filter_participants(state, ability, filter, &mut participants);
     }
     participants.sort_unstable_by_key(|player| player.0);
     participants.dedup();
@@ -32705,13 +32754,10 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
 /// chain before its first instruction.
 pub(crate) fn count_top_level_resolution(state: &mut GameState, ability: &ResolvedAbility) {
-    if let Some(ability_index) = ability.ability_index {
+    if let Some(key) = crate::game::restrictions::ability_resolution_key(ability) {
         crate::game::ledger::record_turn_tally(
             state,
-            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved {
-                source: ability.source_id,
-                ability_index,
-            },
+            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved { key },
         )
         .expect("resolution tally precondition is read from the live ledger");
     }
@@ -34927,9 +34973,9 @@ fn resolve_chain_body(
                     sub_resolved.context = ability.context.clone();
                     // CR 608.2c: The false-parent ordinal escape bypasses the
                     // ordinary post-effect chain handoff, so it must explicitly
-                    // carry this printed ability's index to the next ordinal
-                    // instruction. Otherwise `AbilityUseCountThisTurn` reads no
-                    // `(source, ability_index)` ledger entry and can never match.
+                    // carry this ability's index and announced key to the next
+                    // ordinal instruction. Otherwise `AbilityUseCountThisTurn`
+                    // finds no resolution key and can never match.
                     if escape == FalseGateEscape::OrdinalSibling {
                         apply_parent_chain_context(&mut sub_resolved, ability, None, state);
                     }
@@ -40044,7 +40090,7 @@ pub(crate) enum FalseGateEscape {
     /// A `Dependent` `SequentialSibling` gated on the ordinal (`Resolved`)
     /// `AbilityUseCountThisTurn` — the next ordinal instruction of the same
     /// resolving ability, which needs the parent's chain context to read its
-    /// `(source, ability_index)` ledger entry.
+    /// resolution count.
     OrdinalSibling,
 }
 
@@ -42527,6 +42573,7 @@ fn evaluate_condition_for_reader(
         // CR 615.5 + CR 615.12: The source qualifier describes damage the shield
         // actually prevented. An unpreventable event can still supply a source,
         // but its prevention rider receives an amount of zero.
+        // CR 609.7 + CR 608.2h: a source that has left is read as it last existed.
         AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => {
             crate::game::quantity::current_replacement_action()
                 .and_then(|action| action.amount)
@@ -42534,12 +42581,21 @@ fn evaluate_condition_for_reader(
                 && state
                     .post_replacement_event_source()
                     .is_some_and(|source_id| {
-                        crate::game::filter::matches_target_filter(
-                            state,
-                            source_id,
-                            filter,
-                            &crate::game::filter::FilterContext::from_ability(ability),
-                        )
+                        let context = crate::game::filter::FilterContext::from_ability(ability);
+                        match crate::game::targeting::departed_prevented_source(state, source_id) {
+                            Some((incarnation, _)) => {
+                                crate::game::filter::source_incarnation_matches_filter(
+                                    state,
+                                    source_id,
+                                    incarnation,
+                                    filter,
+                                    &context,
+                                )
+                            }
+                            None => crate::game::filter::matches_target_filter(
+                                state, source_id, filter, &context,
+                            ),
+                        }
                     })
         }
         AbilityCondition::ZoneChangeObjectMatchesFilter {
@@ -42700,8 +42756,8 @@ fn evaluate_condition_for_reader(
         } => state.day_night == Some(DayNight::Night),
         // CR 608.2c: an ordinary resolution-time condition on how many times
         // THIS printed ability has been used this turn, not an intervening-if
-        // condition under CR 603.4. The `Resolved` tally is keyed by the
-        // `(source_id, ability_index)` pair; the `Activated` tally re-derives
+        // condition under CR 603.4. The `Resolved` tally is keyed by
+        // [`AbilityResolutionKey`]; the `Activated` tally re-derives
         // the per-acquisition [`AbilityUsageKey`] (CR 602.5c):
         //
         // - `Resolved` ("if this is the [Nth] time this ability has resolved
@@ -42726,11 +42782,11 @@ fn evaluate_condition_for_reader(
         } => {
             if let Some(idx) = ability.ability_index {
                 let count = match tally {
-                    AbilityUseTally::Resolved => state
-                        .ability_resolutions_this_turn
-                        .get(&(ability.source_id, idx))
-                        .copied()
-                        .unwrap_or(0),
+                    AbilityUseTally::Resolved => {
+                        crate::game::restrictions::ability_resolution_key(ability)
+                            .and_then(|key| state.ability_resolutions_this_turn.get(&key).copied())
+                            .unwrap_or(0)
+                    }
                     // CR 602.5c + CR 608.2b: the activation budget is per
                     // acquisition, read off the ANNOUNCED carrier — the live
                     // board may have moved since (a cost exiled the source,
@@ -77088,6 +77144,16 @@ mod tests {
     // `AbilityCondition::AbilityUseCountThisTurn` condition (not CR 603.4
     // intervening-if).
 
+    fn slot(
+        source: ObjectId,
+        ability_index: usize,
+    ) -> crate::types::game_state::AbilityResolutionKey {
+        crate::types::game_state::AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        }
+    }
+
     /// Build a minimal `ResolvedAbility` with a stamped `ability_index` for
     /// nth-resolution tracking tests.
     fn nth_test_ability(source_id: ObjectId, idx: usize) -> ResolvedAbility {
@@ -77167,7 +77233,7 @@ mod tests {
         // Counter must read exactly 2 — the propagated index must not have
         // caused the sub to bump the counter a second time per resolution.
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             2,
             "counter must be bumped exactly once per top-level resolution"
         );
@@ -77255,7 +77321,7 @@ mod tests {
             0,
             "N3 must not place counters on N1"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 1);
 
         // Resolution 2: N1 is false, so N2 must be reached and draw exactly once.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
@@ -77278,7 +77344,7 @@ mod tests {
             0,
             "N3 must not place counters on N2"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
 
         // Resolution 3: N1 and N2 are false, so N3 must be reached and counter.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
@@ -77301,12 +77367,12 @@ mod tests {
             1,
             "N3 must place exactly one counter"
         );
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 3);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 3);
 
         // Resolution 4: no ordinal matches; all observables stay as they were.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             4,
             "counter must be bumped exactly once per top-level resolution"
         );
@@ -77363,7 +77429,7 @@ mod tests {
         resolve_ability_chain(&mut state, &parent, &mut events, 0).unwrap();
 
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             1,
             "reach guard: the parent evaluated as the first resolution, not N2"
         );
@@ -77466,7 +77532,7 @@ mod tests {
         assert_eq!(
             *state
                 .ability_resolutions_this_turn
-                .get(&(source_id, 0))
+                .get(&slot(source_id, 0))
                 .expect("counter must be present"),
             1,
             "first resolution must produce count=1"
@@ -77491,7 +77557,7 @@ mod tests {
         // Resolution 2 — counter becomes 2.
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         assert_eq!(
-            state.ability_resolutions_this_turn[&(source_id, 0)],
+            state.ability_resolutions_this_turn[&slot(source_id, 0)],
             2,
             "second resolution must produce count=2"
         );
@@ -77548,8 +77614,8 @@ mod tests {
         resolve_ability_chain(&mut state, &ability_a, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability_b, &mut events, 0).unwrap();
 
-        assert_eq!(state.ability_resolutions_this_turn[&(omnath_a, 0)], 2);
-        assert_eq!(state.ability_resolutions_this_turn[&(omnath_b, 0)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(omnath_a, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(omnath_b, 0)], 1);
     }
 
     #[test]
@@ -77567,8 +77633,8 @@ mod tests {
         resolve_ability_chain(&mut state, &ability_idx_0, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability_idx_1, &mut events, 0).unwrap();
 
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 1)], 1);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 1)], 1);
     }
 
     #[test]
@@ -77581,7 +77647,7 @@ mod tests {
 
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
-        assert_eq!(state.ability_resolutions_this_turn[&(source_id, 0)], 2);
+        assert_eq!(state.ability_resolutions_this_turn[&slot(source_id, 0)], 2);
 
         // Simulate turn boundary by invoking start_next_turn, which is the
         // canonical reset site for per-turn counters in the engine.
@@ -92994,5 +93060,175 @@ mod discard_ledger_binding_tests {
         );
         let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, p0);
         assert!(evaluate_condition(&nonland_gate, &state, &reader));
+    }
+
+    /// CR 400.3 + CR 701.24d: battlefield moves selected by controller name
+    /// libraries only through the moved objects' owners, never from inherited
+    /// player targets or an enclosing player scope. Private-zone and
+    /// owner-scoped moves still retain their designated owner when empty.
+    #[test]
+    fn prospective_subject_participants_separates_battlefield_controller_from_owner_and_private_zones(
+    ) {
+        use crate::types::ability::{
+            ChosenGroupId, ControllerRef, FilterProp, LibraryInstructionActor, LibraryShuffleMode,
+            PlayerFilter, TypeFilter, TypedFilter,
+        };
+        use crate::types::zones::EtbTapState;
+
+        let mut state = GameState::new_two_player(42);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let source = ObjectId(7_001);
+        let p0_borrowed = create_object(
+            &mut state,
+            CardId(7_002),
+            p0,
+            "Borrowed Creature".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&p0_borrowed).unwrap().controller = p1;
+
+        let make_mass = |origin: Option<Zone>, target: TargetFilter| {
+            let mut ability = ResolvedAbility::new(
+                Effect::ChangeZoneAll {
+                    actor: LibraryInstructionActor::Controller,
+                    origin,
+                    destination: Zone::Library,
+                    target,
+                    enters_under: None,
+                    enter_tapped: EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    library_position: None,
+                    library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                    random_order: false,
+                    host_restriction: None,
+                },
+                vec![TargetRef::Player(p1)],
+                source,
+                p0,
+            );
+            ability.player_scope = Some(PlayerFilter::All);
+            ability.scoped_player = Some(p1);
+            ability
+        };
+
+        // Battlefield controller-filtered mass move (Teferi -12 family):
+        // inherited player target and player_scope must not add P1.
+        let bf_by_controller = make_mass(
+            Some(Zone::Battlefield),
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer {
+                    group: ChosenGroupId(0),
+                }),
+                properties: vec![],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_by_controller, &[p0_borrowed]),
+            vec![p0],
+            "borrowed battlefield permanent records only its owner, not its controller"
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_by_controller, &[]),
+            Vec::<PlayerId>::new(),
+            "empty battlefield controller-filtered set names no owner library"
+        );
+
+        // Battlefield controller-filtered single-object sibling (`Effect::ChangeZone`):
+        let bf_single = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: LibraryInstructionActor::Controller,
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Library,
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::DeclaredPlayer {
+                        group: ChosenGroupId(0),
+                    }),
+                    properties: vec![],
+                }),
+                owner_library: true,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+                library_shuffle: LibraryShuffleMode::TerminalShuffle,
+            },
+            vec![TargetRef::Player(p1)],
+            source,
+            p0,
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_single, &[p0_borrowed]),
+            vec![p0]
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_single, &[]),
+            Vec::<PlayerId>::new()
+        );
+
+        // Owner-filtered battlefield move (Great Aurora / Collision of Realms / Repopulate):
+        // retains the designated owner even when empty (CR 701.24d).
+        let bf_owned_scoped = make_mass(
+            None,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Permanent],
+                controller: None,
+                properties: vec![FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                }],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_owned_scoped, &[]),
+            vec![p1]
+        );
+
+        let gy_repopulate = make_mass(
+            Some(Zone::Graveyard),
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                controller: None,
+                properties: vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::TargetPlayer,
+                    },
+                    FilterProp::InZone {
+                        zone: Zone::Graveyard,
+                    },
+                ],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_repopulate, &[]),
+            vec![p1]
+        );
+
+        // Private-zone bare player mass move (Reminisce vs controller-only graveyard):
+        let gy_reminisce = make_mass(Some(Zone::Graveyard), TargetFilter::ParentTarget);
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_reminisce, &[]),
+            vec![p1]
+        );
+
+        // Controller's graveyard following an unrelated player target shuffles
+        // only the controller, not the inherited player target.
+        let gy_controller_only = make_mass(Some(Zone::Graveyard), TargetFilter::Controller);
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_controller_only, &[]),
+            vec![p0]
+        );
     }
 }

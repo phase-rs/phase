@@ -828,27 +828,32 @@ pub(crate) fn resolve_it_pronoun(ctx: &ParseContext) -> TargetFilter {
 /// "Whenever Questing Beast deals combat damage to an opponent, it deals that
 /// much damage to target planeswalker that player controls.").
 pub(crate) fn resolve_subject_only_it_pronoun(ctx: &ParseContext) -> TargetFilter {
-    match &ctx.subject {
-        // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
-        // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
-        // `Effect::Sacrifice` arm) — a resolution-time referent, not a
-        // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
-        // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
-        // ability's source when no other typed trigger subject exists:
-        // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
-        // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
-        // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
-        // in `oracle_target::resolve_pronoun_target`.
-        Some(subject)
-            if !matches!(
-                subject,
-                TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
-            ) =>
-        {
-            TargetFilter::TriggeringSource
-        }
-        _ => TargetFilter::SelfRef,
+    if subject_binds_it_to_event_object(ctx.subject.as_ref()) {
+        TargetFilter::TriggeringSource
+    } else {
+        TargetFilter::SelfRef
     }
+}
+
+/// CR 608.2k: whether a bare "it" read from the trigger subject alone names the
+/// event's object instead of the ability's source.
+pub(crate) fn subject_binds_it_to_event_object(subject: Option<&TargetFilter>) -> bool {
+    // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
+    // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
+    // `Effect::Sacrifice` arm) — a resolution-time referent, not a
+    // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
+    // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
+    // ability's source when no other typed trigger subject exists:
+    // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
+    // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
+    // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
+    // in `oracle_target::resolve_pronoun_target`.
+    subject.is_some_and(|subject| {
+        !matches!(
+            subject,
+            TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
+        )
+    })
 }
 
 /// CR 122.1 + CR 608.2k: true when the expression reads a counter total on the
@@ -4145,10 +4150,20 @@ fn lower_whenever_event<'a>(
     let anaphors =
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
+    // An intervening "if" in a delayed body is read by the chain parser below,
+    // so it does not take part in this pin.
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
     inner_ctx.subject = Some(anaphors.subject);
-    inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
-    inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
-    inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
+    inner_ctx.condition_object_antecedent = source_pin
+        .is_none()
+        .then_some(anaphors.condition_object_antecedent)
+        .flatten();
+    inner_ctx.object_pronoun_role = if source_pin.is_some() {
+        crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject
+    } else {
+        anaphors.object_pronoun_role
+    };
+    inner_ctx.object_pronoun_ref = source_pin.or(anaphors.object_pronoun_ref);
     let inner_lowered = if strict_body {
         let Some(body) = parse_delayed_player_damage_body(effect_text, &mut inner_ctx) else {
             return Some((
@@ -21818,17 +21833,6 @@ fn clause_is_extra_loyalty_activation_grant(clause: &ParsedEffectClause) -> bool
     matches!(&clause.effect, Effect::GrantExtraLoyaltyActivations { .. })
 }
 
-/// CR 116.2c: no longer the PRIMARY path for the mana-cost shape — that clause is
-/// now absorbed into `Effect::GenericEffect.end_cost` by the `EndEffectCost`
-/// continuation. Kept as defense-in-depth for the non-mana shape (a hypothetical
-/// "pay 2 life to end this effect"), which the narrow extractor rejects and which
-/// therefore still lowers to a non-optional `PayCost`.
-fn clause_is_pay_to_end_effect_termination(source_text: &str) -> bool {
-    crate::parser::clause_shell::is_you_may_pay_to_end_effect_phrase(
-        &source_text.to_ascii_lowercase(),
-    )
-}
-
 pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
     text: &str,
     kind: AbilityKind,
@@ -34696,10 +34700,10 @@ fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) 
 
 /// CR 115.1 + CR 608.2c: a prior `TargetOnly` naming an object controlled
 /// by an announced opponent proves the announced player for a later anaphor
-/// exactly as a player-typed `TargetOnly` does. Teferi, Temporal Pilgrim's
-/// −12 ("Target opponent chooses a permanent …") lowers the choice to a
-/// `TargetOnly` permanent carrying a `TargetOpponent` controller, so the
-/// later "they shuffle …" names that announced opponent. Restricted to
+/// exactly as a player-typed `TargetOnly` does. "Target opponent chooses a
+/// creature they control" with no chained return (Imperial Edict) lowers to a
+/// `TargetOnly` creature carrying a `TargetOpponent` controller, which
+/// announces that opponent. Restricted to
 /// `TargetOpponent`: a `TargetPlayer` controller-ref can also name an
 /// event-bound player with no announced target (Gornog's "target creature
 /// that player controls"), which must not prove. No `Not` descent (fail
@@ -38917,6 +38921,9 @@ fn lower_subject_predicate_ast_body(
                     return clause;
                 }
             }
+            if lower_targeted_player_object_choice(&mut clause, &subject, original_clause, ctx) {
+                return clause;
+            }
             inject_subject_target(&mut clause.effect, &subject, original_clause);
             // CR 608.2h + CR 608.2k: the entrant supplying characteristics
             // and the owner carrying out the instruction are separate antecedents.
@@ -40359,6 +40366,65 @@ fn distributive_target_player<'a>(
     subject::has_distributive_player_subject(text).then_some(filter)
 }
 
+/// CR 115.1 + CR 608.2d: "Target opponent chooses a permanent they control and
+/// returns it to its owner's hand." Only the player is a target. That player
+/// picks the permanent while the effect is applied, so the clause announces the
+/// player and chains a resolution-time choice by them. The following "returns
+/// it" is bound to that choice during assembly (`bind_chosen_object_return`).
+fn lower_targeted_player_object_choice(
+    clause: &mut ParsedEffectClause,
+    subject: &SubjectPhraseAst,
+    original_clause: &str,
+    ctx: &ParseContext,
+) -> bool {
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(object),
+    } = &clause.effect
+    else {
+        return false;
+    };
+    let (Some(player), Some(chain)) = (&subject.target, &ctx.effect_chain_full_lower) else {
+        return false;
+    };
+    if !matches!(
+        object.controller,
+        Some(ControllerRef::TargetOpponent | ControllerRef::TargetPlayer)
+    ) || clause.sub_ability.is_some()
+    {
+        return false;
+    }
+    let choice = original_clause.to_lowercase();
+    let choice = choice.trim_end_matches('.');
+    if nom_primitives::scan_at_word_boundaries(chain, |input| {
+        preceded(
+            tag::<_, _, OracleError<'_>>(choice),
+            tag(" and returns it to its owner's hand"),
+        )
+        .parse(input)
+    })
+    .is_none()
+    {
+        return false;
+    }
+    // The resolver binds "you" in the filter to the chooser.
+    let filter = TargetFilter::Typed(object.clone().controller(ControllerRef::You));
+    clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Player,
+            filter,
+            min: 1,
+            max: Some(1),
+            cardinality: None,
+            eligibility: None,
+        },
+    )));
+    clause.effect = Effect::TargetOnly {
+        target: player.clone(),
+    };
+    true
+}
+
 /// CR 109.4 + CR 115.1: map a targeted player subject to the announced-target
 /// chooser it names. Opponent-ness is read from either subject leg (the bare
 /// opponent filter "target opponent" lowers its `affected` to, or an
@@ -41020,7 +41086,16 @@ fn sync_player_into_nested_shuffle_sub(
     // preserving the zone union; the terminal shuffle selects owners through
     // its cause-filtered tracked-set scope and is never rewritten directly.
     if let Effect::ChangeZoneAll { target, .. } = &mut clause.effect {
+        // CR 608.2c: a population that already names an announced player
+        // ("each nonland permanent they control") keeps that binding.
         let controller = match subject_filter {
+            _ if matches!(
+                target_filter_controller_ref(target),
+                Some(ControllerRef::DeclaredPlayer { .. })
+            ) =>
+            {
+                None
+            }
             TargetFilter::Controller => Some(ControllerRef::You),
             TargetFilter::Player | TargetFilter::ParentTarget => Some(ControllerRef::TargetPlayer),
             TargetFilter::ScopedPlayer | TargetFilter::TriggeringPlayer => {
@@ -62947,7 +63022,17 @@ fn parse_effect_chain_ir_body(
             || clause_is_timing_permission_grant(&clause)
             || clause_is_free_hand_cast_permission(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
-            || clause_is_pay_to_end_effect_termination(normalized_text)
+        // CR 116.2c is deliberately ABSENT from this force-mandatory list:
+        // "You may pay {X} to end this effect" grants a standing permission
+        // ("any time they have priority"). The mana shape — every printed
+        // card (the thirteen Licids) — is absorbed into
+        // `Effect::GenericEffect.end_cost` by the `EndEffectCost`
+        // continuation and never reaches here. A non-mana cost to end the
+        // effect later (a hypothetical "pay 2 life to end this effect", printed
+        // by no card) would also be a CR 116.2c special action, but the narrow
+        // extractor rejects it; `oracle_effect/assembly.rs` governs that
+        // fallback, and its `is_pay_to_end_effect_termination` guards keep it
+        // a non-optional `PayCost`.
         {
             false
         } else {
