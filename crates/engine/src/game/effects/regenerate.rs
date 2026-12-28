@@ -30,7 +30,13 @@ pub fn resolve(
             let use_self = matches!(target, TargetFilter::None | TargetFilter::SelfRef)
                 || (matches!(target, TargetFilter::Any) && ability.targets.is_empty());
 
-            if use_self {
+            // CR 608.2c + CR 608.2k: "regenerate it" names the object the text already
+            // referred to: the chosen target if there is one, else the object the trigger
+            // event names, else the source. CR 400.7: a referent that became a new object
+            // is not regenerated.
+            if matches!(target, TargetFilter::ParentTarget) {
+                crate::game::effects::resolved_effect_object_ids(state, ability, target)
+            } else if use_self {
                 // CR 400.7: a source that left and returned is a new object; the
                 // shield would otherwise protect it.
                 ability.self_ref_binding(state).into_iter().collect()

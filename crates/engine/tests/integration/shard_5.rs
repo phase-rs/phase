@@ -21,6 +21,7 @@ mod reflexive_surveil_this_way;
 mod reflexive_this_way_delayed_s25;
 mod refurbished_familiar;
 mod regenerate_card_shields_creature;
+mod regenerate_it_referent;
 mod rejoin_the_fight_choose_pool;
 mod relic_of_progenitus_6446;
 mod remove_all_counters_transform;
