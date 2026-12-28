@@ -58,9 +58,9 @@ import type { ObjectId } from "../../adapter/types.ts";
 
 const EMPTY_OBJECT_IDS: readonly ObjectId[] = [];
 
-// Same condition as the CSS touch-phone variant, in either orientation.
 /** A tab at least this much in view counts as fully in sight; a clipped one is far below it. */
 const FULLY_VISIBLE_RATIO = 0.99;
+// Same condition as the CSS touch-phone variant, in either orientation.
 const TOUCH_PHONE_QUERY = "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 699px)";
 
 // In focused multiplayer the two seats split the free space equally. A
