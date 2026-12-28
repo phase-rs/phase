@@ -3314,6 +3314,13 @@ pub(super) fn resolve_defined_or_targets(
         {
             return ids;
         }
+        // CR 400.7 + CR 608.2k: the event's object became a new object; the raw
+        // read below must not find it by id.
+        if matches!(filter, TargetFilter::ParentTarget)
+            && crate::game::targeting::untargeted_parent_referent_is_unfindable(state, ability)
+        {
+            return Vec::new();
+        }
         let event_targets =
             crate::game::targeting::resolve_event_context_targets(state, filter, ability.source_id);
         if !event_targets.is_empty() {

@@ -140,7 +140,6 @@ per-player target announcement.
 - Animus of Night's Reach
 - Apocalypse Chime
 - Arashin Sunshield
-- Arc Spitter
 - Arcade Gannon
 - Argivian Blacksmith
 - Arrogant Bloodlord
@@ -671,7 +670,6 @@ per-player target announcement.
 - Tombstone, Career Criminal
 - Toph, Greatest Earthbender
 - Toralf, God of Fury
-- Trailblazer's Torch
 - Transcantation
 - Triple Triad
 - Triumph of Gerrard

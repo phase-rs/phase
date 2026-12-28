@@ -12843,9 +12843,9 @@ fn announced_target_incarnation(
 /// incarnation pinned when it was chosen, so a member that left and returned is
 /// a new object whose blocks do not count (CR 400.7). `EventParentTarget`
 /// names the object the current trigger event binds to the `ParentTarget`
-/// anaphor (the narrowed blocked attacker), pinned to its live battlefield
-/// incarnation — a departed subject yields nothing (its sibling effect target
-/// is gone with it, so the count is moot).
+/// anaphor (the narrowed blocked attacker), pinned to the incarnation the event
+/// stamped, so a departed subject still answers from its last known pairings
+/// (CR 608.2h). An event with no stamp pins the live battlefield incarnation.
 /// CR 608.2c + CR 400.7: the seeded blocked-attacker binding for an
 /// `EventParentTarget` count, when the resolving ability carries one: the
 /// first object target plus its firing pin, validated against the live
@@ -12947,14 +12947,22 @@ fn combat_relation_subject_refs(
                 .current_trigger_event
                 .as_ref()
                 .and_then(|event| {
-                    crate::game::targeting::blocked_attacker_from_event(event, source.id)
-                })
-                .and_then(|id| {
-                    live_incarnation(state, id).filter(|_| {
-                        state
-                            .objects
-                            .get(&id)
-                            .is_some_and(|object| object.zone == Zone::Battlefield)
+                    let id = crate::game::targeting::blocked_attacker_from_event(event, source.id)?;
+                    // CR 608.2h + CR 400.7: the occurrence the event stamped, also
+                    // after it left; `current_block_pair_holds` then answers from
+                    // its last known pairings.
+                    crate::game::targeting::event_context_incarnation(
+                        &TargetFilter::TriggeringSource,
+                        event,
+                        id,
+                    )
+                    .or_else(|| {
+                        live_incarnation(state, id).filter(|_| {
+                            state
+                                .objects
+                                .get(&id)
+                                .is_some_and(|object| object.zone == Zone::Battlefield)
+                        })
                     })
                 })
                 .into_iter()

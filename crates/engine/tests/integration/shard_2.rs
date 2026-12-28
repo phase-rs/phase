@@ -213,6 +213,7 @@ mod block_capacities_blocker_prompt;
 mod block_declaration_wide_attack;
 mod block_pairing_relations;
 mod block_trigger_cardinality;
+mod blocked_attacker_damage_source;
 mod blocked_by_at_least_threshold;
 mod blocked_history_primitive;
 mod blocked_status_filter;

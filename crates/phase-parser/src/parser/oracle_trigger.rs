@@ -16882,12 +16882,11 @@ fn trigger_object_pronoun_ref_for_condition(
     }
 
     // CR 509.3c + CR 608.2k: in a bare "<creature> becomes blocked" condition
-    // the condition's object is the BLOCKED ATTACKER. The event carries the
-    // (blocker, attacker) pair, whose `TriggeringSource` is the blocker
-    // (`targeting::extract_source_from_event`), so "it gets +1/+1" would pump
-    // the blocker. `ParentTarget` resolves the blocked attacker from that same
-    // event (`targeting::blocked_attacker_from_event`) — the binding "that Hero"
-    // already uses (She-Hulk, Wallbreaker).
+    // the condition's object is the BLOCKED ATTACKER, which the trigger event
+    // names. `ParentTarget` resolves it from that event
+    // (`targeting::blocked_attacker_from_event`). It is the pin, rather than
+    // `TriggeringSource`, because target seeding reads it: the binding "that
+    // Hero" uses (She-Hulk, Wallbreaker).
     if condition_object_antecedent(after_keyword, trigger_subject)
         == Some(ConditionObjectAntecedent::BlockedAttacker)
     {
