@@ -35,6 +35,7 @@ import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedH
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
 import { useFacePhasing } from "../../animation/phasingCues.ts";
+import { useControlGlow } from "../../animation/controlGlow.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -43,6 +44,7 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { heldPictureFor } from "../../stores/pileLossStore.ts";
 import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -75,6 +77,7 @@ import {
 import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { DockedRailReserveContext } from "../../hooks/useRailFootprintReserve.ts";
 import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
@@ -404,6 +407,9 @@ export const PermanentCard = memo(function PermanentCard({
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const packed = (coveredIds?.length ?? 0) > 1 ||
+    (countBadge !== "fan" && (countBadge?.kind === "pile" || countBadge?.kind === "row-total"));
+  const controlGlow = useControlGlow(packed ? undefined : objectId);
   const sleeve = useObjectBack(objectId);
   const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
@@ -861,6 +867,9 @@ export const PermanentCard = memo(function PermanentCard({
   const previousRotate = useRef<number | (number | null)[]>(restingRotate);
   const previousTurnOwned = useRef(false);
   const tapTurnOwned = activeTapTurn !== null || tapTurnPending;
+  // At a settled quarter turn the whole fan points down. Its bottom margin already
+  // pays for the reach; keep the inline margin during the turn and on untap.
+  const fanDown = useContext(DockedRailReserveContext) && fanReserve > 0 && restingRotate === 90 && !tapTurnOwned;
   const declarativeRotate = useMemo(() => {
     if (tapTurnOwned) return previousRotate.current;
     // Only force a keyframe target when Motion cached this same scalar. If it
@@ -885,6 +894,8 @@ export const PermanentCard = memo(function PermanentCard({
     settleTapTurn(activeTapTurn.sequence, restingRotate);
   }, [activeTapTurn, tapTurnPending, tapAngle, restingRotate, settleTapTurn]);
   const instantMoves = useContext(InstantMovesContext);
+  // A pile that lost its front card mounts a new tile in the same place: it starts turned, not turning.
+  const [replacesPileTile] = useState(() => heldPictureFor(objectId) !== undefined);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
     // Reduced motion and game speed zero move a card to its new place at once,
@@ -1319,6 +1330,7 @@ export const PermanentCard = memo(function PermanentCard({
       data-permanent-card={objectId}
       data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
       data-fan-reserve={fanReserve || undefined}
+      data-fan-down={fanDown ? "" : undefined}
       data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
       data-permanent-count-anchor={countBadge === "fan" ? countBadge : countBadge?.kind}
@@ -1347,20 +1359,22 @@ export const PermanentCard = memo(function PermanentCard({
         marginInline: tiltInset,
         // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
         // peeks into past its right edge, so it cannot cover the next permanent.
-        ...(fanReserve > 0
+        ...(fanReserve > 0 && !fanDown
           ? {
             marginRight: `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tiltInset ?? "0px"})`,
           }
           : {}),
         marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
+      initial={replacesPileTile ? false : undefined}
       animate={{
         rotate: declarativeRotate,
         opacity: tapOpacity,
         y: movesWithPile ? 0 : lungeY ?? attackSlide,
         scale: movesWithPile ? 1 : lungeScale ?? 1,
       }}
-      transition={cardTransition}
+      // A turn with no tap event would still sweep the fan sideways after its side room went.
+      transition={fanDown ? { ...cardTransition, rotate: { duration: 0 } } : cardTransition}
       {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
@@ -1473,7 +1487,7 @@ export const PermanentCard = memo(function PermanentCard({
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} heldPictureOf={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           </div>
 
@@ -1745,7 +1759,7 @@ export const PermanentCard = memo(function PermanentCard({
           <span aria-hidden>⧉</span>
         </button>
       )}
-
+      {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
     </motion.div>
   );
   if (!countBadge || countBadge === "fan") return face;
