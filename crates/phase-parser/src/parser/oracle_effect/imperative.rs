@@ -9702,25 +9702,31 @@ fn parse_copy_all_controlled_stack_entries(input: &str) -> OracleResult<'_, Targ
     Ok((input, filter))
 }
 
-/// CR 701.19a + CR 115.10a: the object of "regenerate ...". A quantified,
-/// untargeted population ("each creature you control") is `All`; everything
-/// else is `Single`. `None` when a population phrase leaves text unparsed, so
-/// the clause stays an honest gap instead of shielding too much.
+/// CR 115.10a: the object of an instruction that starts with "each" / "all". An
+/// enumerable, untargeted population is `All`; anything else is `Single`. `None`
+/// when a population phrase leaves text unparsed, so the clause stays an honest
+/// gap instead of affecting too much.
+fn parse_quantified_operand(rest: &str, ctx: &ParseContext) -> Option<(TargetFilter, EffectScope)> {
+    let (mut target, remainder, syntax) =
+        parse_target_with_syntax(rest, &mut ParseContext::default());
+    if syntax != TargetSyntax::Descriptor || population_scope(&target) != EffectScope::All {
+        return Some((target, EffectScope::Single));
+    }
+    if !remainder.trim().trim_end_matches('.').trim().is_empty() {
+        return None;
+    }
+    // CR 608.2c: an instant or sorcery is never one of the permanents,
+    // so its "each other" excludes the object the chain targeted.
+    if ctx.source_is_instant_or_sorcery() {
+        exclude_parent_target_from_others(&mut target);
+    }
+    Some((target, EffectScope::All))
+}
+
+/// CR 701.19a: the object of "regenerate ...".
 fn parse_regenerate_operand(rest: &str, ctx: &ParseContext) -> Option<(TargetFilter, EffectScope)> {
     if population_quantifier(rest).is_ok() {
-        let (mut target, remainder, syntax) =
-            parse_target_with_syntax(rest, &mut ParseContext::default());
-        if syntax == TargetSyntax::Descriptor && population_scope(&target) == EffectScope::All {
-            if !remainder.trim().trim_end_matches('.').trim().is_empty() {
-                return None;
-            }
-            // CR 608.2c: an instant or sorcery is never one of the permanents,
-            // so its "each other" excludes the object the chain targeted.
-            if ctx.source_is_instant_or_sorcery() {
-                exclude_parent_target_from_others(&mut target);
-            }
-            return Some((target, EffectScope::All));
-        }
+        return parse_quantified_operand(rest, ctx);
     }
     let (target, _) = parse_target(rest);
     Some((target, EffectScope::Single))
@@ -11952,10 +11958,10 @@ pub(super) fn parse_put_ast(
 
     if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("put the top ").parse(lower) {
         // CR 404.1 + CR 404.2: "put the top card of <possessive> graveyard …"
-        // takes its card FROM a graveyard. The graveyard-top selection has no
-        // engine representation, so it must not fall into the library→graveyard
-        // Mill below (the opposite direction) nor the generic library-position
-        // reposition, which would move an arbitrary card.
+        // takes its card FROM a graveyard. This "put" form is not lowered to
+        // `FilterProp::TopmostInGraveyard` yet, so it must not fall into the
+        // library→graveyard Mill below (the opposite direction) nor the generic
+        // library-position reposition, which would move an arbitrary card.
         if parse_graveyard_top_source(after).is_some() {
             return Some(PutImperativeAst::Unimplemented {
                 gap: "put_top_of_graveyard",
@@ -12303,8 +12309,9 @@ fn parse_beneath_top_depth(lower: &str) -> Option<QuantityExpr> {
 
 pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
     match ast {
-        // CR 404.1: no representation for "the top card of a graveyard" yet;
-        // fail closed rather than mis-route it as a library mill.
+        // CR 404.1: "put the top card of a graveyard" is not lowered to
+        // `FilterProp::TopmostInGraveyard` yet; fail closed rather than
+        // mis-route it as a library mill.
         PutImperativeAst::Unimplemented { gap, fragment } => Effect::unimplemented(gap, fragment),
         PutImperativeAst::Mill {
             count,
@@ -12643,39 +12650,50 @@ fn parse_no_longer_suspected_ast(lower: &str) -> Option<Effect> {
     None
 }
 
-/// CR 506.4: Parse "remove [target] from combat" patterns.
-/// Matches: "remove it from combat", "remove ~ from combat",
-/// "remove target [creature] from combat", "remove that creature from combat".
-fn parse_remove_from_combat_ast(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
-    // Strip the "remove " prefix
-    let (rest, _) = tag::<_, _, OracleError<'_>>("remove ").parse(lower).ok()?;
-    // Check that "from combat" appears in the remainder
-    let from_combat_pos = rest.find("from combat")?;
-    let subject = rest[..from_combat_pos].trim();
-    // Resolve the subject to a target filter
-    let target = match subject {
-        "it" | "that creature" | "that land" | "that permanent" => TargetFilter::ParentTarget,
-        "" => TargetFilter::SelfRef,
-        _ => {
-            // Try parsing as a target phrase (e.g., "target attacking creature you control")
-            let (tf, _rest) = parse_target_with_ctx(subject, &mut ctx.clone_player_antecedents());
-            if matches!(tf, TargetFilter::Any) && !subject.starts_with("target") {
-                // parse_target returns Any when it doesn't recognize the phrase —
-                // bail out to avoid false matches.
-                return None;
-            }
-            // structural: not dispatch — mirrors guard above for warning diagnostic
-            if matches!(tf, TargetFilter::Any) && subject.starts_with("target") {
-                ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
-                    context: "'target' prefix but unrecognized filter".into(),
-                    text: subject.into(),
-                    line_index: 0,
-                });
-            }
-            tf
+/// CR 506.4: the object of "remove ... from combat": a population ("each
+/// creature"), the ability's subject ("it", "that creature", `~`) or a target.
+fn parse_remove_from_combat_ast(
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<(TargetFilter, EffectScope)> {
+    let (_, subject) = preceded(
+        tag("remove "),
+        take_until::<_, _, OracleError<'_>>("from combat"),
+    )
+    .parse(lower)
+    .ok()?;
+    let subject = subject.trim();
+    if population_quantifier(subject).is_ok() {
+        return parse_quantified_operand(subject, ctx)
+            .filter(|(_, scope)| *scope == EffectScope::All);
+    }
+    let parent = alt((
+        tag("it"),
+        preceded(
+            tag("that "),
+            alt((tag("creature"), tag("land"), tag("permanent"))),
+        ),
+    ));
+    let target = if subject.is_empty() {
+        TargetFilter::SelfRef
+    } else if all_consuming::<_, OracleError<'_>, _>(parent)
+        .parse(subject)
+        .is_ok()
+    {
+        TargetFilter::ParentTarget
+    } else {
+        let (target, _) = parse_target_with_ctx(subject, &mut ctx.clone_player_antecedents());
+        if matches!(target, TargetFilter::Any) {
+            tag::<_, _, OracleError<'_>>("target").parse(subject).ok()?;
+            ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
+                context: "'target' prefix but unrecognized filter".into(),
+                text: subject.into(),
+                line_index: 0,
+            });
         }
+        target
     };
-    Some(target)
+    Some((target, EffectScope::Single))
 }
 
 /// Parse a possessive determiner from a fixed set of MTG Oracle variants.
@@ -13173,7 +13191,7 @@ pub(super) fn parse_shuffle_ast(
     }) {
         let (target, _) = parse_target(&target_phrase);
         if !matches!(target, TargetFilter::Any) {
-            // CR 701.24c + CR 400.6: a leading "each"/"all" quantifier names a
+            // CR 701.24d + CR 400.6: a leading "each"/"all" quantifier names a
             // mass population, not one target object. Route it through the
             // ChangeZoneAll lowering so every eligible object moves and the
             // tracked prospective-owner terminal settles each owner's library.
@@ -13183,7 +13201,7 @@ pub(super) fn parse_shuffle_ast(
             )
             .parse(lower)
             .is_ok();
-            // CR 701.24c + CR 400.6: a quantified phrase is a population. It is
+            // CR 701.24d + CR 400.6: a quantified phrase is a population. It is
             // movable only when its "they control" names a player an earlier
             // clause announced (Teferi, Temporal Pilgrim -12). Otherwise park
             // the clause rather than widen it to a battlefield-wide move.
@@ -19264,7 +19282,7 @@ pub(super) fn parse_imperative_family_ast(
 
         // "remove" → "remove from combat" (CR 506.4) → counter removal (step 2)
         "remove" => parse_remove_from_combat_ast(lower, ctx) // allow-noncombinator: pre-existing match dispatch, only threading ctx through
-            .map(ImperativeFamilyAst::RemoveFromCombat)
+            .map(|(target, scope)| ImperativeFamilyAst::RemoveFromCombat { target, scope })
             .or_else(|| {
                 parse_zone_counter_family_ast(text, lower, ctx)
             }),
@@ -22009,7 +22027,9 @@ fn lower_imperative_family_effect(ast: ImperativeFamilyAst) -> Effect {
             target: TargetFilter::Controller,
         },
         // CR 506.4: Remove from combat.
-        ImperativeFamilyAst::RemoveFromCombat(target) => Effect::RemoveFromCombat { target },
+        ImperativeFamilyAst::RemoveFromCombat { target, scope } => {
+            Effect::RemoveFromCombat { target, scope }
+        }
         // CR 508.7: reselect what an attacking creature is attacking.
         ImperativeFamilyAst::ReselectAttackTarget(target) => {
             Effect::ReselectAttackTarget { target }
@@ -23327,6 +23347,24 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::keywords::KeywordKind;
     use crate::types::phase::PhaseGroup;
+
+    #[test]
+    fn remove_from_combat_refuses_incomplete_populations() {
+        let mut ctx = ParseContext::default();
+        assert!(
+            parse_remove_from_combat_ast("remove each creature from combat", &mut ctx).is_some()
+        );
+        // Synthetic variants of Save Point with an unparsed qualifier or a player.
+        for text in [
+            "remove each creature blocking or blocked by it from combat",
+            "remove each player from combat",
+        ] {
+            assert!(
+                parse_remove_from_combat_ast(text, &mut ctx).is_none(),
+                "{text}"
+            );
+        }
+    }
 
     /// The chooser-domain sites admit "they control", "you control" and "that
     /// player controls"; these controller phrases are declined at each of them.

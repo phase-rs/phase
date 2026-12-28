@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Marqueur",
       "ringBearer": "Ring",
       "keep": "Gard."
     }
@@ -2368,6 +2369,7 @@
         "twoLife_other": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Engagez n’importe quel nombre de créatures dégagées",
     "offspring": {
       "question": "Payer le coût de progéniture de {{cost}} ?",
       "pay": "Payer la progéniture",
@@ -3239,6 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Mettre des marqueurs",
       "ringBearer": "Choose",
       "keep": "Conserver"
     },
@@ -3249,6 +3252,8 @@
       "protectedObject": "Payez pour protéger {{object}}",
       "blightCounters_one": "Mettez un marqueur -1/-1 sur une créature que vous contrôlez",
       "blightCounters_other": "Mettez {{count}} marqueurs -1/-1 sur une créature que vous contrôlez",
+      "putCounters_one": "Mettez un marqueur {{counter}} sur un permanent que vous contrôlez",
+      "putCounters_other": "Mettez {{count}} marqueurs {{counter}} sur un permanent que vous contrôlez",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

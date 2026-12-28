@@ -1360,6 +1360,13 @@ impl PendingActivationTriggerCollection {
         &self.pending_contexts
     }
 
+    /// Visits every event the collected triggers hold.
+    pub(crate) fn for_each_context_event_mut(&mut self, f: &mut impl FnMut(&mut GameEvent)) {
+        for context in &mut self.pending_contexts {
+            crate::types::game_state::pending_trigger_context_events_mut(context, f);
+        }
+    }
+
     /// Test fixture: a collection already holding `context`.
     #[cfg(test)]
     pub(crate) fn with_pending_context_for_test(mut self, context: PendingTriggerContext) -> Self {
@@ -17469,6 +17476,15 @@ fn assign_pending_trigger_entry_ability(
         .and_then(|entry| entry.ability())
         .cloned();
     let mut assigned_ability = source_ability.clone();
+    // CR 113.7a + CR 400.7: a pending ability with no source incarnation of its own
+    // (a spell's reflexive trigger) keeps the one captured as it was put on the
+    // stack, so it does not read as an ability of whatever object its source
+    // becomes later (that spell cast again).
+    if assigned_ability.source_incarnation.is_none() {
+        if let Some(provisional) = provisional_ability.as_ref() {
+            assigned_ability.set_source_incarnation_recursive(provisional.source_incarnation);
+        }
+    }
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential
     // force-blocks here so that replacement cannot discard the stack-time
@@ -17690,7 +17706,11 @@ fn prepare_trigger_targets_with_policy(
                 prepared_trigger.source_id,
                 prepared_trigger.controller,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Triggered,
+                    crate::types::events::AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        // Recorded once the caller pushes the entry.
+                        stack_entry: None,
+                    },
                 )),
                 &mut events,
             );
@@ -18240,6 +18260,22 @@ fn dispatch_pending_trigger_context_core(
             rng,
             events,
         } => {
+            let targeting_start = events_out.len();
+            let source_id = prepared_trigger.source_id;
+            // CR 603.3d + CR 113.7a: the targets were chosen while the ability was
+            // put on the stack; name the entry it became.
+            let bind_targeting = |events_out: &mut [GameEvent], entry_id| {
+                for event in &mut events_out[targeting_start..] {
+                    super::casting::bind_ability_targeter(
+                        event,
+                        source_id,
+                        crate::types::events::AbilityTargeter {
+                            kind: crate::types::ability::StackAbilityKind::Triggered,
+                            stack_entry: Some(entry_id),
+                        },
+                    );
+                }
+            };
             commit_prepared_trigger_targets(state, rng, events, events_out);
             if let Some(unit) = prepared_trigger.distribute.clone() {
                 if let Some(total) = super::casting_targets::extract_distribution_total(
@@ -18278,6 +18314,7 @@ fn dispatch_pending_trigger_context_core(
                                     firing,
                                     causes,
                                 );
+                            bind_targeting(events_out, entry_id);
                             state.pending_trigger_event_batch = trigger_events;
                             state.pending_trigger = Some(Box::new(pending_for_state));
                             state.pending_trigger_firing = Some(firing);
@@ -18296,7 +18333,7 @@ fn dispatch_pending_trigger_context_core(
                     }
                 }
             }
-            push_pending_trigger_to_stack_with_firing_and_duration_events(
+            let entry_id = push_pending_trigger_to_stack_with_firing_and_duration_events(
                 state,
                 prepared_trigger,
                 trigger_events,
@@ -18305,6 +18342,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            bind_targeting(events_out, entry_id);
             restore_trigger_event_context(state, context_snapshot);
             TriggerDispatchDisposition::Pushed
         }
@@ -20437,6 +20475,7 @@ fn latched_property_kind(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -20504,6 +20543,7 @@ fn latched_property_kind(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -23175,6 +23215,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         // CR 400.7 + CR 301.5 + CR 303.4: source-relative reads, all served by
         // the `TriggerSourceContext` the fire-time leg carries.
         | FilterProp::SameName
@@ -23254,6 +23295,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
         | FilterProp::AttackedOrBlockedThisTurn
+        // CR 506.7: per-COMBAT history keyed by the object; both legs read the same
+        // ledger.
+        | FilterProp::HadToAttackThisCombat
         // An unrecognized parser escape hatch matches nothing on either leg.
         | FilterProp::Other { .. } => false,
 
