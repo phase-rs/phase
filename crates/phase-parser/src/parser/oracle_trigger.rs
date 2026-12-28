@@ -12,7 +12,6 @@ use nom::multi::{many0, many1, many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
-use super::oracle_effect::animation::sizes_animation_by_quantity;
 use super::oracle_effect::conditions::{
     parse_phase_name_set, source_saddled_filter, split_leading_conditional,
 };
@@ -2440,8 +2439,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             None
         };
 
-    let if_pronoun_ref =
-        anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref(), &effect_lower);
+    let if_pronoun_ref = anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref());
     let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
@@ -16273,7 +16271,6 @@ impl TriggerConditionAnaphors {
         &self,
         definition: &TriggerDefinition,
         if_condition: Option<&TriggerCondition>,
-        body_lower: &str,
     ) -> Option<TargetFilter> {
         if if_condition.is_some_and(pins_source_off_battlefield) {
             return Some(TargetFilter::SelfRef);
@@ -16282,14 +16279,7 @@ impl TriggerConditionAnaphors {
             Some(filter) => *filter == TargetFilter::TriggeringSource,
             None => subject_binds_it_to_event_object(Some(&self.subject)),
         };
-        // Held back while an animation keeps the Enchantment type it should
-        // replace (CR 205.1a, #9648), so the condition stays true: a state
-        // trigger would fire again without end (CR 603.8), and a size read from
-        // the event would be reset by every later one.
-        if !binds_event_object
-            || definition.mode == TriggerMode::StateCondition
-            || sizes_animation_by_quantity(body_lower)
-        {
+        if !binds_event_object {
             return None;
         }
         let source_named_later = match if_condition {

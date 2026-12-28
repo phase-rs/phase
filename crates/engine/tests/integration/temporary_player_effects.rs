@@ -1,5 +1,6 @@
 //! "This turn" and "until your next turn" effects made by resolved abilities:
-//! cost reductions and combat taxes (phase-rs/phase#12855, #12863).
+//! cost reductions, combat taxes and attack directions (phase-rs/phase#12855,
+//! #12863).
 //!
 //! CR 601.2f: a cost change applies only to the spells the card names.
 //! CR 611.2a + CR 611.2c + CR 113.7a: the effect modifies the rules, not an
@@ -17,13 +18,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::{player_has_protection_from_everything, static_kind_in_force};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    ContinuousModification, ControllerRef, Effect, StaticCondition, StaticDefinition, TargetFilter,
-    TargetRef, UnlessPayScaling,
+    AbilityCost, ContinuousModification, ControllerRef, Duration, Effect, PlayerScope,
+    SeatDirection, StaticCondition, StaticDefinition, TargetFilter, TargetRef, UnlessPayScaling,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::format::{ChallengeDeck, FormatConfig, WaveTermination};
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit};
@@ -459,8 +460,8 @@ fn parsed(text: &str, name: &str, types: &[&str]) -> ParsedAbilities {
     parse_oracle_text(text, name, &[], &types, &[])
 }
 
-/// The tax the effect grants to the player who controls the ability.
-fn granted_tax(effect: &Effect) -> StaticDefinition {
+/// The static the effect grants to the player who controls the ability.
+fn granted_static(effect: &Effect) -> StaticDefinition {
     let Effect::GenericEffect {
         static_abilities,
         target: None,
@@ -526,7 +527,7 @@ fn resolved_combat_taxes_are_held_by_the_player() {
         ));
     }
     for (effect, defended) in effects {
-        let tax = granted_tax(&effect);
+        let tax = granted_static(&effect);
         assert_eq!(tax.mode, StaticMode::CantAttack);
         assert_eq!(
             tax_terms(&tax),
@@ -548,7 +549,7 @@ fn war_tax_and_war_cadence_tax_every_creature_by_x() {
         ("War Cadence", WAR_CADENCE, StaticMode::CantBlock),
     ] {
         let card = parsed(text, name, &["Enchantment"]);
-        let tax = granted_tax(&card.abilities[0].effect);
+        let tax = granted_static(&card.abilities[0].effect);
         assert_eq!(tax.mode, mode, "{name}");
         assert_eq!(
             tax_terms(&tax),
@@ -648,8 +649,12 @@ fn forbidding_spirit(scenario: &mut GameScenario) -> ObjectId {
 }
 
 fn urza_planeswalker(scenario: &mut GameScenario) -> ObjectId {
+    urza_on(scenario, P0)
+}
+
+fn urza_on(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
-        .add_planeswalker_from_oracle(P0, "Urza, Planeswalker", "Urza", 7, URZA)
+        .add_planeswalker_from_oracle(player, "Urza, Planeswalker", "Urza", 7, URZA)
         .id()
 }
 
@@ -1278,4 +1283,363 @@ fn a_horde_commanders_effect_lasts_through_the_other_commanders_turn() {
     assert!(protected(&runner));
     next_main_of(&mut runner, SAURON);
     assert!(!protected(&runner));
+}
+
+// ---------------------------------------------------------------------------
+// Attack direction (#12863)
+// ---------------------------------------------------------------------------
+
+const TEYO: &str = "When Teyo enters, create a 0/4 white Wall creature token with defender and flying.\n[+1]: You and target opponent each draw a card.\n[\u{2212}2]: Choose left or right. Until your next turn, each player may attack only the nearest opponent in the last chosen direction and planeswalkers controlled by that opponent.";
+const PRAMIKON: &str = "Flying, defender\nAs Pramikon enters, choose left or right.\nEach player may attack only the nearest opponent in the chosen direction and planeswalkers controlled by that opponent.";
+const RINGS_OF_BRIGHTHEARTH: &str = "Whenever you activate an ability, if it isn't a mana ability, you may pay {2}. If you do, copy that ability. You may choose new targets for the copy.";
+const HEROS_DOWNFALL: &str = "Destroy target creature or planeswalker.";
+
+fn teyo(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_planeswalker_from_oracle(P0, "Teyo, Geometric Tactician", "Teyo", 3, TEYO)
+        .id()
+}
+
+fn pramikon(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(P0, "Pramikon, Sky Rampart", 1, 5, "")
+        .from_oracle_text_with_keywords(&["flying", "defender"], PRAMIKON)
+        .with_mana_cost(parse_mtgjson_mana_cost("{U}{R}{W}"))
+        .id()
+}
+
+fn downfall(scenario: &mut GameScenario) -> ObjectId {
+    spell(
+        scenario,
+        P0,
+        "Hero's Downfall",
+        true,
+        "{1}{B}{B}",
+        HEROS_DOWNFALL,
+    )
+}
+
+fn minus_two(runner: &GameRunner, teyo: ObjectId) -> usize {
+    runner.state().objects[&teyo]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(
+                ability.cost.as_ref(),
+                Some(AbilityCost::Loyalty { amount: -2 })
+            )
+        })
+        .expect("Teyo's -2")
+}
+
+fn activate_teyo_left(runner: &mut GameRunner, teyo: ObjectId) {
+    let ability = minus_two(runner, teyo);
+    pass_to(runner, P0);
+    runner
+        .activate(teyo, ability)
+        .choose_option("Left")
+        .resolve();
+    assert!(runner.state().stack.is_empty());
+}
+
+/// The players `attacker` may be declared as attacking.
+fn attackable(runner: &GameRunner, attacker: ObjectId) -> Vec<PlayerId> {
+    runner
+        .state()
+        .seat_order
+        .clone()
+        .into_iter()
+        .filter(|&player| {
+            validate_attack_declaration(runner.state(), &[(attacker, at(player))], &[]).is_ok()
+        })
+        .collect()
+}
+
+fn reload(runner: &GameRunner) -> GameRunner {
+    let saved = serde_json::to_string(runner.state()).expect("save");
+    GameRunner::from_state(serde_json::from_str::<GameState>(&saved).expect("load"))
+}
+
+/// CR 611.2c: Teyo's restriction is held by the player, not by Teyo.
+#[test]
+fn teyo_attack_direction_is_held_by_the_player() {
+    let card = parse_oracle_text(
+        TEYO,
+        "Teyo, Geometric Tactician",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Teyo".to_string()],
+    );
+    let choose = card
+        .abilities
+        .iter()
+        .find(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -2 })))
+        .expect("Teyo's -2");
+    let grant = &choose.sub_ability.as_ref().expect("the grant").effect;
+    let restriction = granted_static(grant);
+    assert_eq!(restriction.mode, StaticMode::AttackOnlyNeighbor);
+    let Effect::GenericEffect { duration, .. } = &**grant else {
+        panic!("expected a generic effect, got {grant:?}");
+    };
+    assert_eq!(
+        *duration,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller
+        })
+    );
+}
+
+/// CR 611.2a + CR 508.1c: the restriction lasts until its controller's next
+/// turn without Teyo.
+#[test]
+fn teyo_attack_direction_outlives_teyo() {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    let removal = downfall(&mut scenario);
+    let theirs = urza_on(&mut scenario, P2);
+    let ours = urza_on(&mut scenario, P0);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    activate_teyo_left(&mut runner, teyo);
+    play(&mut runner, P0, removal, Some(teyo));
+    assert_eq!(runner.state().objects[&teyo].zone, Zone::Graveyard);
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, attacker), [P2]);
+    for (walker, legal) in [(theirs, true), (ours, false)] {
+        assert_eq!(
+            validate_attack_declaration(
+                runner.state(),
+                &[(attacker, AttackTarget::Planeswalker(walker))],
+                &[]
+            )
+            .is_ok(),
+            legal
+        );
+    }
+    runner
+        .declare_attackers(&[(attacker, at(P0))])
+        .expect_err("the other direction");
+    runner.declare_attackers(&[(attacker, at(P2))]).unwrap();
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P0, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, attacker), [P0, P2]);
+    runner.declare_attackers(&[(attacker, at(P0))]).unwrap();
+}
+
+/// CR 113.7a + CR 608.2h: Teyo destroyed in response to the -2, which still
+/// asks for a direction and uses the answer. A token copy of Teyo ceases to
+/// exist (CR 704.5d), so only the resolution itself remembers the answer.
+fn teyo_attack_direction_applies_without_its_source(token: bool) {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    let removal = downfall(&mut scenario);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&teyo).unwrap().is_token = token;
+    let ability_index = minus_two(&runner, teyo);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: teyo,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    fund(&mut runner, P0);
+    runner.cast(removal).target_object(teyo).commit();
+    runner.resolve_top();
+    assert!(!runner.state().battlefield.contains(&teyo));
+    assert_eq!(runner.state().objects.contains_key(&teyo), !token);
+    assert_eq!(runner.state().stack.len(), 1, "the -2 is still to resolve");
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Left".to_string(),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, attacker), [P2]);
+}
+
+#[test]
+fn teyo_attack_direction_applies_when_teyo_is_gone_before_resolution() {
+    teyo_attack_direction_applies_without_its_source(false);
+}
+
+#[test]
+fn teyo_attack_direction_applies_when_a_token_teyo_ceases_to_exist() {
+    teyo_attack_direction_applies_without_its_source(true);
+}
+
+/// CR 608.2h: each resolution keeps its own answer, so two copies of the -2
+/// that disagree leave no legal attack although Teyo shows only the later one.
+#[test]
+fn copied_teyo_directions_both_apply_while_teyo_remains() {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    scenario
+        .add_artifact_from_oracle(P0, "Rings of Brighthearth", RINGS_OF_BRIGHTHEARTH)
+        .id();
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    let ability_index = minus_two(&runner, teyo);
+    fund(&mut runner, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: teyo,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let pool = runner.state().players[0].mana_pool.total();
+    let mut answers = ["Left", "Right"].into_iter();
+    for _ in 0..20 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
+                choice: answers.next().expect("two choices").to_string(),
+            },
+            ref other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).unwrap();
+    }
+    assert_eq!(answers.next(), None, "both resolutions asked");
+    assert_eq!(pool - runner.state().players[0].mana_pool.total(), 2);
+    assert_eq!(runner.state().objects[&teyo].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&teyo].chosen_direction(),
+        Some(SeatDirection::Right)
+    );
+    assert_eq!(runner.state().transient_continuous_effects.len(), 2);
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    assert_eq!(attackable(&runner, attacker), []);
+}
+
+/// P1's precombat main phase with Pramikon choosing Right and/or a destroyed
+/// Teyo's Left restriction.
+fn neighbor_board(with_pramikon: bool, with_teyo: bool) -> (GameRunner, ObjectId) {
+    let mut scenario = three_players();
+    let wall = with_pramikon.then(|| pramikon(&mut scenario));
+    let walker = with_teyo.then(|| (teyo(&mut scenario), downfall(&mut scenario)));
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    if let Some(wall) = wall {
+        pass_to(&mut runner, P0);
+        fund(&mut runner, P0);
+        runner.cast(wall).choose_option("Right").resolve();
+        assert_eq!(runner.state().objects[&wall].zone, Zone::Battlefield);
+    }
+    if let Some((teyo, removal)) = walker {
+        activate_teyo_left(&mut runner, teyo);
+        play(&mut runner, P0, removal, Some(teyo));
+        assert_eq!(runner.state().objects[&teyo].zone, Zone::Graveyard);
+    }
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    (runner, attacker)
+}
+
+#[test]
+fn pramikon_alone_allows_only_its_chosen_direction() {
+    let (mut runner, attacker) = neighbor_board(true, false);
+    assert_eq!(attackable(&runner, attacker), [P0]);
+    declaring_attackers(&mut runner, P1);
+    runner
+        .declare_attackers(&[(attacker, at(P2))])
+        .expect_err("the other direction");
+    runner.declare_attackers(&[(attacker, at(P0))]).unwrap();
+}
+
+/// CR 508.1c: two restrictions with different directions leave no legal attack.
+#[test]
+fn teyo_and_pramikon_directions_both_apply() {
+    let (teyo_only, attacker) = neighbor_board(false, true);
+    assert_eq!(attackable(&teyo_only, attacker), [P2]);
+    let (both, attacker) = neighbor_board(true, true);
+    assert_eq!(attackable(&both, attacker), []);
+}
+
+/// CR 800.4m: the restriction of a departed player lasts until their turn would
+/// have begun.
+#[test]
+fn a_departed_players_attack_direction_lasts_until_their_turn() {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, P3] {
+        scenario.with_library_top(player, &["Island"; 12]);
+    }
+    let teyo = teyo(&mut scenario);
+    let second = scenario.add_vanilla(P1, 2, 2);
+    let third = scenario.add_vanilla(P2, 2, 2);
+    let mut runner = scenario.build();
+    activate_teyo_left(&mut runner, teyo);
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    runner.act(GameAction::Concede { player_id: P0 }).unwrap();
+
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(attackable(&runner, third), [P3]);
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P3, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, second), [P2, P3]);
+}
+
+/// A save made before the restriction became player-held: an object-bound grant
+/// and no latched direction.
+#[test]
+fn an_object_bound_attack_direction_from_an_old_save_still_applies() {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    activate_teyo_left(&mut runner, teyo);
+
+    let mut saved = serde_json::to_value(runner.state()).expect("save");
+    let effect = &mut saved["transient_continuous_effects"][0];
+    assert_eq!(effect["chosen_direction"]["type"], "Left", "reach guard");
+    effect.as_object_mut().unwrap().remove("chosen_direction");
+    effect["affected"] =
+        serde_json::to_value(TargetFilter::SpecificObject { id: teyo }).expect("filter");
+    let mut state: GameState = serde_json::from_value(saved).expect("load");
+    state.layers_dirty.mark_full();
+    let mut runner = GameRunner::from_state(state);
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, attacker), [P2]);
+}
+
+#[test]
+fn teyo_attack_direction_survives_save_and_load() {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    let removal = downfall(&mut scenario);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    activate_teyo_left(&mut runner, teyo);
+    play(&mut runner, P0, removal, Some(teyo));
+
+    let mut runner = reload(&runner);
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attackable(&runner, attacker), [P2]);
 }

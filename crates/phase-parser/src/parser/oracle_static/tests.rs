@@ -6099,8 +6099,8 @@ fn compound_subject_animation_replacement_predicate() {
         CM::RemoveAllSubtypes {
             set: SubtypeSet::Creature,
         },
-        CM::AddType {
-            core_type: CoreType::Creature,
+        CM::SetCardTypes {
+            core_types: vec![CoreType::Creature],
         },
         CM::AddSubtype {
             subtype: "Zombie".to_string(),
@@ -24676,6 +24676,7 @@ fn self_animation_card_type_replacement_preserves_other_modifications() {
         "in addition to its other types",
         "that's still a planeswalker",
         "that's still an enchantment",
+        "3/4 ninja creature and they're still lands",
     ] {
         assert_eq!(
             super::type_change::maybe_replace_card_types(mixed.clone(), retention),

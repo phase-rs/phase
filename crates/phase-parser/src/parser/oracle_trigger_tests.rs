@@ -56627,22 +56627,10 @@ fn pronoun_still_names_the_event_object_where_the_card_means_it() {
     }
 }
 
-// CR 205.1a + #9648: an animation here keeps the Enchantment type it should
-// replace, so these bodies keep their old binding until it does not.
+// CR 205.1a + CR 603.8 (#9648): the animation replaces the Enchantment type, so
+// these bodies name the source and cannot repeat on it.
 #[test]
-fn animations_that_would_repeat_on_a_kept_enchantment_type_are_held_back() {
-    // A size read from the cast spell would be reset by every later spell.
-    let sentry = "When an opponent casts a spell, if this permanent is an enchantment, it becomes an Illusion creature with power and toughness each equal to that spell's mana value.";
-    assert_eq!(
-        first_trigger_referents("Veiled Sentry", "Enchantment", sentry),
-        vec!["affected=TriggeringSource"],
-    );
-    let parsed = parse_oracle_text(sentry, "Veiled Sentry", &[], &["Enchantment".into()], &[]);
-    let body = format!("{:?}", parsed.triggers[0].execute);
-    assert!(body.contains("SetPowerDynamic"), "{body}");
-    assert!(body.contains("EventSource"), "{body}");
-
-    // CR 603.8: a state trigger would fire again without end.
+fn state_and_quantity_sized_animations_name_the_source() {
     for (name, text) in [
         ("Hidden Predators", "When an opponent controls a creature with power 4 or greater, if this permanent is an enchantment, it becomes a 4/4 Beast creature."),
         ("Lurking Jackals", "When an opponent has 10 or less life, if this permanent is an enchantment, it becomes a 3/2 Jackal creature."),
@@ -56651,10 +56639,21 @@ fn animations_that_would_repeat_on_a_kept_enchantment_type_are_held_back() {
     ] {
         assert_eq!(
             first_trigger_referents(name, "Enchantment", text),
-            vec!["affected=TriggeringSource"],
+            vec!["affected=SelfRef"],
             "{name}"
         );
     }
+
+    // The size still comes from the cast spell.
+    let sentry = "When an opponent casts a spell, if this permanent is an enchantment, it becomes an Illusion creature with power and toughness each equal to that spell's mana value.";
+    assert_eq!(
+        first_trigger_referents("Veiled Sentry", "Enchantment", sentry),
+        vec!["affected=SelfRef"],
+    );
+    let parsed = parse_oracle_text(sentry, "Veiled Sentry", &[], &["Enchantment".into()], &[]);
+    let body = format!("{:?}", parsed.triggers[0].execute);
+    assert!(body.contains("SetPowerDynamic"), "{body}");
+    assert!(body.contains("EventSource"), "{body}");
 }
 
 #[test]
