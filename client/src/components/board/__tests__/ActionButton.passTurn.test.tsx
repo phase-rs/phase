@@ -252,7 +252,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it("a controller's own next-turn request does not hide the hold of the seat it controls", () => {
-    // Seat 0 keeps its own "my next turn" request, controls seat 1 (CR 723.5) and
+    // Seat 0 keeps its own "my next turn" request, controls seat 1 (CR 724.5) and
     // installed seat 1's request; seat 1's window holds for the stack object, and
     // the engine publishes the reason to its submitter, seat 0 (the real
     // controller envelope, whose filtered state has no entry for seat 0).
@@ -272,7 +272,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it("the controlled seat gets no cancel button: the engine would withdraw nothing, so the status is a plain note", () => {
-    // Seat 1 is controlled by seat 0 (CR 723.5). Its filtered state keeps the
+    // Seat 1 is controlled by seat 0 (CR 724.5). Its filtered state keeps the
     // controller's request under its own key; the engine publishes no cancel seats.
     const env = passTurnEnvelopes.delegatedControlled;
     expect(envelopeAutoPass(env)[env.viewer]).toBeDefined();

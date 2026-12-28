@@ -198,7 +198,7 @@ fn heart_shaped_herb_returns_the_sacrificed_creature_not_itself() {
     assert_eq!(
         runner.state().monarch,
         Some(P0),
-        "the activating player must become the monarch (CR 725.1)"
+        "the activating player must become the monarch (CR 726.1)"
     );
 }
 

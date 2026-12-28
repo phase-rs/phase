@@ -144,7 +144,7 @@ export interface AttackerStack {
    */
   targets: AttackTarget[];
   /**
-   * CR 732.2a: every member of this stack is in an accepted object-growth loop's
+   * CR 733.2a: every member of this stack is in an accepted object-growth loop's
    * engine-authored "∞ pile", so the picker renders `∞` instead of `×N`. Carried
    * through from `groupByName`'s `isUnboundedPile` (see `derived.unbounded_pile`).
    * Reachable: the pile is a persistent object-id snapshot (`derived_views.rs`
@@ -199,7 +199,7 @@ export function groupAttackers(
   const ringBearerIds = new Set(
     Object.values(state.ring_bearer ?? {}).filter((id): id is ObjectId => id != null),
   );
-  // CR 732.2a: engine-authored ∞-pile membership, threaded so the picker renders
+  // CR 733.2a: engine-authored ∞-pile membership, threaded so the picker renders
   // `∞` like the battlefield (mirrors buildPlayerBattlefieldView in gameStateView.ts).
   const unboundedPileIds = new Set(state.derived?.unbounded_pile ?? []);
 
@@ -222,7 +222,7 @@ export function groupAttackers(
  * Split one name-group into stacks sharing an identical legal-target set. With
  * no `targetsFor` the group stays whole (legacy). Sub-stacks and their members
  * are ascending-id sorted so stepper moves stay deterministic. Each returned
- * stack inherits the group's `isUnboundedPile` (CR 732.2a ∞-pile membership is a
+ * stack inherits the group's `isUnboundedPile` (CR 733.2a ∞-pile membership is a
  * per-name property, independent of the legal-target subdivision).
  */
 function subdivideByTargets(

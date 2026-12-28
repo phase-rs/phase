@@ -1015,7 +1015,7 @@ function StackLabel({ stack, t, hoverProps, counterTouch }: StackLabelProps) {
         <span className="truncate text-sm font-medium text-gray-100">
           {stack.name || t("attackTargetPicker.creatureFallback", { id: stack.ids[0] })}
         </span>
-        {/* CR 732.2a: ∞ badge is count-independent — a single-member pile still
+        {/* CR 733.2a: ∞ badge is count-independent — a single-member pile still
             reads `∞` (mirrors the main board, GroupedPermanent.tsx). */}
         {(stack.isUnboundedPile || stack.count > 1) && (
           <span className="shrink-0 rounded bg-gray-700 px-1 text-[10px] font-bold text-gray-100">
@@ -1032,7 +1032,7 @@ function StackLabel({ stack, t, hoverProps, counterTouch }: StackLabelProps) {
         <div className="mt-0.5 flex flex-wrap gap-1">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (

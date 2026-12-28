@@ -254,7 +254,7 @@ fn hulk_board(name: &str, oracle: &str) -> (GameRunner, ObjectId, ObjectId) {
     (scenario.build(), saga, bears)
 }
 
-/// CR 714.3c + CR 714.2b: advance from P0's upkeep through the draw step, where
+/// CR 715.3c + CR 715.2b: advance from P0's upkeep through the draw step, where
 /// the third lore counter fires chapter III. The 2/2 is the only creature P0
 /// controls, so it is the chapter's target; resolve the stack through the
 /// runner. Returns whether the chapter trigger was on the stack (the reach
@@ -272,7 +272,7 @@ fn fire_chapter_three(runner: &mut GameRunner, saga: ObjectId) -> bool {
     assert_eq!(
         lore_count(runner, saga),
         3,
-        "CR 714.3c must add the third lore counter, firing chapter III"
+        "CR 715.3c must add the third lore counter, firing chapter III"
     );
 
     let mut on_stack = false;

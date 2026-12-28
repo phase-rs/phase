@@ -116,7 +116,7 @@ pub fn remove_object_from_combat(
     state: &mut GameState,
     oid: crate::types::identifiers::ObjectId,
 ) -> bool {
-    // CR 733: read the exact roles being pruned BEFORE the prune, so the journal
+    // CR 734: read the exact roles being pruned BEFORE the prune, so the journal
     // records what this removal actually did, including exact outgoing and
     // incoming attacked-permanent edges. Capture once, before structural prune.
     // An object holding no combat role
@@ -148,7 +148,7 @@ pub fn remove_object_from_combat(
     changed
 }
 
-/// CR 733: Journals one settled CR 506.4 removal through its owning family.
+/// CR 734: Journals one settled CR 506.4 removal through its owning family.
 fn record_combat_membership_removal(
     state: &mut GameState,
     object: ObjectIncarnationRef,
@@ -806,7 +806,7 @@ mod tests {
         assert!(!crate::game::zones::capture_combat_status(&state, orphan).blocking);
     }
 
-    /// CR 733 + CR 509.1g: removing an orphaned blocking creature journals
+    /// CR 734 + CR 509.1g: removing an orphaned blocking creature journals
     /// exactly one removal whose receipt says "blocking, no attacker assigned"
     /// (`Some([])`), and replaying it onto the predecessor reproduces the prune.
     #[test]

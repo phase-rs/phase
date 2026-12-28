@@ -1787,7 +1787,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "The monarch controls enchanted creature" (Fealty to the Realm pattern) ---
-    // CR 303.4e + CR 613.1b + CR 725.5: Aura-based DESIGNATION-anchored
+    // CR 303.4e + CR 613.1b + CR 726.5: Aura-based DESIGNATION-anchored
     // control. Structural twin of the Control Magic arm above — same affected
     // filter (`parse_type_phrase_folding` + `EnchantedBy`, so any future
     // "monarch controls enchanted X" printing parses with no new code), but
@@ -3199,7 +3199,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 723.1a + CR 723.5: search-scoped player control is a non-layer static;
+    // CR 724.1a + CR 724.5: search-scoped player control is a non-layer static;
     // its runtime consumer snapshots the newest applicable authority when the
     // search begins.
     if let Some(def) = parse_control_players_during_own_library_search(&tp, &text) {

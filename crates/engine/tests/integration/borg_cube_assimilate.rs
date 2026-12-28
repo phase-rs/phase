@@ -43,7 +43,7 @@ const BORG_CUBE: &str = "Affinity for artifact creatures\n\
      12+ | Artifact creatures you control have flying.";
 
 fn borg_cube_in_hand(scenario: &mut GameScenario) -> ObjectId {
-    // Printed P/T 6/6 (the CR 721.2b box) and the Spacecraft subtype must be in
+    // Printed P/T 6/6 (the CR 722.2b box) and the Spacecraft subtype must be in
     // place before the Oracle text is applied so Station synthesis sees them.
     scenario
         .add_creature_to_hand_from_oracle(P0, "Borg Cube", 6, 6, "")

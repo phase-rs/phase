@@ -550,7 +550,7 @@ fn a_malformed_order_is_rejected_and_the_prompt_survives() {
     }
 }
 
-/// CR 601.2e + CR 733: the caster may back out of the whole cast from the
+/// CR 601.2e + CR 734: the caster may back out of the whole cast from the
 /// ordering prompt, and the game returns to the moment before the cast was
 /// proposed.
 #[test]
@@ -581,7 +581,7 @@ fn the_caster_can_cancel_the_cast_from_the_ordering_prompt() {
         setup.runner.state().players[P0.0 as usize]
             .hand
             .contains(&setup.spell),
-        "CR 733: the spell returns to hand"
+        "CR 734: the spell returns to hand"
     );
 }
 

@@ -147,7 +147,7 @@ fn setup_bonecrusher_adventure(runner: &mut GameRunner, obj_id: ObjectId) {
 // Test 1: Adventure cast choice from hand
 // ---------------------------------------------------------------------------
 
-/// CR 715.3a: Casting an Adventure card from hand should prompt the player
+/// CR 716.3a: Casting an Adventure card from hand should prompt the player
 /// to choose between creature face and Adventure face.
 #[test]
 fn adventure_cast_stomp_from_hand() {
@@ -183,7 +183,7 @@ fn adventure_cast_stomp_from_hand() {
     );
 }
 
-/// CR 715.3a + CR 118.6a: A land-front Adventure card can be cast as its
+/// CR 716.3a + CR 118.6a: A land-front Adventure card can be cast as its
 /// instant/sorcery face even though the land itself has no mana cost. Lindblum,
 /// Industrial Regency // Mage Siege represents the Final Fantasy Town cycle.
 #[test]
@@ -252,7 +252,7 @@ fn land_front_adventure_offers_only_its_castable_spell_face() {
 // Test 2: Adventure spell resolves to exile
 // ---------------------------------------------------------------------------
 
-/// CR 715.3d: When an Adventure spell resolves, the card goes to exile
+/// CR 716.3d: When an Adventure spell resolves, the card goes to exile
 /// (not graveyard) with AdventureCreature permission.
 #[test]
 fn adventure_exile_on_resolve() {
@@ -315,7 +315,7 @@ fn adventure_exile_on_resolve() {
 // Test 3: Countered Adventure goes to graveyard
 // ---------------------------------------------------------------------------
 
-/// CR 715.3d: If an Adventure spell is countered (moved from stack to graveyard
+/// CR 716.3d: If an Adventure spell is countered (moved from stack to graveyard
 /// without resolving), it goes to graveyard (not exile) and does NOT get
 /// AdventureCreature permission.
 ///
@@ -385,7 +385,7 @@ fn adventure_countered_to_graveyard() {
 // Test 4: Cast creature from exile
 // ---------------------------------------------------------------------------
 
-/// CR 715.3d: A card in exile with AdventureCreature permission can be cast
+/// CR 716.3d: A card in exile with AdventureCreature permission can be cast
 /// as a creature from exile. No face choice is prompted (always creature).
 #[test]
 fn adventure_cast_creature_from_exile() {
@@ -668,7 +668,7 @@ fn bonecrusher_full_flow() {
     // --- Turn 2: Cast creature from exile ---
     add_mana(&mut runner, P0, ManaType::Red, 3);
 
-    // CR 715.3d + CR 305.1: a creature-front adventurer is played from exile by
+    // CR 716.3d + CR 305.1: a creature-front adventurer is played from exile by
     // casting it; the land-play route stays closed to a nonland card.
     let actions = legal_actions(runner.state());
     assert!(
@@ -735,7 +735,7 @@ fn bonecrusher_full_flow() {
 // Test 8: Adventure qualifier uses the cast-time spell record
 // ---------------------------------------------------------------------------
 
-/// CR 715.2a + CR 715.4: A creature spell cast from an Adventure card has the
+/// CR 716.2a + CR 716.4: A creature spell cast from an Adventure card has the
 /// Adventure card's alternative characteristics for the qualifier, even when
 /// the creature face is the face cast. The ordinary-creature cast is the
 /// negative control; the Adventure spell's exile-and-recast path is the
@@ -834,16 +834,16 @@ fn lindblum_resolved_to_exile(
     assert_eq!(
         obj.zone,
         Zone::Exile,
-        "CR 715.3d: the resolved Adventure must be exiled"
+        "CR 716.3d: the resolved Adventure must be exiled"
     );
     assert!(
         obj.card_types.core_types.contains(&CoreType::Land),
-        "CR 715.4: in exile the card has only its land characteristics"
+        "CR 716.4: in exile the card has only its land characteristics"
     );
     assert!(
         obj.casting_permissions
             .contains(&CastingPermission::AdventureCreature),
-        "CR 715.3d: the resolved Adventure must carry its play-from-exile permission"
+        "CR 716.3d: the resolved Adventure must carry its play-from-exile permission"
     );
     assert!(state.stack.is_empty(), "Mage Siege must have resolved");
     assert!(
@@ -895,7 +895,7 @@ fn advance_to_precombat_main_of(runner: &mut GameRunner, player: PlayerId) {
     }
 }
 
-/// CR 715.3d + CR 116.2a: after Mage Siege resolves, its owner may play the
+/// CR 716.3d + CR 116.2a: after Mage Siege resolves, its owner may play the
 /// exiled Lindblum as a land: the land special action is offered to the player
 /// and the AI, never a cast (CR 305.1), and it enters tapped from its own
 /// "This land enters tapped." (CR 614.1d) as the turn's land play.
@@ -909,7 +909,7 @@ fn land_front_adventure_is_playable_as_a_land_from_exile() {
     let actions = legal_actions(runner.state());
     assert!(
         actions.contains(&play),
-        "CR 715.3d: the exiled land-front Adventure must be playable as a land; legal actions: {actions:?}"
+        "CR 716.3d: the exiled land-front Adventure must be playable as a land; legal actions: {actions:?}"
     );
     assert!(
         actions.contains(&play_mountain),
@@ -961,7 +961,7 @@ fn land_front_adventure_is_playable_as_a_land_from_exile() {
     );
 }
 
-/// CR 305.2b + CR 715.3d: the exiled land-front Adventure obeys the normal land
+/// CR 305.2b + CR 716.3d: the exiled land-front Adventure obeys the normal land
 /// allowance; once the turn's land drop is used it can't be played.
 #[test]
 fn exiled_land_front_adventure_respects_the_used_land_drop() {
@@ -1031,7 +1031,7 @@ fn exiled_land_front_adventure_waits_for_an_empty_stack() {
     assert_eq!(committed.state().objects[&lindblum].zone, Zone::Exile);
 }
 
-/// CR 305.3 + CR 715.3d: only that player (who cast Mage Siege, here also its
+/// CR 305.3 + CR 716.3d: only that player (who cast Mage Siege, here also its
 /// owner) may play it, and only on their own turn; the permission lasts for as long as the card remains exiled, so
 /// it is still usable on the owner's next turn.
 #[test]
@@ -1057,7 +1057,7 @@ fn exiled_land_front_adventure_is_played_only_on_its_owners_turn() {
     );
     assert!(
         !actions.contains(&play),
-        "CR 715.3d: only that player may play the exiled card, not the opponent"
+        "CR 716.3d: only that player may play the exiled card, not the opponent"
     );
 
     runner
@@ -1094,7 +1094,7 @@ fn exiled_land_front_adventure_is_played_only_on_its_owners_turn() {
     let actions = legal_actions(runner.state());
     assert!(
         actions.contains(&play),
-        "CR 715.3d: the permission lasts while the card remains exiled; legal actions: {actions:?}"
+        "CR 716.3d: the permission lasts while the card remains exiled; legal actions: {actions:?}"
     );
     runner
         .act(play)

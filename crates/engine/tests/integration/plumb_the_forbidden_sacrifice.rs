@@ -1970,7 +1970,7 @@ fn exile_effects_do_not_multiply_the_search_for_an_order() {
     }
 }
 
-/// CR 601.2h + CR 733.1: the search takes no longer for a cast that can't be paid. Two Banisher
+/// CR 601.2h + CR 734.1: the search takes no longer for a cast that can't be paid. Two Banisher
 /// Priests ("When this creature enters, exile target creature an opponent controls until this
 /// creature leaves the battlefield.") hold P1's Angels of Jubilation ("Players can't pay life or
 /// sacrifice creatures to cast spells or activate abilities."), so nothing can be sacrificed once
@@ -2127,7 +2127,7 @@ fn finish_turn(runner: &mut GameRunner) {
     panic!("the turn doesn't end: {:?}", runner.state().waiting_for);
 }
 
-/// CR 616.1 + CR 733.1: before the first sacrifice, P0 already had to choose for another payment:
+/// CR 616.1 + CR 734.1: before the first sacrifice, P0 already had to choose for another payment:
 /// what exiles the card that is discarded for Thrill of Possibility, whether Winding Constrictor or
 /// Vorinclex changes the counters for Cinder Strike first ("As an additional cost to cast this
 /// spell, you may blight 1."), what exiles Lotus Petal, or whether Furnace of Rath or Torbran is
@@ -2201,7 +2201,7 @@ fn a_cast_is_not_reversed_into_the_middle_of_another_payment() {
     }
 }
 
-/// CR 616.1 + CR 733.1: a payment waits because two effects could change it. P3 controls one of them
+/// CR 616.1 + CR 734.1: a payment waits because two effects could change it. P3 controls one of them
 /// and concedes, and the other one finishes the payment as part of the concession. That is the
 /// discard for Thrill of Possibility, or the blight for Cinder Strike. For Kaervek's Spite it is the
 /// sacrifice of Lotus Petal, after which the automatic payment also spends the mana, before P0
@@ -2292,7 +2292,7 @@ fn a_cast_is_not_reversed_without_a_payment_that_a_concession_finished() {
     }
 }
 
-/// CR 601.2g + CR 733.1: what is left of a mana ability doesn't pay for the spell. P0 sacrifices
+/// CR 601.2g + CR 734.1: what is left of a mana ability doesn't pay for the spell. P0 sacrifices
 /// Lotus Petal ("{T}, Sacrifice this artifact: Add one mana of any color.") for Village Rites and
 /// has to choose whether Rest in Peace or P3's Leyline of the Void exiles it. P3 concedes instead,
 /// and the Petal is exiled as part of the concession. When P0 pays by hand, the mana stays in the
@@ -2361,7 +2361,7 @@ fn a_mana_ability_that_a_concession_finished_does_not_pay_for_the_spell() {
     }
 }
 
-/// CR 733.1: P0 casts Village Rites with Omniscience ("You may cast spells from your hand without
+/// CR 734.1: P0 casts Village Rites with Omniscience ("You may cast spells from your hand without
 /// paying their mana costs."). The game is saved and loaded at the choice for Hill Giant or for the
 /// Bears, and then P2 concedes. A current save has the inverse of the whole cast. An earlier
 /// version began the inverse only with the answer for Hill Giant, in the middle of the payment, so

@@ -108,7 +108,7 @@ pub struct AiSession {
     /// Scoring drafts awaiting root selection. These are never durable routes:
     /// selection atomically transfers only the chosen root's certificate.
     pub(crate) pact_proposals: Arc<RwLock<PactPlanProposals>>,
-    /// CR 732.2c: the answer a responder that shortened to its zero place plays there, one action
+    /// CR 733.2c: the answer a responder that shortened to its zero place plays there, one action
     /// per decision.
     pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, OwedSteps<GameAction>>>>,
     /// Casts taken back this turn. An AI-pathology safeguard, not a game rule: the
