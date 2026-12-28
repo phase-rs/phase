@@ -1771,7 +1771,6 @@ per-player target announcement.
 - Gliding Licid
 - Glimpse of Tomorrow
 - Goblin Machinist
-- Goblin Ringleader
 - Goblin Swine-Rider
 - Goldmane Griffin
 - Grave Defiler
