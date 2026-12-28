@@ -72,6 +72,7 @@ fn swans_followup_draws_for_damage_sources_controller() {
             source: None,
             applied: HashSet::new(),
             event_source: Some(damage_source),
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
             damage_offered: None,
@@ -81,6 +82,7 @@ fn swans_followup_draws_for_damage_sources_controller() {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
+            interrupted_draw: None,
         },
         ResidentDrainPolicy::Replace,
     );

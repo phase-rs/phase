@@ -6672,14 +6672,88 @@ fn trigger_dies() {
 }
 
 #[test]
-fn trigger_combat_damage_to_player() {
-    let def = parse_trigger_line(
-        "Whenever Eye Collector deals combat damage to a player, each player mills a card.",
-        "Eye Collector",
+fn printed_combat_damage_recipients() {
+    for (name, line, recipient) in [
+        (
+            "Eye Collector",
+            "Whenever this creature deals combat damage to a player, each player mills a card. (Each player puts the top card of their library into their graveyard.)",
+            TargetFilter::Player,
+        ),
+        (
+            "Coastal Piracy",
+            "Whenever a creature you control deals combat damage to an opponent, you may draw a card.",
+            opponent_player_filter(),
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::DamageDone);
+        assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+        assert_eq!(def.valid_target, Some(recipient));
+    }
+}
+
+#[test]
+fn delayed_player_recipient_ends_at_a_clause_boundary() {
+    // Synthetic tails: no printed delayed trigger continues past "to that
+    // player". The nearest printed card, Great Train Heist ("... deals combat
+    // damage to that player this turn, ..."), ends the clause there.
+    assert!(parse_damage_to_that_player(" to that player,").is_ok());
+    assert!(parse_damage_to_that_player(" to that player's creatures").is_err());
+    assert!(parse_damage_to_that_player(" to that player or a planeswalker").is_err());
+}
+
+#[test]
+fn great_train_heist_binds_combat_damage_to_the_chosen_opponent() {
+    let parsed = parse_oracle_text(
+        "Spree (Choose one or more additional costs.)
++ {2}{R} — Untap all creatures you control. If it's your combat phase, there is an additional combat phase after this phase.
++ {2} — Creatures you control get +1/+0 and gain first strike until end of turn.
++ {R} — Choose target opponent. Whenever a creature you control deals combat damage to that player this turn, create a tapped Treasure token.",
+        "Great Train Heist",
+        &["Spree".to_string()],
+        &["Instant".to_string()],
+        &[],
     );
-    assert_eq!(def.mode, TriggerMode::DamageDone);
-    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
-    assert_eq!(def.valid_target, Some(TargetFilter::Player));
+    assert_eq!(parsed.modal.unwrap().mode_count, 3);
+    assert_eq!(parsed.abilities.len(), 3);
+    let mode = &parsed.abilities[2];
+    assert_no_unimplemented(mode);
+    assert!(
+        matches!(mode.effect.as_ref(), Effect::TargetOnly { target } if *target == opponent_player_filter())
+    );
+    assert!(!mode.optional_targeting);
+    let watch = mode.sub_ability.as_deref().unwrap();
+    assert!(watch.sub_ability.is_none());
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::WheneverEvent { trigger, expiry },
+        effect,
+        ..
+    } = watch.effect.as_ref()
+    else {
+        panic!("expected recurring damage trigger, got {:?}", watch.effect);
+    };
+    assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert!(!trigger.batched);
+    assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly);
+    let source = TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You));
+    assert_eq!(trigger.valid_source.as_ref(), Some(&source));
+    assert_eq!(trigger.valid_target, Some(TargetFilter::ParentTarget));
+    assert!(matches!(effect.effect.as_ref(), Effect::Token {
+        name, tapped: true, count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller, ..
+    } if name == "Treasure"));
+
+    // Synthetic printed scope. The nearest printed card, Great Train Heist,
+    // uses this head only in a delayed trigger.
+    let (_, printed) = parse_trigger_condition(
+        "a creature you control deals combat damage to that player",
+        &mut ParseContext::default(),
+    );
+    assert_eq!(printed.mode, TriggerMode::DamageDone);
+    assert_eq!(printed.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(printed.valid_source, Some(source));
+    assert_eq!(printed.valid_target, None);
 }
 
 #[test]
@@ -9709,7 +9783,10 @@ fn walker_short_counter_ajani_resolute() {
     );
     assert!(!has_unimplemented(token_execute));
 
-    let Effect::CreateEmblem { statics, triggers } = minus_ten.effect.as_ref() else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = minus_ten.effect.as_ref()
+    else {
         panic!("expected an emblem, got {:?}", minus_ten.effect);
     };
     assert!(triggers.is_empty());
@@ -17861,6 +17938,81 @@ fn extract_if_condition_first_time_tapped_pattern() {
     assert_eq!("untap it", cleaned);
 }
 
+/// CR 603.4 + CR 508.1f: Verity Circle and Rhoda, Geist Avenger. The
+/// intervening-if is hoisted to the trigger and the effect survives it.
+#[test]
+fn becomes_tapped_not_declared_as_attacker_triggers_parse() {
+    let not_declared = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::TappedByAttackDeclaration),
+    });
+    let opponents_creature = Some(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::Opponent),
+    ));
+
+    let verity = parse_trigger_line(
+        "Whenever a creature an opponent controls becomes tapped, if it isn't being declared as an attacker, you may draw a card.",
+        "Verity Circle",
+    );
+    assert_eq!(verity.mode, TriggerMode::Taps);
+    assert_eq!(verity.valid_card, opponents_creature);
+    assert_eq!(verity.condition, not_declared);
+    let draw = verity.execute.as_deref().expect("effect survives");
+    assert!(draw.optional);
+    assert!(
+        matches!(*draw.effect, Effect::Draw { .. }),
+        "{:?}",
+        draw.effect
+    );
+
+    let rhoda = parse_trigger_line(
+        "Whenever a creature an opponent controls becomes tapped, if it isn't being declared as an attacker, put a +1/+1 counter on Rhoda.",
+        "Rhoda, Geist Avenger",
+    );
+    assert_eq!(rhoda.mode, TriggerMode::Taps);
+    assert_eq!(rhoda.valid_card, opponents_creature);
+    assert_eq!(rhoda.condition, not_declared);
+    let counter = rhoda.execute.as_deref().expect("effect survives");
+    assert!(
+        matches!(
+            *counter.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "{:?}",
+        counter.effect
+    );
+}
+
+/// CR 508.1f: every "it" copula, in both polarities. A longer clause is left
+/// alone.
+#[test]
+fn extract_if_condition_declared_as_attacker_copulas() {
+    let declared = TriggerCondition::TappedByAttackDeclaration;
+    let not_declared = TriggerCondition::Not {
+        condition: Box::new(declared.clone()),
+    };
+    for (copula, expected) in [
+        ("it isn't", &not_declared),
+        ("it\u{2019}s not", &not_declared),
+        ("it is not", &not_declared),
+        ("it's", &declared),
+        ("it is", &declared),
+    ] {
+        let (cleaned, condition) = super::extract_if_condition(&format!(
+            "if {copula} being declared as an attacker, draw a card."
+        ));
+        assert_eq!(condition.as_ref(), Some(expected), "{copula}");
+        assert_eq!(cleaned, "draw a card", "{copula}");
+    }
+
+    let (_, condition) = super::extract_if_condition(
+        "if it isn't being declared as an attacker this turn, draw a card.",
+    );
+    assert_eq!(condition, None);
+}
+
 /// CR 603.2e + CR 701.26 + issue #5325: Captain America, Living Legend — the
 /// "during your turn" restriction on the "becomes tapped" trigger event (CR
 /// 603.2e), embedded ahead of the first-time intervening-if (CR 603.4), must
@@ -21310,7 +21462,7 @@ fn trigger_unless_intervening_controls_creature() {
 /// instruction. Splitskin Doll, verbatim Oracle text (Scryfall).
 ///
 /// The ", then " branch of `unless_binds_to_later_instruction` is covered by
-/// printed cards in `oracle_effect/tests.rs`: `cyclone_paid_continuation_fails_closed`
+/// printed cards in `oracle_effect/tests.rs`: `cyclone_payment_gates_damage_per_wind_counter`
 /// and `phantasmal_sphere_unless_binds_to_the_sacrifice`.
 #[test]
 fn trigger_unless_bound_to_later_instruction_is_not_hoisted() {
@@ -26977,7 +27129,9 @@ fn trigger_as_transforms_into_self_grants_emblem() {
 
     let execute = t.execute.as_deref().expect("Super Nova execute body");
     match execute.effect.as_ref() {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(statics.is_empty(), "got {statics:?}");
             assert_eq!(triggers.len(), 1, "got {triggers:?}");
             let granted = &triggers[0];
@@ -27278,20 +27432,83 @@ fn as_transforms_into_with_unreadable_body_stays_coverage_red() {
 
 // ── Work Item 5: Tap Opponent's Creature ──────────────────────
 
+/// CR 701.26a + CR 603.2c: the printed "whenever you tap" lines. "Untapped" is not
+/// part of the filter, which is read after the tap.
 #[test]
 fn trigger_you_tap_opponent_creature() {
-    let def = parse_trigger_line(
-        "Whenever you tap an untapped creature an opponent controls, you gain 1 life.",
-        "Hylda of the Icy Crown",
+    for (name, line, batched) in [
+        (
+            "Hylda of the Icy Crown",
+            "Whenever you tap an untapped creature an opponent controls, you may pay {1}. When you do, choose one —\n• Create a 4/4 white and blue Elemental creature token.\n• Put a +1/+1 counter on each creature you control.\n• Scry 2, then draw a card.",
+            false,
+        ),
+        (
+            "Icewrought Sentry",
+            "Whenever you tap an untapped creature an opponent controls, this creature gets +2/+1 until end of turn.",
+            false,
+        ),
+        (
+            "Solitary Sanctuary",
+            "Whenever you tap an untapped creature an opponent controls, put a +1/+1 counter on target creature you control.",
+            false,
+        ),
+        (
+            "Sharae of Numbing Depths",
+            "Whenever you tap one or more untapped creatures your opponents control, draw a card. This ability triggers only once each turn.",
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::Taps, "{name}");
+        assert_eq!(
+            def.valid_card,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent)
+            )),
+            "{name}"
+        );
+        assert_eq!(def.valid_target, Some(TargetFilter::Controller), "{name}");
+        assert_eq!(def.batched, batched, "{name}");
+        assert_eq!(
+            matches!(def.constraint, Some(TriggerConstraint::OncePerTurn { .. })),
+            batched,
+            "{name}"
+        );
+        let execute = def.execute.as_deref().expect(name);
+        assert!(
+            !matches!(execute.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{name}: {:?}",
+            execute.effect
+        );
+    }
+}
+
+/// Neighbors of the "you tap" arm keep their own readings.
+#[test]
+fn trigger_you_tap_neighbors_are_unchanged() {
+    let wake = parse_trigger_line(
+        "Whenever you tap a land for mana, add one mana of any type that land produced.",
+        "Mirari's Wake",
     );
-    assert_eq!(def.mode, TriggerMode::Taps);
-    assert!(matches!(
-        def.valid_card,
-        Some(TargetFilter::Typed(TypedFilter {
-            controller: Some(ControllerRef::Opponent),
-            ..
-        }))
-    ));
+    assert_eq!(wake.mode, TriggerMode::TapsForMana);
+
+    for (name, line, batched) in [
+        (
+            "Gideon's Avenger",
+            "Whenever a creature an opponent controls becomes tapped, put a +1/+1 counter on this creature.",
+            false,
+        ),
+        (
+            "Deeproot Pilgrimage",
+            "Whenever one or more nontoken Merfolk you control become tapped, create a 1/1 blue Merfolk creature token with hexproof.",
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::Taps, "{name}");
+        assert_eq!(def.valid_target, None, "{name}");
+        assert_eq!(def.batched, batched, "{name}");
+    }
 }
 
 // ── Work Item 6: Expend Triggers ──────────────────────────────
@@ -53297,7 +53514,140 @@ fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
             expected_scope,
             "{head}"
         );
+        // Only a head that fires once for all of its opponents introduces them together.
+        assert_eq!(
+            plural_opponent_antecedent_for_condition(&parsed).is_some(),
+            grouping == WholeBatch,
+            "{head}"
+        );
     }
+}
+
+/// CR 603.2c + CR 608.2c: "each of those opponents" names the opponents the
+/// "one or more ... deal damage to your opponents" head introduces, so the exile
+/// fans out over the triggering players and "those cards" are the cards it exiled.
+#[test]
+fn breeches_exiles_from_each_opponent_its_trigger_head_introduced() {
+    // Verbatim MTGJSON Oracle text from data/mtgjson/AtomicCards.json.
+    const BODY: &str = "Exile the top card of each of those opponents' libraries. You may play \
+those cards this turn, and you may spend mana as though it were mana of any color to cast those spells.";
+    const BREECHES: &str = "Menace\nWhenever one or more Pirates you control deal damage to your \
+opponents, exile the top card of each of those opponents' libraries. You may play those cards this \
+turn, and you may spend mana as though it were mana of any color to cast those spells.\nPartner \
+(You can have two commanders if both have partner.)";
+    let is_library_fallback =
+        |warning: &OracleDiagnostic| matches!(warning, OracleDiagnostic::TargetFallback { .. });
+    let grants_the_exiled_cards = |def: &AbilityDefinition| {
+        matches!(
+            def.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    duration: Duration::UntilEndOfTurn,
+                    mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                    ..
+                },
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    };
+
+    let parsed = parse_oracle_text(
+        BREECHES,
+        "Breeches, Brazen Plunderer",
+        &["Menace".into(), "Partner".into()],
+        &["Creature".into()],
+        &["Goblin".into(), "Pirate".into()],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let body = parsed.triggers[0].execute.as_deref().expect("trigger body");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+    assert_eq!(body.player_scope, Some(PlayerFilter::TriggeringPlayer));
+    let grant = body.sub_ability.as_deref().expect("the play permission");
+    assert!(grants_the_exiled_cards(grant), "{grant:?}");
+    assert_eq!(grant.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(grant.player_scope, None, "one grant, to the controller");
+    assert!(!parsed.parse_warnings.iter().any(is_library_fallback));
+
+    // No printed card has these sentences without such a head; Breeches, Brazen
+    // Plunderer is the nearest. With no head to introduce "those opponents" they bind
+    // nobody: the exile keeps its reported fallback, and the grant clause still parses.
+    let headless = parse_oracle_text(BODY, "Headless", &[], &["Sorcery".into()], &[]);
+    let [spell] = headless.abilities.as_slice() else {
+        panic!("expected one spell ability, got {:?}", headless.abilities);
+    };
+    assert!(
+        matches!(
+            spell.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        ),
+        "{spell:?}"
+    );
+    assert_eq!(spell.player_scope, None);
+    assert!(headless.parse_warnings.iter().any(is_library_fallback));
+    assert!(spell
+        .sub_ability
+        .as_deref()
+        .is_some_and(grants_the_exiled_cards));
+
+    // No printed card has this two-card form; Breeches, Brazen Plunderer is the
+    // nearest. The count comes through the same library-owner row.
+    let two = parse_oracle_text(
+        "Whenever one or more Pirates you control deal damage to your opponents, exile the top \
+two cards of each of those opponents' libraries.",
+        "Plunderer",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let [trigger] = two.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", two.triggers);
+    };
+    let body = trigger.execute.as_deref().expect("the trigger body");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 2 },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+    assert_eq!(body.player_scope, Some(PlayerFilter::TriggeringPlayer));
+}
+
+/// CR 603.2c: the mode and the recipient each gate the plural antecedent. No
+/// printed head has these two shapes; Breeches, Brazen Plunderer is the nearest.
+#[test]
+fn plural_opponent_antecedent_needs_the_batched_mode_and_an_opponent_recipient() {
+    let (_, head) = parse_trigger_condition(
+        "whenever one or more pirates you control deal damage to your opponents",
+        &mut ParseContext::default(),
+    );
+    assert!(plural_opponent_antecedent_for_condition(&head).is_some());
+
+    let mut other_mode = head.clone();
+    other_mode.mode = TriggerMode::DamageDone;
+    assert!(plural_opponent_antecedent_for_condition(&other_mode).is_none());
+
+    let mut any_player = head;
+    any_player.valid_target = Some(TargetFilter::Player);
+    assert!(plural_opponent_antecedent_for_condition(&any_player).is_none());
 }
 
 #[test]
@@ -53758,6 +54108,59 @@ fn intervening_kicker_etb_payment_grammar() {
         );
     }
     assert!(parse_additional_cost_intervening_if("if he was kicked,", false).is_err());
+
+    // "that spell" names the cast spell, on any trigger source.
+    for (clause, same_as) in [
+        ("if that spell was kicked,", "if it was kicked,"),
+        ("if that spell was kicked twice,", "if it was kicked twice,"),
+        ("if that spell was bargained,", "if it was bargained,"),
+    ] {
+        assert_eq!(
+            parse_additional_cost_intervening_if(clause, false).unwrap(),
+            parse_additional_cost_intervening_if(same_as, false).unwrap(),
+            "{clause}"
+        );
+    }
+    // CR 702.33f: the linked kicker wording is about the object's own kicker.
+    assert!(parse_additional_cost_intervening_if(
+        "if that spell was kicked with its {2}{U} kicker,",
+        false
+    )
+    .is_err());
+}
+
+#[test]
+fn kicked_cast_spell_clause_is_a_trigger_condition() {
+    for (name, text) in [
+        (
+            "Hallar, the Firefletcher",
+            "Whenever you cast a spell, if that spell was kicked, put a +1/+1 counter on Hallar, then Hallar deals damage equal to the number of +1/+1 counters on it to each opponent.",
+        ),
+        (
+            "Bloodstone Goblin",
+            "Whenever you cast a spell, if that spell was kicked, this creature gets +1/+1 and gains menace until end of turn.",
+        ),
+    ] {
+        let trigger = parse_trigger_line(text, name);
+        assert_eq!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                origin: None,
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            }),
+            "{name}"
+        );
+        let mut link = trigger.execute.as_deref();
+        assert!(link.is_some(), "{name}: trigger body");
+        while let Some(ability) = link {
+            assert_eq!(ability.condition, None, "{name}");
+            link = ability.sub_ability.as_deref();
+        }
+    }
 }
 
 #[test]
@@ -54736,4 +55139,398 @@ fn trailing_shares_quality_condition_is_not_hoisted() {
     assert_eq!(defs.len(), 1);
     assert!(defs[0].condition.is_none());
     assert!(format!("{:?}", defs[0].execute).contains("LastRevealed"));
+}
+
+/// The object references of a card's first trigger's effect chain, in AST order
+/// (`target`, `affected`, `damage_source`), for a card that parses in full.
+fn first_trigger_referents(name: &str, core_type: &str, text: &str) -> Vec<String> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map {
+                    if ["target", "affected", "damage_source"].contains(&key.as_str()) {
+                        // A tagged filter, or a bare enum such as `damage_source`.
+                        let kind = inner.get("type").unwrap_or(inner);
+                        if let Some(kind) = kind.as_str() {
+                            out.push(format!("{key}={kind}"));
+                        }
+                    }
+                    walk(inner, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let trigger = parsed.triggers.first().expect("a trigger");
+    let body = trigger.execute.as_deref().expect("a trigger body");
+    let value = serde_json::to_value(body).unwrap();
+    assert!(
+        !value.to_string().contains("\"Unimplemented\""),
+        "{name}: {value}"
+    );
+    let mut out = Vec::new();
+    walk(&value, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn pronoun_names_the_source_the_condition_names_after_the_event_object() {
+    const HEROIC: &str = "Heroic \u{2014} Whenever you cast a spell that targets this creature, put a +1/+1 counter on it.";
+    for (name, core_type, text, expected) in [
+        ("Fabled Hero", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Lagonna-Band Trailblazer", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Sage of Hours", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Bloodcrazed Hoplite", "Creature", HEROIC, vec!["target=SelfRef"]),
+        (
+            "Vamping Vampire",
+            "Creature",
+            "Whenever you cast a spell while this card is exiled, put a stall counter on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Romulan Bird-of-Prey",
+            "Artifact",
+            "Whenever you cast a noncreature spell, if this Spacecraft isn't a creature, put two charge counters on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Legolas, Counter of Kills",
+            "Creature",
+            "Whenever you scry, if Legolas is tapped, you may untap it. Do this only once each turn.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Opal Titan",
+            "Enchantment",
+            "When an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 4/4 Giant creature with protection from each of that spell's colors.",
+            vec!["affected=SelfRef"],
+        ),
+        (
+            "Lurking Skirge",
+            "Enchantment",
+            "When a creature is put into an opponent's graveyard from the battlefield, if this permanent is an enchantment, it becomes a 3/2 Phyrexian Imp creature with flying.",
+            vec!["affected=SelfRef"],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+
+    let stag = parse_oracle_text(
+        "Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.\nWhenever you play a land, if this permanent is a creature, it becomes an enchantment.",
+        "Hidden Stag",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert_eq!(stag.triggers.len(), 2);
+    for trigger in &stag.triggers {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = trigger.execute.as_deref().unwrap().effect.as_ref()
+        else {
+            panic!("expected an animation, got {trigger:?}");
+        };
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+    }
+}
+
+#[test]
+fn pronoun_still_names_the_event_object_where_the_card_means_it() {
+    for (name, core_type, text, expected) in [
+        (
+            "Lucky Clover",
+            "Artifact",
+            "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Fury Storm",
+            "Instant",
+            "When you cast this spell, copy it for each time you've cast your commander from the command zone this game. You may choose new targets for the copies.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Kalamax, the Stormsire",
+            "Creature",
+            "Whenever you cast your first instant spell each turn, if Kalamax is tapped, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Taigam, Ojutai Master",
+            "Creature",
+            "Whenever you cast an instant or sorcery spell from your hand, if Taigam attacked this turn, that spell gains rebound.",
+            vec!["affected=ParentTarget", "target=TriggeringSource"],
+        ),
+        (
+            "Fire Lord Azula",
+            "Creature",
+            "Whenever you cast a spell while Fire Lord Azula is attacking, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Speedball, New Warrior",
+            "Creature",
+            "Whenever a player casts a spell that targets Speedball, he gets +2/+2 until end of turn. You may choose new targets for that spell.",
+            vec!["target=SelfRef", "target=TriggeringSource"],
+        ),
+        (
+            "Barbflare Gremlin",
+            "Creature",
+            "Whenever a player taps a land for mana, if this creature is tapped, that player adds one mana of any type that land produced. Then that land deals 1 damage to that player.",
+            vec!["damage_source=TriggeringSource", "target=TriggeringPlayer"],
+        ),
+        (
+            "Dread Slaver",
+            "Creature",
+            "Whenever a creature dealt damage by this creature this turn dies, return it to the battlefield under your control. That creature is a black Zombie in addition to its other colors and types.",
+            vec![
+                "affected=ParentTarget",
+                "target=TriggeringSource",
+                "target=TriggeringSource",
+            ],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+// CR 205.1a + #9648: an animation here keeps the Enchantment type it should
+// replace, so these bodies keep their old binding until it does not.
+#[test]
+fn animations_that_would_repeat_on_a_kept_enchantment_type_are_held_back() {
+    // A size read from the cast spell would be reset by every later spell.
+    let sentry = "When an opponent casts a spell, if this permanent is an enchantment, it becomes an Illusion creature with power and toughness each equal to that spell's mana value.";
+    assert_eq!(
+        first_trigger_referents("Veiled Sentry", "Enchantment", sentry),
+        vec!["affected=TriggeringSource"],
+    );
+    let parsed = parse_oracle_text(sentry, "Veiled Sentry", &[], &["Enchantment".into()], &[]);
+    let body = format!("{:?}", parsed.triggers[0].execute);
+    assert!(body.contains("SetPowerDynamic"), "{body}");
+    assert!(body.contains("EventSource"), "{body}");
+
+    // CR 603.8: a state trigger would fire again without end.
+    for (name, text) in [
+        ("Hidden Predators", "When an opponent controls a creature with power 4 or greater, if this permanent is an enchantment, it becomes a 4/4 Beast creature."),
+        ("Lurking Jackals", "When an opponent has 10 or less life, if this permanent is an enchantment, it becomes a 3/2 Jackal creature."),
+        ("Opal Avenger", "When you have 10 or less life, if this permanent is an enchantment, it becomes a 3/5 Soldier creature."),
+        ("Veiled Crocodile", "When a player has no cards in hand, if this permanent is an enchantment, it becomes a 4/4 Crocodile creature."),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, "Enchantment", text),
+            vec!["affected=TriggeringSource"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn condition_names_source_reads_source_leaves_only() {
+    let source_leaves = [
+        TriggerCondition::SourceMatchesFilter {
+            filter: TargetFilter::Any,
+        },
+        TriggerCondition::SourceIsTapped,
+        TriggerCondition::SourceInZone { zone: Zone::Exile },
+        TriggerCondition::SourceIsAttacking { player: None },
+        TriggerCondition::SourceIsTransformed,
+        TriggerCondition::SourceIsFaceUp,
+        TriggerCondition::SourceIsFaceDown,
+        TriggerCondition::SourceIsHarnessed,
+        TriggerCondition::SourceEnteredThisTurn,
+        TriggerCondition::SourceAttackedThisCombat,
+        TriggerCondition::SourceBlockedThisCombat,
+    ];
+    for leaf in source_leaves {
+        let nested = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Or {
+                    conditions: vec![TriggerCondition::Not {
+                        condition: Box::new(TriggerCondition::EventTime {
+                            condition: Box::new(leaf.clone()),
+                        }),
+                    }],
+                },
+            ],
+        };
+        assert!(condition_names_source(&leaf), "{leaf:?}");
+        assert!(condition_names_source(&nested), "{nested:?}");
+    }
+    // These mention the source but describe the event's object.
+    for leaf in [
+        TriggerCondition::DealtDamageBySourceThisTurn,
+        TriggerCondition::DealtDamageThisTurnBySource {
+            source: TargetFilter::SelfRef,
+        },
+        TriggerCondition::PlacedByAbilitySource,
+        TriggerCondition::LostLife,
+    ] {
+        assert!(!condition_names_source(&leaf), "{leaf:?}");
+    }
+}
+
+/// The root and the move of a trigger whose controller picks one of its event's
+/// objects, or `None` for any other body.
+fn event_batch_pick(def: &TriggerDefinition) -> Option<(Zone, &AbilityDefinition)> {
+    let root = def.execute.as_deref()?;
+    match root.effect.as_ref() {
+        Effect::ChooseFromZone {
+            count: 1,
+            zone,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            ..
+        } => Some((*zone, root.sub_ability.as_deref().expect("the move"))),
+        _ => None,
+    }
+}
+
+/// CR 608.2c + CR 608.2d: each axis of "[you may] exile/return/put one of
+/// them/those [noun]" is accepted, and every other count or selection is not.
+#[test]
+fn event_batch_pick_head_reads_one_chosen_member() {
+    for may in ["", "you may "] {
+        for verb in ["exile", "return", "put"] {
+            for group in ["them", "those", "those cards", "those creatures"] {
+                for tail in ["", ".", " from your graveyard. if you do, draw a card."] {
+                    let text = format!("{may}{verb} one of {group}{tail}");
+                    assert!(event_batch_pick_head(&text).is_ok(), "{text}");
+                }
+            }
+        }
+    }
+    for text in [
+        "exile two of them",
+        "exile up to one of them",
+        "exile any number of them",
+        "exile one of them at random",
+        "return one of those cards at random to your hand",
+        "exile that creature",
+        "you may sacrifice one of them",
+        "look at that many cards from the top of your library. you may put one of them into your hand.",
+        "that creature loses all abilities until end of turn",
+        "that creature doesn't untap during its controller's next untap step",
+        "destroy both creatures",
+    ] {
+        assert!(event_batch_pick_head(text).is_err(), "{text}");
+    }
+}
+
+/// CR 603.2c + CR 608.2d: the printed cards of the class. The choice is the root
+/// and keeps the "may"; the move reads the pick; printed riders follow the move.
+#[test]
+fn batched_trigger_moving_one_of_them_is_a_resolution_pick() {
+    for (name, text, zone, optional, riders) in [
+        (
+            "Godsend",
+            "Whenever equipped creature blocks or becomes blocked by one or more creatures, you may exile one of those creatures.",
+            Zone::Battlefield,
+            true,
+            false,
+        ),
+        (
+            "Colossal Grave-Reaver",
+            "Whenever one or more creature cards are put into your graveyard from your library, put one of them onto the battlefield.",
+            Zone::Graveyard,
+            false,
+            false,
+        ),
+        (
+            "Rinoa, Angel Wing",
+            "Whenever one or more attacking creatures you control die, you may return one of them to the battlefield tapped under its owner's control with a flying counter on it. Do this only once each turn.",
+            Zone::Graveyard,
+            true,
+            false,
+        ),
+        (
+            "Kaito, Dancing Shadow",
+            "Whenever one or more creatures you control deal combat damage to a player, you may return one of them to its owner's hand. If you do, you may activate loyalty abilities of Kaito twice this turn rather than only once.",
+            Zone::Battlefield,
+            true,
+            true,
+        ),
+        (
+            "Conspiracy Theorist",
+            "Whenever you discard one or more nonland cards, you may exile one of them from your graveyard. If you do, you may cast it this turn.",
+            Zone::Graveyard,
+            true,
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(text, name);
+        let root = def.execute.as_deref().expect("a body");
+        let (pool, moved) =
+            event_batch_pick(&def).unwrap_or_else(|| panic!("{name}: {:?}", root.effect));
+        assert_eq!(pool, zone, "{name}");
+        assert_eq!((def.optional, root.optional), (optional, optional), "{name}");
+        assert!(!moved.optional, "{name}: one offer only");
+        match moved.effect.as_ref() {
+            Effect::ChangeZone { origin, target, .. } => {
+                assert_eq!(*origin, Some(zone), "{name}");
+                assert_eq!(*target, TargetFilter::ParentTarget, "{name}");
+            }
+            Effect::Bounce { target, .. } => {
+                assert_eq!(*target, TargetFilter::ParentTarget, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(moved.sub_ability.is_some(), riders, "{name}");
+        if let Some(rider) = moved.sub_ability.as_deref() {
+            assert!(
+                rider
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::is_optional_effect_performed),
+                "{name}: the rider keeps its \"If you do\""
+            );
+        }
+    }
+}
+
+/// Bodies that name another group, another action or a single object keep their
+/// own parse. Zurgo and Ojutai's is a known misparse that this only leaves alone.
+#[test]
+fn other_group_and_singular_trigger_bodies_are_not_event_batch_picks() {
+    for (name, text) in [
+        (
+            "Zurgo and Ojutai",
+            "Whenever one or more Dragons you control deal combat damage to a player or battle, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may return one of those Dragons to its owner's hand.",
+        ),
+        (
+            "Descendants' Fury",
+            "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "Choco, Seeker of Paradise",
+            "Whenever one or more Birds you control attack, look at that many cards from the top of your library. You may put one of them into your hand. Then put any number of land cards from among them onto the battlefield tapped and the rest into your graveyard.",
+        ),
+        (
+            "Barrow-Blade",
+            "Whenever equipped creature blocks or becomes blocked by a creature, that creature loses all abilities until end of turn.",
+        ),
+    ] {
+        let defs = parse_trigger_lines(text, name);
+        assert!(!defs.is_empty() && defs.iter().all(|def| def.execute.is_some()));
+        for def in &defs {
+            assert!(event_batch_pick(def).is_none(), "{name}");
+        }
+    }
 }

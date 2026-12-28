@@ -5,7 +5,10 @@
 //! production parser path against verbatim Scryfall Oracle text.
 
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{AbilityKind, Effect, FilterProp, TargetFilter, TypeFilter};
+use engine::types::ability::{
+    extract_target_filter_from_effect, AbilityKind, Effect, FilterProp, TargetFilter, TypeFilter,
+    TypedFilter,
+};
 use engine::types::keywords::Keyword;
 use engine::types::mana::ManaColor;
 
@@ -13,6 +16,10 @@ use engine::types::mana::ManaColor;
 const COP_RED: &str =
     "{1}: The next time a red source of your choice would deal damage to you this turn, prevent that damage.";
 const RUNE_LANDS: &str = "{W}: The next time a land source of your choice would deal damage to you this turn, prevent that damage.\nCycling {2} ({2}, Discard this card: Draw a card.)";
+const GREATER_REALM: &str = "{1}{W}: The next time a black or red source of your choice would deal damage to you this turn, prevent that damage.";
+const PENANCE: &str = "Put a card from your hand on top of your library: The next time a black or red source of your choice would deal damage this turn, prevent that damage.";
+const STORY_CIRCLE: &str = "As this enchantment enters, choose a color.\n{W}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.";
+const PRISMATIC_CIRCLE: &str = "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nAs this enchantment enters, choose a color.\n{1}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.";
 
 /// Extract the single `PreventDamage` effect from a parsed card.
 fn prevent_damage_source_filter(parsed: &engine::parser::oracle::ParsedAbilities) -> TargetFilter {
@@ -133,11 +140,18 @@ fn only_prevention(name: &str, card_type: &str, text: &str) -> serde_json::Value
     found.remove(0)
 }
 
+/// CR 115.1c: whether the written effect asks for a target when it is announced.
+fn announces_a_target(effect: &serde_json::Value) -> bool {
+    let effect: Effect = serde_json::from_value(effect.clone()).expect("read the effect");
+    extract_target_filter_from_effect(&effect).is_some()
+}
+
 /// CR 615.8: "the next time" with a source and a recipient that are both read is used up by one
 /// damage event. The recipient is the printed one, or everything when none is printed.
 #[test]
 fn next_time_preventions_are_used_up_once() {
     const TO_YOU: &str = "The next time a source of your choice would deal damage to you this turn, prevent that damage.";
+    const ANY_TARGET: &str = "The next time a source of your choice would deal damage to any target this turn, prevent that damage.";
     let circle = |quality: &str| {
         format!("{{1}}: The next time {quality} source of your choice would deal damage to you this turn, prevent that damage.")
     };
@@ -310,6 +324,62 @@ fn next_time_preventions_are_used_up_once() {
             "Any",
             "All",
         ),
+        (
+            "Greater Realm of Preservation",
+            "Enchantment",
+            GREATER_REALM.to_string(),
+            "Controller",
+            "Single",
+        ),
+        (
+            "Story Circle",
+            "Enchantment",
+            STORY_CIRCLE.to_string(),
+            "Controller",
+            "Single",
+        ),
+        (
+            "Prismatic Circle",
+            "Enchantment",
+            PRISMATIC_CIRCLE.to_string(),
+            "Controller",
+            "Single",
+        ),
+        (
+            "Penance",
+            "Enchantment",
+            PENANCE.to_string(),
+            "Any",
+            "All",
+        ),
+        (
+            "Martyr's Cause",
+            "Enchantment",
+            format!("Sacrifice a creature: {ANY_TARGET}"),
+            "Any",
+            "Single",
+        ),
+        (
+            "Sanctum Guardian",
+            "Creature",
+            format!("Sacrifice this creature: {ANY_TARGET}"),
+            "Any",
+            "Single",
+        ),
+        (
+            "Circle of Despair",
+            "Enchantment",
+            format!("{{1}}, Sacrifice a creature: {ANY_TARGET}"),
+            "Any",
+            "Single",
+        ),
+        (
+            "Honorable Passage",
+            "Instant",
+            format!("{ANY_TARGET} If damage from a red source is prevented this way, Honorable Passage deals that much damage to the source's controller."),
+            "Any",
+            "Single",
+        ),
     ] {
         cards.push((name.to_string(), card_type, text, target, scope));
     }
@@ -328,6 +398,73 @@ fn next_time_preventions_are_used_up_once() {
         assert!(
             effect.get("damage_source_filter").is_some(),
             "{name}: {effect}"
+        );
+        // CR 115.10a: "to you", or no printed recipient, is not a target.
+        assert_eq!(
+            announces_a_target(&effect),
+            *scope == "Single" && *target != "Controller",
+            "{name}: {effect}"
+        );
+    }
+
+    // CR 115.10a: "to you and/or creatures you control" names no target either.
+    let effect = only_prevention(
+        "Shadowbane",
+        "Instant",
+        "The next time a source of your choice would deal damage to you and/or creatures you control this turn, prevent that damage. If damage from a black source is prevented this way, you gain that much life.",
+    );
+    assert_eq!(effect["lifetime"]["type"], "OneOpportunity", "{effect}");
+    assert_eq!(
+        effect["target"],
+        serde_json::json!({
+            "type": "ControllerAndControlledPermanents",
+            "permanent_type": "Creature",
+        }),
+        "{effect}"
+    );
+    assert_eq!(effect["recipient_scope"]["type"], "Single", "{effect}");
+    assert_eq!(effect["scope"], "AllDamage", "{effect}");
+    assert!(effect.get("damage_source_filter").is_some(), "{effect}");
+    assert!(!announces_a_target(&effect), "{effect}");
+}
+
+/// CR 609.7b: "black or red" is either color, and "of the chosen color" is the color chosen for
+/// the enchantment.
+#[test]
+fn chosen_source_colors_are_kept() {
+    let has = |color| FilterProp::HasColor { color };
+    for (name, text, color) in [
+        ("Circle of Protection: Red", COP_RED, has(ManaColor::Red)),
+        (
+            "Greater Realm of Preservation",
+            GREATER_REALM,
+            FilterProp::AnyOf {
+                props: vec![has(ManaColor::Black), has(ManaColor::Red)],
+            },
+        ),
+        (
+            "Penance",
+            PENANCE,
+            FilterProp::AnyOf {
+                props: vec![has(ManaColor::Black), has(ManaColor::Red)],
+            },
+        ),
+        ("Story Circle", STORY_CIRCLE, FilterProp::CHOSEN_COLOR),
+        (
+            "Prismatic Circle",
+            PRISMATIC_CIRCLE,
+            FilterProp::CHOSEN_COLOR,
+        ),
+    ] {
+        let expected = TargetFilter::ChosenDamageSource {
+            filter: Some(Box::new(TargetFilter::Typed(
+                TypedFilter::default().properties(vec![color]),
+            ))),
+        };
+        assert_eq!(
+            only_prevention(name, "Enchantment", text)["damage_source_filter"],
+            serde_json::to_value(&expected).expect("write the filter"),
+            "{name}"
         );
     }
 }
@@ -356,12 +493,6 @@ fn other_preventions_keep_their_turn_long_reading() {
             Some(true),
         ),
         (
-            "Shadowbane",
-            "Instant",
-            "The next time a source of your choice would deal damage to you and/or creatures you control this turn, prevent that damage. If damage from a black source is prevented this way, you gain that much life.",
-            Some(true),
-        ),
-        (
             "Circle of Protection: Art",
             "Enchantment",
             "As this enchantment enters, choose an artist.\n{1}{W}: The next time a source of your choice with art by the chosen artist would deal damage to you this turn, prevent that damage.\n{1}{W}: Return this enchantment to its owner's hand.",
@@ -371,30 +502,6 @@ fn other_preventions_keep_their_turn_long_reading() {
             "Circle of Protection: Shadow",
             "Enchantment",
             "{1}: The next time a creature of your choice with shadow would deal damage to you this turn, prevent that damage.",
-            Some(false),
-        ),
-        (
-            "Greater Realm of Preservation",
-            "Enchantment",
-            "{1}{W}: The next time a black or red source of your choice would deal damage to you this turn, prevent that damage.",
-            Some(false),
-        ),
-        (
-            "Story Circle",
-            "Enchantment",
-            "As this enchantment enters, choose a color.\n{W}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.",
-            Some(false),
-        ),
-        (
-            "Prismatic Circle",
-            "Enchantment",
-            "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nAs this enchantment enters, choose a color.\n{1}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.",
-            Some(false),
-        ),
-        (
-            "Penance",
-            "Enchantment",
-            "Put a card from your hand on top of your library: The next time a black or red source of your choice would deal damage this turn, prevent that damage.",
             Some(false),
         ),
     ] {
@@ -410,6 +517,7 @@ fn other_preventions_keep_their_turn_long_reading() {
                 reads_source,
                 "{name}: {effect}"
             );
+            assert!(!announces_a_target(&effect), "{name}: {effect}");
         }
     }
 }

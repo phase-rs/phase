@@ -1838,7 +1838,9 @@ enum ZoneChoiceDepartureRefresh {
     /// nothing when nothing is chosen (CR 609.3). Plargg and Nassari's cast
     /// window over "the other cards exiled this way" (`FreeCastFromZones`)
     /// receives its batch even when it is empty, so it offers nothing rather
-    /// than reading an unrestricted exile scan.
+    /// than reading an unrestricted exile scan. A move of the pick (Godsend's
+    /// "you may exile one of those creatures": `ChangeZone` or `Bounce` of the
+    /// pick) is told that nothing was chosen, so it moves nothing.
     StoredCandidates,
     /// CR 701.39a: Bolster's tie-break. Its candidates are the creatures tied
     /// for least toughness, a fact of the live battlefield, so they are
@@ -1846,9 +1848,12 @@ enum ZoneChoiceDepartureRefresh {
     BolsterTie,
 }
 
-/// The departure refresh for the open zone choice whose answer `chain`
-/// consumes, or `None` when the prompt is left as it is.
-fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDepartureRefresh> {
+/// The departure refresh for the open zone choice of `chooser` whose answer
+/// `chain` consumes, or `None` when the prompt is left as it is.
+fn zone_choice_departure_refresh(
+    chain: &ResolvedAbility,
+    chooser: crate::types::player::PlayerId,
+) -> Option<ZoneChoiceDepartureRefresh> {
     match &chain.effect {
         Effect::GainControl {
             target: crate::types::ability::TargetFilter::ParentTarget,
@@ -1856,6 +1861,15 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
         | Effect::FreeCastFromZones { .. } => Some(ZoneChoiceDepartureRefresh::StoredCandidates),
         Effect::Bolster { .. } if effects::bolster::awaits_tie_break(chain) => {
             Some(ZoneChoiceDepartureRefresh::BolsterTie)
+        }
+        // CR 800.4a + CR 608.2d: "you choose one of them", then move it. When
+        // another player chooses among the controller's cards (Steam Augury), only
+        // the controller's own departure takes candidates away, and the resolving
+        // object goes with them; that prompt is left as it is.
+        effect
+            if chain.controller == chooser && effects::choose_from_zone::moves_the_pick(effect) =>
+        {
+            Some(ZoneChoiceDepartureRefresh::StoredCandidates)
         }
         _ => None,
     }
@@ -1867,8 +1881,10 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
 /// continuations in [`ZoneChoiceDepartureRefresh`]:
 ///
 /// - Expropriate's money ballot ("For each money vote, choose a permanent
-///   owned by the voter and gain control of it") and Plargg and Nassari's
-///   choice of a nonland card exiled this way. Their candidates were stored
+///   owned by the voter and gain control of it"), Plargg and Nassari's
+///   choice of a nonland card exiled this way, and the controller's own choice
+///   of an object to move (Godsend's "one of those creatures", Cannibalize's
+///   "one of those creatures"). Their candidates were stored
 ///   when the prompt was raised; every one this departure moved out of its
 ///   zone (an object its departed owner took out of the game, or one the
 ///   departed player still controlled and that was exiled) is a new object
@@ -1877,7 +1893,7 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
 ///   impossible, so nothing is chosen: the prompt is answered with no
 ///   selection through its own handler, and the resolution goes on exactly as
 ///   after an answer (the next ballot of the vote; a cast window over an empty
-///   batch that offers nothing).
+///   batch that offers nothing; a move of nothing).
 /// - Bolster's tie-break (CR 701.39a). The creatures tied for least toughness
 ///   are recomputed from the live battlefield. Two or more are re-offered; a
 ///   single one gets the counters as with an untied bolster; with none, the
@@ -1930,7 +1946,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     let Some(refresh) = state
         .active_ability_continuation()
-        .and_then(|continuation| zone_choice_departure_refresh(&continuation.chain))
+        .and_then(|continuation| zone_choice_departure_refresh(&continuation.chain, player))
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -1968,6 +1984,17 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     let Some(answer) = answer else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    // CR 608.2c + CR 609.3: a move of a pick nobody could make names no object,
+    // not the trigger's event or the ability's source.
+    if answer.is_empty() {
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            let chain = &mut frame.pending.chain;
+            if effects::choose_from_zone::moves_the_pick(&chain.effect) {
+                chain.parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::ChooseFromZone);
+            }
+        }
+    }
     // CR 608.2d + CR 609.3: the choice is settled with what is left to choose
     // (nothing, or Bolster's one creature); the answer continues the resolution.
     let waiting_for = state.waiting_for.clone();
@@ -6294,10 +6321,7 @@ pub(super) fn handle_resolution_choice(
             // clobber (`resolve_optional_effect_decision`); for a mandatory
             // behold-class card it is the sole hook that fires the rider.
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                frame
-                    .pending
-                    .chain
-                    .set_optional_effect_performed_recursive(true);
+                frame.pending.record_effect_completion(true);
             }
             ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
         }
@@ -9708,10 +9732,7 @@ pub(super) fn handle_resolution_choice(
                 )
             {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                    frame
-                        .pending
-                        .chain
-                        .set_optional_effect_performed_recursive(!chosen.is_empty());
+                    frame.pending.record_effect_completion(!chosen.is_empty());
                 }
             }
 
@@ -9745,17 +9766,14 @@ pub(super) fn handle_resolution_choice(
                 }
             }
 
-            // CR 614.13a (snapshot lifetime): a *single-pick* `ChangeZone` devour
-            // entry paused on its as-enters sacrifice WITHOUT stashing a
-            // `pending_change_zone_iteration` (only the mass/targeted loop stashes
-            // one). So when this sacrifice resolves and no iteration is pending,
-            // the single-pick entry's event is over and the pre-entry Devour
-            // snapshot's lifetime ends here — mirroring the synchronous Done-branch
-            // `take()` in `change_zone::resolve`. The snapshot only gated the
+            // CR 614.13a (snapshot lifetime): a save made while a lone `ChangeZone`
+            // devour entry was paused on its as-enters sacrifice, before that entry
+            // joined the shared member loop, holds the pre-entry snapshot with no
+            // pending iteration. The entry's event is over once this sacrifice
+            // resolves, so the snapshot's lifetime ends here. It only gated the
             // (already-built, already-chosen) eligible pool, so clearing it now
             // cannot unconstrain this devourer's own pool. When an iteration IS
-            // pending (mass/targeted co-entry, or a nested move during a mass
-            // pause), the snapshot is still needed by the remaining members and is
+            // pending, the snapshot is still needed by the remaining members and is
             // cleared by `drain_pending_change_zone_iteration` instead — so this
             // never over-clears a live mass snapshot. No-op when no Devour is in
             // flight (`snapshot == None`).
@@ -10407,6 +10425,10 @@ pub(super) fn handle_resolution_choice(
                     let logical_group_event_start = events.len();
                     let legacy_members: &[crate::types::game_state::ChangeZoneMemberEntry] =
                         if staged_settled { &[] } else { &members };
+                    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                        state,
+                        legacy_members.iter().map(|member| member.object_id),
+                    );
                     for (i, member) in legacy_members.iter().enumerate() {
                         let entrants = entrants.get_or_insert_with(|| {
                             crate::game::zone_pipeline::SimultaneousEntrants::of(
@@ -10434,7 +10456,7 @@ pub(super) fn handle_resolution_choice(
                             // "exile ... until ~ leaves the battlefield" move
                             // must keep its bound on the interactive
                             // multi-candidate path, not just the
-                            // single-candidate shortcut (issue #4235 review).
+                            // lone pick (issue #4235 review).
                             duration: duration.clone(),
                             track_exiled_by_source,
                             face_down_in_exile,
@@ -10466,6 +10488,7 @@ pub(super) fn handle_resolution_choice(
                                 ctx.face_down_in_exile,
                             );
                         let delivery_start = events.len();
+                        let answered_choice = state.waiting_for.clone();
                         let member_child_boundary = state.resolution_stack.capture_child_boundary();
                         let owner = effects::change_zone::change_zone_member_owner(
                             logical_zone_change_group.logical_group_id,
@@ -10477,6 +10500,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {
@@ -10582,12 +10606,6 @@ pub(super) fn handle_resolution_choice(
                                     library_position,
                                     true,
                                 );
-                                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
-                                    state,
-                                    &mut logical_zone_change_group,
-                                    &events[logical_group_event_start..],
-                                )
-                                .expect("paused EffectZoneChoice retains its explicit delivery prefix");
                                 let paused_current =
                                     crate::game::zone_pipeline::parked_member_boundary(
                                         state,
@@ -10596,6 +10614,19 @@ pub(super) fn handle_resolution_choice(
                                         &events[delivery_start..],
                                     )
                                     .expect("zone-change pause must retain its exact boundary");
+                                // CR 603.2c: a move made before the pause is the
+                                // paused member's, collected once by the drain.
+                                let prefix_end = if paused_current.delivery_events.is_empty() {
+                                    events.len()
+                                } else {
+                                    delivery_start
+                                };
+                                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
+                                    state,
+                                    &mut logical_zone_change_group,
+                                    &events[logical_group_event_start..prefix_end],
+                                )
+                                .expect("paused EffectZoneChoice retains its explicit delivery prefix");
                                 state.push_change_zone_iteration_after_child(
                                     crate::types::game_state::PendingChangeZoneIteration {
                                         library_reorder: None,
@@ -10647,7 +10678,12 @@ pub(super) fn handle_resolution_choice(
                                         && state.resolution_stack.active_die_roll().is_some())
                                     || (state.pending_die_roll_instruction.is_some()
                                         && matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }));
-                                if !roll_owns_wait {
+                                // CR 508.4 + CR 614.12a: a question the entry itself
+                                // asks (what it attacks) stays the live one.
+                                let entry_asked = state.pending_replacement.is_none()
+                                    && state.waiting_for != answered_choice
+                                    && !matches!(state.waiting_for, WaitingFor::Priority { .. });
+                                if !roll_owns_wait && !entry_asked {
                                     state.set_waiting_for(
                                         super::replacement::replacement_choice_waiting_for(
                                             choice_player,
@@ -10693,8 +10729,9 @@ pub(super) fn handle_resolution_choice(
                 }
                 EffectKind::Tap => {
                     for &card_id in &chosen {
-                        match effects::tap_untap::process_one_tap(state, card_id, source_id, events)
-                        {
+                        match effects::tap_untap::process_one_tap(
+                            state, player, card_id, source_id, events,
+                        ) {
                             Ok(effects::tap_untap::TapUntapOutcome::Complete) => {}
                             Ok(effects::tap_untap::TapUntapOutcome::NeedsChoice(choice_player)) => {
                                 state.set_waiting_for(
@@ -11043,6 +11080,10 @@ pub(super) fn handle_resolution_choice(
                         &logical_zone_change_group,
                     );
                     let logical_group_event_start = events.len();
+                    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+                        state,
+                        members.iter().map(|member| member.object_id),
+                    );
                     for (i, member) in members.iter().enumerate() {
                         let card_id = &member.object_id;
                         let anticipated_pause =
@@ -11066,6 +11107,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {
