@@ -670,6 +670,7 @@ fn restart_between_games_with_starting_player(
     next_state.card_identity_rules = state.card_identity_rules;
     next_state.copied_card_data = state.copied_card_data;
     next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
+    next_state.player_action_order = state.player_action_order;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {
@@ -1575,6 +1576,7 @@ mod tests {
         // A replayed older match keeps its clean-up rule in the rebuilt game (CR 400.7).
         state.stored_face_cleanup_rules =
             crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace;
+        state.player_action_order = crate::types::game_state::PlayerActionOrder::EachSeat;
         state.waiting_for = WaitingFor::BetweenGamesSideboard {
             player: PlayerId(0),
             game_number: 2,
@@ -1629,6 +1631,10 @@ mod tests {
         assert_eq!(
             state.stored_face_cleanup_rules,
             crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace
+        );
+        assert_eq!(
+            state.player_action_order,
+            crate::types::game_state::PlayerActionOrder::EachSeat
         );
     }
 

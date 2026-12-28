@@ -1569,6 +1569,51 @@ pub(crate) fn event_recorded_pin(event: &GameEvent, id: ObjectId) -> Option<Obje
     }
 }
 
+/// CR 603.2c + CR 400.7: every object one event of a batched trigger names, in
+/// event order, each with the incarnation the event recorded (`None` when it
+/// records none). `subject` is the creature a block trigger is about.
+pub(crate) fn event_batch_members(
+    event: &GameEvent,
+    subject: ObjectId,
+) -> Vec<(ObjectId, Option<ObjectIncarnationRef>)> {
+    match event {
+        GameEvent::ZoneChanged { object_id, .. } => {
+            vec![(*object_id, zone_change_parent_target_pin(event))]
+        }
+        GameEvent::Discarded { object_id, .. } => vec![(*object_id, None)],
+        GameEvent::CombatDamageDealtToPlayer {
+            source_amounts,
+            source_incarnations,
+            ..
+        } => source_amounts
+            .iter()
+            .map(|(id, _)| {
+                let pin = source_incarnations.iter().find(|pin| pin.object_id == *id);
+                (*id, pin.copied())
+            })
+            .collect(),
+        // CR 509.3a + CR 509.3c: only the creatures `subject` blocks or is
+        // blocked by, never the rest of the declaration.
+        GameEvent::BlockersDeclared {
+            assignments,
+            blocker_incarnations,
+        } => assignments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (blocker, attacker))| {
+                if *attacker == subject {
+                    let recorded = blocker_incarnations.get(index).copied().flatten();
+                    let pin = recorded.map(|at| ObjectIncarnationRef::of(*blocker, at));
+                    Some((*blocker, pin))
+                } else {
+                    (*blocker == subject).then_some((*attacker, None))
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// CR 400.7 + CR 400.7e + CR 400.7j + CR 701.50b + CR 702.26b + CR 110.1: whether object
 /// `id`, named by the trigger `event` through `filter`, is still the object the
 /// ability may affect.
@@ -4440,6 +4485,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        | GameEvent::EmblemCreated { .. }
         // CR 733.1: the undone cast names no trigger-event subject object.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
@@ -4667,6 +4713,34 @@ pub fn extract_player_from_event(
         // counter-placement trigger is the player who put the counters.
         GameEvent::CounterAdded { actor, .. } => Some(*actor),
         _ => None,
+    }
+}
+
+/// CR 603.2c: the distinct players named by `events`, in first-seen order.
+pub(crate) fn distinct_event_players<'a>(
+    state: &GameState,
+    events: impl IntoIterator<Item = &'a GameEvent>,
+) -> Vec<PlayerId> {
+    let mut seen = HashSet::new();
+    events
+        .into_iter()
+        .filter_map(|event| extract_player_from_event(event, state))
+        .filter(|player| seen.insert(*player))
+        .collect()
+}
+
+/// CR 603.2c + CR 608.2c: every player the triggering event names. A "one or
+/// more" trigger's event carries several occurrences, so "those players" are all
+/// of them. A `representative` that is not a member of `batch` was rebound on its
+/// own, so it alone answers; without one there is no triggering event.
+pub(crate) fn triggering_event_players(
+    state: &GameState,
+    representative: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> Vec<PlayerId> {
+    match representative {
+        Some(event) if batch.contains(event) => distinct_event_players(state, batch),
+        representative => distinct_event_players(state, representative),
     }
 }
 
@@ -5928,6 +6002,52 @@ pub(crate) fn resolve_tracked_set_sentinel(
 #[cfg(test)]
 mod tests {
 
+    /// CR 603.2c: a bound stack entry answers "those players" from its own event
+    /// batch, not from the resolving trigger's. An entry is bound while an effect
+    /// chooses new targets for it (CR 115.7d). No printed card reaches this with
+    /// several players; Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn triggering_player_scope_reads_the_bound_stack_entrys_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let mut state = GameState::new(crate::types::format::FormatConfig::commander(), 4, 42);
+        state.current_trigger_event = Some(occurrence(3));
+        state.current_trigger_events = vec![occurrence(3)];
+        let entry_events = [occurrence(1), occurrence(2)];
+        let named = |context: Option<StackTriggerContext<'_>>| -> Vec<u8> {
+            (0..4)
+                .filter(|&seat| {
+                    crate::game::effects::matches_player_scope_in_trigger_context(
+                        &state,
+                        PlayerId(seat),
+                        &crate::types::ability::PlayerFilter::TriggeringPlayer,
+                        PlayerId(0),
+                        ObjectId(1),
+                        context,
+                    )
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            named(Some(StackTriggerContext {
+                entry_id: ObjectId(1),
+                event: entry_events.first(),
+                events: &entry_events,
+            })),
+            [1, 2]
+        );
+        assert_eq!(
+            named(None),
+            [3],
+            "with no bound entry, the resolving trigger"
+        );
+    }
+
     fn counter_threshold_uses_entry_provenance(departure: bool) {
         use crate::game::scenario::{GameScenario, P0};
         use crate::types::ability::{Effect, ObjectScope, QuantityRef};
@@ -5961,6 +6081,7 @@ mod tests {
                     player: None,
                     caused_by: None,
                     incarnation: Some(state.objects[&id].incarnation),
+                    origin: None,
                 }
             }
         });
@@ -6097,6 +6218,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             GameEvent::TurnedFaceUp {
                 object_id: named,
@@ -6419,6 +6541,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
 
         assert_eq!(extract_source_from_event(&milled), Some(ObjectId(7)));
@@ -6481,6 +6604,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }),
             None
         );
@@ -6858,6 +6982,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );
@@ -6909,6 +7034,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );

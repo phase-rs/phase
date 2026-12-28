@@ -33,7 +33,9 @@ use super::{
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{bind_controller_phrase, DemonstrativeObjectPin};
+use crate::parser::oracle_ir::context::{
+    bind_controller_phrase, DemonstrativeObjectPin, RelativeOpponent,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -321,6 +323,38 @@ fn parse_library_owner_or_opponent_scope<'a>(
         .parse(input)
         .ok()
         .map(|(tail, _)| (tail, TargetFilter::Opponent))
+}
+
+/// CR 603.2c + CR 608.2c: "[card|cards] of each of those opponents' libraries",
+/// where the enclosing "one or more" trigger head introduced several opponents
+/// (`ParseContext::plural_opponent_antecedent`). Like the `Opponent` row above, the
+/// returned `PlayerMatching` owner is a parse-only scope sentinel that
+/// `lift_distributive_exile_top_scope` erases, so only the exile surface that runs
+/// the lift reads this row.
+fn parse_event_players_library_suffix<'a>(
+    remainder: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, TargetFilter)> {
+    let player = match ctx.plural_opponent_antecedent? {
+        RelativeOpponent::TriggeringPlayer => PlayerFilter::TriggeringPlayer,
+    };
+    let (tail, _) = (
+        alt((
+            tag::<_, _, OracleError<'_>>("cards of "),
+            tag::<_, _, OracleError<'_>>("card of "),
+        )),
+        tag("each of those "),
+        tag("opponents'"),
+        tag(" libraries"),
+    )
+        .parse(remainder)
+        .ok()?;
+    Some((
+        tail,
+        TargetFilter::PlayerMatching {
+            player: Box::new(player),
+        },
+    ))
 }
 
 /// CR 701.20a + CR 701.20e: Step over the head noun of a dig instruction — the
@@ -9072,7 +9106,7 @@ fn try_parse_two_targets(rest: &str, ctx: &mut ParseContext) -> Option<ChooseImp
     })
 }
 
-pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
+pub(crate) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
     terminated(
         nom_primitives::parse_number,
         alt((tag(" of them"), tag(" of those"))),
@@ -15003,8 +15037,11 @@ pub(super) fn parse_exile_ast(
         // put-onto-battlefield path). It maps "your" → Controller, "that
         // player's"/"their" → the relative player (`TriggeringPlayer` for
         // DamageDone), "target opponent's" → Typed{Opponent}, "target player's"
-        // → Player, "each player's" → ScopedPlayer.
-        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx) {
+        // → Player, "each player's" → ScopedPlayer. "each of those opponents'"
+        // is this surface's own row (`parse_event_players_library_suffix`).
+        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx)
+            .or_else(|| parse_event_players_library_suffix(remainder, ctx))
+        {
             // CR 406.3: Detect the "face down" suffix Oracle text uses to
             // mark hidden-information exiles (Necropotence / Bomat Courier
             // / Asmodeus the Archfiend / Knowledge Vault class). The
@@ -16504,15 +16541,19 @@ fn additional_phase_effect(text: &str, lower: &str) -> Effect {
     if let Some((_, body)) = super::conditions::split_leading_conditional(lower) {
         return additional_phase_effect(text, &body);
     }
+    parse_complete_additional_phase_grant(lower).map_or_else(
+        |_| Effect::unimplemented("additional_phase", text),
+        |(_, effect)| effect,
+    )
+}
+
+/// One added-phase grant and nothing else, up to its final period.
+pub(super) fn parse_complete_additional_phase_grant(input: &str) -> OracleResult<'_, Effect> {
     all_consuming(terminated(
         parse_additional_phase_grant,
         (opt(tag(".")), space0),
     ))
-    .parse(lower)
-    .map_or_else(
-        |_| Effect::unimplemented("additional_phase", text),
-        |(_, effect)| effect,
-    )
+    .parse(input)
 }
 
 /// CR 500.8 + CR 505.1a: what follows an added combat phase. "Followed by an

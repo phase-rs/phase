@@ -29,7 +29,8 @@ use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, StoredFaceCleanupRules, WaitingFor,
+    PendingCounterPostAction, PlayerActionOrder, PriorityPassingMode, StoredFaceCleanupRules,
+    WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -42,7 +43,7 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, PLAYER_ACTION_ORDER_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     STACK_EXIT_EXILE_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
@@ -160,6 +161,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < STORED_FACE_CLEANUP_FORMAT_VERSION {
         state.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
+    }
+    if format_version < PLAYER_ACTION_ORDER_FORMAT_VERSION {
+        state.player_action_order = PlayerActionOrder::EachSeat;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =

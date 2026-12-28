@@ -1,4 +1,4 @@
-//! Runtime witnesses for the nine rows released in batch 13. Each card lets a
+//! Runtime witnesses for the rows released in batch 13. Each card lets a
 //! player cast a card from a graveyard (Storm of Memories exiles it first and casts
 //! it from exile) and adds "If that spell would be put into [a / your / their]
 //! graveyard, exile it instead."
@@ -8,8 +8,9 @@
 //! Desecrator; Wrexial, the Risen Deep; and Storm of Memories, whose tests are in
 //! `storm_of_memories.rs`.
 //!
-//! Also covered here: Emet-Selch of the Third Seat. His cost reduction checks
-//! whose graveyard the spell was cast from, so his misparse row has been removed.
+//! Released later: Emet-Selch of the Third Seat, once his cost reduction kept
+//! "your" in "from your graveyard" (`your_graveyard_cost_reduction.rs`). His
+//! exile clause is tested here.
 //!
 //! CR 614.1a: an effect that uses "instead" is a replacement effect. This one
 //! follows the spell, so a permanent spell that resolved is not covered later
@@ -265,13 +266,14 @@ fn assert_permission_ends_with_the_turn(
     assert_eq!(zone(r, permitted), Zone::Graveyard);
 }
 
-/// The nine batch-13 cards and Emet-Selch have no confirmed-misparse row.
+/// The released cards have no confirmed-misparse row.
 #[test]
-fn the_nine_rows_and_emet_selch_are_released() {
+fn the_released_rows_are_gone() {
     let committed = ConfirmedMisparses::committed();
     for key in [
         "arcane heist",
         "efreet flamepainter",
+        "emet-selch of the third seat",
         "jace, telepath unbound",
         "sins of the past",
         "storm of memories",
@@ -282,7 +284,6 @@ fn the_nine_rows_and_emet_selch_are_released() {
     ] {
         assert_eq!(committed.class_of(key), None, "{key}");
     }
-    assert_eq!(committed.class_of("emet-selch of the third seat"), None);
 }
 
 // ---- Victor Timely, Wily Tycoon ----

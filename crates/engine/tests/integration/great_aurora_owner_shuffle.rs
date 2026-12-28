@@ -1,25 +1,34 @@
-//! Great Aurora's owner-routed shuffle and local draw sequence.
+//! The Great Aurora's owner-routed shuffle and per-player draw counts.
 
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
-const GREAT_AURORA_ORACLE: &str = "Each player shuffles all cards from their hand and all permanents they own into their library, then draws that many cards.";
 
-/// CR 608.2c + CR 701.24a + CR 701.24c/d: each player's move, terminal
-/// shuffle, and EventContextAmount draw resolve together before the next
-/// player's iteration. Empty and nonempty prospective populations use the
-/// same path.
+/// CR 608.2e: every player shuffles before anyone draws.
 #[test]
 fn three_players_draw_their_local_zero_two_four_moved_counts() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let great_aurora = scenario
-        .add_spell_to_hand_from_oracle(P0, "The Great Aurora", false, GREAT_AURORA_ORACLE)
-        .id();
-
+    let great_aurora = scenario.add_real_card(
+        P0,
+        "The Great Aurora",
+        Zone::Hand,
+        shared_card_db().expect("integration card fixture"),
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 9],
+    );
     for (player, hand_count) in [(P0, 0), (P1, 2), (P2, 4)] {
         for card in 0..hand_count {
             scenario.add_card_to_hand(player, &format!("P{} hand {card}", player.0));
@@ -30,7 +39,13 @@ fn three_players_draw_their_local_zero_two_four_moved_counts() {
     }
 
     let mut runner = scenario.build();
-    let outcome = runner.cast(great_aurora).resolve();
+    let outcome = runner.cast(great_aurora).decline_optional().resolve();
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    assert!(outcome.state().stack.is_empty());
+    outcome.assert_zone(&[great_aurora], Zone::Exile);
 
     for (player, expected_draws) in [(P0, 0), (P1, 2), (P2, 4)] {
         assert_eq!(
@@ -72,7 +87,7 @@ fn three_players_draw_their_local_zero_two_four_moved_counts() {
         .position(|event| matches!(event, GameEvent::CardDrawn { .. }))
         .expect("the local draw emitted card-draw events");
     assert!(
-        first_draw < last_shuffle,
-        "the first player's local draw must precede the last player's shuffle"
+        last_shuffle < first_draw,
+        "the last shuffle must precede the first draw"
     );
 }
