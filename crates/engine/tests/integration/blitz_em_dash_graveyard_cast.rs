@@ -779,7 +779,7 @@ const EXPLORATION_BROODSHIP: &str = "Station (Tap another creature you control: 
 pub(crate) const ENCROACHING_MYCOSYNTH: &str = "Nonland permanents you control are artifacts in addition to their other types. The same is true for permanent spells you control and nonland permanent cards you own that aren't on the battlefield.";
 
 /// Put Exploration Broodship on P0's battlefield as the Spacecraft it is, with
-/// `charge` charge counters. CR 721.2a: its graveyard permission is printed in
+/// `charge` charge counters. CR 722.2a: its graveyard permission is printed in
 /// the 8+ striation, so it functions only with 8 or more charge counters. The
 /// subtype must be set before the Oracle text is parsed, so the parser sees a
 /// Spacecraft and gates the striation. Flush layers after `build()`.
@@ -2028,7 +2028,7 @@ fn graveyard_printed_cost_is_admitted_by_an_unconstrained_permission() {
     assert_eq!(runner.state().objects[&brokkos].zone, Zone::Stack);
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 }
-/// CR 721.2a: Exploration Broodship's graveyard permission is printed in its 8+
+/// CR 722.2a: Exploration Broodship's graveyard permission is printed in its 8+
 /// striation, so with seven charge counters it grants nothing, and Caldaia
 /// Guardian (no permission of its own) can't be cast from the graveyard.
 #[test]
@@ -2602,7 +2602,7 @@ fn bestow_onto_terror_with_a_defiler_is_not_offered_when_its_total_life_is_unpay
 /// Targeting Terror instead commits its 3-life tax. CR 119.4: the Defiler's 2
 /// can't be paid alongside it from 4, so the Defiler isn't offered, and the {R}
 /// can't be paid without it: CR 601.2h refuses the payment, and cancelling
-/// returns the game to before the cast was proposed (CR 601.2 + CR 733), with
+/// returns the game to before the cast was proposed (CR 601.2 + CR 734), with
 /// no life paid and no evidence exiled.
 #[test]
 fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_payment() {

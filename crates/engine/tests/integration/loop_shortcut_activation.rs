@@ -1,8 +1,8 @@
-//! CORE Unit-2 (P1): capture + drive a repeated ACTIVATION loop under CR 732.2a.
+//! CORE Unit-2 (P1): capture + drive a repeated ACTIVATION loop under CR 733.2a.
 //!
 //! Real-card acceptance canary. Presence of Gond (Aura — grants a token-creating `{T}` to the
 //! enchanted creature, CR 601? no: CR 602.2a activated ability) + Intruder Alarm (untaps all
-//! creatures whenever a creature enters) form a genuine CR 732.2a activation loop: activate
+//! creatures whenever a creature enters) form a genuine CR 733.2a activation loop: activate
 //! `{T}` → Elf Warrior ETB → Intruder Alarm untaps the host → repeat.
 //!
 //! Honesty bar (run-lead-mandated):
@@ -113,7 +113,7 @@ pub(crate) fn setup(
 }
 
 /// Activate the host's `{T}` through the real reducer, then pass priority (both seats) to let
-/// the ability + downstream Elf-ETB/untap trigger resolve. Stop at the CR 732.2a `LoopShortcut`
+/// the ability + downstream Elf-ETB/untap trigger resolve. Stop at the CR 733.2a `LoopShortcut`
 /// offer, or when the stack settles empty at a `Priority` window (no offer).
 pub(crate) fn activate_and_drive(runner: &mut GameRunner, host: ObjectId, ability_index: usize) {
     runner
@@ -136,10 +136,10 @@ pub(crate) fn activate_and_drive(runner: &mut GameRunner, host: ObjectId, abilit
 }
 
 /// P1-1 (P3 landed) — real Gond + Intruder Alarm + host: the activation loop CAPTURES, OFFERS a
-/// CR 732.2a `LoopShortcut`, and (on DECLINE) SUSTAINS at the real-game level (each `{T}` makes an
+/// CR 733.2a `LoopShortcut`, and (on DECLINE) SUSTAINS at the real-game level (each `{T}` makes an
 /// Elf; Intruder Alarm untaps the host so the next `{T}` is legal), driven entirely through
 /// `apply_action`. Under DEFERRED-8 (P3) the firewall no longer over-vetoes: Intruder Alarm's
-/// "untap all creatures" is a `SetTapState{Typed{Creature}}` effect body, and the CR 732.2a
+/// "untap all creatures" is a `SetTapState{Typed{Creature}}` effect body, and the CR 733.2a
 /// `Typed`-precision relaxation (the `LoopFirewall` census-vs-relax split in `ability_scan.rs`)
 /// passes it through the promoted `LoopFirewall` trigger-effect-body scan (`resource.rs` block-1,
 /// `ability_definition_reads_growing_class_for_loop`), so this exact board OFFERS. This test owns
@@ -156,7 +156,7 @@ fn activation_loop_gond_intruder_alarm_captures_and_sustains() {
         .expect("Gond's granted token-creating {T} must be on the host's layer-derived abilities");
 
     // First activation: it is traced, one Elf enters, Intruder Alarm untaps the host, and the
-    // CR 732.2a firewall now OFFERS (P3: the Typed-precision relaxation passes Intruder Alarm's
+    // CR 733.2a firewall now OFFERS (P3: the Typed-precision relaxation passes Intruder Alarm's
     // untap-all effect body through the LoopFirewall trigger-effect-body scan).
     activate_and_drive(&mut c.runner, c.host, idx);
     assert!(
@@ -178,14 +178,14 @@ fn activation_loop_gond_intruder_alarm_captures_and_sustains() {
             &c.runner.state().waiting_for,
             WaitingFor::LoopShortcut { proposer, .. } if *proposer == P0
         ),
-        "P3: the firewall now OFFERS a CR 732.2a LoopShortcut to the loop's controller"
+        "P3: the firewall now OFFERS a CR 733.2a LoopShortcut to the loop's controller"
     );
 
     // DECLINE the shortcut: the game must CONTINUE (not dead-end) so the loop can be played out by
     // hand. Decline restores a normal Priority window to the proposer.
     c.runner
         .act(GameAction::DeclineShortcut)
-        .expect("the proposer may decline the CR 732.2a shortcut");
+        .expect("the proposer may decline the CR 733.2a shortcut");
     assert!(
         matches!(
             &c.runner.state().waiting_for,
@@ -204,13 +204,13 @@ fn activation_loop_gond_intruder_alarm_captures_and_sustains() {
     );
 }
 
-/// P1-1 acceptance TARGET (P3 landed): the same real board asserts the CR 732.2a `LoopShortcut`
+/// P1-1 acceptance TARGET (P3 landed): the same real board asserts the CR 733.2a `LoopShortcut`
 /// offer's CERTIFICATE — `proposer == P0` and `unbounded == [TokensCreated]`. Un-ignored with
 /// DEFERRED-8: the `Typed`-precision relaxation (`ability_scan.rs` `LoopFirewall` split) passes
 /// Intruder Alarm's `SetTapState{Typed{Creature}}` untap-all effect body through the promoted
 /// `LoopFirewall` trigger-effect-body scan, so this exact board OFFERS. Revert-probe: reverting the
 /// `Typed` relaxation (Conservative `sibling:true` for the effect-target) re-vetoes and turns the
-/// `expected a CR 732.2a LoopShortcut offer` arm below RED.
+/// `expected a CR 733.2a LoopShortcut offer` arm below RED.
 #[test]
 fn activation_loop_gond_intruder_alarm_offers_shortcut() {
     let Some(db) = shared_card_db() else { return };
@@ -234,7 +234,7 @@ fn activation_loop_gond_intruder_alarm_offers_shortcut() {
                 "the object-growth certificate names exactly the TokensCreated axis"
             );
         }
-        other => panic!("expected a CR 732.2a LoopShortcut offer, got {other:?}"),
+        other => panic!("expected a CR 733.2a LoopShortcut offer, got {other:?}"),
     }
 }
 
@@ -350,7 +350,7 @@ fn activation_loop_off_mode_is_byte_identical() {
 
 // ---------------------------------------------------------------------------
 // INTERRUPTIBILITY matched pair (combo 5): the opponent HOLDS a real Disenchant.
-// Undefused (opponent passes) ⇒ the CR 732.2a shortcut is GRANTED. Defused
+// Undefused (opponent passes) ⇒ the CR 733.2a shortcut is GRANTED. Defused
 // (opponent Disenchants Intruder Alarm in response to the token-creating {T} on
 // the stack, CR 602.2a) ⇒ the untap-all enabler is gone, the host stays tapped,
 // the clone-drive's 2nd activation is illegal ⇒ NO grant beyond the current
@@ -398,7 +398,7 @@ fn intruder_alarm(state: &GameState) -> Option<ObjectId> {
 }
 
 /// P1-INT-a ⭐ — INTERRUPTIBILITY, UNDEFUSED: P1 HOLDS a real Disenchant but PASSES ⇒ the CR
-/// 732.2a shortcut is GRANTED. The token-creating `{T}` is ON the stack (CR 602.2a), so P1 has a
+/// 733.2a shortcut is GRANTED. The token-creating `{T}` is ON the stack (CR 602.2a), so P1 has a
 /// genuine response window; passing it lets the Elf ETB fire Intruder Alarm's untap-all, the host
 /// comes untapped, and the loop settles and OFFERS. Matched with the defused twin: P1's
 /// pass-vs-respond is the SOLE delta and FLIPS the outcome.
@@ -442,7 +442,7 @@ fn activation_interruptibility_undefused_opponent_passes_grants() {
 /// CR 602.2a) by Disenchanting Intruder Alarm. The untap-all enabler is destroyed, the `{T}`
 /// resolves and makes one Elf, but with no Intruder Alarm the Elf ETB does NOT untap the host, so
 /// the host stays tapped from the `{T}` cost ⇒ the clone-drive's 2nd activation is illegal ⇒ NO
-/// grant beyond the current stack (CR 732.2a). The ONLY delta vs the undefused twin is P1's
+/// grant beyond the current stack (CR 733.2a). The ONLY delta vs the undefused twin is P1's
 /// respond-vs-pass, and the outcome FLIPS (offer → no offer). This is the exact
 /// `activation_loop_without_untapper_does_not_offer` mechanism, reached at RUNTIME by destroying
 /// the enabler mid-stack instead of omitting it from the fixture.

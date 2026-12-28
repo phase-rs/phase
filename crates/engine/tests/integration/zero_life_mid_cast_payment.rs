@@ -1089,7 +1089,7 @@ fn funded_fumarole_keeps_life_until_pass() {
     }
 }
 
-// CR 733.1: even an irreversible mana activation leaves the spell
+// CR 734.1: even an irreversible mana activation leaves the spell
 // itself reversible. The Altar's mana must still be in the restored pool.
 #[test]
 fn failed_spell_keeps_colossus_shuffle() {

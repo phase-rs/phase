@@ -503,7 +503,7 @@ pub fn offered_shortcut_count(state: &GameState) -> u32 {
     }
 }
 
-/// CR 732.2b + CR 732.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
+/// CR 733.2b + CR 733.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
 pub fn accept_shortcut(runner: &mut GameRunner, n: u32) -> Vec<GameEvent> {
     runner
         .act(GameAction::DeclareShortcut {
@@ -895,7 +895,7 @@ pub fn add_breach(scenario: &mut GameScenario) -> [ObjectId; 3] {
         .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db))
 }
 
-/// CR 601.2h + CR 733.1: synthetic imposed costs leave an unfinished
+/// CR 601.2h + CR 734.1: synthetic imposed costs leave an unfinished
 /// payment after the printed cost, so cancellation can exercise its inverse.
 /// Each exile is a separate choice. The source has no creature targets.
 /// The nearest printed effects are Terror of the Peaks, which imposes a life

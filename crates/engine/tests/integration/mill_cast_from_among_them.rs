@@ -628,7 +628,7 @@ fn mindseeker_offers_only_the_eligible_modal_spell_face() {
     assert_eq!(runner.state().objects[&extus].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&florahedron].zone, Zone::Graveyard);
     open_optional(&mut runner);
-    // CR 712.11c: the allowed spell type is evaluated on the chosen face.
+    // CR 712.8c: the allowed spell type is evaluated on the chosen face.
     cast_offer(&runner, &[extus]);
     choose_cast(&mut runner, Some(extus));
     // CR 118.8b + CR 118.9d: the free cast still offers the back face's optional sacrifice.

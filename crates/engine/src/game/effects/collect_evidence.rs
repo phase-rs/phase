@@ -138,7 +138,7 @@ pub(crate) fn begin_cost_payment(
     // CR 118.3 + CR 702.66a: a card that already pays for delve isn't evidence.
     let delved = pending_cast.delved_cards.clone();
     if !can_collect_evidence_without(state, player, &delved, amount) {
-        // CR 733.1: an intervening mana ability may have consumed the evidence.
+        // CR 734.1: an intervening mana ability may have consumed the evidence.
         return Err(super::super::casting_costs::unpayable_cost_leg(
             player,
             pending_cast,
@@ -284,7 +284,7 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
-    // CR 605.3b + CR 733.1: a prompted mana cost still belongs to that
+    // CR 605.3b + CR 734.1: a prompted mana cost still belongs to that
     // activation. Reversing the enclosing spell must preserve its exile.
     let node = match &resume {
         CollectEvidenceResume::ManaAbility {

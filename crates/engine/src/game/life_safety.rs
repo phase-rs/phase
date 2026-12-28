@@ -444,7 +444,7 @@ pub fn preview_commit_life_safety(
 fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) -> Option<i64> {
     match action {
         GameAction::CastSpell { object_id, .. } => spell_life_cost(state, payer, *object_id),
-        // CR 722.3c: the prepared permanent's linked copy is the spell being cast.
+        // CR 723.3c: the prepared permanent's linked copy is the spell being cast.
         GameAction::CastPreparedCopy { source } => spell_life_cost(
             state,
             payer,

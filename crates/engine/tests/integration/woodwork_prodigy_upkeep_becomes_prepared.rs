@@ -11,7 +11,7 @@
 //! the same event). The pair discriminates the
 //! `Not(SourceMatchesFilter{creature + Prepared})` gate exactly — an
 //! unconditional trigger would fire for both twins, a flipped polarity for
-//! the wrong twin. CR 603.4 + CR 722.3a.
+//! the wrong twin. CR 603.4 + CR 723.3a.
 //!
 //! Fixture-free like `fra_bloodline_recollector.rs`: both twins are built
 //! with `from_oracle_text`, and the Prepare back face the Biblioplex gate
@@ -81,7 +81,7 @@ fn setup_twins() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     }
     let mut runner = scenario.build();
 
-    // The Biblioplex gate (`has_prepare_face`, CR 722.3a reminder) no-ops
+    // The Biblioplex gate (`has_prepare_face`, CR 723.3a reminder) no-ops
     // `prepare_object` on creatures without a Prepare back face, so stage one
     // on both twins exactly like `fra_bloodline_recollector.rs`.
     for twin in [unprepared, prepared] {
@@ -121,7 +121,7 @@ fn setup_twins() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     (runner, unprepared, prepared, doom_blade, cloudshift)
 }
 
-/// CR 603.4 + CR 722.3a: at the shared upkeep event the unprepared twin's
+/// CR 603.4 + CR 723.3a: at the shared upkeep event the unprepared twin's
 /// trigger fires and prepares it (emitting `BecamePrepared`), while the
 /// already-prepared twin's trigger is suppressed by the intervening-if.
 #[test]
@@ -256,7 +256,7 @@ fn woodwork_prodigy_intervening_if_is_rechecked_on_resolution() {
     );
 }
 
-/// CR 700.7 + CR 722.3a + CR 603.4: a prepared source that lost its creature
+/// CR 700.7 + CR 723.3a + CR 603.4: a prepared source that lost its creature
 /// type (One with the Stars: "loses all other card types") stays bound to
 /// "this creature", so the negated gate still suppresses its trigger. Only
 /// the property-only filter shape (no creature-type gate) makes this hold —
@@ -307,7 +307,7 @@ fn woodwork_prodigy_type_loss_keeps_prepared_gate() {
     );
 }
 
-/// CR 400.7 + CR 110.1 + CR 722.3a: a trigger pending for a source that dies
+/// CR 400.7 + CR 110.1 + CR 723.3a: a trigger pending for a source that dies
 /// before resolution must not prepare the graveyard card — the departed
 /// object is a new object, not a battlefield permanent. The SelfRef
 /// incarnation authority yields no target, so the departed card must remain
@@ -357,7 +357,7 @@ fn woodwork_prodigy_trigger_does_not_prepare_departed_source() {
     );
 }
 
-/// CR 603.4 + CR 608.2h + CR 113.7a + CR 722.3a: a preparation after
+/// CR 603.4 + CR 608.2h + CR 113.7a + CR 723.3a: a preparation after
 /// triggering but before departure must be visible to the resolution recheck
 /// through the exact-incarnation exit snapshot — not the trigger-time
 /// appearance. The recheck removes the ability without dispatching, so the
@@ -411,7 +411,7 @@ fn woodwork_prodigy_prepared_before_departure_is_not_redispatched() {
     );
 }
 
-/// CR 400.7 + CR 722.3a: a same-id blink return is a new incarnation — the
+/// CR 400.7 + CR 723.3a: a same-id blink return is a new incarnation — the
 /// pending trigger must not prepare it. Positive control: the returned
 /// permanent's own next upkeep fires a fresh trigger normally.
 #[test]

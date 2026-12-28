@@ -111,7 +111,7 @@ fn invoke_reoffers_after_queued_discard_excludes_the_exiled_card() {
     assert_invoke_offer(&runner, 1, 4, &[kept]);
 }
 
-// CR 733.1: an undone cast spends neither a cast nor any of the mana value budget.
+// CR 734.1: an undone cast spends neither a cast nor any of the mana value budget.
 #[test]
 fn invoke_cancel_at_queued_discard_keeps_count_and_budget() {
     let (mut runner, thrill, discard, kept) = invoke_at_thrill_discard();

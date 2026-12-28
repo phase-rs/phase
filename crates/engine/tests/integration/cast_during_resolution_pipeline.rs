@@ -231,7 +231,7 @@ fn ripple_last_hit_pays_queued_cost_before_bottom_order_and_retriggers_once() {
     assert!(runner.state().deferred_triggers.is_empty());
 }
 
-// CR 701.57a + CR 733.1: discover puts an uncast hit in hand and bottoms only the misses.
+// CR 701.57a + CR 734.1: discover puts an uncast hit in hand and bottoms only the misses.
 #[test]
 fn discover_cancel_at_queued_cost_puts_the_hit_in_hand() {
     let db = shared_card_db().unwrap();
@@ -1999,7 +1999,7 @@ fn ripple_cast_with_target_pause_keeps_bottom_pile_revealed() {
     }
 }
 
-/// CR 401.5 + CR 733.1: cancelling an offered cast releases the library look
+/// CR 401.5 + CR 734.1: cancelling an offered cast releases the library look
 /// boundary even while its parent Ripple trigger still waits for an answer.
 #[test]
 fn cancelled_ripple_cast_retires_foreign_library_look_before_bottom_order() {

@@ -140,7 +140,7 @@ fn evidence_preserves_green_mana_through_cast() {
     assert_eq!(r.state().stack.len(), 1);
 }
 
-// CR 733.1: the spell reverses, while the independent mana ability stands.
+// CR 734.1: the spell reverses, while the independent mana ability stands.
 fn spend_evidence_for_mana(
     r: &mut GameRunner,
     id: ObjectId,
@@ -520,7 +520,7 @@ fn skaab_ruinator_exiles_only_creatures() {
     exile(&mut r, id, cards, 3);
 }
 
-// CR 118.3 + CR 733.1: no ordering of 65 life payments can replace
+// CR 118.3 + CR 734.1: no ordering of 65 life payments can replace
 // escape material spent on Cryptex. Trying each position would exceed
 // the 4,096-leg search budget before the spell could be reversed.
 #[test]
@@ -645,7 +645,7 @@ fn confluence_red(r: &mut GameRunner, source: ObjectId) {
     assert!(r.state().objects[&source].tapped);
 }
 
-// CR 733.1: the shuffle belongs to the mana ability. The later mana
+// CR 734.1: the shuffle belongs to the mana ability. The later mana
 // expenditure and escape payment belong to the abandoned spell.
 #[test]
 fn payment_reversal_after_shuffle_and_exile_prompt() {
@@ -741,7 +741,7 @@ fn payment_reversal_after_shuffle_and_exile_prompt() {
     ));
 }
 
-// CR 118.3 + CR 733.1: 65 + 65 × 3 exceeds 259 in every order.
+// CR 118.3 + CR 734.1: 65 + 65 × 3 exceeds 259 in every order.
 // Enumerating the 66 possible positions exceeds the payment search budget.
 #[test]
 fn payment_reversal_mixed_life_shortfall() {
@@ -808,7 +808,7 @@ fn payment_reversal_mixed_life_shortfall() {
     assert_eq!(r.state().players[0].mana_pool, pool);
 }
 
-// CR 601.2g–h + CR 733.1: Defiler pays at declaration, so a failed spell
+// CR 601.2g–h + CR 734.1: Defiler pays at declaration, so a failed spell
 // is reversed whole: its life comes back and its mana abilities are reversed.
 fn defiler_window(mode: CastPaymentMode, fifth: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let db = crate::support::shared_card_db().unwrap();
@@ -1068,7 +1068,7 @@ fn skaab(s: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-// CR 601.2g–h + CR 733.1: the target imposes three life. Pay a
+// CR 601.2g–h + CR 734.1: the target imposes three life. Pay a
 // declaration cost, then spend one of those three life for mana. The failed
 // spell is reversed whole, Mana Confluence's activation included.
 fn declaration_failure(name: &str, mana: &[ManaType]) -> (GameRunner, ObjectId) {
@@ -1221,7 +1221,7 @@ fn short_convoke_pass_without_lands_keeps_window() {
     }
 }
 
-// CR 702.126a + CR 733.1: an artifact tapped for improvise paid part of the
+// CR 702.126a + CR 734.1: an artifact tapped for improvise paid part of the
 // cost, so a failed spell untaps it. The whole cast is reversed.
 #[test]
 fn improvise_taps_are_undone_when_a_later_cost_fails() {
@@ -1274,7 +1274,7 @@ fn improvise_taps_are_undone_when_a_later_cost_fails() {
     assert_eq!(r.life(P0), 3);
 }
 
-// CR 601.2h + CR 733.1: the automatic payment spends mana and then asks for
+// CR 601.2h + CR 734.1: the automatic payment spends mana and then asks for
 // the evidence. Taking Griselbrand with a land leaves too few cards for
 // escape, so the cast is reversed whole: Defiler's life comes back and the
 // engine's own land taps are reversed.
@@ -1383,7 +1383,7 @@ fn except_sacrificial_taps_stand_across_a_failed_phyrexian_route() {
     assert_eq!(r.life(P0), 1);
 }
 
-// CR 733.1: a shuffle can't be reversed, so Defiler's earlier life payment
+// CR 734.1: a shuffle can't be reversed, so Defiler's earlier life payment
 // rules out reversing the whole cast. The spell itself is still reversed.
 // Defiler's life stays paid here because it is paid before the mana window.
 #[test]
@@ -1447,7 +1447,7 @@ fn library_shuffle_after_an_earlier_payment_does_not_trap_the_cast() {
     assert_eq!(r.life(P0), 2);
 }
 
-// CR 702.126a + CR 733.1: Darksteel Colossus's shuffle rules out reversing
+// CR 702.126a + CR 734.1: Darksteel Colossus's shuffle rules out reversing
 // the whole cast. The artifacts tapped for improvise paid for the spell, so
 // they untap.
 #[test]
@@ -1504,7 +1504,7 @@ fn improvise_taps_are_undone_after_a_library_shuffle() {
     assert_eq!(r.life(P0), 2);
 }
 
-// CR 702.132a + CR 733.1: the assisting player's mana pays for the spell, so a
+// CR 702.132a + CR 734.1: the assisting player's mana pays for the spell, so a
 // failed spell gives it back. The caster's own mana ability stands.
 #[test]
 fn assist_mana_is_refunded_when_a_later_cost_fails() {
@@ -1549,7 +1549,7 @@ fn assist_mana_is_refunded_when_a_later_cost_fails() {
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
 }
 
-// CR 733.1: each discard would shuffle Darksteel Colossus into the library and
+// CR 734.1: each discard would shuffle Darksteel Colossus into the library and
 // still leave two cards for escape, which needs three. The answer is rejected
 // with its shuffle and the cast is reversed, so the caster isn't stuck.
 #[test]
@@ -1665,7 +1665,7 @@ fn delve_that_starves_escape_reverses_before_the_prompt() {
         WaitingFor::Priority { player: P0 }
     ));
     assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
-    // CR 733.1: the legal mana ability stands. Only the spell's payments reverse.
+    // CR 734.1: the legal mana ability stands. Only the spell's payments reverse.
     for id in fuel.iter().chain([&spell]).filter(|&&id| id != fuel[4]) {
         assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
     }
@@ -1678,7 +1678,7 @@ fn delve_that_starves_escape_reverses_before_the_prompt() {
     );
 }
 
-// CR 702.51a + CR 733.1: the convoke tap is an earlier payment, so the whole
+// CR 702.51a + CR 734.1: the convoke tap is an earlier payment, so the whole
 // cast is reversed, Molt Tender's ability included, once the discard that would
 // shuffle Darksteel Colossus is rejected.
 #[test]
@@ -2442,7 +2442,7 @@ fn village_rites_resumes_escape_after_save() {
     exile(&mut restored, spell, cards, 1);
 }
 
-// CR 733.1: neither cancellation nor a short payment leaves the sacrifice paid.
+// CR 734.1: neither cancellation nor a short payment leaves the sacrifice paid.
 fn rites_reversed(r: &GameRunner, spell: ObjectId, bears: ObjectId) {
     assert!(matches!(
         r.state().waiting_for,
@@ -2557,7 +2557,7 @@ fn escape_before_sacrifice_keeps_tormods_trigger() {
     assert_eq!(zombies, 1);
 }
 
-// CR 733.1: reverse the spell at confirmation. Molt Tender's legal mana
+// CR 734.1: reverse the spell at confirmation. Molt Tender's legal mana
 // ability stands and the deferred costs never touch the library.
 fn confirm_escape_shortfall(r: &mut GameRunner, spell: ObjectId) {
     let before = r.state().clone();
@@ -2617,7 +2617,7 @@ fn escape_checks_whole_hand_replacements_before_sacrifice() {
     confirm_escape_shortfall(&mut r, spell);
 }
 
-// CR 601.2h + CR 733.1: one card left and one discard can't make three, so
+// CR 601.2h + CR 734.1: one card left and one discard can't make three, so
 // the discard isn't asked for.
 #[test]
 fn escape_shortfall_beyond_a_queued_discard_reverses_at_confirmation() {
@@ -2751,7 +2751,7 @@ fn delve_reserves_evidence_with_anhelo() {
     }
 }
 
-// CR 702.153a + CR 733.1: neither Colossus may start a replacement choice.
+// CR 702.153a + CR 734.1: neither Colossus may start a replacement choice.
 #[test]
 fn escape_shortfall_reverses_before_casualty_replacements() {
     let db = crate::support::shared_card_db().unwrap();

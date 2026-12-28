@@ -438,7 +438,7 @@ pub fn witness_targeted_cast_offer(
     }
 }
 
-/// CR 601.2a + CR 709.3 + CR 712.11b + CR 715.3 + CR 720.3: the spell whose
+/// CR 601.2a + CR 709.3 + CR 712.8b + CR 716.3 + CR 721.3: the spell whose
 /// announcement a `CastSpell`, or a face or casting-variant election, starts or
 /// resumes. A `CastSpell` names it; an election names the object of the prompt
 /// it answers and re-enters that object's announcement. A keyword

@@ -275,7 +275,7 @@ fn cancel_cascade_at_exile_cost(restore: bool) {
         .act(GameAction::CancelCast)
         .expect("cancel before exiling the creature");
 
-    // CR 733.1 + CR 702.85a: the undone cast returns to exile, then both
+    // CR 734.1 + CR 702.85a: the undone cast returns to exile, then both
     // uncast cards go below the untouched card in either order.
     let state = runner.state();
     for id in [board.hit, board.miss] {

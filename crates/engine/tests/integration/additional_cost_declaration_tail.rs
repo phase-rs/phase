@@ -3975,7 +3975,7 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             assert_cast_completes(&runner, enslave, &trail);
             assert_eq!((life(&runner), pool(&runner)), (1, 0));
         } else {
-            // CR 601.2h + CR 733.1: choosing life for the black shards
+            // CR 601.2h + CR 734.1: choosing life for the black shards
             // leaves too little for the imposed cost. Reverse the entire cast.
             assert_eq!(
                 trail.prompts,

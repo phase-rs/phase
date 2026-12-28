@@ -6855,7 +6855,7 @@ fn static_this_spell_cost_less_self_scoped_in_castable_zones() {
     );
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's variable reduction must retain the
+/// CR 601.2f + CR 716.2: Hearth Elemental's variable reduction must retain the
 /// instant/sorcery/Adventure graveyard predicate and function from hand.
 #[test]
 fn static_hearth_elemental_cost_reduction_includes_adventures() {
@@ -11586,7 +11586,7 @@ fn cant_untap_gate_rejects_every_unenforceable_leaf_at_any_depth() {
         StaticCondition::CastingAsVariant {
             variant: crate::types::game_state_kinds::CastingVariant::Flashback,
         },
-        // CR 725.1: scoped-player designation with no binding authority here.
+        // CR 726.1: scoped-player designation with no binding authority here.
         StaticCondition::IsMonarch {
             player: PlayerScope::ScopedPlayer,
         },
@@ -11642,7 +11642,7 @@ fn cant_untap_gate_passes_through_every_enforceable_leaf() {
         StaticCondition::Not {
             condition: Box::new(StaticCondition::HasEnduringStory),
         },
-        // CR 725.1: controller-scoped designations DO bind.
+        // CR 726.1: controller-scoped designations DO bind.
         StaticCondition::IsMonarch {
             player: PlayerScope::Controller,
         },
@@ -19586,7 +19586,7 @@ fn rogue_class_level_three_play_permission_is_level_gated() {
         &["Enchantment".to_string()],
         &["Class".to_string()],
     );
-    // CR 716.2a: a Class level's abilities apply only at that level or above.
+    // CR 717.2a: a Class level's abilities apply only at that level or above.
     assert!(
         parsed
             .statics
@@ -25803,7 +25803,7 @@ fn control_enchanted_creature() {
     assert_eq!(def2.mode, StaticMode::Continuous);
 }
 
-/// CR 303.4e + CR 613.1b + CR 725.5: "The monarch controls enchanted
+/// CR 303.4e + CR 613.1b + CR 726.5: "The monarch controls enchanted
 /// creature" (Fealty to the Realm pattern) — structural twin of the Control
 /// Magic arm: same affected filter, designation-anchored modification.
 #[test]
@@ -33384,7 +33384,7 @@ fn restrict_search_to_top_does_not_claim_plain_search_effect() {
     );
 }
 
-// --- CR 723.1a + CR 723.5: search-scoped player control ---
+// --- CR 724.1a + CR 724.5: search-scoped player control ---
 
 #[test]
 fn control_players_during_own_library_search_parses_scoped_static() {
@@ -40600,7 +40600,7 @@ fn static_self_dynamic_pump_for_each_other_creature_on_battlefield_with_keyword(
     );
 }
 
-/// CR 701.27g + CR 613.4c: Mutagen Connoisseur's "for each transformed
+/// CR 701.27h + CR 613.4c: Mutagen Connoisseur's "for each transformed
 /// permanent you control" must lower through the production static parser to a
 /// dynamic object count over `FilterProp::Transformed`, not a flat +1/+0 pump.
 #[test]
@@ -49008,7 +49008,7 @@ fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
     }
 }
 
-/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// CR 716.3a: the full Dark Tutor face text parses to its zone rule and its
 /// spell ability; the parenthesis is not dropped as reminder text.
 #[test]
 fn dark_tutor_face_carries_its_cast_zone_rule() {

@@ -1,4 +1,4 @@
-//! Issue #9760: CR 733.1 — cancelling a cast reverses the whole action and
+//! Issue #9760: CR 734.1 — cancelling a cast reverses the whole action and
 //! cancels any payments already made. Toxic Deluge's X life announced as an
 //! additional cost must remain unpaid when the cast is cancelled at mana payment.
 //! No abilities trigger from the undone action, and any announcement triggers
@@ -59,7 +59,7 @@ fn cancel_at_mana_payment_leaves_announced_x_life_unpaid() {
     r.act(GameAction::CancelCast)
         .expect("cancel at ManaPayment");
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
-    // CR 733.1: "any payments already made are canceled".
+    // CR 734.1: "any payments already made are canceled".
     assert_eq!(r.life(P0), 10, "life remains at 10");
     assert!(r.state().stack.is_empty(), "no trigger survives the cancel");
     assert!(r.state().pending_trigger.is_none());
@@ -70,7 +70,7 @@ fn cancel_at_mana_payment_leaves_announced_x_life_unpaid() {
     );
 }
 
-/// CR 733.1: "No abilities trigger and no effects apply as a result of an undone action."
+/// CR 734.1: "No abilities trigger and no effects apply as a result of an undone action."
 /// Uses printed card witness Vilis, Broker of Blood ("Whenever you lose life, draw that many cards").
 /// The life-loss trigger waits for payment. The completed-cast control below
 /// checks the same trigger fires when the payment commits.
@@ -129,7 +129,7 @@ fn cancel_at_mana_payment_prevents_life_loss_triggers_from_unpaid_cost() {
     r.act(GameAction::CancelCast)
         .expect("cancel at ManaPayment");
 
-    // CR 733.1: Action is reversed, payments are refunded, no abilities trigger.
+    // CR 734.1: Action is reversed, payments are refunded, no abilities trigger.
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
     assert_eq!(r.life(P0), 10, "no life paid before cancel");
     assert!(r.state().stack.is_empty(), "no trigger survives on stack");
@@ -210,7 +210,7 @@ fn completed_cast_with_life_payment_triggers_vilis() {
     );
 }
 
-// CR 603.2 + CR 733.1: Force pays life before the pitch selection.
+// CR 603.2 + CR 734.1: Force pays life before the pitch selection.
 // Cancel must discard the actual collected trigger and refund the payment.
 #[test]
 fn cancelling_paid_force_removes_collected_vilis_trigger() {

@@ -8,7 +8,7 @@ use super::player::PlayerId;
 use super::zones::Zone;
 use crate::types::attack_target::AttackTarget;
 
-/// Tracks whether the game is in day or night state (CR 731.1).
+/// Tracks whether the game is in day or night state (CR 732.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DayNight {
     Day,
@@ -181,10 +181,10 @@ pub enum CastingVariant {
     /// Normal spell cast — no special resolution behavior.
     #[default]
     Normal,
-    /// CR 715.3d + CR 715.4: Cast as the Adventure half. On resolution, exiled
+    /// CR 716.3d + CR 716.4: Cast as the Adventure half. On resolution, exiled
     /// with AdventureCreature permission and its normal face restored.
     Adventure,
-    /// CR 720.3d / CR 720.4: Cast as the Omen half. On resolution, shuffled
+    /// CR 721.3d / CR 721.4: Cast as the Omen half. On resolution, shuffled
     /// into its owner's library with normal characteristics restored.
     Omen,
     /// CR 702.185a: Cast via Warp alternative cost from hand. On resolution,
@@ -210,7 +210,7 @@ pub enum CastingVariant {
     /// CR 702.127a: Cast an aftermath half of a split card from a graveyard.
     /// If it was cast from a graveyard, exile it any time it leaves the stack.
     Aftermath,
-    /// CR 702.146a-b + CR 712.8c: Cast transformed from graveyard for disturb
+    /// CR 702.146a-b + CR 712.6b: Cast transformed from graveyard for disturb
     /// cost. The stack spell uses its back-face characteristics and the
     /// permanent enters the battlefield back face up on resolution.
     Disturb,
@@ -392,7 +392,7 @@ pub enum CastingVariant {
     /// spell — there is no on-resolve special behavior, so the spell goes to its
     /// owner's graveyard like any instant/sorcery.
     Cleave,
-    /// CR 702.162a + CR 712.14a: Cast from any castable zone via the More Than
+    /// CR 702.162a + CR 712.11a: Cast from any castable zone via the More Than
     /// Meets the Eye alternative cost. The printed mana cost is replaced by the
     /// `Keyword::MoreThanMeetsTheEye(cost)` payload at cast preparation (mirrors
     /// Overload). On resolution the spell is cast CONVERTED — the resulting
@@ -417,7 +417,7 @@ pub enum CastingVariant {
     /// On resolution (`stack::resolve_top`): if the target is illegal
     /// (CR 702.140b) the spell reverts to a plain creature spell and enters the
     /// battlefield normally; if legal (CR 702.140c) it does NOT enter — instead
-    /// it merges with the target creature (CR 730) and the controller chooses
+    /// it merges with the target creature (CR 731) and the controller chooses
     /// top/bottom. Unlike Bestow this variant neither exiles on leaving the stack
     /// nor restores a front face, so it is intentionally absent from
     /// `exiles_when_leaving_stack_for_any_reason` and
@@ -591,7 +591,7 @@ impl CastingVariant {
             | CastingVariant::Omen
             | CastingVariant::Retrace
             | CastingVariant::Aftermath
-            // CR 718.2 + CR 718.3b: Prototype swaps in an alternative SET OF
+            // CR 719.2 + CR 719.3b: Prototype swaps in an alternative SET OF
             // CHARACTERISTICS — the prototyped mana cost IS the spell's mana
             // cost, not an alternative cost (CR 118.9). A prototyped cast can
             // therefore still combine with one alternative cost (a free-cast
@@ -650,7 +650,7 @@ impl CastingVariant {
             CastingVariant::Normal
             | CastingVariant::Adventure
             | CastingVariant::Omen
-            // CR 718.2 + CR 718.3b: alternative CHARACTERISTICS, not an
+            // CR 719.2 + CR 719.3b: alternative CHARACTERISTICS, not an
             // alternative cost — a free grant stacks with the prototype
             // election (see `uses_alternative_cost`).
             | CastingVariant::Prototype
@@ -707,7 +707,7 @@ impl CastingVariant {
         matches!(self.stack_to_graveyard_replacement(), Some(Zone::Exile))
     }
 
-    /// CR 400.7 + CR 712.11a: these variants put a non-front face on the
+    /// CR 400.7 + CR 712.8a: these variants put a non-front face on the
     /// stack. If the spell leaves the stack without becoming that face on the
     /// battlefield, restore the object's normal front-face characteristics.
     pub fn restores_front_face_after_stack_exit(self) -> bool {

@@ -1254,7 +1254,7 @@ fn live_mana_output_units(
 /// deliberately called before interaction rebinding or transient-state cleanup
 /// so a hostile stale/ambiguous payload leaves the complete game state intact.
 /// `authenticated_actor` is the submitting connection, not the seat whose mana
-/// sources are being activated: CR 723.5a lets a controller spend only the
+/// sources are being activated: CR 724.5a lets a controller spend only the
 /// controlled player's resources, so the seat comes from `state.waiting_for`
 /// and only the right to submit for it is checked here.
 pub(crate) fn preflight_tap_land_action(
@@ -1286,7 +1286,7 @@ pub(crate) fn preflight_tap_land_action(
             ));
         }
     };
-    // CR 723.5 + CR 723.5a: a turn controller makes the waiting player's
+    // CR 724.5 + CR 724.5a: a turn controller makes the waiting player's
     // choices, but activates that player's mana sources and spends only that
     // player's resources.
     if turn_control::authorized_submitter_for_player(state, waiting_player) != authenticated_actor {
@@ -1568,7 +1568,7 @@ fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
 /// be undone at the live prompt, in tap order. The engine-published undo
 /// affordance (`DerivedViews::undoable_mana_taps`) gives each seat's list to
 /// that seat's authorized submitter
-/// (`interaction::undoable_mana_taps_for_submitter`, CR 723.5). Each passes
+/// (`interaction::undoable_mana_taps_for_submitter`, CR 724.5). Each passes
 /// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
 /// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
 /// is not offered.
@@ -6340,7 +6340,7 @@ pub(crate) fn aura_taps_for_mana_sources_for_land(
     controller: PlayerId,
 ) -> Vec<ObjectId> {
     let mut sources = Vec::new();
-    // CR 730.2: iterate the independent-permanent list (excludes absorbed merge components).
+    // CR 731.2: iterate the independent-permanent list (excludes absorbed merge components).
     for &object_id in state.battlefield.iter() {
         let Some(obj) = state.objects.get(&object_id) else {
             continue;

@@ -1,4 +1,4 @@
-//! Integration tests for Unfinity Attractions (CR 717, CR 701.51, CR 701.52).
+//! Integration tests for Unfinity Attractions (CR 718, CR 701.51, CR 701.52).
 
 #![allow(unused_imports)]
 
@@ -134,7 +134,7 @@ fn attraction_leaving_for_graveyard_redirects_to_command_junkyard() {
         .contains(&attraction_id));
 }
 
-/// CR 703.4g + CR 717.4 + CR 603.3: rolling to visit is a turn-based action as the
+/// CR 703.4g + CR 718.4 + CR 603.3: rolling to visit is a turn-based action as the
 /// precombat main phase begins, and it doesn't use the stack. The visit ability it
 /// triggers (CR 702.159a) is put on the stack once, with the phase's first batch,
 /// before the active player receives priority.
