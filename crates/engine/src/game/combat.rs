@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, TapOrigin};
 use crate::types::game_state::{ExtraPhase, GameState, TransientContinuousEffect};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -7760,9 +7760,177 @@ pub(crate) fn combat_tax_relevant_kinds(
         .map(|mode| mode.kind())
 }
 
+/// The source of one combat-tax definition: the object the static is on, or the
+/// resolved ability whose controller holds it.
+struct CombatTaxSource<'a> {
+    source_id: ObjectId,
+    controller: PlayerId,
+    owner: PlayerId,
+    filter_ctx: FilterContext<'a>,
+}
+
+/// Add what one mode-matched definition charges each creature to `per_creature`,
+/// which lists `creatures` in order.
+fn add_combat_tax(
+    state: &GameState,
+    def: &crate::types::ability::StaticDefinition,
+    source: &CombatTaxSource,
+    creatures: &[(ObjectId, Option<AttackTarget>)],
+    per_creature: &mut [(ObjectId, crate::types::mana::ManaCost)],
+) {
+    use crate::types::ability::UnlessPayScaling;
+    use crate::types::mana::ManaCost;
+
+    // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
+    // on `def.condition` (Ghostly Prison) or nested inside an
+    // `And { conditions }` paired with a gating predicate
+    // (Archangel of Tithes — `And { [Not(SourceIsTapped),
+    // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
+    // tree, returning `None` when no payload exists OR when a paired
+    // gating conjunct evaluates to `false` (the tax is dormant).
+    let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
+        extract_combat_tax_payload(cond, state, source.controller, source.source_id)
+    }) else {
+        return;
+    };
+
+    // For each declared creature, determine if this static's affected filter matches.
+    // CR 506.3 + CR 508.1d: When `defended` is set, also require the
+    // declared `AttackTarget` to match the filter, scoped to the
+    // static's source controller. This prevents Propaganda from taxing
+    // attacks made against players OTHER than its controller (#302),
+    // and allows Archangel of Tithes' "you or planeswalkers you
+    // control" to match attacks against either the defender or one
+    // of their planeswalkers.
+    let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
+    for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
+        if let Some(filter) = defended {
+            if !super::restrictions::attack_target_matches_defended_scope(
+                state,
+                source.source_id,
+                attack_target.as_ref(),
+                filter,
+                source.controller,
+                source.owner,
+            ) {
+                continue;
+            }
+        }
+        let creature_matches = match &def.affected {
+            Some(filter) => matches_target_filter(state, cid, filter, &source.filter_ctx),
+            // No affected filter — treat as "applies to all taxed creatures",
+            // matching the behavior of `check_static_ability` when `affected`
+            // is None.
+            None => true,
+        };
+        if !creature_matches {
+            continue;
+        }
+        affected_indices.push(index);
+    }
+    if affected_indices.is_empty() {
+        return;
+    }
+
+    // Compute per-creature contribution for this static.
+    let per_match_cost: ManaCost = match scaling {
+        UnlessPayScaling::Flat => {
+            // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
+            // affected creatures so the decline branch can drop individuals
+            // cleanly. Brainwash has exactly one affected creature by
+            // construction (the enchanted creature), so the distribution
+            // collapses to a single per-creature cost.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerAffectedCreature => {
+            // CR 508.1h: "pays {N} for each of those creatures" — every affected
+            // creature contributes base_cost. Distributed as base_cost per
+            // affected id so the decline branch can drop individuals cleanly.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerQuantityRef { quantity } => {
+            // CR 202.3e: X-style dynamic cost resolved once for the whole
+            // static (no per-affected multiplier). The full scaled cost is
+            // attributed to the first affected creature so the decline branch
+            // drops all affected creatures together (they share one logical
+            // tax).
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let total = base_cost.scaled(n.max(0) as u32);
+            if let Some(&first_idx) = affected_indices.first() {
+                let slot = &mut per_creature[first_idx].1;
+                *slot = slot.plus(&total);
+            }
+            return;
+        }
+        UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
+            // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
+            // those creatures, where X is the number of enchantments you
+            // control". Resolve X once, multiply base_cost, then attribute to
+            // each affected creature.
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let mut cost = base_cost.clone();
+            cost.concretize_x(n.max(0) as u32);
+            cost
+        }
+        UnlessPayScaling::PerAffectedWithRef { quantity } => {
+            // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
+            // where X is the number of counters on that creature". The
+            // scaling quantity is resolved per-affected-creature with that
+            // creature as the target, so each attacker pays base_cost times
+            // its own counter count. Attribute the resolved cost directly
+            // to each affected creature and return (skip the shared
+            // per_match_cost distribution below).
+            for &affected_idx in &affected_indices {
+                let aid = per_creature[affected_idx].0;
+                let n = crate::game::quantity::resolve_quantity_with_targets_slice(
+                    state,
+                    &crate::types::ability::QuantityExpr::Ref {
+                        qty: quantity.clone(),
+                    },
+                    source.controller,
+                    source.source_id,
+                    &[crate::types::ability::TargetRef::Object(aid)],
+                );
+                // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
+                // substituting the resolved per-attacker quantity. This yields
+                // a locked-in generic-mana amount; callers see a `mana_value()`
+                // equal to N (or N × X-shard-count), matching what the player
+                // actually owes at the decision point.
+                let mut cost = base_cost.clone();
+                cost.concretize_x(n.max(0) as u32);
+                if cost.mana_value() == 0 {
+                    continue;
+                }
+                let slot = &mut per_creature[affected_idx].1;
+                *slot = slot.plus(&cost);
+            }
+            return;
+        }
+    };
+
+    for &affected_idx in &affected_indices {
+        let slot = &mut per_creature[affected_idx].1;
+        *slot = slot.plus(&per_match_cost);
+    }
+}
+
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Walk every battlefield / command-zone
-/// static ability that imposes `CantAttack`/`CantAttackOrBlock` or `CantBlock`/
-/// `CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
+/// static ability, and every static a player holds from a resolved ability, that imposes
+/// `CantAttack`/`CantAttackOrBlock` or `CantBlock`/`CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
 /// per-creature cost that the taxed player owes for each declared attacker/blocker,
 /// and aggregate the locked-in total.
 ///
@@ -7783,7 +7951,6 @@ pub fn compute_combat_tax(
     crate::types::mana::ManaCost,
     Vec<(ObjectId, crate::types::mana::ManaCost)>,
 )> {
-    use crate::types::ability::UnlessPayScaling;
     use crate::types::mana::ManaCost;
 
     if creatures.is_empty() {
@@ -7825,9 +7992,13 @@ pub fn compute_combat_tax(
     // of them — 2N sweeps for the N single-attacker proposals plus the one
     // alpha-strike proposal, pinned by
     // `attack_candidate_enumeration_does_no_combat_tax_full_scans`.
+    //
+    // The index covers functioning objects only; `static_kind_in_force` also
+    // checks the player-held grants, separately. A board with neither does no
+    // full scan.
     if !combat_tax_relevant_kinds(&context)
         .iter()
-        .any(|&kind| static_kind_present(state, kind))
+        .any(|&kind| super::static_abilities::static_kind_in_force(state, kind))
     {
         return None;
     }
@@ -7840,7 +8011,6 @@ pub fn compute_combat_tax(
         .iter()
         .map(|&(id, _)| (id, ManaCost::zero()))
         .collect();
-    let mut any_tax = false;
 
     // CR 113.6b + CR 114.3/114.4: command-zone sources contribute their
     // statics when they're an emblem (function unconditionally) or when a
@@ -7888,160 +8058,39 @@ pub fn compute_combat_tax(
             if !combat_tax_mode_matches(&def.mode, &context) {
                 continue;
             }
-            // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
-            // on `def.condition` (Ghostly Prison) or nested inside an
-            // `And { conditions }` paired with a gating predicate
-            // (Archangel of Tithes — `And { [Not(SourceIsTapped),
-            // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
-            // tree, returning `None` when no payload exists OR when a paired
-            // gating conjunct evaluates to `false` (the tax is dormant).
-            let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
-                extract_combat_tax_payload(cond, state, source_obj.controller, source_id)
-            }) else {
-                continue;
+            let source = CombatTaxSource {
+                source_id,
+                controller: source_obj.controller,
+                owner: source_obj.owner,
+                filter_ctx: FilterContext::from_source(state, source_id),
             };
-
-            // For each declared creature, determine if this static's affected filter matches.
-            // CR 506.3 + CR 508.1d: When `defended` is set, also require the
-            // declared `AttackTarget` to match the filter, scoped to the
-            // static's source controller. This prevents Propaganda from taxing
-            // attacks made against players OTHER than its controller (#302),
-            // and allows Archangel of Tithes' "you or planeswalkers you
-            // control" to match attacks against either the defender or one
-            // of their planeswalkers.
-            let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
-            let ctx = FilterContext::from_source(state, source_id);
-            for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
-                if let Some(filter) = defended {
-                    if !super::restrictions::attack_target_matches_defended_scope(
-                        state,
-                        source_id,
-                        attack_target.as_ref(),
-                        filter,
-                        source_obj.controller,
-                        source_obj.owner,
-                    ) {
-                        continue;
-                    }
-                }
-                let creature_matches = match &def.affected {
-                    Some(filter) => matches_target_filter(state, cid, filter, &ctx),
-                    // No affected filter — treat as "applies to all taxed creatures",
-                    // matching the behavior of `check_static_ability` when `affected`
-                    // is None.
-                    None => true,
-                };
-                if !creature_matches {
-                    continue;
-                }
-                affected_indices.push(index);
-            }
-            if affected_indices.is_empty() {
-                continue;
-            }
-
-            // Compute per-creature contribution for this static.
-            let per_match_cost: ManaCost = match scaling {
-                UnlessPayScaling::Flat => {
-                    // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
-                    // affected creatures so the decline branch can drop individuals
-                    // cleanly. Brainwash has exactly one affected creature by
-                    // construction (the enchanted creature), so the distribution
-                    // collapses to a single per-creature cost.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerAffectedCreature => {
-                    // CR 508.1h: "pays {N} for each of those creatures" — every affected
-                    // creature contributes base_cost. Distributed as base_cost per
-                    // affected id so the decline branch can drop individuals cleanly.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerQuantityRef { quantity } => {
-                    // CR 202.3e: X-style dynamic cost resolved once for the whole
-                    // static (no per-affected multiplier). The full scaled cost is
-                    // attributed to the first affected creature so the decline branch
-                    // drops all affected creatures together (they share one logical
-                    // tax).
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let total = base_cost.scaled(n.max(0) as u32);
-                    if let Some(&first_idx) = affected_indices.first() {
-                        let slot = &mut per_creature[first_idx].1;
-                        *slot = slot.plus(&total);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-                UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
-                    // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
-                    // those creatures, where X is the number of enchantments you
-                    // control". Resolve X once, multiply base_cost, then attribute to
-                    // each affected creature.
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let mut cost = base_cost.clone();
-                    cost.concretize_x(n.max(0) as u32);
-                    cost
-                }
-                UnlessPayScaling::PerAffectedWithRef { quantity } => {
-                    // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
-                    // where X is the number of counters on that creature". The
-                    // scaling quantity is resolved per-affected-creature with that
-                    // creature as the target, so each attacker pays base_cost times
-                    // its own counter count. Attribute the resolved cost directly
-                    // to each affected creature and continue (skip the shared
-                    // per_match_cost distribution below).
-                    for &affected_idx in &affected_indices {
-                        let aid = per_creature[affected_idx].0;
-                        let n = crate::game::quantity::resolve_quantity_with_targets_slice(
-                            state,
-                            &crate::types::ability::QuantityExpr::Ref {
-                                qty: quantity.clone(),
-                            },
-                            source_obj.controller,
-                            source_id,
-                            &[crate::types::ability::TargetRef::Object(aid)],
-                        );
-                        // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
-                        // substituting the resolved per-attacker quantity. This yields
-                        // a locked-in generic-mana amount; callers see a `mana_value()`
-                        // equal to N (or N × X-shard-count), matching what the player
-                        // actually owes at the decision point.
-                        let mut cost = base_cost.clone();
-                        cost.concretize_x(n.max(0) as u32);
-                        if cost.mana_value() == 0 {
-                            continue;
-                        }
-                        let slot = &mut per_creature[affected_idx].1;
-                        *slot = slot.plus(&cost);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-            };
-
-            for &affected_idx in &affected_indices {
-                let slot = &mut per_creature[affected_idx].1;
-                *slot = slot.plus(&per_match_cost);
-                any_tax = true;
-            }
+            add_combat_tax(state, def, &source, creatures, &mut per_creature);
         }
     }
 
-    if !any_tax {
-        return None;
+    // CR 611.2a + CR 113.7a + CR 109.5: a tax made by a resolved ability is held
+    // by that ability's controller, whatever became of its source.
+    for grant in super::static_abilities::player_held_grants(state, None) {
+        if !combat_tax_mode_matches(&grant.definition.mode, &context) {
+            continue;
+        }
+        let effect = grant.effect;
+        let source = CombatTaxSource {
+            source_id: effect.source_id,
+            controller: effect.controller,
+            owner: effect.controller,
+            filter_ctx: FilterContext::from_source_with_controller(
+                effect.source_id,
+                effect.controller,
+            ),
+        };
+        add_combat_tax(
+            state,
+            grant.definition,
+            &source,
+            creatures,
+            &mut per_creature,
+        );
     }
 
     // Drop creatures with no tax — the decline path uses this exact subset to
@@ -11330,11 +11379,11 @@ pub(super) fn commit_attack_declaration(
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
         // CR 702.20a: Vigilance prevents tapping on attack.
-        let Some(incarnation) = state
+        let Some((player, incarnation)) = state
             .objects
             .get(&id)
             .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
-            .map(|obj| obj.incarnation)
+            .map(|obj| (obj.controller, obj.incarnation))
         else {
             continue;
         };
@@ -11347,8 +11396,10 @@ pub(super) fn commit_attack_declaration(
         .expect("a present attacker accepts its attack tap");
         events.push(GameEvent::PermanentTapped {
             object_id: id,
+            player: Some(player),
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: Some(TapOrigin::AttackDeclaration),
         });
     }
 

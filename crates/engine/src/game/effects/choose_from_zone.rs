@@ -8,8 +8,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
-    CardSelectionMode, ChoiceRepetition, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
-    ForEachCategoryAction, InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
+    effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
+    ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
+    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
     ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
     TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
@@ -385,9 +386,84 @@ pub(crate) fn substitute_zone_chooser(
     )
 }
 
+/// CR 608.2c: whether `effect` chooses from a batch of objects handed to it as
+/// `targets` (an earlier instruction's objects or a trigger event's).
+pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 608.2d: the one object a mandatory "one of them" pick has left,
+/// with the move it feeds, so that the controller is not asked a question with
+/// one answer. `None` when the choice is real, or when what follows is not a
+/// plain move of the pick: an instruction after the move that reads the parent
+/// target means the unchosen objects ("the other", Cannibalize) and takes the
+/// prompt path, which supplies them.
+pub(crate) fn forced_parent_target_move<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<(ObjectId, &'a ResolvedAbility)> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect))?;
+    let later = std::iter::successors(mover.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    });
+    if later
+        .into_iter()
+        .any(|node| effect_refs_parent_target(&node.effect))
+    {
+        return None;
+    }
+    match zone_choice_candidates(state, ability).as_slice() {
+        [only] => Some((*only, mover)),
+        _ => None,
+    }
+}
+
 /// CR 608.2d: whether the single zone choice of `ability` has anything left to
 /// choose from.
 pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAbility) -> bool {
+    !zone_choice_candidates(state, ability).is_empty()
+}
+
+/// CR 608.2d: the objects the single zone choice of `ability` offers now.
+pub(crate) fn zone_choice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
     let Effect::ChooseFromZone {
         zone,
         additional_zones,
@@ -397,7 +473,7 @@ pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAb
         ..
     } = &ability.effect
     else {
-        return false;
+        return Vec::new();
     };
     resolve_candidate_cards(
         state,
@@ -408,7 +484,7 @@ pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAb
         filter.as_ref(),
         *candidate_source,
     )
-    .is_ok_and(|cards| !cards.is_empty())
+    .unwrap_or_default()
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -2583,8 +2659,10 @@ fn source_bound_candidates(
                 state, ability, candidates, filter,
             ))
         }
-        // CR 608.2c + CR 608.2d: the batch the preceding instruction handed
-        // over, still in the requested zone(s).
+        // CR 608.2c + CR 608.2d: the batch the preceding instruction or the
+        // trigger event handed over, still in the requested zone(s). CR 400.7: an
+        // object that left and came back is a new object, not one of them.
+        // CR 702.26b: a phased-out permanent can't be chosen.
         ZoneChoiceCandidateSource::ParentTargets => {
             let mut zones = Vec::with_capacity(1 + additional_zones.len());
             zones.push(zone);
@@ -2595,10 +2673,11 @@ fn source_bound_candidates(
                     continue;
                 };
                 if !candidates.contains(id)
-                    && state
-                        .objects
-                        .get(id)
-                        .is_some_and(|object| zones.contains(&object.zone))
+                    && keyed_target_pin_is_current(&ability.target_incarnations, *id, state)
+                    && state.objects.get(id).is_some_and(|object| {
+                        zones.contains(&object.zone)
+                            && (object.zone != Zone::Battlefield || object.is_phased_in())
+                    })
                 {
                     candidates.push(*id);
                 }
@@ -3146,6 +3225,11 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
 ) -> bool {
     match constraint {
         None => true,
+        Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) => {
+            crate::game::effects::search_library::selection_matches_each_filter(
+                state, chosen, filters,
+            )
+        }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
@@ -3328,7 +3412,8 @@ impl<'a> PreparedChooseFromZoneConstraint<'a> {
                 TotalManaValueReading::OffStackCard,
             )
             | (ChooseFromZoneConstraint::DistinctCardTypes { .. }, _)
-            | (ChooseFromZoneConstraint::SharesQualities { .. }, _) => {
+            | (ChooseFromZoneConstraint::SharesQualities { .. }, _)
+            | (ChooseFromZoneConstraint::MatchEachFilter { .. }, _) => {
                 selection_satisfies_constraint_with_mv_reading(
                     state,
                     chosen,
@@ -3763,6 +3848,101 @@ mod tests {
         );
     }
 
+    /// CR 608.2d + CR 205.2b: each chosen card claims its own slot.
+    #[test]
+    fn match_each_filter_assigns_one_card_per_slot() {
+        let mut state = GameState::new_two_player(42);
+        let mut make = |name: &str, types: &[CoreType]| {
+            let card_id = CardId(state.next_object_id);
+            let id = create_object(
+                &mut state,
+                card_id,
+                PlayerId(0),
+                name.to_string(),
+                Zone::Library,
+            );
+            state.objects.get_mut(&id).unwrap().card_types.core_types = types.to_vec();
+            id
+        };
+        let creature = make("Creature", &[CoreType::Creature]);
+        let creature2 = make("Creature B", &[CoreType::Creature]);
+        let land = make("Land", &[CoreType::Land]);
+        let land2 = make("Land B", &[CoreType::Land]);
+        let dual = make("Creature Land", &[CoreType::Land, CoreType::Creature]);
+        let dual2 = make("Creature Land B", &[CoreType::Land, CoreType::Creature]);
+
+        let slot = |filter: TypedFilter| TargetFilter::Typed(filter);
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+        };
+        let legal = |chosen: &[ObjectId], constraint: &ChooseFromZoneConstraint| {
+            selection_satisfies_constraint(&state, chosen, Some(constraint))
+        };
+        for chosen in [
+            vec![],
+            vec![creature],
+            vec![land],
+            vec![creature, land],
+            vec![dual, land],
+            vec![land, dual],
+            vec![dual, creature],
+            vec![creature, dual],
+            vec![dual, dual2],
+        ] {
+            assert!(legal(&chosen, &slots), "{chosen:?}");
+        }
+        for chosen in [
+            vec![creature, creature2],
+            vec![land, land2],
+            vec![dual, creature, land],
+        ] {
+            assert!(!legal(&chosen, &slots), "{chosen:?}");
+        }
+
+        // A repeated slot takes two, and `[creature or land, land]` needs
+        // backtracking when the land is submitted first.
+        let lands = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::land()), slot(TypedFilter::land())],
+        };
+        assert!(legal(&[land, land2], &lands));
+        let either = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![
+                TargetFilter::Or {
+                    filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+                },
+                slot(TypedFilter::land()),
+            ],
+        };
+        assert!(legal(&[land, creature], &either));
+        assert!(!legal(&[creature, creature2], &either));
+    }
+
+    /// Older saved constraints still load, the new tag round-trips, and an
+    /// unknown tag is an error.
+    #[test]
+    fn match_each_filter_serde_is_additive() {
+        let old = serde_json::json!({ "type": "DistinctCardTypes", "categories": ["Land"] });
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(old).unwrap(),
+            ChooseFromZoneConstraint::DistinctCardTypes {
+                categories: vec![CoreType::Land],
+            }
+        );
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Typed(TypedFilter::land())],
+        };
+        let value = serde_json::to_value(&slots).unwrap();
+        assert_eq!(value["type"], "MatchEachFilter");
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(value).unwrap(),
+            slots
+        );
+        assert!(serde_json::from_value::<ChooseFromZoneConstraint>(
+            serde_json::json!({ "type": "NoSuchConstraint" })
+        )
+        .is_err());
+    }
+
     /// Regression: `ChooseFromZoneConstraint` must serialize internally tagged
     /// (`{ "type": "DistinctCardTypes", ... }`) so the frontend `CardChoiceModal`
     /// confirm gate — which discriminates on `constraint.type` — can recognize the
@@ -3841,6 +4021,7 @@ mod tests {
             // `DamageDealt` event (CR 510.2), not the aggregate
             // `CombatDamageDealtToPlayer` (which is for non-SelfRef observers).
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: amy,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: combat_damage,

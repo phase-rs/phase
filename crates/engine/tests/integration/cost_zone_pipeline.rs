@@ -884,14 +884,15 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
 /// carrier owns the kept-card delivery.
 #[test]
 fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let source = scenario
         .add_creature(P0, "Deferred Dig Rest-Pile Source", 1, 1)
         .id();
-    let kept = scenario
-        .add_spell_to_library_top(P0, "Deferred Dig Kept", true)
-        .id();
+    let kept = scenario.add_real_card(P0, "Plains", Zone::Library, db);
     let rest_a = scenario
         .add_spell_to_library_top(P0, "Deferred Dig Rest A", true)
         .id();
@@ -1197,8 +1198,9 @@ fn stage_prevented_cost_move(state: &mut GameState, source: engine::types::ident
         .description("Prevent the staged mana cost move".to_string())]
     .into();
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
@@ -5808,8 +5810,9 @@ fn effect_pay_cost_composite_mana_life_prevention_serializes_and_rides_once() {
         .description("Prevent the staged cost move".to_string())]
     .into();
     runner.state_mut().pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
@@ -15154,6 +15157,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let completed = runner

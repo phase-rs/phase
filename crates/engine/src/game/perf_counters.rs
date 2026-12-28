@@ -110,6 +110,29 @@ pub fn reset_landwalk_defender_resolutions() {
     LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(0));
 }
 
+// Standalone for the same reason as the landwalk counter: kept out of the
+// `PerfCounterSnapshot` baseline.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static GROWN_MEMBER_READ_CHECKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per (surface, member) pair `grown_objects_read_by_another` tests.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_grown_member_read_check() {
+    GROWN_MEMBER_READ_CHECKS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn grown_member_read_checks() -> u64 {
+    GROWN_MEMBER_READ_CHECKS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_grown_member_read_checks() {
+    GROWN_MEMBER_READ_CHECKS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };

@@ -59,11 +59,11 @@ use crate::types::game_state::{
     TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
-    InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    ParentTargetOccurrences, PendingCast, PendingCounterPostAction, PendingManaAbility,
-    PendingTriggerSummary, ReplacementCandidateSummary, ResolvingTriggerContext,
-    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    CostResume, DamageOption, DamageRow, DistributionScope, EntryWithheldPick, ExploreCompletion,
+    GameRng, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
+    MayTriggerAutoChoiceKey, ParentTargetOccurrences, PendingCast, PendingCounterPostAction,
+    PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
+    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -678,6 +678,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.1f: a Layer-6 ability cache, rebuilt by `layers::evaluate_layers`.
+        remote_ability_layer_recipients: _,
         // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
         started_static_effects: _,
         day_night,
@@ -1434,6 +1436,8 @@ pub(crate) enum Allocator {
     TrackedSetPublication,
     /// The identity of one damage instruction, minted as it begins.
     DamageDeliveryOwner,
+    /// The presentation identity of a damage batch, minted as it begins.
+    DamageBatch,
     /// The identity of one Attach operation, minted as it begins.
     AttachOperation,
     DrawSequenceFrame,
@@ -1464,6 +1468,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id,
             Self::TrackedSetPublication => state.tracked_set_publication_generation,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id,
+            Self::DamageBatch => state.resolution_stack.last_damage_batch_id(),
             Self::AttachOperation => state.next_attach_operation_id,
             Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
             Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
@@ -1488,6 +1493,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id = value,
             Self::TrackedSetPublication => state.tracked_set_publication_generation = value,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id = value,
+            Self::DamageBatch => state.resolution_stack.restore_last_damage_batch_id(value),
             Self::AttachOperation => state.next_attach_operation_id = value,
             Self::DrawSequenceFrame => state
                 .resolution_stack
@@ -3313,7 +3319,7 @@ impl AdvanceOperands for ActivationTargetFact {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Player(_) => {}
-            Self::Object { id, lki } => {
+            Self::Object { id, lki, zone: _ } => {
                 id.operands(f);
                 lki_operands(lki, *id, f);
             }
@@ -4466,6 +4472,7 @@ impl AdvanceOperands for SpellContext {
             direct_discard_result: _,
             direct_damage_result: _,
             damage_delivery_owner: _,
+            damage_batch_id: _,
             parent_target_iteration_members,
             prior_effect_result: _,
             announcing_opponent: _,
@@ -5565,6 +5572,8 @@ impl AdvanceOperands for WaitingFor {
                 prior_kept: _,
                 constraint: _,
                 explore_completion,
+                // A subset of `cards`, which is compared whole.
+                entry_withheld: _,
             } => {
                 if let Some(ExploreCompletion {
                     explorer,
@@ -5720,9 +5729,18 @@ impl AdvanceOperands for WaitingFor {
                 performed_by: _,
                 privacy_zones: _,
                 prior_choices: _,
+                entry_withheld,
             } => {
                 cards.operands(f);
                 source_id.operands(f);
+                if let Some(EntryWithheldPick {
+                    cards,
+                    count: _,
+                    min_count: _,
+                }) = entry_withheld
+                {
+                    cards.operands(f);
+                }
             }
             WaitingFor::AbilityModeChoice {
                 player: _,
@@ -6872,6 +6890,16 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 partner_id.operands(f);
             }
+            Self::EffectResolved {
+                kind: _,
+                source_id,
+                subject,
+            } => {
+                source_id.operands(f);
+                if let Some(subject) = subject {
+                    subject.identity.operands(f);
+                }
+            }
             Self::SpellCopied {
                 card_id: _,
                 controller: _,
@@ -6951,11 +6979,6 @@ impl AdvanceOperands for GameEvent {
                 source_id,
                 color: _,
             }
-            | Self::EffectResolved {
-                kind: _,
-                source_id,
-                subject: _,
-            }
             | Self::ContinuousEffectEnded {
                 group: _,
                 source_id,
@@ -7010,8 +7033,10 @@ impl AdvanceOperands for GameEvent {
             }
             Self::PermanentTapped {
                 object_id,
+                player: _,
                 caused_by,
                 incarnation,
+                origin: _,
             } => {
                 if let Some(incarnation) = incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));
@@ -7149,6 +7174,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Repetition, ReadingRef::U32(repetition));
             }
             Self::DamageDealt {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,
@@ -7169,6 +7195,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(excess));
             }
             Self::DamagePrevented {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,
@@ -7186,6 +7213,12 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
             }
             // CR 733.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {
@@ -8376,6 +8409,7 @@ fn advance_identities(
                 | Allocator::TrackedSet
                 | Allocator::TrackedSetPublication
                 | Allocator::DamageDeliveryOwner
+                | Allocator::DamageBatch
                 | Allocator::AttachOperation
                 | Allocator::DrawSequenceFrame
                 | Allocator::DiscardFrame
@@ -12622,6 +12656,20 @@ impl CertifiedDelta {
         (&self.budget.0, &self.budget.1)
     }
 
+    /// `seat`'s library change over the first repetition the delta applies and its rise
+    /// per later repetition; `None` for a law that does not state it.
+    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
+        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
+        match &self.stride {
+            Stride::Steady { leaf, .. } => match leaf {
+                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
+                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
+                GrowthLeaf::SelfMultiplying => None,
+            },
+            Stride::Grouped(_) | Stride::Occurrences(_) => None,
+        }
+    }
+
     /// Whether `state` is the frame the delta applies from.
     pub(crate) fn starts_at(&self, state: &GameState) -> bool {
         Marks::of(state) == self.start
@@ -15467,6 +15515,52 @@ mod tests {
             advance_object(&mut prompt, from, to);
         }
         assert_eq!((shield, candidate, prompt), records(advanced));
+    }
+
+    /// CR 400.7 + CR 608.2d: an `EffectZoneChoice`'s entry-withheld candidates are object
+    /// operands, like its offered cards.
+    #[test]
+    fn effect_zone_choice_withheld_ids_are_object_operands() {
+        let mut prompt = WaitingFor::EffectZoneChoice {
+            player: PlayerId(0),
+            cards: vec![ObjectId(5)],
+            prior_choices: Default::default(),
+            count: 1,
+            min_count: 0,
+            up_to: false,
+            source_id: ObjectId(6),
+            effect_kind: crate::types::ability::EffectKind::ChangeZone,
+            zone: Zone::Graveyard,
+            destination: Some(Zone::Battlefield),
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enter_transformed: false,
+            enters_under_player: None,
+            enters_attacking: false,
+            owner_library: false,
+            track_exiled_by_source: false,
+            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+            face_down_profile: None,
+            with_entry_effect: None,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            count_param: 0,
+            library_position: None,
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+            mass_library_order: None,
+            is_cost_payment: false,
+            enters_modified_if: None,
+            duration: None,
+            performed_by: None,
+            privacy_zones: None,
+            entry_withheld: Some(EntryWithheldPick {
+                cards: vec![ObjectId(7)],
+                count: 1,
+                min_count: 0,
+            }),
+        };
+        let operands = rendered(&mut prompt);
+        assert!(operands.iter().any(|op| op == "Object(5)"), "{operands:?}");
+        assert!(operands.iter().any(|op| op == "Object(7)"), "{operands:?}");
     }
 
     /// Each id-sorted vector an advance rewrites is id-sorted again once restored, as its live

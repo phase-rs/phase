@@ -725,7 +725,7 @@ describe("GamePage rapid say-it payment (Toy Boat)", () => {
     // The session dropped after the frame may have reached the authority: the
     // saying may have been taken, so the panel must not offer it again.
     dispatchMock.mockRejectedValueOnce(
-      new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true),
+      new AdapterError("ACTION_OUTCOME_UNKNOWN", "Host disconnected while submitting an action", true),
     );
     render(gamePageTree());
 

@@ -4887,7 +4887,9 @@ fn abandon_source_bound_resolution_prompt(
     // the leaver's own Abundance, on a draw of a payment that left with them)
     // is torn down before the continuation beneath it, which the carrier's
     // abandonment expects on top.
-    if state.active_multi_draw_frame().is_some() {
+    if state.active_multi_draw_frame().is_some()
+        || state.resolution_stack.interrupted_draw().is_some()
+    {
         super::replacement::abandon_post_replacement_continuation(state);
     }
 
@@ -4987,6 +4989,18 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
+    // CR 800.4a + CR 121.6b: the leaver's move can be part of a substitute for one of a
+    // surviving player's draws, as in `abandon_source_bound_resolution_prompt`: only that
+    // substitute goes, and the survivor's other draws resume.
+    if state.resolution_stack.interrupted_draw().is_some()
+        && super::replacement::departed_choice_sits_in_surviving_work(state, leaving_set)
+    {
+        super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
+        state.set_waiting_for(WaitingFor::Priority {
+            player: players::next_player(state, player),
+        });
+        return;
+    }
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
@@ -5602,8 +5616,9 @@ mod tests {
 
     fn pending_replacement_for(expected_event: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: expected_event,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -7968,8 +7983,9 @@ mod tests {
 
         // Parked OBJECT-REFERENTIAL replacement: affected_player reads O's controller.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::AddCounter {
                 placement: CounterPlacement::Object {
                     actor: PlayerId(2),
@@ -8116,8 +8132,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8183,8 +8200,9 @@ mod tests {
         state.pending_search_found_batch =
             Some(Box::new(pending_search_found_batch(PlayerId(0), found)));
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::SearchFound {
                 searcher: PlayerId(0),
                 library_owner: Some(PlayerId(0)),
@@ -8243,8 +8261,9 @@ mod tests {
 
         // Chooser C = P0 (survivor). Player-keyed parked Draw.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8334,8 +8353,9 @@ mod tests {
     fn opponent_leaving_preserves_living_choosers_draw_replacement() {
         let mut state = setup_three_player();
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,

@@ -287,6 +287,82 @@ pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
     walk(def, false);
 }
 
+/// The antecedent a chain of instructions has established so far.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Antecedent {
+    Unset,
+    Source,
+    Other,
+}
+
+/// "It", alone or beside its possessor as the acting player ("Its controller
+/// sacrifices it").
+fn names_parent_object(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::ParentTarget => true,
+        TargetFilter::And { filters } => {
+            filters.contains(&TargetFilter::ParentTarget)
+                && filters.iter().all(|leg| {
+                    *leg == TargetFilter::ParentTarget
+                        || matches!(leg, TargetFilter::Typed(typed)
+                            if typed.controller == Some(ControllerRef::ParentTargetController))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 603.7c: "This creature gets +1/+1 ... Sacrifice it at the
+/// beginning of the next end step." When every earlier instruction names only
+/// the source, the delayed payload's `ParentTarget` is the source. A delayed
+/// ability with no target and no event has nothing else to bind it to.
+///
+/// Any other instruction makes the antecedent `Other` for the rest of the chain,
+/// so a later grant to `SelfRef` cannot take it back (Anzrag's Rampage: "It
+/// gains haste. Return it ..." names the exiled card).
+///
+/// The caller skips printed triggers, whose event could be a second antecedent.
+/// The body of a delayed "whenever ... this turn" ability does reach here: its
+/// "it" is the event's object, which makes the antecedent `Other` (Consuming
+/// Rage).
+pub(super) fn bind_source_antecedent_in_delayed_payload(def: &mut AbilityDefinition) {
+    let mut antecedent = Antecedent::Unset;
+    let mut next = Some(def);
+    while let Some(node) = next {
+        match node.effect.as_mut() {
+            Effect::CreateDelayedTrigger {
+                condition:
+                    DelayedTriggerCondition::AtNextPhase { .. }
+                    | DelayedTriggerCondition::AtNextPhaseForPlayer { .. },
+                effect,
+                uses_tracked_set: false,
+            } if antecedent == Antecedent::Source => {
+                if let Some(target) = effect.effect.target_filter_mut() {
+                    if names_parent_object(target) {
+                        *target = TargetFilter::SelfRef;
+                    }
+                }
+            }
+            Effect::CreateDelayedTrigger { .. } => {}
+            effect => {
+                let names_source = matches!(
+                    effect,
+                    Effect::Pump {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ) || untargeted_grant_names_source(effect);
+                antecedent = if names_source && antecedent != Antecedent::Other {
+                    Antecedent::Source
+                } else {
+                    Antecedent::Other
+                };
+            }
+        }
+        next = node.sub_ability.as_deref_mut();
+    }
+}
+
 /// CR 608.2c: After a head that FREEZES a broadcast population, a chained
 /// "then untap them" continuation refers to that population (Lulu, Loyal
 /// Hollyphant; Jeskai Ascendancy, issue #6857). Phase-trigger bodies carry
@@ -844,6 +920,106 @@ mod self_ref_tap_anaphor_tests {
             panic!("chain must end in a tap, got {:?}", last.effect);
         };
         target.clone()
+    }
+
+    fn source_pump() -> Effect {
+        Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target: TargetFilter::SelfRef,
+        }
+    }
+
+    /// Run the delayed-payload patch over `head` followed by "sacrifice it at
+    /// the beginning of the next end step" and return the sacrifice's target.
+    fn patched_delayed_target(head: Vec<Effect>) -> TargetFilter {
+        patched_payload_target(head, TargetFilter::ParentTarget)
+    }
+
+    fn patched_payload_target(head: Vec<Effect>, sacrificed: TargetFilter) -> TargetFilter {
+        let payload = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Sacrifice {
+                target: sacrificed,
+                count: Default::default(),
+                min_count: 0,
+            },
+        );
+        let mut def = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(payload),
+                uses_tracked_set: false,
+            },
+        );
+        for effect in head.into_iter().rev() {
+            let mut parent = AbilityDefinition::new(AbilityKind::Activated, effect);
+            parent.sub_ability = Some(Box::new(def));
+            def = parent;
+        }
+        bind_source_antecedent_in_delayed_payload(&mut def);
+        let mut last = &def;
+        while let Some(sub) = last.sub_ability.as_deref() {
+            last = sub;
+        }
+        let Effect::CreateDelayedTrigger { effect, .. } = last.effect.as_ref() else {
+            panic!("chain must end in a delayed trigger, got {:?}", last.effect);
+        };
+        effect
+            .effect
+            .target_filter()
+            .expect("sacrifice has a target")
+            .clone()
+    }
+
+    // CR 608.2c: "Its controller sacrifices it" names the source through both legs;
+    // a leg that narrows by anything else is another object.
+    #[test]
+    fn delayed_payload_binds_a_possessor_who_acts_on_the_source() {
+        let sacrificed = |actor: ControllerRef| TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(TypedFilter::permanent().controller(actor)),
+            ],
+        };
+        assert_eq!(
+            patched_payload_target(
+                vec![source_pump()],
+                sacrificed(ControllerRef::ParentTargetController)
+            ),
+            TargetFilter::SelfRef
+        );
+        let other = sacrificed(ControllerRef::Opponent);
+        assert_eq!(
+            patched_payload_target(vec![source_pump()], other.clone()),
+            other
+        );
+    }
+
+    // CR 608.2c + CR 603.7c: only a source-only head binds the payload's "it".
+    #[test]
+    fn delayed_payload_binds_the_source_only_after_source_instructions() {
+        let grant_self = grant(&[TargetFilter::SelfRef], None);
+        for head in [
+            vec![source_pump()],
+            vec![grant_self.clone()],
+            vec![source_pump(), grant_self.clone()],
+        ] {
+            assert_eq!(patched_delayed_target(head), TargetFilter::SelfRef);
+        }
+        let destroy = Effect::Destroy {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            cant_regenerate: false,
+        };
+        for head in [
+            vec![],
+            vec![destroy.clone()],
+            vec![source_pump(), destroy.clone()],
+            vec![destroy, grant_self],
+        ] {
+            assert_eq!(patched_delayed_target(head), TargetFilter::ParentTarget);
+        }
     }
 
     #[test]
@@ -11822,6 +11998,64 @@ fn strip_distribute_among_target_quantifier<'a>(
     strip_optional_target_prefix(text)
 }
 
+/// CR 601.2c + CR 702.33d + CR 115.3: one lowercase clause "choose T, then
+/// choose another T for each time ~ was kicked" (no final period) is a single
+/// target declaration. Returns the head noun phrase and the kick count; nouns
+/// that differ fail.
+pub(super) fn parse_choose_then_another_per_kick(
+    input: &str,
+) -> OracleResult<'_, (&str, QuantityRef)> {
+    let (after, (head, tail, qty)) = (
+        preceded(
+            tag::<_, _, OracleError<'_>>("choose "),
+            terminated(
+                take_until(", then choose another "),
+                tag(", then choose another "),
+            ),
+        ),
+        terminated(take_until(" for "), tag(" ")),
+        preceded(
+            nom_quantity::parse_for_each_marker,
+            nom_quantity::parse_kicker_count_time_clause,
+        ),
+    )
+        .parse(input)?;
+    let (bare, _) = opt(tag::<_, _, OracleError<'_>>("any ")).parse(head)?;
+    tag::<_, _, OracleError<'_>>("target").parse(tail)?;
+    if bare != tail {
+        return Err(oracle_err(input));
+    }
+    Ok((after, (head, qty)))
+}
+
+/// CR 608.2c + CR 608.2f + CR 120.2b: "damage to each of them" after a target
+/// choice damages those targets; any other population is scanned.
+fn damage_to_each(
+    amount: QuantityExpr,
+    target: TargetFilter,
+    player_filter: Option<PlayerFilter>,
+    ctx: &ParseContext,
+) -> Effect {
+    if target == TargetFilter::ParentTarget
+        && player_filter.is_none()
+        && ctx.parent_target_is_chosen
+    {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source: None,
+            excess: None,
+        }
+    } else {
+        Effect::DamageAll {
+            amount,
+            target,
+            player_filter,
+            damage_source: None,
+        }
+    }
+}
+
 /// Strip optional target-count prefixes before a targeted phrase.
 /// For spells, CR 115.1a + CR 115.6 + CR 601.2c: the caster announces
 /// zero through the stated maximum legal targets as the spell is cast.
@@ -13172,16 +13406,21 @@ fn rebind_dead_event_player_damage_recipient(
 /// ("... loses all abilities until end of turn. Target creature you control
 /// deals damage equal to its power to that permanent."). Returns `None` when
 /// the phrase is not such an anaphor or the chain registry has no unique match;
-/// coordinated recipients ("that permanent or player") are declined by
-/// `parse_damage_recipient_slot_anaphor`.
+/// a coordinated recipient ("that permanent or player") binds only to a unique
+/// declared slot that admits both a player and a permanent.
 fn resolve_chain_declared_slot_damage_recipient<'a>(
     recipient_text: &'a str,
     ctx: &ParseContext,
 ) -> Option<(TargetFilter, &'a str)> {
+    let lower = recipient_text.to_lowercase();
+    if let Some((slot, remainder)) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_coordinated_damage_recipient_slot(input, ctx)
+    }) {
+        return Some((TargetFilter::ParentTargetSlot { index: slot }, remainder));
+    }
     if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
         return None;
     }
-    let lower = recipient_text.to_lowercase();
     let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
         super::parse_damage_recipient_slot_anaphor(input, ctx)
     })?;
@@ -13436,15 +13675,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             line_index: 0,
                         });
                     }
-                    return Some((
-                        Effect::DamageAll {
-                            amount: qty,
-                            target: filter,
-                            player_filter,
-                            damage_source: None,
-                        },
-                        "",
-                    ));
+                    return Some((damage_to_each(qty, filter, player_filter, ctx), ""));
                 } else if parse_source_chosen_player_damage_target(target_phrase) {
                     return Some((
                         Effect::DealDamage {
@@ -13724,15 +13955,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 parse_damage_each_player_scope(after_and, target_anchor_in_scope)
             });
         let rem_out = if player_filter.is_some() { "" } else { rem };
-        return Some((
-            Effect::DamageAll {
-                amount,
-                target,
-                player_filter,
-                damage_source: None,
-            },
-            rem_out,
-        ));
+        return Some((damage_to_each(amount, target, player_filter, ctx), rem_out));
     }
 
     // CR 120.3: "itself" — the source creature is both damage source and recipient.
@@ -13768,6 +13991,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local demonstrative names its unique earlier declared
+    // target slot, outranking the trigger-event references below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 115.10a + CR 120.1 + CR 120.3: Check Ghyrson-style mixed event
     // recipients before generic event-context references. This is DealDamage
     // local because `EventTarget` may be a player only for the raw damage
@@ -13781,21 +14019,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 excess: None,
             },
             ecr_rem,
-        ));
-    }
-
-    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
-    // declared target slot, outranking the trigger-event reference below.
-    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
-        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
-        return Some((
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source: None,
-                excess: None,
-            },
-            slot_rem,
         ));
     }
 
@@ -17587,8 +17810,8 @@ mod tests {
     use super::{
         extract_put_counter_multi_target, gate_other_revealed_card_on_multiplayer_reveal,
         match_create_of_those_tokens, nest_whenever_this_turn_token_cleanup_delayed_trigger,
-        parse_enter_counters_clause_body, parse_where_x_quantity_expression,
-        parse_where_x_quantity_expression_with_owner,
+        parse_choose_then_another_per_kick, parse_enter_counters_clause_body,
+        parse_where_x_quantity_expression, parse_where_x_quantity_expression_with_owner,
         patch_choose_from_zone_counter_continuation_target, relink_gated_token_referent_consumers,
         relink_gated_tracked_set_consumers, strip_redundant_flip_win_quantifier,
         strip_repeat_count_suffix, strip_return_destination_ext_with_remainder,
@@ -17651,6 +17874,23 @@ mod tests {
             matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { effect, .. }
             if matches!(effect.effect.as_ref(), Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::LastCreated, .. }))
         );
+    }
+
+    #[test]
+    fn choose_then_another_per_kick_requires_matching_nouns() {
+        let (rest, (head, qty)) = parse_choose_then_another_per_kick(
+            "choose any target, then choose another target for each time this spell was kicked",
+        )
+        .expect("Comet Storm's clause");
+        assert_eq!(
+            (rest, head, qty),
+            ("", "any target", QuantityRef::KickerCount)
+        );
+        // Synthetic: no printed card changes the noun between the two halves.
+        assert!(parse_choose_then_another_per_kick(
+            "choose target creature, then choose another target player for each time this spell was kicked",
+        )
+        .is_err());
     }
 
     #[test]

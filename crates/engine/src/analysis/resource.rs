@@ -8884,7 +8884,13 @@ fn grown_objects_read_by_another_with(
             }
             reads @ (SiblingReads::None | SiblingReads::Any) => reads,
         };
+        // A surface that reads no sibling cannot read a grown member.
+        if !reads.is_read() {
+            return false;
+        }
         members.iter().any(|&member| {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_grown_member_read_check();
             source != Some(member)
                 && sibling_reads_live(current, source, &reads, member, Differing::Whole)
         })
@@ -11553,6 +11559,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         source_incarnation: incarnation,
                         target_incarnation: None,
@@ -13223,6 +13230,7 @@ mod tests {
             let doll = battlefield_creature(&mut state, 22, 1);
             state.objects.get_mut(&doll).unwrap().incarnation = 7;
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(3),
                 target_incarnation: None,
@@ -13573,6 +13581,7 @@ mod tests {
             panic!("recipient fixture must retain its damage carrier");
         };
         let second_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(20),
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -16928,6 +16937,7 @@ mod tests {
             unreachable!("the cover rig builds triggered entries");
         };
         *trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -18933,6 +18943,7 @@ mod tests {
         let grown = ObjectId(702);
         let incarnation = current.objects[&grown].incarnation;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: grown,
             source_incarnation: Some(incarnation),
             target_incarnation: None,
@@ -19014,6 +19025,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: target,
                         source_incarnation: Some(stamp),
                         target_incarnation: None,
@@ -27997,8 +28009,10 @@ mod tests {
         );
         pending.trigger_event = Some(crate::types::events::GameEvent::PermanentTapped {
             object_id: member,
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: None,
         });
         state.deferred_triggers.projection_mut().clear();
         state
@@ -31441,6 +31455,36 @@ mod tests {
             &frame_without(&prior, [&dualcaster]),
             &frame_without(&current, [&dualcaster])
         ));
+    }
+
+    /// Llanowar Elves's "{T}: Add {G}." reads no sibling, so the growth reader walk tests it
+    /// against no grown Grizzly Bears, while Gaea's Cradle's "{T}: Add {G} for each creature you
+    /// control." is tested until it reads one.
+    #[test]
+    fn the_growth_reader_walk_tests_no_member_against_a_surface_that_reads_no_sibling() {
+        use crate::game::perf_counters::{
+            grown_member_read_checks, reset_grown_member_read_checks,
+        };
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let walk = |reader: &str| {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            sc.add_real_card(p0, reader, Zone::Battlefield, db);
+            let bears: Vec<ObjectId> = (0..2)
+                .map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db))
+                .collect();
+            let current = sc.build().state().clone();
+            let prior = frame_without(&current, &bears);
+            reset_grown_member_read_checks();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&current), &bears);
+            (read, grown_member_read_checks())
+        };
+        assert_eq!(walk("Llanowar Elves"), (false, 0));
+        let (_, cradle_checks) = walk("Gaea's Cradle");
+        assert!(cradle_checks > 0, "reach: Gaea's Cradle's read is tested");
     }
 
     /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards

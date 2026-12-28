@@ -40,7 +40,7 @@ use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::condition as nom_condition;
 use super::super::oracle_nom::defender_exception;
 use super::super::oracle_nom::duration::parse_duration;
-use super::super::oracle_nom::error::OracleResult;
+use super::super::oracle_nom::error::{oracle_err, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
@@ -487,7 +487,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         // permanent; see `SubjectPhraseAst::affected`. This is the arm that
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
-        let mut application = parse_subject_application(&subject_text, ctx);
+        let mut application =
+            parse_attachment_host_possessor_sacrifice(&subject_text, &stripped, ctx)
+                .or_else(|| parse_subject_application(&subject_text, ctx));
         // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
         // "target opponent may have <you | ~> …" both make this clause optional
         // for the announced target opponent (CR 608.2d). The subject text alone
@@ -520,6 +522,52 @@ pub(super) fn try_parse_subject_predicate_ast(
     }
 
     None
+}
+
+/// CR 303.4b + CR 301.5f: "enchanted/equipped <type>'s controller sacrifices
+/// it". The host is the attached permanent, which is no target (CR 115.10a);
+/// its controller acts on it. Every other predicate declines.
+fn parse_attachment_host_possessor_sacrifice(
+    subject: &str,
+    predicate: &str,
+    ctx: &ParseContext,
+) -> Option<SubjectApplication> {
+    let predicate_lower = predicate.to_lowercase();
+    all_consuming((
+        alt((tag::<_, _, OracleError<'_>>("sacrifices"), tag("sacrifice"))),
+        tag(" "),
+        nom_primitives::parse_object_recipient_pronoun,
+        opt(tag(".")),
+    ))
+    .parse(predicate_lower.as_str())
+    .ok()?;
+    // The noun is split off first: `parse_target` reads "enchanted permanent's
+    // controller" whole, as a player.
+    let lower = subject.to_lowercase();
+    let (_, noun) = all_consuming(alt((
+        terminated(
+            take_until::<_, _, OracleError<'_>>("'s controller"),
+            tag("'s controller"),
+        ),
+        terminated(
+            take_until("\u{2019}s controller"),
+            tag("\u{2019}s controller"),
+        ),
+    )))
+    .parse(lower.as_str())
+    .ok()?;
+    let (host, remainder) =
+        parse_target_with_ctx(subject.get(..noun.len())?, &mut ctx.clone_throwaway());
+    (remainder.trim().is_empty() && host.contains_source_attachment_host()).then_some(
+        SubjectApplication {
+            affected: TargetFilter::ParentTargetController,
+            target: Some(host),
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        },
+    )
 }
 
 fn subject_predicate_ast_from_clause<F>(
@@ -1242,6 +1290,23 @@ fn try_parse_subject_become_clause(
     } else {
         parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject)?
     };
+    // CR 608.2c: "becomes a Construct ... and creatures you control gain trample" names a
+    // second subject; only the first conjunct animates.
+    if let Some(split) = split_new_subject_conjunct(&predicate, ctx) {
+        let compound =
+            build_become_clause(application.clone(), &split.head, ctx).and_then(|head| {
+                attach_new_subject_conjunct(
+                    head,
+                    &application,
+                    split,
+                    ctx,
+                    clause_names_deferred_parser(text),
+                )
+            });
+        if compound.is_some() {
+            return compound;
+        }
+    }
     build_become_clause(application, &predicate, ctx)
 }
 
@@ -1928,12 +1993,17 @@ fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
 }
 
 /// CR 508.1d + CR 508.1h: "[creatures] can't attack [you] unless [player] pays
-/// {N} [for each of those creatures]" as a one-shot effect (Summon: Yojimbo
-/// chapters II/III). The static-side `parse_combat_tax_static` authority
-/// already lowers the UnlessPay payload; wrap it in `GrantStaticAbility` on
-/// `SelfRef` so `register_transient_effect` installs the tax on the resolving
-/// source for the effect's duration (mirrors quoted-static grant routing in
-/// `oracle_static/grammar.rs`).
+/// {N} [for each of those creatures]" as a resolving effect (Forbidding Spirit,
+/// Summon: Yojimbo, War Tax). The static-side `parse_combat_tax_static`
+/// authority lowers the UnlessPay payload; the controller of the resolving
+/// ability holds it. The surrounding "until your next turn" / "this turn"
+/// clause supplies the duration.
+///
+/// CR 611.2a: the effect lasts as long as the ability states. CR 611.2c, second
+/// sentence: it modifies the rules of the game, not the characteristics of
+/// objects, so it also applies to creatures that appear later. CR 113.7a: it
+/// exists independently of its source. CR 109.5: "you" stays the ability's
+/// controller.
 fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> {
     let static_def = parse_static_line(text)?;
     if !matches!(
@@ -1942,32 +2012,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     ) {
         return None;
     }
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
-                ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                },
-            ])],
-            duration: None,
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: None,
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(super::player_held_static_grant(static_def, None))
 }
 
 /// CR 509.1b + CR 611.2c: "<source> and up to N other target creature(s) can't
@@ -3377,15 +3422,10 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 /// self-reference currency check the `SelfRef` arm of that same function
 /// applies. Pinning a possessive subject whose runtime referent degrades to
 /// that rung therefore converts a CR 400.7-correct no-op into an action on a
-/// source that left and returned under the same storage id. Measured: Reality
-/// Acid's "enchanted permanent's controller sacrifices it" reaches
-/// `ParentTargetController` through `parse_target`'s verbatim attached-host
-/// recognizer and the generic `subject_filter_application`, which stamp no
-/// discriminant, and its leaves-the-battlefield trigger pins nothing — so
-/// pinning it made an Aura blinked back in response get sacrificed, where the
-/// printed `SelfRef` subject had correctly found nothing. It is left on that
-/// guarded referent (an unchanged, pre-existing misparse) rather than moved
-/// onto an unguarded one. Basalt Golem is unaffected either way: its DELAYED
+/// source that left and returned under the same storage id. An attachment-host
+/// possessor ("enchanted permanent's controller sacrifices it") carries the host
+/// filter as its `target` instead of the discriminant; the host is bound and
+/// pinned at resolution, so it is admitted. Basalt Golem's DELAYED
 /// ability snapshots the blocker into `ability.targets`, so its referent is
 /// pin-checked against `ResolvedAbility::target_incarnations` — for a
 /// single-object pin the early return at `effects/sacrifice.rs`'s
@@ -3427,7 +3467,7 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 ///   predicate reads one variant instead of enumerating the rest.
 /// * Three routes print a possessor, or none, while stamping no discriminant,
 ///   and are excluded with it: the generic `subject_filter_application` route a
-///   `parse_target`-recognized possessor takes (Reality Acid, above), the
+///   `parse_target`-recognized possessor takes, the
 ///   "`<noun>'s controller or that player`" disjunct (Acorn Catapult), and the
 ///   attacking-player anaphor, which prints no possessor and reaches
 ///   `ParentTargetController` whenever no nearer player scope is live. The one
@@ -3466,6 +3506,15 @@ pub(super) fn subject_possessive_object_antecedent(
     }
     if subject.multi_target.is_some() {
         return None;
+    }
+    // CR 303.4b: a host possessor names the attached permanent itself.
+    if subject.affected == Some(TargetFilter::ParentTargetController)
+        && subject
+            .target
+            .as_ref()
+            .is_some_and(TargetFilter::contains_source_attachment_host)
+    {
+        return Some(TargetFilter::ParentTarget);
     }
     if !matches!(subject.player_anaphor, Some(PlayerAnaphor::ItsController)) {
         return None;
@@ -6105,6 +6154,170 @@ pub(super) fn is_single_object_ref(filter: &TargetFilter) -> bool {
     )
 }
 
+/// A compound continuous predicate cut at its second subject by
+/// [`split_new_subject_conjunct`].
+#[derive(Debug, Clone, PartialEq)]
+struct NewSubjectSplit {
+    /// The first conjunct's predicate ("get +2/+1").
+    head: String,
+    /// The second conjunct's subject ("creatures you control").
+    tail_application: SubjectApplication,
+    /// The second conjunct's predicate without its trailing duration ("gain haste").
+    tail_predicate: String,
+    /// The duration printed after the second conjunct.
+    tail_duration: Option<Duration>,
+}
+
+/// CR 608.2c: whether a clause is led by a subject that refers back to an object already
+/// named. "He" and "she" are matched here because the shared readers do not take them.
+fn starts_with_subject_anaphor(lower: &str) -> bool {
+    super::starts_with_plural_subject_anaphor(lower)
+        || super::starts_with_singular_subject_anaphor(lower)
+        || alt((tag::<_, _, OracleError<'_>>("he "), tag("she ")))
+            .parse(lower.trim_start())
+            .is_ok()
+}
+
+/// CR 608.2c: find where a one-shot continuous predicate turns to a second subject
+/// ("get +2/+1 and creatures you control gain haste"), so that each predicate is applied
+/// to the subject it was printed with. `predicate` starts at its deconjugated verb.
+///
+/// Fail-closed: `None` leaves the caller on its single-subject path. The tail must be a
+/// `get`/`gain` predicate over a plain untargeted population or the ability's source. A
+/// back-reference ("and it gains haste") is not a second subject, and a head that prints
+/// its own duration is left to the caller's other splits.
+fn split_new_subject_conjunct(predicate: &str, ctx: &ParseContext) -> Option<NewSubjectSplit> {
+    let masked = nom_primitives::mask_double_quoted_spans_preserving_len(predicate);
+    let masked_lower = masked.to_lowercase();
+    // A "where X is" clause that both conjuncts could share is not distributed.
+    let (_, where_x) = super::strip_trailing_where_x(TextPair::new(&masked, &masked_lower));
+    if where_x.is_some() {
+        return None;
+    }
+    // ASCII folding keeps byte offsets valid in `predicate`.
+    let scan_text = masked.to_ascii_lowercase();
+    nom_primitives::scan_preceded(&scan_text, |input| {
+        let (rest, _) = tag("and ").parse(input)?;
+        let head_end = scan_text.len() - input.len();
+        let tail_start = scan_text.len() - rest.len();
+        // CR 707.9a: an "except" body is part of the copy effect, so a conjunct after it
+        // stays with that effect.
+        if nom_primitives::scan_contains(&scan_text[..head_end], "except ") {
+            return Err(oracle_err(input));
+        }
+        new_subject_split_at(&predicate[..head_end], &predicate[tail_start..], ctx)
+            .map(|split| (rest, split))
+            .ok_or_else(|| oracle_err(input))
+    })
+    .map(|(_, split, _)| split)
+}
+
+/// Whether the text before and after one "and" is a continuous predicate followed by a
+/// second subject with its own; see [`split_new_subject_conjunct`].
+fn new_subject_split_at(head: &str, tail: &str, ctx: &ParseContext) -> Option<NewSubjectSplit> {
+    let head = head.trim().trim_end_matches(',').trim_end();
+    if super::strip_trailing_duration(head).1.is_some() {
+        return None;
+    }
+    let head_lower = head.to_lowercase();
+    let is_become = tag::<_, _, OracleError<'_>>("become ")
+        .parse(head_lower.as_str())
+        .is_ok();
+    if !is_become && parse_continuous_modifications(head).is_empty() {
+        return None;
+    }
+
+    let verb_start = find_predicate_start(tail).filter(|start| *start > 0)?;
+    let tail_predicate = deconjugate_verb(&tail[verb_start..]);
+    let tail_lower = tail_predicate.to_lowercase();
+    alt((tag::<_, _, OracleError<'_>>("get "), tag("gain ")))
+        .parse(tail_lower.as_str())
+        .ok()?;
+    if starts_with_subject_anaphor(&tail.to_lowercase()) {
+        return None;
+    }
+    let subject = tail[..verb_start].trim();
+    let tail_application =
+        parse_subject_application_for(subject, &mut ctx.clone(), AnaphorConsumer::AffectedObject)?;
+    if tail_application.target.is_some()
+        || tail_application.multi_target.is_some()
+        || tail_application.inherits_parent
+        || tail_application.is_optional
+    {
+        return None;
+    }
+    match &tail_application.affected {
+        TargetFilter::SelfRef => {}
+        TargetFilter::Typed(typed) if *typed != TypedFilter::default() => {}
+        _ => return None,
+    }
+
+    let (tail_predicate, tail_duration) = super::strip_trailing_duration(&tail_predicate);
+    if parse_continuous_modifications(tail_predicate).is_empty() {
+        return None;
+    }
+    Some(NewSubjectSplit {
+        head: head.to_string(),
+        tail_application,
+        tail_predicate: tail_predicate.to_string(),
+        tail_duration,
+    })
+}
+
+/// CR 608.2c: chain the second conjunct of a [`NewSubjectSplit`] after its already-built
+/// first conjunct, as the next instruction of the same ability. The link keeps the default
+/// `ContinuationStep`, so a condition or payment on the first conjunct governs both.
+///
+/// CR 611.2c: each conjunct's affected set is determined when its own effect begins.
+fn attach_new_subject_conjunct(
+    mut head: ParsedEffectClause,
+    head_application: &SubjectApplication,
+    split: NewSubjectSplit,
+    ctx: &ParseContext,
+    names_deferred: bool,
+) -> Option<ParsedEffectClause> {
+    if head.sub_ability.is_some() {
+        return None;
+    }
+    let NewSubjectSplit {
+        head: head_text,
+        mut tail_application,
+        tail_predicate,
+        tail_duration,
+    } = split;
+    // CR 608.2c + CR 115.10a: after a targeted first conjunct, "other creatures you
+    // control" means other than that target, and is not itself a target.
+    if head_application.target.is_some() || head_application.inherits_parent {
+        exclude_parent_target_from_others(&mut tail_application.affected);
+    }
+    // CR 611.2a: the sentence states one duration, before or after both conjuncts. The tail
+    // is stamped directly because the chain walk of `with_clause_chain_duration` leaves
+    // `Pump`/`PumpAll` links alone (`duration_governs`).
+    let duration = tail_duration.or_else(|| ctx.stated_clause_duration.clone());
+    let tail_ctx = ParseContext {
+        stated_clause_duration: duration.clone(),
+        ..ctx.clone()
+    };
+    // CR 613.4c + CR 613.1f: the tail is its own power/toughness or ability-adding effect.
+    let mut tail =
+        build_continuous_clause(tail_application, &tail_predicate, &tail_ctx, names_deferred)?;
+    if let Some(duration) = duration.clone() {
+        tail = with_clause_duration(tail, duration);
+    }
+    let (tail_def, history) = super::ability_definition_from_clause(AbilityKind::Spell, tail);
+    super::carry_nested_clause_history(
+        &mut head.history,
+        history,
+        crate::parser::oracle_ir::history_provenance::InstructionStep::SubAbility,
+    );
+    head.head_text = Some(head_text);
+    head.sub_ability = Some(Box::new(tail_def));
+    Some(match duration {
+        Some(duration) => with_clause_duration(head, duration),
+        None => head,
+    })
+}
+
 /// Split compound predicates like "get +1/+1 until end of turn and you gain 1 life"
 /// into a pump clause with the remainder chained as a sub_ability.
 fn try_split_pump_compound(
@@ -6809,6 +7022,19 @@ fn build_continuous_clause(
             unless_pay: None,
             entry_onset: ContinuousEffectOnset::WhenFollowed,
         });
+    }
+
+    // CR 608.2c: "get +2/+1 and creatures you control gain haste" names a second subject;
+    // each conjunct is built on its own.
+    if let Some(split) = split_new_subject_conjunct(&normalized, ctx) {
+        let compound =
+            build_continuous_clause(application.clone(), &split.head, ctx, names_deferred)
+                .and_then(|head| {
+                    attach_new_subject_conjunct(head, &application, split, ctx, names_deferred)
+                });
+        if compound.is_some() {
+            return compound;
+        }
     }
 
     // Compound: "get +1/+1 until end of turn and you gain 1 life"
@@ -11201,7 +11427,7 @@ mod tests {
         Effect, PtStat, PtValueScope, QuantityRef, TypeFilter,
     };
     use crate::types::ability::{AttackerBlockStatus, ThisWayCause};
-    use crate::types::card_type::{CoreType, Supertype};
+    use crate::types::card_type::{CoreType, SubtypeSet, Supertype};
     use crate::types::identifiers::TrackedSetId;
     use crate::types::statics::BlockExceptionKind;
 
@@ -11226,23 +11452,12 @@ mod tests {
     /// a referent that carries a currency guard. It enforces that by requiring
     /// `PlayerAnaphor::ItsController`, which is a PROXY: the real property is
     /// "this possessor's runtime referent is pinned, not the unguarded
-    /// source-fallback rung of `targeting::resolved_targets`". The proxy holds
-    /// today because the one printed possessor whose referent is unpinned —
-    /// Reality Acid's attached-host "enchanted permanent's controller", whose
-    /// leaves-the-battlefield trigger pins nothing — reaches
-    /// `ParentTargetController` through `oracle_target`'s verbatim
-    /// `"enchanted permanent's controller"` match and the generic
-    /// `subject_filter_application`, neither of which stamps the discriminant.
+    /// source-fallback rung of `targeting::resolved_targets`".
     ///
-    /// That coupling is the hazard this test exists to catch. CLAUDE.md
-    /// prohibits that verbatim match, so a later round is LIKELY to replace it
-    /// with a composable parse; if the replacement routes through the
-    /// `[the|that] <noun>'s controller` subject arm, which DOES stamp
-    /// `ItsController`, Reality Acid becomes pinnable and its sacrifice silently
-    /// reacquires the CR 400.7 violation this predicate was written to remove —
-    /// an Aura destroyed, blinked back in response, and then sacrificed as a new
-    /// object. If this row goes red, the predicate needs the real property
-    /// (a pinned referent), not a wider proxy.
+    /// An attachment host is admitted separately, because it is carried as the
+    /// subject's `target` and pinned at resolution (Reality Acid). The bare
+    /// attached-host route (Strangling Grasp) carries no host and stamps no
+    /// discriminant, so it must stay unpinnable.
     ///
     /// Asserted over PARSED phrases, not hand-built fixtures, because the
     /// coupling lives in which arm claims each phrase.
@@ -11256,7 +11471,7 @@ mod tests {
             ("their controller", true),
             ("that creature's controller", true),
             ("the permanent's controller", true),
-            // Reality Acid: prints a possessor, but its referent is UNPINNED.
+            // Prints a possessor, but this route carries no host to pin.
             ("enchanted permanent's controller", false),
             // Bare player anaphors: print no possessor at all.
             ("that player", false),
@@ -11294,6 +11509,17 @@ mod tests {
                 assert_eq!(antecedent, Some(TargetFilter::ParentTarget));
             }
         }
+        // With the host carried as the subject's object, the possessor is pinnable.
+        let host = parse_attachment_host_possessor_sacrifice(
+            "enchanted permanent's controller",
+            "sacrifice it",
+            &ParseContext::default(),
+        )
+        .expect("an attachment-host possessor");
+        assert_eq!(
+            subject_possessive_object_antecedent(&subject_phrase_ast(Some(host))),
+            Some(TargetFilter::ParentTarget)
+        );
     }
 
     /// CR 608.2c + CR 608.2k: the possessor of a PRINTED-possessive
@@ -11302,7 +11528,7 @@ mod tests {
     /// none; a multi-target subject names no single object; and a subject that
     /// resolves to the same actor filter WITHOUT printing the possessive
     /// anaphor is refused, which is what keeps the pin off referents that carry
-    /// no CR 400.7 currency guard (Reality Acid's attached-host route).
+    /// no CR 400.7 currency guard (the bare attached-host route, Strangling Grasp).
     #[test]
     fn a_parent_target_possessive_subject_names_its_possessor() {
         for actor in [
@@ -11363,11 +11589,8 @@ mod tests {
         // CR 400.7: a subject that reaches the actor filter without printing
         // the possessive anaphor is refused. `parse_target`'s attached-host
         // recognizer and the "`<noun>'s controller or that player`" disjunct
-        // both land here, and Reality Acid is the measured reason: its
-        // leaves-the-battlefield trigger pins no target, so a `ParentTarget`
-        // pin would degrade to the unguarded source-fallback rung of
-        // `targeting::resolved_targets` and sacrifice an Aura blinked back in
-        // response, where its printed `SelfRef` subject correctly finds nothing.
+        // both land here without a host, so a `ParentTarget` pin could degrade
+        // to the unguarded source-fallback rung of `targeting::resolved_targets`.
         assert_eq!(
             subject_possessive_object_antecedent(&SubjectPhraseAst {
                 player_anaphor: None,
@@ -13386,11 +13609,12 @@ mod tests {
         else {
             panic!("expected GenericEffect combat tax grant");
         };
-        assert_eq!(target, Some(TargetFilter::SelfRef));
+        assert_eq!(target, None);
         assert_eq!(static_abilities.len(), 1);
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
         let mods = &static_abilities[0].modifications;
         let ContinuousModification::GrantStaticAbility { definition } = &mods[0] else {
-            panic!("combat tax effect must grant static onto source");
+            panic!("combat tax effect must grant a static ability to the player");
         };
         assert!(matches!(definition.mode, StaticMode::CantAttack));
         assert!(matches!(
@@ -16243,8 +16467,10 @@ mod tests {
     /// must produce an honest `Effect::Unimplemented`, NEVER a filter that
     /// matches every permanent.
     ///
-    /// Fixture is By Elspeth's Command mode 2, VERBATIM. `"It perpetually"` is
-    /// the real stranded-adverb shape: `find_predicate_start` splits at the verb
+    /// Fixture is the second sentence of By Elspeth's Command mode 2, parsed
+    /// without the preceding "Choose a Soldier card in your hand." that binds "it"
+    /// on the card, so here it has no antecedent. `"It perpetually"` is the real
+    /// stranded-adverb shape: `find_predicate_start` splits at the verb
     /// `gets`, leaving the Alchemy permanence marker on the subject side, which
     /// no subject arm binds. Before the fix this clause emitted a static with
     /// `affected: TargetFilter::Any` — the grant landed on every permanent.
@@ -16590,6 +16816,627 @@ mod tests {
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );
+    }
+
+    // --- Two-subject compound predicates ---
+
+    fn creature_filter(
+        controller: Option<ControllerRef>,
+        properties: Vec<FilterProp>,
+    ) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller,
+            properties,
+        })
+    }
+
+    fn untargeted(affected: TargetFilter) -> SubjectApplication {
+        SubjectApplication {
+            affected,
+            target: None,
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        }
+    }
+
+    fn pump(power: i32, toughness: i32, target: TargetFilter) -> Effect {
+        Effect::Pump {
+            power: PtValue::Fixed(power),
+            toughness: PtValue::Fixed(toughness),
+            target,
+        }
+    }
+
+    fn pump_all(power: i32, toughness: i32, target: TargetFilter) -> Effect {
+        Effect::PumpAll {
+            power: PtValue::Fixed(power),
+            toughness: PtValue::Fixed(toughness),
+            target,
+        }
+    }
+
+    /// An untargeted until-end-of-turn grant of `modifications` to `affected`.
+    fn grant(
+        affected: TargetFilter,
+        modifications: Vec<ContinuousModification>,
+        description: &str,
+    ) -> Effect {
+        Effect::GenericEffect {
+            static_abilities: vec![StaticDefinition::continuous()
+                .affected(affected)
+                .modifications(modifications)
+                .description(description.to_string())],
+            duration: Some(Duration::UntilEndOfTurn),
+            target: None,
+            end_cost: None,
+        }
+    }
+
+    fn add_keyword(keyword: Keyword) -> ContinuousModification {
+        ContinuousModification::AddKeyword { keyword }
+    }
+
+    /// Parse a printed face and return its one trigger body, or its last activated or spell
+    /// ability when it has no trigger.
+    fn printed_body(
+        name: &str,
+        types: &[&str],
+        subtypes: &[&str],
+        oracle: &str,
+    ) -> AbilityDefinition {
+        let owned = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            name,
+            &[],
+            &owned(types),
+            &owned(subtypes),
+        );
+        match parsed.triggers.as_slice() {
+            [] => parsed
+                .abilities
+                .last()
+                .cloned()
+                .unwrap_or_else(|| panic!("{name}: no ability")),
+            [trigger] => trigger
+                .execute
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| panic!("{name}: no trigger body")),
+            triggers => panic!("{name}: {} triggers", triggers.len()),
+        }
+    }
+
+    /// The effect and duration of `def` and of each `sub_ability` below it.
+    fn chain(def: &AbilityDefinition) -> Vec<(&Effect, Option<&Duration>)> {
+        std::iter::successors(Some(def), |node| node.sub_ability.as_deref())
+            .map(|node| (node.effect.as_ref(), node.duration.as_ref()))
+            .collect()
+    }
+
+    /// The head and tail nodes of a two-subject compound, with the tail's chain position
+    /// checked: it is the last node, and a continuation of the head (CR 608.2c).
+    fn assert_two_subjects(
+        name: &str,
+        head: &AbilityDefinition,
+        head_effect: Effect,
+        tail_effect: Effect,
+    ) {
+        let eot = Some(&Duration::UntilEndOfTurn);
+        assert_eq!(
+            chain(head),
+            vec![(&head_effect, eot), (&tail_effect, eot)],
+            "{name}"
+        );
+        assert_eq!(
+            head.sub_ability.as_deref().map(|tail| tail.sub_link),
+            Some(crate::types::ability::SubAbilityLink::ContinuationStep),
+            "{name}"
+        );
+    }
+
+    /// CR 608.2c + CR 611.2a: each printed predicate lands on its own subject, and the one
+    /// printed duration on both. Runtime rows: `tests/integration/two_subject_compound_effects.rs`.
+    #[test]
+    fn compound_predicate_with_a_second_subject_splits_on_printed_cards() {
+        use crate::types::mana::ManaColor;
+
+        let yours = || creature_filter(Some(ControllerRef::You), vec![]);
+
+        let moku = printed_body(
+            "Moku, Meandering Drummer",
+            &["Creature"],
+            &["Human", "Bard", "Ally"],
+            "Whenever you cast a noncreature spell, you may pay {1}. If you do, Moku gets +2/+1 and creatures you control gain haste until end of turn.",
+        );
+        assert!(
+            matches!(&*moku.effect, Effect::PayCost { .. }),
+            "{:?}",
+            moku.effect
+        );
+        assert_two_subjects(
+            "Moku",
+            moku.sub_ability.as_deref().expect("the \"If you do\" node"),
+            pump(2, 1, TargetFilter::SelfRef),
+            grant(yours(), vec![add_keyword(Keyword::Haste)], "gain haste"),
+        );
+
+        assert_two_subjects(
+            "Wargling",
+            &printed_body(
+                "Wargling",
+                &["Creature"],
+                &["Wolf"],
+                "Ferocious — Whenever this creature attacks while you control a creature with power 4 or greater, until end of turn, this creature gets +1/+0 and creatures you control gain trample.",
+            ),
+            pump(1, 0, TargetFilter::SelfRef),
+            grant(yours(), vec![add_keyword(Keyword::Trample)], "gain trample"),
+        );
+
+        // "Other" excludes the target, not the spell (CR 608.2c).
+        assert_two_subjects(
+            "Sigil Blessing",
+            &printed_body(
+                "Sigil Blessing",
+                &["Instant"],
+                &[],
+                "Until end of turn, target creature you control gets +3/+3 and other creatures you control get +1/+1.",
+            ),
+            pump(3, 3, yours()),
+            pump_all(
+                1,
+                1,
+                creature_filter(
+                    Some(ControllerRef::You),
+                    vec![FilterProp::DistinctFrom {
+                        reference: Box::new(TargetFilter::ParentTarget),
+                    }],
+                ),
+            ),
+        );
+
+        assert_two_subjects(
+            "Zealous Persecution",
+            &printed_body(
+                "Zealous Persecution",
+                &["Instant"],
+                &[],
+                "Until end of turn, creatures you control get +1/+1 and creatures your opponents control get -1/-1.",
+            ),
+            pump_all(1, 1, yours()),
+            pump_all(
+                -1,
+                -1,
+                creature_filter(Some(ControllerRef::Opponent), vec![]),
+            ),
+        );
+
+        let attacking = |color| {
+            creature_filter(
+                None,
+                vec![
+                    FilterProp::Attacking {
+                        defender: None,
+                        scope: crate::types::ability::AttackDefenderMatch::DefendingSide,
+                    },
+                    FilterProp::HasColor { color },
+                ],
+            )
+        };
+        assert_two_subjects(
+            "Agrus Kos",
+            &printed_body(
+                "Agrus Kos, Wojek Veteran",
+                &["Creature"],
+                &["Human", "Soldier"],
+                "Whenever Agrus Kos attacks, attacking red creatures get +2/+0 and attacking white creatures get +0/+2 until end of turn.",
+            ),
+            pump_all(2, 0, attacking(ManaColor::Red)),
+            pump_all(0, 2, attacking(ManaColor::White)),
+        );
+
+        assert_two_subjects(
+            "Optimus Prime",
+            &printed_body(
+                "Optimus Prime, Inspiring Leader",
+                &["Artifact", "Creature"],
+                &["Autobot"],
+                "{1}: Turn target permanent you control to its other face.\n{1}: Until end of turn, Optimus Prime, Inspiring Leader becomes a Construct with base power and toughness 6/6 and creatures you control gain trample.",
+            ),
+            grant(
+                TargetFilter::SelfRef,
+                vec![
+                    ContinuousModification::SetPower { value: 6 },
+                    ContinuousModification::SetToughness { value: 6 },
+                    ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    },
+                    ContinuousModification::RemoveAllSubtypes {
+                        set: SubtypeSet::Creature,
+                    },
+                    ContinuousModification::AddSubtype {
+                        subtype: "Construct".to_string(),
+                    },
+                ],
+                "become a Construct with base power and toughness 6/6",
+            ),
+            grant(yours(), vec![add_keyword(Keyword::Trample)], "gain trample"),
+        );
+    }
+
+    /// CR 707.9a + CR 608.2c: compounds whose second conjunct is a copy effect's "except" body,
+    /// a back-reference, a shared subject, or a clause the earlier splits already own keep one
+    /// reading each. The positive control is
+    /// `compound_predicate_with_a_second_subject_splits_on_printed_cards`.
+    ///
+    /// These rows pin the final reading, not one guard: the "except" cards continue with
+    /// "has", which the tail-verb check declines on its own.
+    #[test]
+    fn compound_predicate_without_a_new_plain_subject_is_not_resplit() {
+        let copy_modifications = |name: &str, def: &AbilityDefinition| {
+            assert!(def.sub_ability.is_none(), "{name}: {def:?}");
+            let Effect::BecomeCopy {
+                additional_modifications,
+                ..
+            } = &*def.effect
+            else {
+                panic!("{name}: expected BecomeCopy, got {:?}", def.effect);
+            };
+            additional_modifications.clone()
+        };
+
+        let lazav = printed_body(
+            "Lazav, Dimir Mastermind",
+            &["Creature"],
+            &["Shapeshifter"],
+            "Hexproof\nWhenever a creature card is put into an opponent's graveyard from anywhere, you may have Lazav become a copy of that card, except its name is Lazav, Dimir Mastermind, it's legendary in addition to its other types, and it has hexproof and this ability.",
+        );
+        assert_eq!(
+            copy_modifications("Lazav", &lazav),
+            vec![
+                ContinuousModification::SetName {
+                    name: "Lazav, Dimir Mastermind".to_string(),
+                },
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary,
+                },
+                add_keyword(Keyword::Hexproof),
+                ContinuousModification::RetainPrintedTriggerFromSource {
+                    source_trigger_index: 0,
+                },
+            ]
+        );
+
+        let absorbing_man = printed_body(
+            "Absorbing Man",
+            &["Creature"],
+            &["Human", "Villain"],
+            "Vigilance\nAt the beginning of your first main phase, until your next turn, Absorbing Man becomes a copy of up to one target artifact, non-Aura enchantment, or land, except his name is Absorbing Man, he's a legendary 4/4 Human Villain creature in addition to his other types, and he has vigilance.",
+        );
+        assert_eq!(
+            copy_modifications("Absorbing Man", &absorbing_man),
+            vec![
+                ContinuousModification::SetName {
+                    name: "Absorbing Man".to_string(),
+                },
+                ContinuousModification::SetPower { value: 4 },
+                ContinuousModification::SetToughness { value: 4 },
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary,
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Human".to_string(),
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Villain".to_string(),
+                },
+                ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                },
+                add_keyword(Keyword::Vigilance),
+            ]
+        );
+
+        let loose = crate::parser::oracle::parse_oracle_text(
+            "Enchant land\nWhen this Aura enters, draw a card, then draft a card from Loose in the Park's spellbook and exile it.\n{3}: Until end of turn, enchanted land becomes a copy of the exiled card, except it's a land in addition to its other types and it has haste.",
+            "Loose in the Park",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let [loose] = loose.abilities.as_slice() else {
+            panic!("Loose in the Park: {:?}", loose.abilities);
+        };
+        assert_eq!(
+            copy_modifications("Loose in the Park", loose),
+            vec![
+                ContinuousModification::AddType {
+                    core_type: CoreType::Land,
+                },
+                add_keyword(Keyword::Haste),
+            ]
+        );
+
+        // "it gains crew 2" names the permanent that became a Vehicle.
+        let rex = printed_body(
+            "Captain Rex Nebula",
+            &["Creature"],
+            &["Human", "Pilot", "Employee"],
+            "At the beginning of combat on your turn, choose target nonland permanent you control. Until end of turn, it becomes a Vehicle artifact with base power and toughness each equal to its mana value, and it gains crew 2 and \"Crash Land — Whenever this Vehicle deals damage, roll a six-sided die. If the result is equal to this Vehicle's mana value, sacrifice this Vehicle, then it deals that much damage to any target.\"",
+        );
+        assert!(
+            matches!(&*rex.effect, Effect::TargetOnly { .. }),
+            "{:?}",
+            rex.effect
+        );
+        let vehicle = rex.sub_ability.as_deref().expect("the becomes sentence");
+        assert!(vehicle.sub_ability.is_none(), "{vehicle:?}");
+        let Effect::GenericEffect {
+            static_abilities,
+            target: Some(TargetFilter::ParentTarget),
+            ..
+        } = &*vehicle.effect
+        else {
+            panic!("expected one grant on the target, got {:?}", vehicle.effect);
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("expected one static, got {static_abilities:?}");
+        };
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert!(
+            matches!(
+                definition.modifications.as_slice(),
+                [
+                    ContinuousModification::SetCardTypes { .. },
+                    ContinuousModification::RemoveAllSubtypes { .. },
+                    ContinuousModification::AddSubtype { subtype },
+                    ContinuousModification::GrantAbility { .. },
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Crew { power: 2, .. },
+                    },
+                ] if subtype == "Vehicle"
+            ),
+            "{:?}",
+            definition.modifications
+        );
+
+        // One subject, two predicates: still one grant.
+        let overrun = printed_body(
+            "Overrun",
+            &["Sorcery"],
+            &[],
+            "Creatures you control get +3/+3 and gain trample until end of turn. (Each of those creatures can deal excess combat damage to the player or planeswalker it's attacking.)",
+        );
+        let eot = Some(&Duration::UntilEndOfTurn);
+        assert_eq!(
+            chain(&overrun),
+            vec![(
+                &grant(
+                    creature_filter(Some(ControllerRef::You), vec![]),
+                    vec![
+                        ContinuousModification::AddPower { value: 3 },
+                        ContinuousModification::AddToughness { value: 3 },
+                        add_keyword(Keyword::Trample),
+                    ],
+                    "get +3/+3 and gain trample",
+                ),
+                eot
+            )]
+        );
+
+        // The head prints its own duration: the earlier split owns these.
+        let drana = printed_body(
+            "Drana, Kalastria Bloodchief",
+            &["Creature"],
+            &["Vampire", "Shaman"],
+            "Flying\n{X}{B}{B}: Target creature gets -0/-X until end of turn and Drana gets +X/+0 until end of turn.",
+        );
+        assert_eq!(
+            chain(&drana),
+            vec![
+                (
+                    &Effect::Pump {
+                        power: PtValue::Fixed(0),
+                        toughness: PtValue::Variable("-X".to_string()),
+                        target: creature_filter(None, vec![]),
+                    },
+                    eot
+                ),
+                (
+                    &Effect::Pump {
+                        power: PtValue::Variable("X".to_string()),
+                        toughness: PtValue::Fixed(0),
+                        target: TargetFilter::SelfRef,
+                    },
+                    eot
+                ),
+            ]
+        );
+        let overseer = printed_body(
+            "Stronghold Overseer",
+            &["Creature"],
+            &["Demon"],
+            "Flying\nShadow (This creature can block or be blocked by only creatures with shadow.)\n{B}{B}: Creatures with shadow get +1/+0 until end of turn and creatures without shadow get -1/-0 until end of turn.",
+        );
+        assert_eq!(
+            chain(&overseer),
+            vec![
+                (
+                    &pump_all(
+                        1,
+                        0,
+                        creature_filter(
+                            None,
+                            vec![FilterProp::WithKeyword {
+                                value: Keyword::Shadow,
+                            }],
+                        ),
+                    ),
+                    eot
+                ),
+                (
+                    &pump_all(
+                        -1,
+                        0,
+                        creature_filter(
+                            None,
+                            vec![FilterProp::WithoutKeyword {
+                                value: Keyword::Shadow,
+                            }],
+                        ),
+                    ),
+                    None
+                ),
+            ]
+        );
+        let vanguard = printed_body(
+            "Leonin Vanguard",
+            &["Creature"],
+            &["Cat", "Soldier"],
+            "At the beginning of combat on your turn, if you control three or more creatures, this creature gets +1/+1 until end of turn and you gain 1 life.",
+        );
+        assert_eq!(
+            chain(&vanguard),
+            vec![
+                (&pump(1, 1, TargetFilter::SelfRef), eot),
+                (
+                    &Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    None
+                ),
+            ]
+        );
+    }
+
+    /// The reader's decision alone, on predicate fragments: no accepted shape is lowered here.
+    /// Each declined fragment's label names the respect it tests; some are declined by more than
+    /// one guard, so a row pins the outcome and not necessarily that guard. Apart from Zealous
+    /// Persecution's predicate, the fragments are not printed text. The two tests above read
+    /// printed cards.
+    /// Nearest printed cards: Moku, Meandering Drummer (untargeted second subject), Optimus Prime,
+    /// Inspiring Leader ("becomes" head), Drana, Kalastria Bloodchief (`~` tail, head duration),
+    /// Captain Rex Nebula (pronoun), Leonin Vanguard (player subject), Rookie Mistake (targeted
+    /// tail), Absorbing Man ("except" body), Monoist Circuit-Feeder (shared "where X"),
+    /// Angelic Field Marshal ("have" tail, printed only as a static ability, so a one-shot "have"
+    /// tail keeps its single-subject reading). No printed card was found for the damage-head or
+    /// quoted-ability fragments.
+    #[test]
+    fn split_new_subject_conjunct_decisions() {
+        let ctx = ParseContext::default();
+        let yours = || creature_filter(Some(ControllerRef::You), vec![]);
+        let split = |head: &str, affected: TargetFilter, tail: &str, duration: Option<Duration>| {
+            Some(NewSubjectSplit {
+                head: head.to_string(),
+                tail_application: untargeted(affected),
+                tail_predicate: tail.to_string(),
+                tail_duration: duration,
+            })
+        };
+
+        for (predicate, expected) in [
+            (
+                "get +1/+1 and creatures your opponents control get -1/-1",
+                split(
+                    "get +1/+1",
+                    creature_filter(Some(ControllerRef::Opponent), vec![]),
+                    "get -1/-1",
+                    None,
+                ),
+            ),
+            (
+                "get +2/+2 and ~ gets +1/+0",
+                split("get +2/+2", TargetFilter::SelfRef, "get +1/+0", None),
+            ),
+            // The first "and" joins two predicates of one subject; the second names a new one.
+            (
+                "get +2/+2 and gain trample and creatures you control gain haste",
+                split("get +2/+2 and gain trample", yours(), "gain haste", None),
+            ),
+            (
+                "get +1/+1, and creatures you control gain haste until end of turn",
+                split(
+                    "get +1/+1",
+                    yours(),
+                    "gain haste",
+                    Some(Duration::UntilEndOfTurn),
+                ),
+            ),
+            (
+                "become a copy of that creature and creatures you control gain haste",
+                split(
+                    "become a copy of that creature",
+                    yours(),
+                    "gain haste",
+                    None,
+                ),
+            ),
+            (
+                "get +X/+X and creatures you control gain haste",
+                split("get +X/+X", yours(), "gain haste", None),
+            ),
+            (
+                "gain \"Whenever this creature attacks, draw a card.\" and creatures you control gain haste",
+                split(
+                    "gain \"Whenever this creature attacks, draw a card.\"",
+                    yours(),
+                    "gain haste",
+                    None,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                split_new_subject_conjunct(predicate, &ctx),
+                expected,
+                "{predicate}"
+            );
+        }
+
+        for (respect, predicate) in [
+            ("pronoun", "get +1/+1 and it gains haste"),
+            ("pronoun with adverb", "get +1/+1 and it also gains haste"),
+            ("pronoun", "get +1/+1 and they gain haste"),
+            ("pronoun", "get +1/+1 and he gets +1/+0"),
+            ("pronoun", "get +1/+1 and she gets +1/+0"),
+            ("demonstrative", "get +1/+1 and that creature gains haste"),
+            ("demonstrative", "get +1/+1 and those creatures gain haste"),
+            ("player subject", "get +1/+1 and you gain 1 life"),
+            (
+                "targeted tail",
+                "get +1/+1 and another target creature gets -2/-0",
+            ),
+            ("tail verb", "get +1/+1 and creatures you control have haste"),
+            (
+                "except body",
+                "become a copy of that creature, except it's 4/4 and creatures you control gain haste",
+            ),
+            (
+                "head duration",
+                "get +1/+1 until end of turn and creatures you control gain haste",
+            ),
+            (
+                "head predicate",
+                "deal 2 damage to that creature and creatures you control gain haste",
+            ),
+            (
+                "shared binding",
+                "get +X/+X and creatures you control gain haste, where X is the number of creatures you control",
+            ),
+            (
+                "quoted ability",
+                "get +1/+1 and gain \"Whenever this creature attacks, it gets +1/+1 and creatures you control gain haste.\"",
+            ),
+        ] {
+            assert_eq!(
+                split_new_subject_conjunct(predicate, &ctx),
+                None,
+                "{respect}: {predicate}"
+            );
+        }
     }
 }
 

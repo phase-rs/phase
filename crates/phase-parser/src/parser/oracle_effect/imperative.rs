@@ -33,7 +33,9 @@ use super::{
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{bind_controller_phrase, DemonstrativeObjectPin};
+use crate::parser::oracle_ir::context::{
+    bind_controller_phrase, DemonstrativeObjectPin, RelativeOpponent,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -86,13 +88,13 @@ use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
     exclude_parent_target_from_others, fold_article_led_type_union, is_object_host_filter,
     linked_exile_return_mark, match_mass_union_separator, parse_anaphoric_target_ref,
-    parse_cards_zone_phrase_head, parse_declared_damage_source_target,
-    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, parse_word_bounded, parse_your_hand_or_graveyard_origin,
-    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
-    TargetSyntax,
+    parse_cards_zone_phrase_head, parse_chosen_target_with_ctx,
+    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
+    parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
+    parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
+    parse_your_hand_or_graveyard_origin, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -321,6 +323,38 @@ fn parse_library_owner_or_opponent_scope<'a>(
         .parse(input)
         .ok()
         .map(|(tail, _)| (tail, TargetFilter::Opponent))
+}
+
+/// CR 603.2c + CR 608.2c: "[card|cards] of each of those opponents' libraries",
+/// where the enclosing "one or more" trigger head introduced several opponents
+/// (`ParseContext::plural_opponent_antecedent`). Like the `Opponent` row above, the
+/// returned `PlayerMatching` owner is a parse-only scope sentinel that
+/// `lift_distributive_exile_top_scope` erases, so only the exile surface that runs
+/// the lift reads this row.
+fn parse_event_players_library_suffix<'a>(
+    remainder: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, TargetFilter)> {
+    let player = match ctx.plural_opponent_antecedent? {
+        RelativeOpponent::TriggeringPlayer => PlayerFilter::TriggeringPlayer,
+    };
+    let (tail, _) = (
+        alt((
+            tag::<_, _, OracleError<'_>>("cards of "),
+            tag::<_, _, OracleError<'_>>("card of "),
+        )),
+        tag("each of those "),
+        tag("opponents'"),
+        tag(" libraries"),
+    )
+        .parse(remainder)
+        .ok()?;
+    Some((
+        tail,
+        TargetFilter::PlayerMatching {
+            player: Box::new(player),
+        },
+    ))
 }
 
 /// CR 701.20a + CR 701.20e: Step over the head noun of a dig instruction — the
@@ -1953,7 +1987,32 @@ pub(super) fn parse_discard_noun_filter(noun: &str) -> Option<Option<TargetFilte
     })
 }
 
-/// CR 701.9a + CR 608.2c: whether an "all <noun>" discard can carry this parsed
+/// CR 608.2c + CR 701.20a: the card filter of a whole-population discard ("all <noun>",
+/// "each <noun>"). A trailing "revealed this way" restricts the noun to the cards the
+/// preceding reveal of this resolution showed (Fall, Nebuchadnezzar): the chain's tracked
+/// set, which the reveal publishes for this reader. A reveal moves nothing (CR 701.20b),
+/// so the set carries no producer action. A plain "cards" with no restriction is not a
+/// filter, so it fails closed.
+fn parse_mass_discard_filter(noun: &str) -> Option<TargetFilter> {
+    match terminated(
+        take_until::<_, _, OracleError<'_>>(" revealed this way"),
+        all_consuming(tag(" revealed this way")),
+    )
+    .parse(noun)
+    {
+        Ok((_, base)) => Some(TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(
+                parse_discard_noun_filter(base)?
+                    .unwrap_or_else(|| TargetFilter::Typed(TypedFilter::card())),
+            ),
+            caused_by: None,
+        }),
+        Err(_) => parse_discard_noun_filter(noun)?,
+    }
+}
+
+/// CR 701.9a + CR 608.2c: whether an "all/each <noun>" discard can carry this parsed
 /// noun filter. Two parsed shapes are refused (fail closed):
 /// - a noun that names a zone ("all cards from their hand", Khorvath's Fury): a
 ///   discard's pool is always the discarding player's hand (CR 701.9a), so the
@@ -2872,23 +2931,27 @@ pub(super) fn parse_targeted_action_ast(
                 min_count: 0,
             });
         }
-        // CR 701.9a + CR 608.2c: "discards all <filter> cards" discards every card in the
-        // discarding player's hand that matches the filter. The count is the census of
-        // those cards in that player's hand (`ZoneCardCount`, scoped to the discarding
-        // player by the resolver and read once when the discard is applied, CR 608.2h),
-        // so the forced branch moves exactly the matching cards
-        // and a hand with none requires zero. "all other …" is relative to cards chosen
-        // earlier in the resolution, not to the source, so it fails closed.
-        if let Ok((rest, _)) =
-            (tag::<_, _, OracleError<'_>>("all "), not(tag("other "))).parse(after_discard)
+        // CR 701.9a + CR 608.2c: "discards all <filter> cards" / "discards each <filter>
+        // card" discards every card in the discarding player's hand that matches the
+        // filter. The count is the census of those cards in that player's hand
+        // (`ZoneCardCount`, scoped to the discarding player by the resolver and read once
+        // when the discard is applied, CR 608.2h), so the forced branch moves exactly the
+        // matching cards and a hand with none requires zero. With "revealed this way" the
+        // census is the revealed cards still in that hand. "all/each other …" is relative
+        // to cards chosen earlier in the resolution, not to the source, so it fails closed.
+        if let Ok((rest, _)) = (
+            alt((tag::<_, _, OracleError<'_>>("all "), tag("each "))),
+            not(tag("other ")),
+        )
+            .parse(after_discard)
         {
             if random || up_to {
                 return None;
             }
             let original_rest = &text[text.len() - rest.len()..];
-            let filter = parse_discard_noun_filter(
+            let filter = parse_mass_discard_filter(
                 crate::parser::oracle_util::normalize_count_slot_text(original_rest),
-            )??;
+            )?;
             if !discard_all_filter_is_representable(&filter) {
                 return None;
             }
@@ -6870,7 +6933,7 @@ pub(super) fn parse_choose_ast(
             // The fallback itself reports a remainder that
             // `continues_target_noun_phrase` recognizes.
             let diagnostic_count = ctx.diagnostics.len();
-            let (target, remainder) = parse_target_with_ctx(rest, ctx);
+            let (target, remainder) = parse_chosen_target_with_ctx(rest, ctx);
             ctx.diagnostics.truncate(diagnostic_count);
             let tail = remainder.trim();
             if (tail.split_whitespace().count() == 1
@@ -9043,7 +9106,7 @@ fn try_parse_two_targets(rest: &str, ctx: &mut ParseContext) -> Option<ChooseImp
     })
 }
 
-pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
+pub(crate) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
     terminated(
         nom_primitives::parse_number,
         alt((tag(" of them"), tag(" of those"))),
@@ -9769,7 +9832,7 @@ pub(super) fn parse_utility_imperative_ast(
                         // fell back to a global scan, copying the wrong card.
                         // Binding to `ExiledBySource` makes the exile a linked
                         // consumer (`should_track_exiled_by_source`), publishing
-                        // the `ExileLink` that `copy_source_from_exiled_by_source`
+                        // the `ExileLink` that `linked_exiled_card`
                         // reads. The distinct CastFromZone "cast the exiled card"
                         // sites keep their own same-chain bindings.
                         return Some(UtilityImperativeAst::Copy {
@@ -14963,8 +15026,11 @@ pub(super) fn parse_exile_ast(
         // put-onto-battlefield path). It maps "your" → Controller, "that
         // player's"/"their" → the relative player (`TriggeringPlayer` for
         // DamageDone), "target opponent's" → Typed{Opponent}, "target player's"
-        // → Player, "each player's" → ScopedPlayer.
-        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx) {
+        // → Player, "each player's" → ScopedPlayer. "each of those opponents'"
+        // is this surface's own row (`parse_event_players_library_suffix`).
+        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx)
+            .or_else(|| parse_event_players_library_suffix(remainder, ctx))
+        {
             // CR 406.3: Detect the "face down" suffix Oracle text uses to
             // mark hidden-information exiles (Necropotence / Bomat Courier
             // / Asmodeus the Archfiend / Knowledge Vault class). The
@@ -16464,15 +16530,19 @@ fn additional_phase_effect(text: &str, lower: &str) -> Effect {
     if let Some((_, body)) = super::conditions::split_leading_conditional(lower) {
         return additional_phase_effect(text, &body);
     }
+    parse_complete_additional_phase_grant(lower).map_or_else(
+        |_| Effect::unimplemented("additional_phase", text),
+        |(_, effect)| effect,
+    )
+}
+
+/// One added-phase grant and nothing else, up to its final period.
+pub(super) fn parse_complete_additional_phase_grant(input: &str) -> OracleResult<'_, Effect> {
     all_consuming(terminated(
         parse_additional_phase_grant,
         (opt(tag(".")), space0),
     ))
-    .parse(lower)
-    .map_or_else(
-        |_| Effect::unimplemented("additional_phase", text),
-        |(_, effect)| effect,
-    )
+    .parse(input)
 }
 
 /// CR 500.8 + CR 505.1a: what follows an added combat phase. "Followed by an
@@ -31099,8 +31169,7 @@ mod tests {
     /// antecedent, and the remainder is reported as a `TargetFallback` coverage
     /// gap instead of being dropped silently. One verbatim printed clause per
     /// recognizer arm covered here: an "or" leg, "who" (triggered and
-    /// activated), "with", "controlled by", "for
-    /// each", and a coordinated declared target.
+    /// activated), "with", "controlled by", and a coordinated declared target.
     ///
     /// Reach guards: Daretti's −6 reaches the same fallback with an empty
     /// remainder, keeps its cross-zone `TargetOnly` and reports nothing;
@@ -31146,14 +31215,6 @@ mod tests {
                 strings(&["Sorcery"]),
                 strings(&[]),
                 "controlled by the same opponent",
-            ),
-            (
-                "Comet Storm",
-                "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.",
-                strings(&["multikicker"]),
-                strings(&["Instant"]),
-                strings(&[]),
-                "for each time this spell was kicked",
             ),
             (
                 "Capricious Efreet",

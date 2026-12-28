@@ -205,6 +205,15 @@ pub(super) fn abandon_active_resolution_carrier(
 ) {
     super::priority::clear_priority_passes(state);
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
+    // CR 614.11a + CR 800.4a: the rest of a draw's replacement waits on top of that
+    // draw, and both are this family's.
+    if matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::AbilityContinuation(_))
+    ) && state.resolution_stack.interrupted_draw().is_some()
+    {
+        state.abandon_active_replacement_tails();
+    }
     // An owner drain whose chain raised no child is the active frame at its own
     // prompt.
     if matches!(
@@ -9674,6 +9683,7 @@ mod tests {
         ability.set_trigger_source_recursive(source_context);
 
         let trigger_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: predator,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13346,6 +13356,7 @@ mod tests {
 
             state.pending_combat_lifelink =
                 Some(Box::new(crate::types::game_state::PendingCombatLifelink {
+                    damage_batch_id: Default::default(),
                     remaining: std::collections::VecDeque::from(vec![
                         crate::types::game_state::PendingLifelinkGain {
                             controller: PlayerId(0),
@@ -19145,6 +19156,7 @@ mod tests {
         // combat-damage trigger event (amount 6). Match-count is None so the
         // die slot is what the cascade must read.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
