@@ -11528,6 +11528,7 @@ fn try_parse_no_max_hand_size_effect(tp: TextPair<'_>) -> Option<Effect> {
     // emblem static it functions from the command zone (CR 114.4).
     declare_emblem_static_zones(&mut statics);
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::ContinuousEffectCarrier,
         statics,
         triggers: Vec::new(),
     })
@@ -41892,6 +41893,7 @@ fn try_parse_emblem_creation(lower: &str, original: &str) -> Option<Effect> {
     }
 
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::RulesEmblem,
         statics: all_statics,
         triggers: all_triggers,
     })
@@ -51781,6 +51783,11 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     let own_scope = match player {
         TargetFilter::ScopedPlayer => PlayerFilter::All,
         TargetFilter::Opponent => PlayerFilter::Opponent,
+        // CR 603.2c: "each of those opponents' libraries"
+        // (`parse_event_players_library_suffix`).
+        TargetFilter::PlayerMatching { player } if **player == PlayerFilter::TriggeringPlayer => {
+            PlayerFilter::TriggeringPlayer
+        }
         // Every other owner is a real single-library reference (Controller, Player,
         // Typed{Opponent} for "target opponent's", ParentTarget, …): pass through untouched.
         _ => return,
@@ -51801,7 +51808,8 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     }
 }
 
-/// CR 401.1: `TargetFilter::Opponent` in an `Effect::ExileTop.player` slot is a PARSE-ONLY
+/// CR 401.1: `TargetFilter::Opponent` or `TargetFilter::PlayerMatching` in an
+/// `Effect::ExileTop.player` slot is a PARSE-ONLY
 /// scope sentinel that `lift_distributive_exile_top_scope` erases unconditionally.
 /// If one ever survives, `exile_top.rs` resolves it through `resolve_player_for_context_ref`,
 /// whose `Opponent` arm falls back to `opponents(..).first()` (`game/targeting.rs`) — silently
@@ -51817,8 +51825,9 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
 /// `lift_distributive_exile_top_scope`; this catches a future edit that reintroduces a
 /// conditional path.
 ///
-/// Roots are enumerated deliberately. Five of the seven cards in this class are TRIGGERS
-/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia; Processing Plant's
+/// Roots are enumerated deliberately. Six of the eight cards in this class are TRIGGERS
+/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia, Breeches, Brazen
+/// Plunderer; Processing Plant's
 /// sits in a trigger's `else_ability`) and only Fire Lord Ozai's is an activated ability, so a
 /// guard wired to `abilities` alone would be vacuous exactly where the class lives.
 /// `visit_ability_def` supplies the recursion through `sub_ability` / `else_ability` /
@@ -51834,13 +51843,14 @@ pub(super) fn debug_assert_exile_top_opponent_sentinel_lifted(
                 !matches!(
                     effect,
                     Effect::ExileTop {
-                        player: TargetFilter::Opponent,
+                        player: TargetFilter::Opponent | TargetFilter::PlayerMatching { .. },
                         ..
                     }
                 ),
-                "unlifted ExileTop opponent-scope sentinel on {card_name} ({root}): \
-                 `TargetFilter::Opponent` must be erased by lift_distributive_exile_top_scope, \
-                 otherwise exile_top resolves it to a single opponent instead of each opponent"
+                "unlifted ExileTop player-scope sentinel on {card_name} ({root}): \
+                 `TargetFilter::Opponent` / `PlayerMatching` must be erased by \
+                 lift_distributive_exile_top_scope, otherwise exile_top does not visit each \
+                 player's library"
             );
             std::ops::ControlFlow::Continue(())
         });
@@ -60827,6 +60837,7 @@ fn parse_effect_chain_ir_body(
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
+            plural_opponent_antecedent: ctx.plural_opponent_antecedent,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -62126,8 +62137,9 @@ fn parse_effect_chain_ir_body(
             bind_search_library_for_each_antecedent(&mut clause.effect, target, &text_no_qty_lower);
         }
         // CR 608.2: `parse_exile_ast` uses `ScopedPlayer` as the structural
-        // marker for "each player's library" and `Opponent` for "each
-        // opponent's library". Lower either into the same player_scope-driven
+        // marker for "each player's library", `Opponent` for "each opponent's
+        // library" and `PlayerMatching` for "each of those opponents'
+        // libraries". Lower each into the same player_scope-driven
         // shape used by Evelyn/Jeleva-class effects: the resolver iterates the
         // players in scope and `Controller` reads the rebound per-player
         // controller.
@@ -70428,7 +70440,9 @@ mod additional_phase_recipient_subject_tests {
     }
 
     #[test]
-    fn lightning_runner_full_oracle_keeps_payment_compound_unsupported() {
+    fn lightning_runner_gates_untap_and_combat_on_payment() {
+        use crate::types::ability::{EffectScope, SubAbilityLink, TapStateChange};
+
         let text = "Double strike, haste\nWhenever this creature attacks, you get {E}{E} (two energy counters), then you may pay eight {E}. If you pay, untap all creatures you control, and after this phase, there is an additional combat phase.";
         let parsed = parse_oracle_text(
             text,
@@ -70438,39 +70452,59 @@ mod additional_phase_recipient_subject_tests {
             &["Human".into(), "Warrior".into()],
         );
         assert_eq!(parsed.triggers.len(), 1);
-        let execute = parsed.triggers[0]
+        assert_eq!(parsed.triggers[0].mode, TriggerMode::Attacks);
+        let gain = parsed.triggers[0]
             .execute
-            .as_ref()
+            .as_deref()
             .expect("attack trigger body");
-        let mut pending = vec![execute.as_ref()];
-        let mut saw_gap = false;
-        while let Some(def) = pending.pop() {
-            assert!(
-                !matches!(
-                    *def.effect,
-                    Effect::AdditionalPhase { .. } | Effect::SetTapState { .. }
-                ),
-                "payment-gated semantics must not leak: {def:?}"
-            );
-            if matches!(&*def.effect, Effect::Unimplemented { name, .. } if name == "additional_phase")
-            {
-                saw_gap = true;
-            }
-            pending.extend(
-                [def.sub_ability.as_deref(), def.else_ability.as_deref()]
-                    .into_iter()
-                    .flatten(),
-            );
-        }
-        assert!(
-            saw_gap,
-            "the production trigger body reaches canonical additional_phase refusal"
-        );
-        assert!(parsed.abilities.is_empty());
+        let pay = gain.sub_ability.as_deref().expect("payment");
+        let untap = pay.sub_ability.as_deref().expect("untap");
+        let combat = untap.sub_ability.as_deref().expect("combat");
         assert_eq!(
-            recipients("Lightning Runner", "Creature", None, text),
-            vec![None]
+            *gain.effect,
+            Effect::GainEnergy {
+                amount: QuantityExpr::Fixed { value: 2 }
+            }
         );
+        assert_eq!(
+            *pay.effect,
+            Effect::PayCost {
+                cost: AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Fixed { value: 8 }
+                },
+                scale: None,
+                payer: TargetFilter::Controller,
+            }
+        );
+        assert!(pay.optional);
+        assert_eq!(untap.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(
+            *untap.effect,
+            Effect::SetTapState {
+                scope: EffectScope::All,
+                state: TapStateChange::Untap,
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            }
+        );
+        assert_eq!(combat.sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(
+            *combat.effect,
+            Effect::AdditionalPhase {
+                recipient: ExtraPhaseRecipient::NoPlayer,
+                count: QuantityExpr::Fixed { value: 1 },
+                segment: TurnSegment::Phase(PhaseGroup::Combat),
+                after: ExtraPhaseAnchor::ThisPhase { named: None },
+                followed_by: vec![],
+                attacker_restriction: None,
+            }
+        );
+        assert!(combat.sub_ability.is_none());
+        assert!([gain, pay, untap, combat]
+            .iter()
+            .all(|def| def.else_ability.is_none()));
+        assert!(!gain.optional && !untap.optional && !combat.optional);
+        assert!(gain.condition.is_none() && pay.condition.is_none() && combat.condition.is_none());
+        assert!(parsed.abilities.is_empty());
     }
 
     #[test]
@@ -70480,7 +70514,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("quoted phase grant must remain inside CreateEmblem: {def:?}");
         };
         assert!(statics.is_empty());
@@ -70545,7 +70582,10 @@ mod additional_phase_recipient_subject_tests {
             let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
             assert_eq!(parsed.abilities.len(), 1, "{text:?}");
             let def = &parsed.abilities[0];
-            let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+            let Effect::CreateEmblem {
+                statics, triggers, ..
+            } = &*def.effect
+            else {
                 panic!("expected creature-static emblem: {def:?}");
             };
             assert!(triggers.is_empty());
@@ -70589,7 +70629,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("expected nested quoted emblem: {def:?}");
         };
         assert!(triggers.is_empty());

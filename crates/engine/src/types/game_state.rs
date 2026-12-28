@@ -2416,9 +2416,10 @@ pub struct CyclingOccurrence {
 /// a target that afterwards changes controller or leaves still qualified or
 /// didn't exactly as it did when the ability was activated.
 ///
-/// Mana abilities (CR 605) are not journaled, manual or automatic: every
-/// supported reader is target-gated, and a mana ability has no target (CR
-/// 605.1a). An untargeted "first activated ability" reader that counts mana
+/// Mana abilities (CR 605) are not journaled, manual or automatic: no
+/// supported reader can count one. A mana ability has no target and is never a
+/// loyalty ability (CR 605.1a), and the other readers are gated on a target, a
+/// keyword or a loyalty ability. An untargeted "first activated ability" reader that counts mana
 /// abilities (Tezzeret, Betrayer of Flesh) needs mana-ability history first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityActivationRecord {
@@ -5569,6 +5570,9 @@ pub struct PendingContinuation {
     )]
     pub predecessor_look:
         crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// CR 118.12a: This tail follows an already answered "unless" payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unless_payment_choice: Option<AutoMayChoice>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5735,6 +5739,14 @@ pub struct PendingExileFromTopUntil {
 }
 
 impl PendingContinuation {
+    /// CR 118.12 + CR 118.12a: Completing the penalty cannot change the payment answer.
+    pub(crate) fn record_effect_completion(&mut self, performed: bool) {
+        if self.unless_payment_choice.is_none() {
+            self.chain
+                .set_optional_effect_performed_recursive(performed);
+        }
+    }
+
     /// Install a `player_scope` clause's detached-tail sidecar. `None` keeps the
     /// sidecar [`Self::new`] cloned from the resolving clause, if any.
     pub(crate) fn install_player_scope_tail(&mut self, scope: Option<PendingPlayerScopeTail>) {
@@ -5758,6 +5770,7 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            unless_payment_choice: None,
             pending_look: Default::default(),
             predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
@@ -27926,6 +27939,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -30206,6 +30220,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
+        state.restore_legacy_sacrifice_payment()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
@@ -30229,6 +30244,7 @@ impl PersistedGameState {
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
             checkpoint.state.restore_discard_nouns()?;
+            checkpoint.state.restore_legacy_sacrifice_payment()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -40635,9 +40651,8 @@ declare_game_state! {
     /// resolves onto the stack (CR 606.1: loyalty abilities are a subset of
     /// activated abilities; the activation event happens at announcement, not
     /// resolution — which matches the CR 603.4 "this turn" history reading).
-    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for intervening-if
-    /// conditions like The Chain Veil's "if you activated a loyalty ability of
-    /// a planeswalker this turn". Cleared at turn start.
+    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no
+    /// source filter (Kiora of Salt and Sand). Cleared at turn start.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub loyalty_abilities_activated_this_turn: HashMap<PlayerId, u32>,
@@ -46296,6 +46311,12 @@ pub struct PostReplacementDrain {
     /// unless a retire hands it on to the drain that owns the rest of the entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_entrants: Vec<crate::types::identifiers::ObjectIncarnationRef>,
+
+    /// CR 614.11a + CR 121.6b: the draw sequence this continuation interrupted. Its
+    /// remaining draws wait until the continuation is complete. `None` when the
+    /// continuation interrupted no draw; a draw it makes itself is not named here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_draw: Option<DrawSequenceFrameId>,
 }
 
 /// CR 608.2c: where the producer tail waits for its staged population.
@@ -46431,6 +46452,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
+            interrupted_draw: None,
         }
     }
 
@@ -46449,6 +46471,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
+            interrupted_draw: None,
         }
     }
 
@@ -46550,6 +46573,16 @@ impl PostReplacementDrainStack {
     /// Append later approved consultation drains in order.
     pub(crate) fn append_retained(&mut self, mut other: Self) {
         self.drains.append(&mut other.drains);
+    }
+
+    /// Whether a continuation beneath the resident is still running, so the
+    /// resident's work is nested inside it.
+    pub(crate) fn has_dispatching_beneath_resident(&self) -> bool {
+        self.drains
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|drain| matches!(drain.status, DrainStatus::Dispatching))
     }
 
     /// The innermost drain, whatever its status. Event-context reads (CR 615.5)
@@ -48676,6 +48709,20 @@ impl GameState {
             )
     }
 
+    /// CR 614.11a + CR 608.2c: inserts a later instruction of the interrupted draw's
+    /// own resolution outside that draw and the continuation that interrupted it.
+    pub(crate) fn insert_ability_continuation_outside_interrupted_draw(
+        &mut self,
+        pending: PendingContinuation,
+    ) -> Result<(), ResolutionStackError> {
+        let choose_zone_trigger_context = pending.trigger_context.clone();
+        self.resolution_stack
+            .insert_ability_continuation_outside_interrupted_draw(AbilityContinuationFrame {
+                pending,
+                choose_zone_trigger_context,
+            })
+    }
+
     /// Reads the continuation immediately outside an active paused
     /// post-replacement/draw pair without disturbing the pair's adjacency.
     pub fn outer_ability_continuation_of_active_post_replacement_draw(
@@ -50548,9 +50595,10 @@ impl GameState {
     /// a fresh inner PostReplacement frame.
     pub fn install_post_replacement_drain(
         &mut self,
-        drain: PostReplacementDrain,
+        mut drain: PostReplacementDrain,
         policy: ResidentDrainPolicy,
     ) -> bool {
+        drain.interrupted_draw = self.active_draw_sequence().map(|frame| frame.frame_id);
         if let Some(drains) = self.active_post_replacement_drains_mut() {
             return drains.install(drain, policy);
         }
@@ -50592,6 +50640,8 @@ impl GameState {
     /// not rewind its allocator. This is the sole general post-replacement
     /// abandonment path; it never searches through an unrelated child frame.
     pub fn abandon_active_replacement_tails(&mut self) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|_| true);
         match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(mut frame)) => {
                 self.resolution_stack
@@ -50640,10 +50690,14 @@ impl GameState {
     /// Thought Reflection's "draw two cards instead") stays in place and
     /// resumes.
     ///
-    /// It reads the same two shapes the blunt form does, the active
-    /// post-replacement frame and its one direct child, and never searches
-    /// deeper.
+    /// It reads the same shapes the blunt form does, the active post-replacement
+    /// frame and its one direct child, once the interrupting replacement's own
+    /// waiting instructions are off the draw, and never searches deeper.
     pub fn abandon_active_replacement_tails_of(&mut self, leaving: &HashSet<PlayerId>) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|frame| {
+                leaving.contains(&frame.pending.chain.controller)
+            });
         let child = match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(frame)) => Some(frame),
             Some(_) => None,
@@ -50693,10 +50747,17 @@ impl GameState {
     }
 
     /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
-    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// active draw (whatever else of a replacement is on top of the draw it interrupted), holds a
+    /// continuation that a leaving player controls: the shapes
     /// [`Self::abandon_active_replacement_tails_of`] reads.
     pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
         use super::resolution::ResolutionFrame;
+        if self
+            .resolution_stack
+            .interrupted_draw_replacement_belongs_to(leaving)
+        {
+            return true;
+        }
         let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
         let tail = self
             .resolution_stack
@@ -51478,13 +51539,12 @@ impl GameState {
             return true;
         }
 
-        // A tail park can push more than one frame above the batch, so the fixed
+        // A tail park can push more than one frame above the owner, so the fixed
         // parent/child relation is not enough; the unique-member search is.
         occurrence = None;
         let matched = if let Some(paused) = self
             .resolution_stack
-            .paused_batch_delivery_mut_for_member(member, approved_event)
-            .and_then(|owner| owner.paused_current.as_mut())
+            .paused_delivery_mut_for_member(member, approved_event)
         {
             occurrence = paused.settle_delivery(delivery_events, terminal_completion);
             true
@@ -53151,6 +53211,91 @@ impl GameState {
                 Ok(())
             }
         }
+    }
+
+    /// CR 118.12 + CR 118.12a: completing the penalty cannot pay the cost.
+    /// Older writers stripped the modifier from the executing clone and did
+    /// not save the answer on its tail. The sacrifice batch itself can carry
+    /// a synthetic template, so identify the instruction by its successor.
+    fn restore_legacy_sacrifice_payment(&mut self) -> Result<(), PersistedRestoreError> {
+        use super::ability::Effect;
+
+        let Some(batch) = &self.pending_player_scope_sacrifice_choice else {
+            return Ok(());
+        };
+        let detached = match self.resolution_stack.active_predecessor() {
+            Some(ResolutionFrame::UnlessCompletion(report)) => Some(report.source_id()),
+            _ => None,
+        };
+        let Some(frame) = self.resolution_stack.active_ability_continuation_mut() else {
+            return Ok(());
+        };
+        let pending = &mut frame.pending;
+        if pending.unless_payment_choice.is_some() || !batch.completion.spans_replacement_pause {
+            return Ok(());
+        }
+        let tail = &pending.chain;
+        let ambiguous = || {
+            PersistedRestoreError::InvalidPerPlayerChoice(
+                "cannot identify the payment for a paused sacrifice".into(),
+            )
+        };
+        let rebuilt;
+        let root = if let Some(entry) = &self.resolving_stack_entry {
+            // A permanent spell with no ability has no payment to recover.
+            let Some(root) = entry.ability() else {
+                return Ok(());
+            };
+            root
+        } else {
+            // Nonspells can retire at the payment prompt. The adjacent report
+            // identifies the payment, and the tail retains its exact trigger.
+            let definition = tail
+                .triggered_definition()
+                .and_then(|def| def.execute.as_deref());
+            if definition.is_none() && detached.is_none() && batch.resolving_entry.is_none() {
+                return Ok(());
+            }
+            rebuilt = crate::game::ability_utils::build_resolved_from_def(
+                definition.ok_or_else(ambiguous)?,
+                tail.source_id,
+                tail.controller,
+            );
+            &rebuilt
+        };
+        let sacrifices = std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .filter(|node| matches!(node.effect, Effect::Sacrifice { .. }));
+        if !sacrifices.clone().any(|node| node.unless_pay.is_some()) {
+            return Ok(());
+        }
+        let mut matching = sacrifices.filter(|node| {
+            node.sub_ability
+                .as_ref()
+                .is_some_and(|next| next.effect == tail.effect && next.condition == tail.condition)
+        });
+        let instruction = matching.next().ok_or_else(ambiguous)?;
+        let same_resolution = match &self.resolving_stack_entry {
+            Some(entry) => batch.resolving_entry == Some(entry.id) && detached.is_none(),
+            None => batch.resolving_entry.is_none() && detached == Some(tail.source_id),
+        };
+        if !same_resolution
+            || matching.next().is_some()
+            || batch.ability.source_id != tail.source_id
+            || instruction.source_id != tail.source_id
+            || (matches!(
+                instruction.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ) && batch.completion.announced != [tail.source_id])
+        {
+            return Err(ambiguous());
+        }
+        if instruction.unless_pay.is_some() {
+            pending.unless_payment_choice = Some(AutoMayChoice::Decline);
+        }
+        Ok(())
     }
 
     /// CR 701.9c: restore the discard noun a writer from before the field
@@ -56599,6 +56744,7 @@ impl GameState {
                 | GameEvent::ShortcutRepetition { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast carries no incarnation pin.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -56998,6 +57144,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no entered-incarnation record.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -57191,6 +57338,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no record incarnation pins.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -74469,6 +74617,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     description: None,
                     source_name: String::new(),
@@ -78123,6 +78272,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     player: None,
                     caused_by: None,
                     incarnation: Some(named),
+                    origin: None,
                 }),
             );
             state
@@ -79111,6 +79261,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(incarnation),
+                origin: None,
             };
             let context = ResolvingTriggerContext {
                 event: kind.is_multiple_of(2).then(|| tapped.clone()),
@@ -79415,6 +79566,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -79490,6 +79642,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             None,
         ));

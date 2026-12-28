@@ -14156,66 +14156,6 @@ pub(crate) fn execute_zone_move(
     .into_zone_move_result()
 }
 
-/// Its callers are the single-pick branches of `change_zone::resolve`, which park
-/// no logical owner. The caller fixes `attack_seat` (CR 508.4): it captures the
-/// seat frame's boundary before the entry's Devour snapshot.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_zone_move_with_controller(
-    state: &mut GameState,
-    obj_id: ObjectId,
-    from_zone: Zone,
-    dest_zone: Zone,
-    source_id: ObjectId,
-    duration: Option<&Duration>,
-    enter_transformed: bool,
-    enter_tapped: EtbTapState,
-    enters_attacking: bool,
-    attack_seat: PausedEntryAttackSeat,
-    controller_override: Option<PlayerId>,
-    effect_enter_with_counters: &[(CounterType, u32)],
-    face_down_profile: Option<&crate::types::ability::FaceDownProfile>,
-    face_down_in_exile: ExileConcealment,
-    with_entry_effect: Option<&WithEntryEffect>,
-    track_exiled_by_source: bool,
-    library_placement: Option<LibraryPosition>,
-    library_shuffle: LibraryShuffleMode,
-    enter_attached_to: Option<AttachTarget>,
-    exile_controller: Option<PlayerId>,
-    actors: MoveActors,
-    events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
-    execute_zone_move_with_terminal_and_controller(
-        state,
-        obj_id,
-        from_zone,
-        dest_zone,
-        source_id,
-        duration,
-        enter_transformed,
-        enter_tapped,
-        enters_attacking,
-        attack_seat,
-        controller_override,
-        effect_enter_with_counters,
-        face_down_profile,
-        face_down_in_exile,
-        with_entry_effect,
-        // Its single-pick callers name their entry's host or carry no restriction.
-        None,
-        // A raw mover belongs to no logical entry event.
-        &[],
-        track_exiled_by_source,
-        library_placement,
-        library_shuffle,
-        enter_attached_to,
-        exile_controller,
-        actors,
-        None,
-        events,
-    )
-    .into_zone_move_result()
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_zone_move_with_terminal(
     state: &mut GameState,

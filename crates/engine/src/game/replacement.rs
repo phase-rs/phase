@@ -1271,6 +1271,7 @@ fn mandatory_post_drain(
         controller,
         enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
+        interrupted_draw: None,
     }
 }
 
@@ -1542,6 +1543,7 @@ pub(crate) fn departed_choice_sits_in_surviving_work(
     }
     let surviving_draw = state
         .active_multi_draw_frame()
+        .or_else(|| state.resolution_stack.interrupted_draw())
         .is_some_and(|frame| frame.draw_sequences.has_sequence_outside(leaving));
     match &state.resolving_stack_entry {
         // CR 109.4 + CR 112.2: a stolen spell is its new controller's, and its caster's
@@ -16962,17 +16964,26 @@ fn record_proposed_event(event: &ProposedEvent) {
 /// make the untap impossible and is not reported. Like
 /// [`begin_turn_would_be_prevented`], this never calls `replace_event`.
 pub(crate) fn untap_would_be_prevented(state: &GameState, object_id: ObjectId) -> bool {
-    let proposed = ProposedEvent::Untap {
-        object_id,
-        applied: HashSet::new(),
-    };
-    find_applicable_replacements(state, &proposed, replacement_registry())
+    applicable_untap_replacements(state, object_id)
         .into_iter()
         .any(|rid| {
             replacement_definition_for_id(state, rid).is_some_and(|def| {
                 def.execute.is_none() && !replacement_mode_is_optional(&def.mode)
             })
         })
+}
+
+/// CR 614.6: A replacement substitutes a modified event for the original.
+/// Include optional substitutions even when the player could decline them.
+pub(crate) fn applicable_untap_replacements(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Vec<ReplacementId> {
+    let proposed = ProposedEvent::Untap {
+        object_id,
+        applied: HashSet::new(),
+    };
+    find_applicable_replacements(state, &proposed, replacement_registry())
 }
 
 /// CR 614.1b + CR 614.10: Read-only probe for whether a turn-start skip
@@ -26801,6 +26812,7 @@ fn continue_replacement_impl(
                     controller: branch_controller,
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 };
                 // CR 616.1: a damage batch settling its original choices holds the branch's
                 // action as it holds a mandatory one (`hold_damage_rider`).
@@ -34293,6 +34305,7 @@ mod tests {
                     controller: Some(PlayerId(0)),
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 },
                 ResidentDrainPolicy::KeepResident,
             );

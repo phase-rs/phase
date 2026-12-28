@@ -8030,6 +8030,65 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }
   });
 
+  it("publishes a guest emblem state update once across duplicate delivery", async () => {
+    const { adapter, conn } = await joinedGuest();
+    try {
+      const updates: P2PAdapterEvent[] = [];
+      adapter.onEvent((event) => {
+        if (event.type === "stateChanged") updates.push(event);
+      });
+      const emblem = buildGameObject({
+        id: 271,
+        name: "Emblem",
+        owner: 0,
+        controller: 0,
+        zone: "Command",
+        is_emblem: true,
+      });
+      const state: GameState = {
+        ...remoteState("emblem created"),
+        objects: { [emblem.id]: emblem },
+        command_zone: [emblem.id],
+      };
+      const events: GameEvent[] = [
+        { type: "EmblemCreated", data: { player_id: emblem.owner, object_id: emblem.id } },
+      ];
+      const logEntries: GameLogEntry[] = [{
+        seq: 1,
+        turn: 1,
+        phase: "PreCombatMain",
+        category: "Special",
+        segments: [
+          { type: "PlayerName", value: { name: "Host", player_id: emblem.owner } },
+          { type: "Text", value: " gets an emblem" },
+        ],
+        presentation: { importance: "Context", tone: "Positive", boundary: "None", visibility: "Public" },
+      }];
+      const frame: P2PMessage = {
+        type: "state_update",
+        revision: 5,
+        state,
+        events,
+        logEntries,
+        legalActions: [],
+        autoPassRecommended: false,
+      };
+
+      await conn.simulateData(frame);
+      expect(updates).toEqual([expect.objectContaining({
+        type: "stateChanged",
+        snapshot: expect.objectContaining({ state }),
+        events,
+        logEntries,
+      })]);
+
+      await conn.simulateData(frame);
+      expect(updates).toHaveLength(1);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it.each(["state_update", "state_withheld"] as const)(
     "receives %s recovery once, including stale receipts, without settling a successor",
     async (type) => {
