@@ -279,6 +279,7 @@ mod kid_loki_counter_hexproof_static;
 mod kili_the_resourceful;
 mod killian_target_zone_costs;
 mod kind_gate_referents;
+mod kinship_unoffered_reveal_grants_nothing;
 mod kiora_self_library_peek_cast;
 mod klaw_play_from_exile_trigger_msh_wave1;
 mod knighthood_first_strike_grant;

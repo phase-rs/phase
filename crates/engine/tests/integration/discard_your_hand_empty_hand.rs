@@ -702,6 +702,8 @@ fn sensation_gorger_at_upkeep(p0_held: usize) -> Option<GameRunner> {
     let guide = scenario.add_real_card(P0, "Goblin Guide", Zone::Library, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    // Without the type list no two creatures share a type and the reveal is never offered.
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
     {
         let library = &mut runner.state_mut().players[0].library;
         library.retain(|&id| id != guide);
@@ -761,7 +763,7 @@ fn sensation_gorger_each_player_discards_then_draws_four() {
         let p0_library_before = library_len(&runner, P0);
         let p1_library_before = library_len(&runner, P1);
         let prompts = resolve_gorger_trigger(&mut runner, true);
-        assert!(prompts >= 1, "reach: Kinship offered its optional look");
+        assert_eq!(prompts, 2, "reach: Kinship offered the look and the reveal");
         assert_eq!(
             sorted_names(&runner, P0, Zone::Hand),
             sorted(&["Goblin Guide", "P0 Lib 0", "P0 Lib 1", "P0 Lib 2"]),

@@ -39300,6 +39300,13 @@ fn resolve_chain_body(
                                 effect_context_object.as_ref(),
                                 state,
                             );
+                            // CR 118.12 + CR 608.2c: an optional sub skipped by its gate
+                            // was never offered, so "If you do" after it reads that step
+                            // and not an earlier accepted "you may". A mandatory sub
+                            // records no decision, so the earlier answer stands.
+                            if sub.optional {
+                                sibling_resolved.context.optional_effect_performed = false;
+                            }
                             if sibling_resolved
                                 .condition
                                 .as_ref()
