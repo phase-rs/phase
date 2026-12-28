@@ -3,7 +3,10 @@ import type { RefObject } from "react";
 import { Scene, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
+import {
+  type AiActionProposal, type AiProposalSubmission, type EngineAdapter, type EngineSnapshot,
+  type GameAction, type GameEvent, type GameObject, type GameState, nextSnapshotSeq,
+} from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { capturePositionSnapshot } from "../cardVfx/cardAnchors.ts";
@@ -31,7 +34,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildPriorityWaitingFor, buildStackEntry, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildPriorityWaitingFor, buildStackEntry, gameStateFactory, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
 import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { CardRevealBurst } from "../CardRevealBurst.tsx";
@@ -185,54 +188,120 @@ function commitPresentedState(events: GameEvent[] = [spellCast], seq = 1) {
   ));
 }
 
-/** Evolving Wilds's basic-land search: the searcher answers the engine's
- *  SearchChoice with the printed Forest, which enters tapped and shuffles. */
+const ARRIVAL_HOST = 0;
+const ARRIVAL_AI = 1;
+const ARRIVAL_TURN = 4;
+const arrivalTurn = gameStateFactory.activePlayer(ARRIVAL_AI).onTurn(ARRIVAL_TURN)
+  .params({ priority_passing_modes: { [ARRIVAL_HOST]: "FullControl" } });
+const arrivalForest = gameObjectFactory.named("Forest").land().ownedBy(ARRIVAL_HOST).params({
+  card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+  printed_ref: { oracle_id: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6", face_name: "Forest" },
+  display_visible_to_viewer: true,
+});
+
+/** Browser host projection: publish the host's resolved choice, then publish the
+ * AI's own pass before replying with the host's events marked advanced. */
+function advancedArrivalTranscript(
+  pre: GameState, choice: GameAction,
+  board: Pick<GameState, "objects" | "battlefield" | "players">, events: GameEvent[],
+) {
+  const pass = { type: "PassPriority" } satisfies GameAction;
+  const passProposal: AiActionProposal = {
+    token: "arrival-follow-up", actor: ARRIVAL_AI, semanticOwner: ARRIVAL_AI, action: pass,
+  };
+  const snapshot = (state: GameState, actions: GameAction[]): EngineSnapshot => ({
+    state, legalResult: buildLegalActionsResult({ actions }), seq: nextSnapshotSeq(),
+  });
+  let published = snapshot(pre, [choice]);
+  const resolved: GameState = {
+    ...pre, ...board,
+    resolving_stack_entry: undefined,
+    priority_player: ARRIVAL_AI,
+    priority_pass_count: 0,
+    waiting_for: buildPriorityWaitingFor({ data: { player: ARRIVAL_AI } }),
+  };
+  const afterChoice = snapshot(resolved, [pass]);
+  const post: GameState = {
+    ...resolved,
+    priority_player: ARRIVAL_HOST,
+    priority_pass_count: 1,
+    waiting_for: buildPriorityWaitingFor({ data: { player: ARRIVAL_HOST } }),
+  };
+  const afterPass = snapshot(post, [pass]);
+  const submitAiActionProposal = vi.fn((proposal: AiActionProposal): AiProposalSubmission => {
+    if (published !== afterChoice || proposal.actor !== ARRIVAL_AI || proposal.semanticOwner !== ARRIVAL_AI
+      || proposal.token !== passProposal.token || proposal.action.type !== "PassPriority") {
+      return { status: "stale", reason: "expected the AI's pass on the resolved choice board" };
+    }
+    return { status: "applied", result: { events: [{ type: "PriorityPassed", data: { player_id: ARRIVAL_HOST } }] } };
+  });
+  const submitAction = vi.fn<EngineAdapter["submitAction"]>(async (action, actor) => {
+    expect(published.state).toBe(pre);
+    expect(actor).toBe(pre.priority_player);
+    expect(action).toEqual(choice);
+    published = afterChoice;
+    const followUp = await submitAiActionProposal(passProposal);
+    if (followUp.status !== "applied") throw new Error("arrival transcript did not apply the AI's pass");
+    published = afterPass;
+    return { events, delivery: "advanced" };
+  });
+  const adapter = buildEngineAdapterMock(pre, {
+    submitAction, submitAiActionProposal,
+    getState: async () => published.state,
+    getLegalActions: async () => published.legalResult,
+    getSnapshot: async () => published,
+  });
+  const expectAiFollowUp = () => {
+    expect(submitAction).toHaveBeenCalledBefore(submitAiActionProposal);
+    expect(submitAiActionProposal).toHaveBeenCalledExactlyOnceWith(passProposal);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(afterPass.seq);
+  };
+  return { pre, post, seq: afterPass.seq, adapter, submitAction, expectAiFollowUp };
+}
+
+/** Wilds has already been sacrificed and its ability popped to resolve. */
 function evolvingWildsAdvancedArrival() {
-  const forest = gameObjectFactory.withId(X).named("Forest").land().params({
-    card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
-    printed_ref: { oracle_id: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6", face_name: "Forest" },
-  });
-  const wilds = gameObjectFactory.withId(X + 1).named("Evolving Wilds").land();
-  const libraryForest = forest.params({
-    zone: "Library", incarnation: 1, display_visible_to_viewer: true,
+  const wildsId = X + 1;
+  const abilityId = X + 2;
+  const forest = arrivalForest.withId(X);
+  const libraryForest = forest.inLibrary().params({ incarnation: 1 }).build();
+  const sacrificedWilds = gameObjectFactory.withId(wildsId).named("Evolving Wilds").land()
+    .ownedBy(ARRIVAL_HOST).inGraveyard().params({
+      incarnation: 2, display_visible_to_viewer: true,
+      printed_ref: { oracle_id: "a75445d3-1303-4bb5-89ad-26ea93fecd48", face_name: "Evolving Wilds" },
+    }).build();
+  const arrivedForest = forest.onBattlefield().tapped().params({
+    incarnation: 2, entered_battlefield_turn: ARRIVAL_TURN,
   }).build();
-  const sacrificedWilds = wilds.inGraveyard().params({
-    incarnation: 1, display_visible_to_viewer: true,
-  }).build();
-  const arrivedForest = forest.onBattlefield().params({
-    incarnation: 2, tapped: true, display_visible_to_viewer: true,
-  }).build();
-  const beforeSearch = buildGameState({
-    objects: buildObjectMap(libraryForest, sacrificedWilds),
-    battlefield: [],
-    waiting_for: {
-      type: "SearchChoice",
-      data: {
-        player: 0, cards: [X], count: 1, reveal: false, up_to: false,
-        allows_partial_find: true, constraint: { type: "None" },
-        ordering_hint: "Unordered", split: null,
-      },
-    },
-  });
-  const pre: GameState = { ...beforeSearch, players: beforeSearch.players.map((player) => player.id === 0
-    ? { ...player, library: [X], graveyard: [X + 1] } : player) };
-  const post = buildGameState({
+  const pre = arrivalTurn
+    .withPlayers({ id: ARRIVAL_HOST, library: [X], graveyard: [wildsId] }, ARRIVAL_AI)
+    .withObjects(libraryForest, sacrificedWilds)
+    .params({
+      priority_player: ARRIVAL_HOST,
+      next_object_id: abilityId + 1,
+      resolving_stack_entry: buildStackEntry({
+        id: abilityId, source_id: wildsId, controller: ARRIVAL_HOST,
+        kind: { type: "ActivatedAbility", data: {
+          source_id: wildsId, ability: { targets: [], announced_source_incarnation: 1 },
+        } },
+      }),
+    })
+    .searchChoice({
+      player: ARRIVAL_HOST, cards: [X], count: 1, reveal: false,
+      allows_partial_find: true, constraint: { type: "None" }, ordering_hint: "Unordered",
+    }).build();
+  const selection = { type: "SelectCards", data: { cards: [X] } } satisfies GameAction;
+  const transcript = advancedArrivalTranscript(pre, selection, {
     objects: buildObjectMap(arrivedForest, sacrificedWilds),
     battlefield: [X],
-    players: pre.players.map((player) => player.id === 0 ? { ...player, library: [] } : player),
-    priority_player: 1,
-    waiting_for: { type: "Priority", data: { player: 1 } },
-  });
-  const arrival = { type: "ZoneChanged", data: {
-    object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
-  } } as const;
-  const selection = { type: "SelectCards" as const, data: { cards: [X] } };
-  const submitAction = vi.fn(async () => ({ events: [arrival], delivery: "advanced" as const }));
-  const adapter = buildEngineAdapterMock(pre, {
-    submitAction,
-    getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-  });
-  return { pre, post, adapter, selection, submitAction };
+    players: pre.players.map((player) => player.id === ARRIVAL_HOST ? { ...player, library: [] } : player),
+  }, [
+    { type: "ZoneChanged", data: {
+      object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } },
+    { type: "PlayerPerformedAction", data: { player_id: ARRIVAL_HOST, action: "ShuffledLibrary" } },
+  ]);
+  return { ...transcript, selection };
 }
 
 function mountAnchor(container: HTMLElement, attr: string, value: number, left: number, top: number) {
@@ -800,7 +869,7 @@ describe("commit-owned cast and arrival", () => {
     layer.supported = true;
     const { container } = render(<div />);
     mountAnchor(container, "data-library-pile", 0, 10, 20);
-    const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+    const { pre, post, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
     useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
     renderOverlay();
     let run!: Promise<void>;
@@ -810,6 +879,7 @@ describe("commit-owned cast and arrival", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     await run;
     expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
+    expectAiFollowUp();
     expect(useGameStore.getState().gameState).toBe(post);
     expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
       name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
@@ -842,7 +912,7 @@ describe("commit-owned cast and arrival", () => {
       mountAnchor(container, "data-library-pile", 0, 10, 20);
       const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
       tile.dataset.objectId = String(X);
-      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      const { pre, post, seq, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
       useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
@@ -854,12 +924,13 @@ describe("commit-owned cast and arrival", () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(20); });
       }
       expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
+      expectAiFollowUp();
       expect(useGameStore.getState().gameState).toBe(post);
       expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
         name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
       });
       expect(useGameStore.getState().presentedEvents).toBeNull();
-      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, tile));
       await run;
       const flashes = tile.querySelectorAll("[data-arrival-flash]");
       expect(flashes).toHaveLength(1);
@@ -869,7 +940,7 @@ describe("commit-owned cast and arrival", () => {
       expect(particles.summonBurst).not.toHaveBeenCalled();
       expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
       expect(castArcs()).toEqual([]);
-      act(() => discardPresentationTail(1));
+      act(() => discardPresentationTail(seq));
     },
   );
 
@@ -915,7 +986,7 @@ describe("commit-owned cast and arrival", () => {
         fallbackAnchor = drawer;
         claimed = tile;
       }
-      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      const { pre, post, seq, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
       useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
@@ -927,12 +998,13 @@ describe("commit-owned cast and arrival", () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(20); });
       }
       expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
+      expectAiFollowUp();
       expect(useGameStore.getState().gameState).toBe(post);
       expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
         name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
       });
       expect(useGameStore.getState().presentedEvents).toBeNull();
-      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, claimed));
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, claimed));
       await run;
       const flashes = fallbackAnchor.querySelectorAll("[data-arrival-flash]");
       expect(flashes).toHaveLength(1);
@@ -943,7 +1015,7 @@ describe("commit-owned cast and arrival", () => {
       expect(particles.summonBurst).not.toHaveBeenCalled();
       expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
       expect(castArcs()).toEqual([]);
-      act(() => discardPresentationTail(1));
+      act(() => discardPresentationTail(seq));
     },
   );
 
@@ -966,7 +1038,7 @@ describe("commit-owned cast and arrival", () => {
       const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
       tile.dataset.objectId = String(X);
       tile.dataset.objectIncarnation = "2";
-      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      const { pre, post, seq, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
       useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
@@ -982,6 +1054,7 @@ describe("commit-owned cast and arrival", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(161); });
       await run;
       expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
+      expectAiFollowUp();
       const flashes = tile.querySelectorAll("[data-arrival-flash]");
       expect(flashes).toHaveLength(1);
       expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
@@ -990,7 +1063,7 @@ describe("commit-owned cast and arrival", () => {
       expect(particles.summonBurst).not.toHaveBeenCalled();
       expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
       expect(castArcs()).toEqual([]);
-      act(() => discardPresentationTail(1));
+      act(() => discardPresentationTail(seq));
     },
   );
 
@@ -1033,41 +1106,77 @@ describe("commit-owned cast and arrival", () => {
     layer.supported = true;
     usePreferencesStore.setState({ vfxQuality: "minimal" });
     const { container } = render(<div />);
-    const piper = gameObjectFactory.withId(99).named("Elvish Piper").creature(1, 1)
-      .onBattlefield().params({ incarnation: 1, display_visible_to_viewer: true }).build();
-    const entrant = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2)
-      .inHand().params({ incarnation: 1, display_visible_to_viewer: true }).build();
-    const pre = buildGameState({ objects: buildObjectMap(piper, entrant), battlefield: [99] });
-    const arrived = { ...entrant, zone: "Battlefield" as const, incarnation: 2, display_visible_to_viewer: true };
-    const post = buildGameState({ objects: buildObjectMap(piper, arrived), battlefield: [99, X] });
+    const piperId = 99;
+    const abilityId = 100;
+    const description = "{G}, {T}: You may put a creature card from your hand onto the battlefield.";
+    // Seat 0 already paid {G} from Forest and tapped Piper. Both seats passed
+    // over the ability; accepting the may puts the only eligible card in directly.
+    const paidForest = arrivalForest.withId(98).onBattlefield().tapped().params({ incarnation: 1 }).build();
+    const piper = gameObjectFactory.withId(piperId).named("Elvish Piper").creature(1, 1).ownedBy(ARRIVAL_HOST)
+      .withCost(["Green"], 3).colored("Green").onBattlefield().tapped().params({
+        card_types: { subtypes: ["Elf", "Shaman"] },
+        incarnation: 1, display_visible_to_viewer: true,
+        printed_ref: { oracle_id: "872ef617-7cdb-4a7a-85f5-efc9e12bece5", face_name: "Elvish Piper" },
+      }).build();
+    const bears = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2).ownedBy(ARRIVAL_HOST)
+      .withCost(["Green"], 1).colored("Green").params({
+        card_types: { subtypes: ["Bear"] },
+        display_visible_to_viewer: true,
+        printed_ref: { oracle_id: "14c8f55d-d177-4c25-a931-ebeb9e6062a0", face_name: "Grizzly Bears" },
+      });
+    const beforeChoice = arrivalTurn
+      .withPlayers({ id: ARRIVAL_HOST, hand: [X] }, ARRIVAL_AI)
+      .withObjects(paidForest, piper, bears.inHand().params({ incarnation: 1 }).build())
+      .params({
+        priority_player: ARRIVAL_HOST,
+        next_object_id: abilityId + 1,
+        resolving_stack_entry: buildStackEntry({
+          id: abilityId, source_id: piperId, controller: ARRIVAL_HOST,
+          kind: { type: "ActivatedAbility", data: {
+            source_id: piperId, ability: { targets: [], announced_source_incarnation: 1, description },
+          } },
+        }),
+      })
+      .optionalEffectChoice({ player: ARRIVAL_HOST, source_id: piperId, source_display_name: piper.name, description })
+      .build();
+    const arrived = bears.onBattlefield().params({ incarnation: 2, entered_battlefield_turn: ARRIVAL_TURN }).build();
     const arrival = { type: "ZoneChanged", data: {
       object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
-    } } as const;
+    } } satisfies GameEvent;
+    const accept = { type: "DecideOptionalEffect", data: { accept: true } } satisfies GameAction;
+    const { pre, post, seq, adapter, submitAction, expectAiFollowUp } = advancedArrivalTranscript(beforeChoice, accept, {
+      objects: buildObjectMap(paidForest, piper, arrived),
+      battlefield: [paidForest.id, piperId, X],
+      players: beforeChoice.players.map((player) => player.id === ARRIVAL_HOST ? { ...player, hand: [] } : player),
+    }, [arrival, { type: "EffectResolved", data: { kind: "ChangeZone", source_id: piperId } }]);
     const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
     tile.dataset.objectId = String(X);
     tile.dataset.objectIncarnation = "2";
-    const adapter = buildEngineAdapterMock(pre, {
-      submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
-      getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-    });
-    useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+    useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
     renderOverlay();
     let run!: Promise<void>;
     await act(async () => {
-      run = dispatchAction({ type: "ActivateAbility", data: { source_id: 99, ability_index: 0 } }, 0);
+      run = dispatchAction(accept, ARRIVAL_HOST);
     });
     for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
       await act(async () => { await vi.advanceTimersByTimeAsync(20); });
     }
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(accept, ARRIVAL_HOST);
+    expectAiFollowUp();
     expect(useGameStore.getState().gameState).toBe(post);
+    expect(useGameStore.getState().eventHistory).toContain(arrival);
+    expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+      name: "Grizzly Bears", zone: "Battlefield", tapped: false, incarnation: 2,
+    });
+    expect(useGameStore.getState().gameState?.objects[piperId]).toMatchObject({ zone: "Battlefield", tapped: true });
     expect(useGameStore.getState().presentedEvents).toBeNull();
-    act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+    act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, tile));
     await run;
     expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(0);
     expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
     expect(castArcs()).toEqual([]);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
-    act(() => discardPresentationTail(1));
+    act(() => discardPresentationTail(seq));
   });
 
   it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
