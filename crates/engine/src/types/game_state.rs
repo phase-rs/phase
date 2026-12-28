@@ -27334,6 +27334,91 @@ impl GameState {
         }
     }
 
+    /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
+    /// blocking intent, controller, and source from its wrapper `spec` onto
+    /// its `copy` payload.
+    ///
+    /// Saves written in 0.152.0 and earlier (before `enter_token_batch_as_copy`)
+    /// overwrote a `CreateToken` event's `copy` with Mystic Reflection's default
+    /// `CopyTokenSpec` — dropping the block and setting `copy.controller` and
+    /// `copy.source_id` to the replacement's own — while leaving Mirror Match's
+    /// (or an added token's) blocking intent, controller, and source on `spec`.
+    /// Restoring such a save at a later prompt without restoring all three
+    /// drops pinned blocks, asks the wrong player on an open `ControllerChooses`
+    /// block, and misattributes `TokenCreated`.
+    ///
+    /// Only fills a `copy` whose own blocking intent is unset (`Pinned` with no
+    /// attacker pin), leaving any `copy` that already carries blocking intent
+    /// untouched.
+    fn migrate_restored_copy_token_blocking_intent(&mut self) {
+        fn repair_pair(spec: &TokenSpec, copy: Option<&mut CopyTokenSpec>) {
+            let Some(copy) = copy else {
+                return;
+            };
+            if copy.blocking_choice != TokenBlockingChoice::Pinned
+                || copy.blocking_attacker.is_some()
+            {
+                return;
+            }
+            if spec.blocking_choice == TokenBlockingChoice::ControllerChooses
+                || spec.blocking_attacker_ref().is_some()
+            {
+                copy.set_blocking_intent(spec.blocking_choice, spec.blocking_attacker_ref());
+                copy.controller = spec.controller;
+                copy.source_id = spec.source_id;
+            }
+        }
+
+        fn repair_event(event: &mut ProposedEvent) {
+            let ProposedEvent::CreateToken {
+                spec,
+                copy,
+                appended,
+                ..
+            } = event
+            else {
+                return;
+            };
+            repair_pair(spec, copy.as_deref_mut());
+            for batch in appended {
+                repair_pair(&batch.spec, batch.copy.as_deref_mut());
+            }
+        }
+
+        if let Some(pending) = self.pending_replacement.as_mut() {
+            repair_event(&mut pending.proposed);
+        }
+        if let Some(DeferredLifeCostResume::PayAmount {
+            pending_entry: Some(entry),
+            ..
+        }) = self.pending_deferred_life_cost_resume.as_mut()
+        {
+            repair_event(&mut entry.proposed);
+        }
+        match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ReplacementMayCost {
+                outer_replacement: Some(outer),
+                ..
+            })
+            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
+                outer_replacement: outer,
+            }) => repair_event(&mut outer.proposed),
+            _ => {}
+        }
+        for queue in self.resolution_stack.counter_additions_mut() {
+            let Some(completion) = queue.completion.as_mut() else {
+                continue;
+            };
+            for action in &mut completion.post_actions {
+                if let PendingCounterPostAction::ContinueTokenEventDelivery { delivery } = action {
+                    for positioned in &mut delivery.remaining {
+                        repair_pair(&positioned.batch.spec, positioned.batch.copy.as_deref_mut());
+                    }
+                }
+            }
+        }
+    }
+
     /// CR 402.3: the exact paused producer's scan scope for an
     /// `EffectZoneChoice`, used by viewer projection so privacy is decided
     /// independently of the prompt's validation `zone`.
@@ -30569,6 +30654,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        state.migrate_restored_copy_token_blocking_intent();
         crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
             crate::game::combat::migrate_restored_entering_block_history(&mut state);
@@ -30582,6 +30668,9 @@ impl PersistedGameState {
         {
             checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            checkpoint
+                .state
+                .migrate_restored_copy_token_blocking_intent();
             crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
                 &mut checkpoint.state,
             );
@@ -63717,6 +63806,255 @@ mod tests {
         let back: PendingCounterPostAction =
             serde_json::from_str(&json).expect("cursor deserializes");
         assert_eq!(action, back);
+    }
+
+    /// CR 509.4 + CR 614.6: `migrate_restored_copy_token_blocking_intent` repairs
+    /// every carrier that can hold a pre-rewrite `(spec, copy)` token batch
+    /// (`pending_replacement`, `pending_cost_move_resume`'s `outer_replacement`,
+    /// `pending_deferred_life_cost_resume`'s `pending_entry`, and
+    /// `ContinueTokenEventDelivery::remaining`) without clobbering an intent
+    /// already present on `copy`.
+    #[test]
+    fn migrate_restored_copy_token_blocking_intent_repairs_sibling_carriers_without_clobber() {
+        let mut state = GameState::new_two_player(42);
+        let obj = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let pin_a = ObjectIncarnationRef::of(ObjectId(50), 1);
+        let pin_b = ObjectIncarnationRef::of(ObjectId(51), 2);
+        // Match what 0.152.0 Mystic Reflection wrote: replacement's controller
+        // (`PlayerId(1)`) and floating-shield source (`ObjectId(0)`), distinct
+        // from `squirrel_spec()`'s `PlayerId(0)` and `ObjectId(3)`.
+        let base_copy = || CopyTokenSpec {
+            blocking_attacker: None,
+            blocking_choice: TokenBlockingChoice::Pinned,
+            values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
+                &state.objects[&obj],
+            )),
+            display: crate::game::game_object::DisplayIdentity {
+                display_source: crate::game::game_object::DisplaySource::Token,
+                ..Default::default()
+            },
+            extra_keywords: Vec::new(),
+            additional_modifications: Vec::new(),
+            tapped: false,
+            enters_attacking: false,
+            attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
+            sacrifice_at: None,
+            source_id: ObjectId(0),
+            controller: PlayerId(1),
+            donor: None,
+            double_faced: None,
+        };
+
+        let make_pending = |spec: TokenSpec, copy: CopyTokenSpec| PendingReplacement {
+            damage_batch_id: Default::default(),
+            damage_delivery_owner: None,
+            settled_damage_guards: Default::default(),
+            proposed: ProposedEvent::CreateToken {
+                owner: PlayerId(0),
+                spec: Box::new(spec),
+                copy: Some(Box::new(copy)),
+                enter_tapped: EtbTapState::Unspecified,
+                count: 1,
+                appended: Vec::new(),
+                redirected_to: None,
+                applied: HashSet::new(),
+            },
+            sacrifice_provenance: None,
+            destroy_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: UnrepresentablePolicy::default(),
+            token_substitute: None,
+        };
+
+        // 1. Existing blocking intent on `copy` must never be clobbered by `spec`.
+        let mut pinned_spec = squirrel_spec();
+        pinned_spec.set_blocking_attacker_ref(Some(pin_a));
+        let mut already_pinned_copy = base_copy();
+        already_pinned_copy.set_blocking_attacker_ref(Some(pin_b));
+        state.pending_replacement = Some(make_pending(pinned_spec.clone(), already_pinned_copy));
+
+        // 2. `outer_replacement` inside `PendingCostMoveResume::ReplacementMayCost` gets repaired.
+        let mut open_spec = squirrel_spec();
+        open_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ReplacementMayCost {
+            source_id: obj,
+            current: obj,
+            remaining: Vec::new(),
+            paid_count: 0,
+            outer_replacement: Some(Box::new(make_pending(open_spec.clone(), base_copy()))),
+        });
+
+        // 3. `pending_entry` inside `DeferredLifeCostResume::PayAmount` gets repaired.
+        state.pending_deferred_life_cost_resume = Some(DeferredLifeCostResume::PayAmount {
+            player: PlayerId(0),
+            total: 1,
+            resume_at_resolution_depth: 0,
+            pending_entry: Some(Box::new(make_pending(pinned_spec.clone(), base_copy()))),
+        });
+
+        // 4. `ContinueTokenEventDelivery::remaining` batch gets repaired.
+        state.push_counter_additions(PendingCounterAdditionQueue {
+            remaining: Vec::new(),
+            completion: Some(PendingEffectResolved::with_post_actions(
+                EffectKind::Token,
+                obj,
+                vec![PendingCounterPostAction::ContinueTokenEventDelivery {
+                    delivery: Box::new(PendingTokenEventDelivery {
+                        remaining: vec![PositionedTokenBatch {
+                            position: 1,
+                            batch: TokenBatch {
+                                redirected_to: None,
+                                owner: PlayerId(0),
+                                spec: Box::new(pinned_spec),
+                                copy: Some(Box::new(base_copy())),
+                                enter_tapped: EtbTapState::Unspecified,
+                                count: 1,
+                                applied: HashSet::new(),
+                            },
+                        }],
+                        delivered: Vec::new(),
+                        resumed: Some(0),
+                        prefix: Vec::new(),
+                        source_id: obj,
+                    }),
+                }],
+            )),
+        });
+
+        state.migrate_restored_copy_token_blocking_intent();
+
+        let Some(ProposedEvent::CreateToken {
+            copy: Some(primary_copy),
+            ..
+        }) = state.pending_replacement.as_ref().map(|p| &p.proposed)
+        else {
+            panic!("pending_replacement preserved");
+        };
+        assert_eq!(
+            primary_copy.blocking_attacker,
+            Some(pin_b),
+            "existing copy pin must not be overwritten by spec"
+        );
+        assert_eq!(
+            primary_copy.controller,
+            PlayerId(1),
+            "existing copy controller must not be overwritten when blocking intent is already set"
+        );
+        assert_eq!(
+            primary_copy.source_id,
+            ObjectId(0),
+            "existing copy source_id must not be overwritten when blocking intent is already set"
+        );
+
+        let Some(PendingCostMoveResume::ReplacementMayCost {
+            outer_replacement: Some(outer),
+            ..
+        }) = state.pending_cost_move_resume.as_ref()
+        else {
+            panic!("outer_replacement preserved");
+        };
+        let ProposedEvent::CreateToken {
+            copy: Some(outer_copy),
+            ..
+        } = &outer.proposed
+        else {
+            panic!("outer CreateToken preserved");
+        };
+        assert_eq!(
+            outer_copy.blocking_choice,
+            TokenBlockingChoice::ControllerChooses,
+            "outer_replacement copy inherits ControllerChooses from spec"
+        );
+        assert_eq!(outer_copy.blocking_attacker, None);
+        assert_eq!(
+            outer_copy.controller,
+            PlayerId(0),
+            "outer_replacement copy restores controller from spec"
+        );
+        assert_eq!(
+            outer_copy.source_id,
+            ObjectId(3),
+            "outer_replacement copy restores source_id from spec"
+        );
+
+        let Some(DeferredLifeCostResume::PayAmount {
+            pending_entry: Some(entry),
+            ..
+        }) = state.pending_deferred_life_cost_resume.as_ref()
+        else {
+            panic!("pending_entry preserved");
+        };
+        let ProposedEvent::CreateToken {
+            copy: Some(entry_copy),
+            ..
+        } = &entry.proposed
+        else {
+            panic!("entry CreateToken preserved");
+        };
+        assert_eq!(
+            entry_copy.blocking_attacker,
+            Some(pin_a),
+            "pending_entry copy inherits pin from spec"
+        );
+        assert_eq!(
+            entry_copy.controller,
+            PlayerId(0),
+            "pending_entry copy restores controller from spec"
+        );
+        assert_eq!(
+            entry_copy.source_id,
+            ObjectId(3),
+            "pending_entry copy restores source_id from spec"
+        );
+
+        let queue = state
+            .active_counter_additions()
+            .expect("counter additions queue present");
+        let PendingCounterPostAction::ContinueTokenEventDelivery { delivery } =
+            &queue.completion.as_ref().expect("completion").post_actions[0]
+        else {
+            panic!("ContinueTokenEventDelivery preserved");
+        };
+        let rem_copy = delivery.remaining[0]
+            .batch
+            .copy
+            .as_deref()
+            .expect("remaining copy preserved");
+        assert_eq!(
+            rem_copy.blocking_attacker,
+            Some(pin_a),
+            "remaining compound batch copy inherits pin from spec"
+        );
+        assert_eq!(
+            rem_copy.controller,
+            PlayerId(0),
+            "remaining compound batch copy restores controller from spec"
+        );
+        assert_eq!(
+            rem_copy.source_id,
+            ObjectId(3),
+            "remaining compound batch copy restores source_id from spec"
+        );
     }
 
     /// A cloned pool shares its storage. A list rewritten without a content
