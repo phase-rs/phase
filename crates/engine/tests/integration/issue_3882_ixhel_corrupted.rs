@@ -15,9 +15,9 @@
 //!   union of every qualifying seat's exiled card.
 //! - CR 608.2c: the look-and-play instruction follows the exile in the order
 //!   written and names its result.
-//! - CR 406.3 + CR 406.3b: a face-down exiled card can be examined only when
-//!   instructions allow it; the grantee may look at it, and may cast it only
-//!   because it is allowed to look at it.
+//! - CR 406.3 + CR 406.3a: a face-down exiled card can be examined only when
+//!   instructions allow it, and the ability that exiled it may allow it to be
+//!   played from exile.
 //! - CR 609.4b: "spend mana as though it were mana of any color" changes only
 //!   how the cost may be paid.
 //! - CR 611.2a: the grant lasts as long as it states ("for as long as they
@@ -29,7 +29,7 @@ use engine::database::CardDatabase;
 use engine::game::coverage::card_face_gaps;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::ability::{CastingPermission, Duration, ManaSpendPermission};
+use engine::types::ability::{CardPlayMode, CastingPermission, Duration, ManaSpendPermission};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
@@ -225,13 +225,10 @@ fn resolve_trigger_at_four_seat_table() -> CorruptedTable {
         scenario.add_basic_land(P0, ManaColor::Black),
         scenario.add_basic_land(P0, ManaColor::Black),
     ];
+    // Murder's text at no cost, so the Swamps stay free for the exiled cards.
     let removal = {
-        let mut card = scenario.add_spell_to_hand_from_oracle(
-            P0,
-            "Free Removal",
-            true,
-            "Destroy target creature.",
-        );
+        let mut card =
+            scenario.add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.");
         card.with_mana_cost(ManaCost::Cost {
             shards: vec![],
             generic: 0,
@@ -291,7 +288,8 @@ fn play_from_exile_grants(state: &GameState, card: ObjectId) -> Vec<&CastingPerm
 }
 
 /// Exactly one Ixhel grant: to its controller, lasting while the card stays
-/// exiled, with the "any color" payment rider.
+/// exiled, for playing lands as well as casting spells, with the "any color"
+/// payment rider.
 fn assert_single_ixhel_grant(state: &GameState, card: ObjectId, ixhel: ObjectId) {
     let grants = play_from_exile_grants(state, card);
     assert_eq!(
@@ -305,6 +303,7 @@ fn assert_single_ixhel_grant(state: &GameState, card: ObjectId, ixhel: ObjectId)
             CastingPermission::PlayFromExile {
                 granted_to: P0,
                 duration: Duration::Permanent,
+                mode: CardPlayMode::Play,
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 source_id: Some(source),
                 ..

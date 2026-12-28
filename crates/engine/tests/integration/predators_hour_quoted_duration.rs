@@ -31,7 +31,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::ability::{CastingPermission, Duration, ManaSpendPermission};
+use engine::types::ability::{CardPlayMode, CastingPermission, Duration, ManaSpendPermission};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
@@ -184,7 +184,8 @@ fn granted_trigger_exiles_and_lets_the_card_be_cast_with_any_color() {
 }
 
 /// Exactly one play grant: to the attacker's controller, lasting while the
-/// card stays exiled, with the "any color" payment rider.
+/// card stays exiled, for playing lands as well as casting spells, with the
+/// "any color" payment rider.
 fn assert_single_any_color_grant(state: &GameState, card: ObjectId) {
     let grants: Vec<&CastingPermission> = state.objects[&card]
         .casting_permissions
@@ -202,6 +203,7 @@ fn assert_single_any_color_grant(state: &GameState, card: ObjectId) {
             CastingPermission::PlayFromExile {
                 granted_to: P0,
                 duration: Duration::Permanent,
+                mode: CardPlayMode::Play,
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..
             }
