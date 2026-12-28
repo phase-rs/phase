@@ -62,7 +62,7 @@ pub struct DepartedPlayer {
 }
 
 /// CR 704.5a / CR 704.6a / CR 903.10a: the one source that took a player from above the limit to a loss
-/// since the check before. Teammates who leave together have the same one.
+/// since the check before. Shared-life teammates who leave together have the same one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinalBlow {
     pub card: Arc<ShownCard>,

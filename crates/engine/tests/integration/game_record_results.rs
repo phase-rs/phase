@@ -3702,6 +3702,63 @@ fn a_prevented_hit_beside_a_landed_one_names_only_the_landed_hit() {
     );
 }
 
+/// Suppressing another attacker's lifelink does not erase the source of a redirected lethal hit.
+#[test]
+fn suppressed_lifelink_preserves_the_redirected_final_blow() {
+    let mut scenario = duel();
+    scenario.with_life(P0, 1);
+    let dawn = on_board(&mut scenario, P0, "Dawn of Hope");
+    let vortex = in_hand(&mut scenario, P0, "Sulfuric Vortex");
+    let mirror = in_hand(&mut scenario, P1, "Mirror Strike");
+    let mut runner = scenario.build();
+    let make_soldier = runner.state().objects[&dawn]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::Token { .. }))
+        .expect("Dawn of Hope's Soldier ability");
+    let [redirected, other] = [(); 2].map(|()| {
+        ready(&mut runner, P0, &[WHITE; 4]);
+        let activation = runner.activate(dawn, make_soldier).resolve();
+        activation
+            .events()
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .expect("Dawn of Hope creates a Soldier")
+    });
+    next_turn_of(&mut runner, P1);
+    next_turn_of(&mut runner, P0);
+    // Cast Vortex after P0's upkeep so its upkeep damage cannot be the final blow.
+    ready(&mut runner, P0, &[RED; 3]);
+    runner.cast(vortex).resolve();
+    assert_eq!(runner.life(P0), 1);
+
+    declare_attack(&mut runner, &[redirected, other]);
+    play_until(&mut runner, "priority after blockers", |runner| {
+        runner.state().phase == Phase::DeclareBlockers
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+    });
+    cast_at(
+        &mut runner,
+        P1,
+        mirror,
+        &[WHITE; 4],
+        TargetRef::Object(redirected),
+    );
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(hit_amounts(state, redirected, P0), [1]);
+    assert_eq!(hit_amounts(state, other, P1), [1]);
+    assert_eq!(departed_player(state, P0).life, Some(0));
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Soldier", P0, BlowCause::Damage, 1, Some(P0))
+    );
+}
+
 /// A spell that takes a player from above the limit to it names its damage; an earlier spell is
 /// not added to it.
 #[test]

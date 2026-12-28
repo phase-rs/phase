@@ -2940,9 +2940,10 @@ pub(crate) enum GainStageOutcome {
     /// The gain's replacement choices are made: its final post-replacement
     /// amount is owed, to be settled with the batch's other gains.
     Staged(PendingLifelinkGain),
-    /// Nothing is owed: the gain never reached the pipeline, was fully
-    /// replaced, or settled inline with its substitute (Lich class).
-    Done,
+    /// No gain is owed and no post-replacement action ran.
+    Suppressed,
+    /// A post-replacement action ran inline; nothing is left to settle.
+    SettledInline,
     Paused(GainStagePause),
     GameOver,
 }
@@ -2997,9 +2998,10 @@ pub(crate) fn stage_damage_lifelink_gain(
                 false,
                 "a staged life gain must stay a LifeGain, got {other:?}"
             );
-            GainStageOutcome::Done
+            GainStageOutcome::Suppressed
         }
-        Ok(StagedLifeGain::Settled(_)) => GainStageOutcome::Done,
+        Ok(StagedLifeGain::Suppressed) => GainStageOutcome::Suppressed,
+        Ok(StagedLifeGain::SettledInline) => GainStageOutcome::SettledInline,
         Err(ReplacementDeferred::ReplacementChoice) => {
             GainStageOutcome::Paused(GainStagePause::ReplacementChoice)
         }
@@ -3131,14 +3133,14 @@ fn stage_earlier_apnap_lifelink(
         };
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(staged) => accums.staged_gains.push(staged),
-            GainStageOutcome::Done if !own_gain => {
-                // An unrelated gain can settle via an inline substitute.
+            GainStageOutcome::SettledInline if !own_gain => {
+                // An unrelated inline action may have changed the dealer.
                 // A reading taken before that work is no longer authoritative.
                 if let Some(dealer) = &mut read_before_gain {
                     *dealer = None;
                 }
             }
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed | GainStageOutcome::SettledInline => {}
             GainStageOutcome::Paused(pause) => return Err(pause),
             GainStageOutcome::GameOver => return Ok(None),
         }
@@ -3975,7 +3977,7 @@ fn drain_combat_lifelink(
         };
         match stage_damage_lifelink_gain(state, gain, &mut record.batch_events) {
             GainStageOutcome::Staged(staged) => record.staged_gains.push(staged),
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed | GainStageOutcome::SettledInline => {}
             GainStageOutcome::Paused(pause) => {
                 record.awaiting_staged_gain = pause == GainStagePause::ReplacementChoice;
                 let waiting_for = state.waiting_for.clone();

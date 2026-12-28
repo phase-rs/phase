@@ -5221,7 +5221,7 @@ export interface DepartedPlayer {
   final_blow?: FinalBlow;
 }
 
-/** The same for all teammates who leave together. */
+/** The same for all shared-life teammates who leave together. */
 export interface FinalBlow {
   card: ShownCard;
   /** Who controlled it then. */

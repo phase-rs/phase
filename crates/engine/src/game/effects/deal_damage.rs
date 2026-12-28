@@ -4599,7 +4599,7 @@ fn stage_split_gains_before_result(
         }
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(gain) => results.staged.push(gain),
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed | GainStageOutcome::SettledInline => {}
             GainStageOutcome::Paused(reason) => {
                 if matches!(reason, GainStagePause::ReplacementChoice) {
                     results.awaiting = Some(gain.controller);

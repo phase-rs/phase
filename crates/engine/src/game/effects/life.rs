@@ -522,10 +522,10 @@ pub(crate) enum StagedLifeGain {
     /// The final post-replacement `ProposedEvent::LifeGain`, NOT yet applied:
     /// the caller settles it later through [`apply_life_gain_after_replacement`].
     Final(ProposedEvent),
-    /// Nothing is left to settle: the gain never reached the pipeline (amount
-    /// 0, or CR 119.7 "can't gain life"), was fully replaced, or settled inline
-    /// for this amount because a substitute continuation had to run with it.
-    Settled(u32),
+    /// No gain is owed and no post-replacement action ran.
+    Suppressed,
+    /// A post-replacement action ran inline; nothing is left to settle.
+    SettledInline,
 }
 
 /// CR 101.4 + CR 616.1: run one life gain's replacement pipeline WITHOUT
@@ -553,7 +553,7 @@ pub(crate) fn stage_life_gain(
     events: &mut Vec<GameEvent>,
 ) -> Result<StagedLifeGain, ReplacementDeferred> {
     let Some(proposed) = proposed_life_gain(state, player_id, amount, damage_source) else {
-        return Ok(StagedLifeGain::Settled(0));
+        return Ok(StagedLifeGain::Suppressed);
     };
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) if !state.has_post_replacement_drain() => {
@@ -562,15 +562,18 @@ pub(crate) fn stage_life_gain(
         ReplacementResult::Execute(event) => {
             let applied = apply_life_gain_after_replacement(state, event, events);
             match drain_substitution_continuation(state, events) {
-                SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::Settled(applied)),
+                SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::SettledInline),
                 SubstitutionDrainOutcome::Deferred => {
                     Err(ReplacementDeferred::SubstitutionContinuation { applied })
                 }
             }
         }
+        ReplacementResult::Prevented if !state.has_post_replacement_drain() => {
+            Ok(StagedLifeGain::Suppressed)
+        }
         // CR 614.1a + CR 614.6: a cross-event substitute (Lich class).
         ReplacementResult::Prevented => match drain_substitution_continuation(state, events) {
-            SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::Settled(0)),
+            SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::SettledInline),
             SubstitutionDrainOutcome::Deferred => {
                 Err(ReplacementDeferred::SubstitutionContinuation { applied: 0 })
             }
@@ -3001,9 +3004,9 @@ mod tests {
     }
 
     /// CR 101.4 + CR 616.1: `stage_life_gain` arms. (a) amount 0 and CR 119.7
-    /// "can't gain life" never reach the pipeline: `Settled(0)`, no change.
+    /// "can't gain life" never reach the pipeline: `Suppressed`, no change.
     /// (b) a cross-event substitute (Lich: "draw that many cards instead")
-    /// cannot be deferred: it finishes inline (`Settled(0)`, cards drawn), and
+    /// cannot be staged: it finishes inline (`SettledInline`, cards drawn), and
     /// an interactive substitute reports `SubstitutionContinuation`. (c) a
     /// plain gain under a lone doubler stages its FINAL event and writes
     /// nothing: no life change and no `LifeChanged` until the caller settles
@@ -3026,7 +3029,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut events
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::Suppressed)
         );
         add_life_lock_permanent(
             &mut state,
@@ -3042,7 +3045,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut events
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::Suppressed)
         );
         assert_eq!(state.players[0].life, 20);
         assert!(events.is_empty());
@@ -3089,7 +3092,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut Vec::new()
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::SettledInline)
         );
         assert_eq!(state.players[0].hand.len(), hand_before + 3, "(b) drew 3");
         assert_eq!(state.players[0].life, 20);
