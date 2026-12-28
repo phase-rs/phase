@@ -1652,7 +1652,7 @@ fn format_config_deserialization_accepts_a_stricter_than_truth_copy_limit() {
 
 /// V5 (Verification Matrix): `built_in_axes_no_looser_than_rules` rejects a
 /// forged looser `sideboard_policy` on a built-in Commander-family format —
-/// the newly-found live hole from Step 3.5 finding 1 (CR 903.5e: Commander
+/// the newly-found live hole from Step 3.5 finding 1 (CR 903.5f: Commander
 /// games do not use sideboards).
 #[test]
 fn format_config_deserialization_rejects_a_forged_looser_sideboard_policy() {

@@ -1287,7 +1287,7 @@ fn chapter_is_combine_powers(state: &GameState, magus: ObjectId) -> bool {
 }
 
 /// M-1 board in a game seeded with `seed`: chapter I fires as P0's precombat
-/// main phase begins (CR 714.3c; the chapter trigger is CR 714.2b).
+/// main phase begins (CR 715.3c; the chapter trigger is CR 715.2b).
 fn m1_fire_chapter_one(seed: u64) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(2, seed);
     scenario.at_phase(Phase::PreCombatMain);

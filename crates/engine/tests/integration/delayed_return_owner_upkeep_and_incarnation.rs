@@ -47,7 +47,7 @@
 //!   * CR 609.3: an effect does as much as possible.
 //!   * CR 702.140c / CR 702.140e: a mutating creature spell merges with its
 //!     target; the merged permanent has every component's abilities.
-//!   * CR 730.3 / CR 730.3c: a merged permanent that leaves becomes several
+//!   * CR 731.3 / CR 731.3c: a merged permanent that leaves becomes several
 //!     objects; an effect that finds the new object finds all of them.
 //!   * CR 704.5d: a token in a zone other than the battlefield ceases to exist.
 
@@ -783,7 +783,7 @@ fn avacyn_does_not_return_a_creature_put_back_before_its_trigger_resolves() {
 
 // ------------------------------------------------------------------- merged
 
-/// M1 — merged, nothing moved: both cards return (CR 730.3c).
+/// M1 — merged, nothing moved: both cards return (CR 731.3c).
 #[test]
 fn merged_phytotitan_returns_every_component_at_owners_next_upkeep() {
     let (mut runner, phytotitan, gemrazer, spells) = merged_board(|_| ());
@@ -850,7 +850,7 @@ fn merged_phytotitan_component_put_back_is_not_returned() {
 }
 
 /// M3a — merged, Phytotitan left and re-entered the graveyard after its trigger
-/// resolved: Gemrazer still returns (CR 730.3c + CR 609.3).
+/// resolved: Gemrazer still returns (CR 731.3c + CR 609.3).
 #[test]
 fn merged_phytotitan_survivor_put_back_after_its_trigger_still_returns_its_component() {
     let (mut runner, phytotitan, gemrazer, spells) = merged_board(|_| ());
@@ -1294,7 +1294,7 @@ fn automatic_mana_payment_fires_death_frenzy_once_for_a_merged_death() {
     let cast = runner.cast(ritual).commit();
     assert_eq!(cast.state().objects[&host].zone, Zone::Graveyard);
     assert_eq!(cast.state().objects[&gemrazer].zone, Zone::Graveyard);
-    // CR 603.2c + CR 730.3: the sacrifice is one death across both components.
+    // CR 603.2c + CR 731.3: the sacrifice is one death across both components.
     assert_eq!(
         cast.state()
             .stack
@@ -1314,7 +1314,7 @@ fn automatic_mana_payment_fires_death_frenzy_once_for_a_merged_death() {
     ));
 }
 
-/// CR 603.7b + CR 730.3: the merged permanent has one departure, offered to
+/// CR 603.7b + CR 731.3: the merged permanent has one departure, offered to
 /// Death Frenzy's unpinned duration watcher before closing its occurrence.
 #[test]
 fn murdering_a_merged_creature_fires_death_frenzy_once() {
@@ -1571,7 +1571,7 @@ fn together_forever_merged_death(with_scarblades_malice: bool) {
     assert_eq!(zone(&runner, gemrazer), Zone::Graveyard);
     runner.advance_until_stack_empty();
 
-    // CR 400.7e + CR 730.3c + CR 609.3: each still-findable arrival returns.
+    // CR 400.7e + CR 731.3c + CR 609.3: each still-findable arrival returns.
     assert_eq!(zone(&runner, host), Zone::Exile);
     assert!(runner.state().players[0].hand.contains(&gemrazer));
     let elves = runner

@@ -12249,7 +12249,7 @@ enum BattlefieldRider {
     Tapped,
     // CR 708.2a + CR 708.3: turned face down before it enters.
     FaceDown,
-    // CR 712.14a: put onto the battlefield "transformed" — enters with its
+    // CR 712.11a: put onto the battlefield "transformed" — enters with its
     // back face up.
     Transformed,
     // CR 508.4: enters tapped and attacking (attacking flag; the accompanying
@@ -12266,7 +12266,7 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
-/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// CR 712.11a: either adverb puts a double-faced card onto the battlefield
 /// back face up. The older mana-value term is not an entry instruction.
 pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
     alt((
@@ -12315,7 +12315,7 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
 /// table left on `after_destination`, OR-ing each into the flag accumulator.
 /// Returns the unconsumed remainder and the accumulated riders.
 ///
-/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.14a (transformed) + CR
+/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.11a (transformed) + CR
 /// 508.4 (attacking) are all independent entry conditions, so order doesn't
 /// matter.
 fn strip_trailing_battlefield_riders(after_destination: &str) -> (&str, BattlefieldRiders) {
@@ -12354,7 +12354,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // CR 712.11a: back-face entry ("transformed" / "converted") is parsed by the
     // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
     // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
@@ -19491,7 +19491,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
+    /// CR 726.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
     /// printed after the counter clause is NOT part of the destination and must
     /// be handed back as the remainder for normal clause processing. This is
     /// the unit-level discriminator for the bug the PR fixes: the old

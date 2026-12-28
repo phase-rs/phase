@@ -12,7 +12,7 @@
 //!   you must play it while the last ability of Djinn of Wishes is resolving.
 //!   You can't play it later in the turn." Explicit durations (Mind's Desire,
 //!   CR 611.2a) keep their lingering permission.
-//! - CR 701.18b + CR 712.11b + CR 712.12: a spell//land modal card elects its
+//! - CR 701.18b + CR 712.8b + CR 712.9: a spell//land modal card elects its
 //!   face during the resolution. Each legal face is offered (CR 608.2d): the
 //!   spell face is cast then (CR 608.2g) and the land face is played then
 //!   (CR 305.2a). With one legal face no prompt opens; with none there is no
@@ -691,7 +691,7 @@ fn stage_real<'a>(
     move |s: &mut GameScenario| s.add_real_card(P0, &name, Zone::Library, db)
 }
 
-/// R15a — CR 712.11b + CR 305.2b + CR 608.2g + CR 608.2n: Shelldock Isle was
+/// R15a — CR 712.8b + CR 305.2b + CR 608.2g + CR 608.2n: Shelldock Isle was
 /// this turn's land drop, so the land face of a hidden spell//land modal card
 /// (Hagra Mauling // Hagra Broodpit) is unavailable. Its one legal face, the
 /// spell face, is cast during the resolution with no face prompt (an illegal
@@ -799,7 +799,7 @@ fn declining_mosswort_bridges_hidden_spell_leaves_it_hidden_without_a_grant() {
     assert_eq!(board.runner.state().players[0].life, 20, "nothing was cast");
 }
 
-/// R15b — CR 712.12: a land//land modal card (Branchloft Pathway // Boulderloft
+/// R15b — CR 712.9: a land//land modal card (Branchloft Pathway // Boulderloft
 /// Pathway) keeps the lingering grant; playing it opens the face choice and the
 /// back face can be chosen. Branchloft Pathway stands in for the plan's
 /// Brightclimb Pathway // Grimclimb Pathway, which the test card fixture lacks.
@@ -855,7 +855,7 @@ fn shelldock_keeps_a_hidden_land_land_modal_card_on_the_lingering_grant() {
     assert_eq!(obj.name, "Boulderloft Pathway");
 }
 
-/// R15c — CR 712.8a: a transform DFC (Hadana's Climb // Winged Temple of
+/// R15c — CR 712.6a: a transform DFC (Hadana's Climb // Winged Temple of
 /// Orazca) is not modal; its front face is cast during the resolution. Hadana's
 /// Climb stands in for the plan's Search for Azcanta, which the test card
 /// fixture lacks (same shape: transform DFC with a nonland front).
@@ -1061,7 +1061,7 @@ fn djinn_on_an_opponents_turn_plays_spells_but_not_lands() {
     );
 }
 
-/// I2 (was R16a) — CR 712.11b + CR 608.2g + CR 608.2n: with both faces legal,
+/// I2 (was R16a) — CR 712.8b + CR 608.2g + CR 608.2n: with both faces legal,
 /// electing the spell face of a revealed spell//land modal card casts it during
 /// the resolution, keeping its own target prompt, and it ends in the graveyard;
 /// the decline branch never exiles it. Hagra Mauling // Hagra Broodpit stands in
@@ -1181,7 +1181,7 @@ fn land_played_count(drive: &Drive, card: ObjectId) -> usize {
         .count()
 }
 
-/// I1 — CR 701.18b + CR 712.12 + CR 305.2a: with both faces of a revealed
+/// I1 — CR 701.18b + CR 712.9 + CR 305.2a: with both faces of a revealed
 /// spell//land modal card legal, both are offered (plus cancel); electing the
 /// land face plays Hagra Broodpit during the resolution through the entry
 /// pipeline (it enters tapped), counting the land play; the spell face's target
@@ -1232,7 +1232,7 @@ fn djinn_offers_both_faces_of_a_revealed_spell_land_card_and_plays_the_land_face
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// I3 — CR 608.2d + CR 712.12: the spell face of a revealed Hagra Mauling has
+/// I3 — CR 608.2d + CR 712.9: the spell face of a revealed Hagra Mauling has
 /// no legal target (the only creature, Djinn, has shroud), so its land face is
 /// the only legal face: the offer stands and the land face is played with no
 /// face prompt.
@@ -1398,7 +1398,7 @@ fn djinn_cancelling_the_face_choice_leaves_no_permission() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// I8 — CR 701.18b + CR 712.12 + CR 116.2a: Shelldock Isle plays the land face
+/// I8 — CR 701.18b + CR 712.9 + CR 116.2a: Shelldock Isle plays the land face
 /// of a hidden spell//land modal card (Kazandu Mammoth // Kazandu Valley) from
 /// exile, face up, when an extra land drop makes it legal.
 #[test]
@@ -1535,7 +1535,7 @@ fn djinn_offers_nothing_and_exiles_a_spell_land_card_under_a_cant_play_land_proh
     assert_eq!(lands_played(&board.runner, P0), 0);
 }
 
-/// R16b — CR 712.12: a revealed land//land modal card keeps the lingering grant
+/// R16b — CR 712.9: a revealed land//land modal card keeps the lingering grant
 /// (delivered to exile, the decline branch skipped); playing it opens the face
 /// choice and the back face can be chosen. Branchloft Pathway stands in for the
 /// plan's Brightclimb Pathway // Grimclimb Pathway, which the test card fixture
