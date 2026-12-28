@@ -909,22 +909,28 @@ fn parse_number_of_cards_discarded_this_turn(input: &str) -> OracleResult<'_, Qu
     Ok((rest, QuantityRef::CardsDiscardedThisTurn { player }))
 }
 
-/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" — the
-/// drawing seat's own discards from the ability's earlier instruction (Your
-/// Plans Mean Nothing's "cards equal to the number of cards that player
-/// discarded minus one"). Unlike the "discarded this turn" sibling, the bare
-/// past tense is ability-scoped per the card's ruling ("Players who didn't
-/// discard cards this way won't draw any cards"): the count reads the
-/// resolution's tracked set filtered to members the SEAT owns
-/// (`Owned{ScopedPlayer}` — each player discards their own hand) and stamped
-/// with the discard cause, so other seats' discards never count. Cards
+/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" / "card[s]
+/// they discarded this way" — the live seat's own discards from the ability's
+/// earlier instruction. The first is Your Plans Mean Nothing's drawing seat
+/// ("cards equal to the number of cards that player discarded minus one"), the
+/// second Mind Bomb's damaged player ("damage to each player equal to 3 minus
+/// the number of cards they discarded this way"). Unlike the "discarded this
+/// turn" sibling, the bare past tense is ability-scoped per Your Plans Mean
+/// Nothing's ruling ("Players who didn't discard cards this way won't draw any
+/// cards"): the count reads the resolution's tracked set filtered to members the
+/// SEAT owns (`Owned{ScopedPlayer}` — each player discards their own hand) and
+/// stamped with the discard cause, so other seats' discards never count. Cards
 /// discarded through madness still count even though they are exiled
-/// (CR 702.35a). "that player" binds the live per-recipient seat, mirroring
-/// "that player has drawn this turn".
+/// (CR 702.35a). "that player" / "they" bind the live per-recipient seat,
+/// mirroring "that player has drawn this turn".
 fn parse_number_of_cards_that_player_discarded(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = tag("card").parse(input)?;
     let (rest, _) = opt(tag("s")).parse(rest)?;
-    let (rest, _) = tag(" that player discarded").parse(rest)?;
+    let (rest, _) = alt((
+        tag(" that player discarded"),
+        tag(" they discarded this way"),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         QuantityRef::FilteredTrackedSetSize {
@@ -18073,6 +18079,37 @@ mod tests {
             matches!(q, QuantityRef::TargetObjectManaValue { .. }),
             "targeted of-form must stay TargetObjectManaValue, got {q:?}"
         );
+    }
+
+    /// CR 608.2c + CR 701.9a: both anaphors for the live seat's own discards
+    /// bind the discard-caused tracked members that seat owns, never the
+    /// table-wide tracked-set size.
+    #[test]
+    fn live_seat_discard_anaphors_count_that_seats_own_cards() {
+        for phrase in [
+            "cards they discarded this way",
+            "card they discarded this way",
+            "cards that player discarded",
+        ] {
+            let (rest, qty) = parse_number_of_cards_that_player_discarded(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            let QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            } = qty
+            else {
+                panic!("{phrase}: expected a discard-caused filtered count, got {qty:?}");
+            };
+            assert_eq!(
+                *filter,
+                TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                }])),
+                "{phrase}"
+            );
+        }
+        assert!(parse_number_of_cards_that_player_discarded("cards they discarded").is_err());
     }
 
     /// V7b — CR 608.2c + CR 608.2i: the widened "greatest number of cards a
