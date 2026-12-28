@@ -44,6 +44,7 @@ use engine::types::ability::{
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CopyChoiceMode, GameState, PayCostKind, PersistedGameState,
     PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot,
@@ -1025,6 +1026,189 @@ fn jons_draw_fires_only_for_owned_uncontrolled_attackers() {
     runner.declare_blockers(&[]).expect("no blockers");
     next_turn(&mut runner, P2);
     assert_priority_and_empty_stack(&runner, "draw trigger");
+}
+
+/// Pass the holding team until DeclareAttackers and return the creatures it
+/// offers. The shared-team variant of [`attack_prompt`]: a lone holder pass
+/// never advances a shared-team window, so the whole holding team passes.
+fn team_attack_prompt(runner: &mut GameRunner) -> Vec<ObjectId> {
+    for _ in 0..50 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                valid_attacker_ids, ..
+            } => return valid_attacker_ids.clone(),
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            other => panic!("unexpected prompt before the attack: {other:?}"),
+        }
+    }
+    panic!("no declare-attackers prompt");
+}
+
+/// Advance through the opposing team's turn and back to our team's next
+/// PreCombatMain in 2HG, declaring nothing. Jon's end-step trigger is answered
+/// with a recipient but no creature, so nothing changes hands on the way.
+fn team_next_main(runner: &mut GameRunner, jon: ObjectId, turn_before: u32) {
+    let mut answered_jon = false;
+    for _ in 0..600 {
+        let state = runner.state();
+        if state.turn_number > turn_before
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.active_player, P0 | P1)
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::ChooseDrawStepOrder { player, .. } => {
+                // CR 121.2d + CR 805.6a: the shared team's draw steps are
+                // ordered; take the leading seat first.
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: *player })
+                    .expect("choose the draw-step order");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                assert!(!answered_jon, "Jon prompts only once on the way");
+                current_target_prompt(runner, "Jon recipient slot on the way");
+                choose_target(&mut *runner, Some(TargetRef::Player(P2)));
+                current_target_prompt(runner, "Jon object run on the way");
+                choose_target(&mut *runner, None);
+                resolve_jon_trigger(&mut *runner, jon);
+                answered_jon = true;
+            }
+            other => panic!("unexpected prompt on the way: {other:?}"),
+        }
+    }
+    panic!("never reached our next main phase");
+}
+
+/// CR 108.3 + CR 102.3 + CR 805.10: in a team game, a creature P0 owns but its
+/// teammate controls still satisfies "a creature you own but don't control".
+/// P0 Donates the bear to teammate P1; on the shared team turn P1 attacks P2
+/// and Jon's second ability fires, so P0 draws. The `Opponent`-scoped encoding
+/// reddens this row (the team-aware opponent relation rejects teammates).
+#[test]
+fn jons_draw_fires_for_teammate_controlled_attacker() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7791);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let jon = scenario
+        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let donate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    // P0 hands the bear to teammate P1.
+    runner
+        .cast(donate)
+        .target_player(P1)
+        .target_objects(&[bear])
+        .commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&bear].controller,
+        P1,
+        "teammate P1 controls the donated bear"
+    );
+
+    // The handoff was this turn, so the bear is summoning-sick for P1 (CR
+    // 302.6). Play through the opposing team's turn and back to our next
+    // main phase; Jon's end-step trigger is answered with no handoff.
+    let turn_before = runner.state().turn_number;
+    team_next_main(&mut runner, jon, turn_before);
+
+    // The bear attacks an opposing player on the shared team turn: Jon draws.
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = team_attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&bear),
+        "the teammate-controlled bear may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(bear, AttackTarget::Player(P2))])
+        .expect("the donated bear attacks P2");
+    // The shared team turn gives each seat a declaration window: the first
+    // window declares the attack, the rest confirm with nothing further.
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("the team confirms");
+            }
+            _ => break,
+        }
+    }
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("a trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's draw trigger is on the stack");
+
+    // Resolve the draw and play through combat into our end step. A blockers
+    // window appears only when a defender could block; P2/P3 control no
+    // creatures, so combat runs straight to damage. Jon's end-step trigger
+    // is answered with no handoff, like on the way here.
+    let mut answered_end_step = false;
+    for _ in 0..120 {
+        if runner.state().phase == Phase::End
+            && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blockers");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::ChooseDrawStepOrder { player, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: *player })
+                    .expect("choose the draw-step order");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                assert!(!answered_end_step, "Jon prompts only once at our end step");
+                current_target_prompt(&runner, "Jon recipient slot at our end step");
+                choose_target(&mut runner, Some(TargetRef::Player(P2)));
+                current_target_prompt(&runner, "Jon object slot at our end step");
+                choose_target(&mut runner, None);
+                resolve_jon_trigger(&mut runner, jon);
+                answered_end_step = true;
+            }
+            other => panic!("unexpected prompt after the attack: {other:?}"),
+        }
+    }
+    assert!(answered_end_step, "our end step arrived with Jon's trigger");
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "P0 draws for the teammate-controlled bear's attack"
+    );
+    assert_priority_and_empty_stack(&runner, "team draw trigger");
 }
 
 /// CR 113.10 + CR 613.1f + CR 613.7: Jon's creature "gains" the ability that it
