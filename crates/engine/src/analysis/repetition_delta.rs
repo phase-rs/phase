@@ -51,12 +51,13 @@ use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LifeProjection, PlayerActionKind, ReportedLife, Targeter};
 use crate::types::game_state::{
-    AbilityActivationRecord, AbilityUsageKey, ActivationTargetFact, AssignedCombatDamage,
-    AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord, BattlefieldEntryRecord,
-    CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger, LKISnapshot, LinkedExileLki,
-    LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin, SpellAnnouncement,
-    SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin, TransientContinuousEffect,
-    TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
+    AbilityActivationRecord, AbilityResolutionKey, AbilityUsageKey, ActivationTargetFact,
+    AssignedCombatDamage, AssignedDamageRecipient, AttachmentSnapshot, AttackDeclarationRecord,
+    BattlefieldEntryRecord, CastOccurrence, CyclingOccurrence, DamageRecord, DelayedTrigger,
+    LKISnapshot, LinkedExileLki, LinkedExileSnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin,
+    SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind, TrackedMemberOrigin,
+    TransientContinuousEffect, TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus,
+    ZoneChangeRecord,
 };
 use crate::types::game_state::{
     CostResume, DamageOption, DamageRow, DistributionScope, EntryWithheldPick, ExploreCompletion,
@@ -674,6 +675,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.1f: a Layer-6 ability cache, rebuilt by `layers::evaluate_layers`.
+        remote_ability_layer_recipients: _,
         // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
         started_static_effects: _,
         day_night,
@@ -2060,7 +2063,7 @@ impl Count {
                 }
             }
             Self::TurnTally(tally) => Some(i128::from(crate::game::ledger::turn_tally_count(
-                state, *tally,
+                state, tally,
             ))),
             Self::LoopDecision(counter) => Some(i128::from(
                 crate::game::ledger::loop_decision_count(&state.loop_decision_tally, *counter),
@@ -3424,10 +3427,13 @@ impl AdvanceOperands for PlayerActionKind {
 impl AdvanceOperands for ResolvedTurnTally {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            Self::AbilityResolved {
-                source,
-                ability_index: _,
-            } => source.operands(f),
+            Self::AbilityResolved { key } => match key {
+                AbilityResolutionKey::Activated(key) => key.operands(f),
+                AbilityResolutionKey::Indexed {
+                    source,
+                    ability_index: _,
+                } => source.operands(f),
+            },
             // CR 400.7: the tapped incarnation, an exact object reference.
             Self::ObjectTapped { object } => object.operands(f),
             Self::CounterPlacement { object } => object.operands(f),
@@ -3610,7 +3616,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 tally.operands(f);
                 reading(
                     f,
-                    ReadingSubject::Count(Count::TurnTally(*tally)),
+                    ReadingSubject::Count(Count::TurnTally(tally.clone())),
                     ReadingRef::U32(expected_old),
                 );
             }
@@ -7209,6 +7215,12 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
             }
             // CR 733.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {

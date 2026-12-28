@@ -9839,8 +9839,9 @@ pub(super) fn apply_pending_next_spell_stack_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }
@@ -14532,6 +14533,9 @@ fn locked_cost_with(
 /// battlefield collector already uses; the spell's own definitions are checked
 /// directly because a self-spell reducer ("This spell costs {1} less to cast")
 /// lives on a card in hand, which that index does not cover.
+/// Player-held grants (`static_abilities::player_held_grants`) are deliberately
+/// not asked about: every printed one reduces generic mana only, so it commutes
+/// with every other reduction and never needs an order election (CR 601.2f).
 fn cast_can_have_cost_modifiers(state: &GameState, pending: &PendingCast) -> bool {
     if static_kind_present(state, StaticModeKind::ModifyCost) {
         return true;
@@ -15542,42 +15546,50 @@ pub(super) enum ReservedUse {
 
 /// CR 118.3 + CR 119.4 + CR 601.2h: what a cast's other unpaid costs pay
 /// alongside its mana. Partial payments aren't allowed, so the mana is judged
-/// with these resources already spoken for: the life is the payer's less this,
-/// and each reserved object is held for its leg.
+/// with these resources already spoken for: the life and energy are the payer's
+/// less these, and each reserved object is held for its leg.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PaymentReservation<'a> {
     pub(super) life: u32,
+    pub(super) energy: u32,
     pub(super) objects: &'a [(ObjectId, ReservedUse)],
 }
 
 impl PaymentReservation<'_> {
     pub(super) const NONE: PaymentReservation<'static> = PaymentReservation {
         life: 0,
+        energy: 0,
         objects: &[],
     };
 
     pub(super) fn life(life: u32) -> PaymentReservation<'static> {
-        PaymentReservation { life, objects: &[] }
+        PaymentReservation {
+            life,
+            ..PaymentReservation::NONE
+        }
     }
 }
 
-/// CR 118.3 + CR 119.4 + CR 601.2h: the settled scratch state a reserved
-/// payment's mana is probed on: the payer's life less the reserved life (the
-/// Phyrexian budget reads only free life), and each reserved object barred from
-/// being sacrificed as a cost (a Yasharn-class prohibition, read by every
-/// sacrifice gate) and, for a tap leg, tapped. `None` when nothing is reserved.
-/// The scratch never reaches a real payment.
+/// CR 118.3 + CR 119.4 + CR 107.14 + CR 601.2h: the settled scratch state a
+/// reserved payment's mana is probed on: the payer's life less the reserved
+/// life (the Phyrexian budget reads only free life), the payer's energy less
+/// the reserved energy (a mana ability such as Aether Hub's can't spend it),
+/// and each reserved object barred from being sacrificed as a cost (a
+/// Yasharn-class prohibition, read by every sacrifice gate) and, for a tap leg,
+/// tapped. `None` when nothing is reserved. The scratch never reaches a real
+/// payment.
 pub(super) fn reserved_payment_state(
     state: &GameState,
     player: PlayerId,
     reserved: &PaymentReservation<'_>,
 ) -> Option<GameState> {
-    if reserved.life == 0 && reserved.objects.is_empty() {
+    if reserved.life == 0 && reserved.energy == 0 && reserved.objects.is_empty() {
         return None;
     }
     let mut scratch = state.clone();
     if let Some(payer) = scratch.players.iter_mut().find(|p| p.id == player) {
         payer.life -= i32::try_from(reserved.life).unwrap_or(i32::MAX);
+        payer.energy = payer.energy.saturating_sub(reserved.energy);
     }
     for &(id, reserved_use) in reserved.objects {
         let Some(obj) = scratch.objects.get_mut(&id) else {
@@ -16765,22 +16777,14 @@ fn battlefield_cost_modifier_applies_on_view(
     )
 }
 
-/// CR 604.1: presence gate for transient (duration-scoped) `ModifyCost`
+/// CR 604.1: presence gate for player-held (duration-scoped) `ModifyCost`
 /// grants. The O(1) `static_mode_presence` index tracks only battlefield /
 /// command-zone printed statics, never TCE-borne `GrantStaticAbility` modes,
-/// so this small scan of `transient_continuous_effects` is the gate for the
-/// transient side — mirroring the split presence gate in
-/// `collect_static_activated_ability_cost_modifiers`.
+/// so this is the gate for the transient side — mirroring the split presence
+/// gate in `collect_static_activated_ability_cost_modifiers`.
 pub(super) fn transient_modify_cost_present(state: &GameState) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        tce.modifications.iter().any(|m| {
-            matches!(
-                m,
-                ContinuousModification::GrantStaticAbility { definition }
-                    if matches!(definition.mode, StaticMode::ModifyCost { .. })
-            )
-        })
-    })
+    super::static_abilities::player_held_grants(state, None)
+        .any(|grant| matches!(grant.definition.mode, StaticMode::ModifyCost { .. }))
 }
 
 /// CR 601.2f: label a transient grant's row in the reduction-order prompt. A
@@ -16935,128 +16939,88 @@ fn collect_battlefield_cost_modifiers(
     }
 
     // CR 611.2 + CR 601.2f: duration-scoped continuous ModifyCost grants
-    // that are genuinely player-wide (Moonrise Towers' "spells you cast this
-    // turn cost {3} less", installed as a SpecificPlayer TCE layers never
-    // grafts onto any object). Installed by a resolving ability as a
-    // GenericEffect grant and read here, off the TCE, through the SAME gates
-    // as battlefield statics — there is no parallel reduction pathway.
-    // Mirrors the activation-side transient collector; the spell path simply
-    // never had one, so these grants silently did nothing. Object-bound
-    // grants stay on the functioning-static path above and are never read
-    // here (CR 611.2c).
+    // that are player-held ("spells you cast this turn cost {N} less"),
+    // installed by a resolving ability as a SpecificPlayer TCE that layers
+    // never graft onto any object, and read here, off the TCE, through the
+    // SAME gates as battlefield statics — there is no parallel reduction
+    // pathway. Object-bound grants (a static an object gains for itself, and
+    // grants in saves made before these became player-held) are grafted onto
+    // their recipient by the layer-6 apply, so the static pass above owns them
+    // and `player_held_grants` never yields them (CR 611.2c).
     if has_transient {
-        for tce in &state.transient_continuous_effects {
-            // CR 611.2a: a lapsed effect stays stored until a sweep, so list
-            // presence is not liveness — the shared authority decides whether
-            // this grant still applies before anything else reads it.
-            if !super::layers::transient_effect_is_live(state, tce) {
+        for grant in super::static_abilities::player_held_grants(state, None) {
+            let tce = grant.effect;
+            let definition = grant.definition;
+            let Some(modifier) = definition.board_wide_cost_modifier() else {
+                continue;
+            };
+            if !super::layers::transient_gate_conditions(tce).all(|condition| {
+                super::layers::evaluate_condition(state, condition, tce.controller, tce.source_id)
+            }) {
                 continue;
             }
-            // CR 611.2c + CR 604.1: only player-wide grants are read off the
-            // TCE. An object-bound grant is grafted onto its recipient by the
-            // layer-6 apply, so `game_functioning_statics` already yields it
-            // and the static pass owns it — reading it here too double-counts,
-            // and reading it after its recipient stops functioning would
-            // re-scope an object-bound definition into a board-wide discount on
-            // unrelated spells.
-            if !matches!(tce.affected, TargetFilter::SpecificPlayer { .. }) {
+            if definition.condition.as_ref().is_some_and(|condition| {
+                !evaluate_cost_mod_static_condition(
+                    state,
+                    condition,
+                    caster,
+                    tce.controller,
+                    tce.source_id,
+                    casting_variant,
+                )
+            }) {
                 continue;
             }
-            let grants =
-                tce.modifications
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ordinal, modification)| match modification {
-                        ContinuousModification::GrantStaticAbility { definition } => {
-                            match &definition.mode {
-                                StaticMode::ModifyCost { .. } => Some((ordinal, definition)),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    });
-            for (ordinal, definition) in grants {
-                let Some(modifier) = definition.board_wide_cost_modifier() else {
-                    continue;
+            if !modifier.caster_scope.admits(caster, tce.controller) {
+                continue;
+            }
+            let BoardWideCostModifier {
+                mode,
+                amount,
+                spell_filter,
+                dynamic_count,
+                caster_scope: _,
+                condition: _,
+                reach,
+            } = modifier;
+            let is_raise = matches!(mode, CostModifyMode::Raise);
+            // The spell itself is the filter context, not the TCE source:
+            // the matcher requires an existing source object and a
+            // sourceless grant (dungeon sentinel) has none, while the
+            // spell exists by construction and its controller IS the
+            // caster — which the caster-scope gate above already bound to
+            // the grantor. So "you" resolves to the right player either
+            // way, with no stale-source dependency.
+            if !spell_cost_filter_admits(
+                view,
+                spell_filter,
+                spell_id,
+                targets,
+                target_sensitive_only,
+            ) {
+                continue;
+            }
+            let base_amount = amount.clone();
+            let multiplier = if let Some(qty_ref) = dynamic_count {
+                let qty_expr = crate::types::ability::QuantityExpr::Ref {
+                    qty: qty_ref.clone(),
                 };
-                if !super::layers::transient_gate_conditions(tce).all(|condition| {
-                    super::layers::evaluate_condition(
-                        state,
-                        condition,
-                        tce.controller,
-                        tce.source_id,
-                    )
-                }) {
-                    continue;
-                }
-                if definition.condition.as_ref().is_some_and(|condition| {
-                    !evaluate_cost_mod_static_condition(
-                        state,
-                        condition,
-                        caster,
-                        tce.controller,
-                        tce.source_id,
-                        casting_variant,
-                    )
-                }) {
-                    continue;
-                }
-                if !modifier.caster_scope.admits(caster, tce.controller) {
-                    continue;
-                }
-                let BoardWideCostModifier {
-                    mode,
-                    amount,
-                    spell_filter,
-                    dynamic_count,
-                    caster_scope: _,
-                    condition: _,
-                    reach,
-                } = modifier;
-                let is_raise = matches!(mode, CostModifyMode::Raise);
-                // The spell itself is the filter context, not the TCE source:
-                // the matcher requires an existing source object and a
-                // sourceless grant (dungeon sentinel) has none, while the
-                // spell exists by construction and its controller IS the
-                // caster — which the caster-scope gate above already bound to
-                // the grantor. So "you" resolves to the right player either
-                // way, with no stale-source dependency.
-                if !spell_cost_filter_admits(
-                    view,
-                    spell_filter,
-                    spell_id,
-                    targets,
-                    target_sensitive_only,
-                ) {
-                    continue;
-                }
-                let base_amount = amount.clone();
-                let multiplier = if let Some(qty_ref) = dynamic_count {
-                    let qty_expr = crate::types::ability::QuantityExpr::Ref {
-                        qty: qty_ref.clone(),
-                    };
-                    super::quantity::resolve_quantity(
-                        state,
-                        &qty_expr,
-                        tce.controller,
-                        tce.source_id,
-                    )
+                super::quantity::resolve_quantity(state, &qty_expr, tce.controller, tce.source_id)
                     .max(0) as u32
-                } else {
-                    1
-                };
-                collected.push(CostModification {
-                    is_raise,
-                    amount: base_amount,
-                    multiplier,
-                    reach,
-                    provenance: ReductionProvenance::TransientEffect {
-                        effect: tce.id,
-                        ordinal: ordinal.min(u8::MAX as usize) as u8,
-                    },
-                    display_name: transient_grant_display_name(state, tce),
-                });
-            }
+            } else {
+                1
+            };
+            collected.push(CostModification {
+                is_raise,
+                amount: base_amount,
+                multiplier,
+                reach,
+                provenance: ReductionProvenance::TransientEffect {
+                    effect: tce.id,
+                    ordinal: grant.ordinal.min(u8::MAX as usize) as u8,
+                },
+                display_name: transient_grant_display_name(state, tce),
+            });
         }
     }
 
@@ -26871,6 +26835,7 @@ fn transient_preserves_cast_offer_targets(
             | GrantTrigger { .. }
             | GrantReplacement { .. }
             | RemoveAllAbilities
+            | RemoveSourceAbility { .. }
             | AddType { .. }
             | RemoveType { .. }
             | AddSubtype { .. }
@@ -33598,8 +33563,9 @@ fn apply_mana_spell_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }
@@ -42666,6 +42632,14 @@ fn activate_with_cost_carrier_inner(
         );
     }
 
+    // CR 606.3: every loyalty activation is recorded, on this route too. It is
+    // reached by a permanent with no loyalty value yet (Robaran Mercenaries).
+    let loyalty_player = ability_def
+        .cost
+        .as_ref()
+        .is_some_and(crate::types::ability::is_loyalty_ability_cost)
+        .then_some(player);
+
     if let Some(ref cost) = ability_def.cost {
         require_locked_activation_cost(carrier.as_deref(), ActivationCostGuardSite::DirectPay)?;
         if variable_speed_payment_range(cost, effective_speed(state, player)).is_some() {
@@ -42725,6 +42699,8 @@ fn activate_with_cost_carrier_inner(
             // not the unpaid suffix that remains after the pause.
             pending.activation_cost_paused_on_draw =
                 crate::game::engine::cost_includes_draw_instruction(cost);
+            // The resumed payment places the ability and records it there.
+            pending.pending_loyalty_activation_player = loyalty_player;
             if let Some(pending) =
                 casting_costs::attach_pending_cast_to_cost_move(state, Box::new(pending))
             {
@@ -42790,6 +42766,9 @@ fn activate_with_cost_carrier_inner(
         events,
     );
     commit_crime_after_stack_placement(state, crime_candidate, player, events);
+    if let Some(activation_player) = loyalty_player {
+        super::planeswalker::record_loyalty_activation(state, source_id, activation_player);
+    }
 
     record_activated_ability_placed(
         state,
@@ -43060,6 +43039,18 @@ pub(crate) fn record_activation_announcement(
         ability.context.loyalty_counters_removed = Some(0);
     }
     bind_activation_provenance(state, source_id, ability_index, ability);
+    // CR 602.2a + CR 113.7a + CR 113.10: "this ability" is the ability being
+    // announced, read from the same live slot the announcement binds. Read
+    // raw from `abilities` (not the cost-concretized
+    // `activation_ability_definition`) because the layer-6 removal compares it
+    // structurally against that same vector.
+    if let Some(announced) = state
+        .objects
+        .get(&source_id)
+        .and_then(|source| source.abilities.get(ability_index))
+    {
+        ability.bind_source_ability_removal_recursive(announced);
+    }
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so
@@ -44145,10 +44136,15 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. } => {
             player_scope_reads_chosen_target(player, read)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_reads_chosen_target(player, read)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_chosen_target(filter, read))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::BattlefieldEntriesThisTurn { player, filter }

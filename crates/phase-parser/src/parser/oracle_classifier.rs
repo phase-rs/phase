@@ -682,6 +682,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::is_can_block_while_tapped_static(lower) {
+        return true;
+    }
+
     if super::oracle_static::is_unspent_mana_loss_causes_life_loss_static(lower) {
         return true;
     }

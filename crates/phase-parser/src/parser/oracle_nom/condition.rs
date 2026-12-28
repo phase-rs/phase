@@ -9261,29 +9261,42 @@ fn parse_spell_history_condition(input: &str) -> OracleResult<'_, StaticConditio
     .parse(input)
 }
 
+/// CR 606.1 + CR 109.2: "a loyalty ability [of a <type>] this turn", yielding
+/// the described source, or `None` when the text names none.
+fn parse_a_loyalty_ability_this_turn(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    delimited(
+        tag("a loyalty ability"),
+        opt(preceded(
+            (tag(" of "), parse_article),
+            nom_target::parse_type_phrase,
+        )),
+        tag(" this turn"),
+    )
+    .parse(input)
+}
+
 /// CR 606.1 + CR 603.4: "you activated a loyalty ability of a planeswalker this
 /// turn" / "you activated a loyalty ability this turn" / "you've activated ..."
-/// — The Chain Veil class. Each loyalty activation increments the
-/// `loyalty_abilities_activated_this_turn[controller]` counter
-/// (see `planeswalker::record_loyalty_activation`); the intervening-if is true
-/// whenever the counter is `>= 1`.
+/// — The Chain Veil class. True when the controller's count of loyalty
+/// activations this turn, limited to the named source if any, is `>= 1`.
 fn parse_you_activated_loyalty_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
-    value(
-        make_quantity_ge(
-            QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            1,
-        ),
-        (
+    map(
+        preceded(
             alt((
                 value((), tag("you activated ")),
                 value((), (parse_youve, tag(" activated "))),
             )),
-            tag("a loyalty ability"),
-            opt(tag(" of a planeswalker")),
-            tag(" this turn"),
+            parse_a_loyalty_ability_this_turn,
         ),
+        |source| {
+            make_quantity_ge(
+                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                    player: PlayerScope::Controller,
+                    source,
+                },
+                1,
+            )
+        },
     )
     .parse(input)
 }
@@ -11132,19 +11145,18 @@ fn parse_you_didnt_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
         ),
         // CR 606.1 + CR 603.4: "you didn't activate a loyalty ability of a
         // planeswalker this turn" — The Chain Veil's printed end-step penalty.
-        value(
-            make_quantity_comparison(
-                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                0,
-            ),
-            (
-                tag("activate a loyalty ability"),
-                opt(tag(" of a planeswalker")),
-                tag(" this turn"),
-            ),
+        map(
+            preceded(tag("activate "), parse_a_loyalty_ability_this_turn),
+            |source| {
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    Comparator::EQ,
+                    0,
+                )
+            },
         ),
     ))
     .parse(rest)
@@ -24088,6 +24100,68 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// CR 606.1 + CR 109.2: "of a planeswalker" limits the count by the source,
+    /// in both forms; a sentence naming no source counts every loyalty ability.
+    #[test]
+    fn loyalty_activation_condition_keeps_the_named_source() {
+        let planeswalker = Some(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Planeswalker,
+        )));
+        for (text, comparator, rhs, source) in [
+            (
+                "you didn't activate a loyalty ability of a planeswalker this turn",
+                Comparator::EQ,
+                0,
+                planeswalker.clone(),
+            ),
+            (
+                "you activated a loyalty ability of a planeswalker this turn",
+                Comparator::GE,
+                1,
+                planeswalker.clone(),
+            ),
+            (
+                "you didn't activate a loyalty ability this turn",
+                Comparator::EQ,
+                0,
+                None,
+            ),
+            (
+                "you've activated a loyalty ability this turn",
+                Comparator::GE,
+                1,
+                None,
+            ),
+        ] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                condition,
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    comparator,
+                    rhs,
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A source phrase the type grammar does not read leaves the condition
+    /// unparsed, so the words are never dropped.
+    #[test]
+    fn loyalty_activation_condition_rejects_an_unread_source() {
+        for text in [
+            "you didn't activate a loyalty ability of a chandra planeswalker this turn",
+            "you activated a loyalty ability of a chandra planeswalker this turn",
+        ] {
+            assert!(parse_inner_condition(text).is_err(), "{text}");
+        }
     }
 
     // -- "you didn't" negated event patterns --

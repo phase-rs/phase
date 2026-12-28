@@ -95,7 +95,8 @@ impl HeadWindowProbe {
     }
 }
 
-/// Event player admitted specifically for the “that opponent” spelling.
+/// Event players admitted for the “that opponent” spelling (`relative_opponent_scope`)
+/// and the “those opponents” spelling (`plural_opponent_antecedent`).
 /// Keep this binding compact because recursive parser branches copy the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelativeOpponent {
@@ -252,7 +253,9 @@ pub enum TokenPtFollowup {
 /// `SelfRef`) and the plural set "those creatures"/"any of those creatures" (→
 /// `ParentTarget`) — are recognized ONLY under `Delayed`, so a standalone printed
 /// trigger that happens to contain those words stays coverage-honest (`Unknown`)
-/// instead of binding its source to `Any`. A typed scope rather than a bare bool
+/// instead of binding its source to `Any`. The damage recipient "to that player"
+/// (→ `ParentTarget`) is read only under `Delayed` as well; a printed trigger with
+/// those words keeps no recipient filter. A typed scope rather than a bare bool
 /// per the codebase's "typed enum over bool" convention.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TriggerConditionScope {
@@ -1077,6 +1080,10 @@ pub struct ParseContext {
     pub instructed_entry_controller: Option<ControllerRef>,
     /// Trigger-established scope for “that opponent” controller phrases.
     pub relative_opponent_scope: Option<RelativeOpponent>,
+    /// CR 603.2c + CR 608.2c: the opponents a "one or more" trigger head introduces
+    /// together, which "each of those opponents" names. Separate from
+    /// `relative_opponent_scope`, whose antecedent is one player. Never serialized.
+    pub plural_opponent_antecedent: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
     /// subject the clause cannot carry. Two writers:
     /// - `lower_subject_predicate_ast`, for a subject-predicate whose EFFECT
@@ -1849,6 +1856,7 @@ impl ParseContext {
             life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
+            plural_opponent_antecedent: self.plural_opponent_antecedent,
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
@@ -1918,6 +1926,7 @@ impl ParseContext {
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
+            plural_opponent_antecedent: None,
             departure_subject_noun: None,
             demonstrative_object_ref: self
                 .demonstrative_object_ref
@@ -1946,6 +1955,7 @@ impl ParseContext {
         self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
+        self.plural_opponent_antecedent = None;
         self.departure_subject_noun = None;
         if matches!(
             self.demonstrative_object_ref.as_deref(),

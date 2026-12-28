@@ -8,7 +8,7 @@ use crate::game::quantity::{
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
     EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
@@ -122,6 +122,7 @@ pub fn resolve(
                 // continuous effect for the rest of the turn (CR 611.2c).
                 if let ContinuousModification::GrantStaticAbility { definition } = modification {
                     snapshot_granted_cost_modifier(state, ability, definition);
+                    snapshot_granted_combat_tax(ability, definition);
                     // CR 611.2c + CR 608.2h: a granted graveyard cast
                     // permission modifies the rules of the game, so its
                     // card set stays live — but the information its filter
@@ -2310,6 +2311,34 @@ fn snapshot_granted_cost_modifier(
     let multiplier =
         resolve_quantity_with_targets(state, &QuantityExpr::Ref { qty }, ability).max(0) as u32;
     *amount = amount.scaled(multiplier);
+}
+
+/// CR 107.3a + CR 611.2d + CR 608.2h: a granted combat tax of {X} (War Tax,
+/// War Cadence) charges the X announced for the resolving ability. X is fixed
+/// here, once: the tax is read at later declarations, when neither the ability
+/// nor, necessarily, its source still exists.
+fn snapshot_granted_combat_tax(ability: &ResolvedAbility, definition: &mut StaticDefinition) {
+    if let (Some(x), Some(condition)) = (ability.chosen_x, definition.condition.as_mut()) {
+        concretize_combat_tax_x(condition, x);
+    }
+}
+
+fn concretize_combat_tax_x(condition: &mut StaticCondition, x: u32) {
+    match condition {
+        StaticCondition::UnlessPay { cost, scaling, .. } => match scaling {
+            UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => cost.concretize_x(x),
+            // CR 107.3c: the tax's own text defines X.
+            UnlessPayScaling::PerQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedAndQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedWithRef { .. } => {}
+        },
+        StaticCondition::And { conditions } => {
+            for condition in conditions {
+                concretize_combat_tax_x(condition, x);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn defended_scope_uses_source_controller_anchor(

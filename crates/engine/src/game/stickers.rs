@@ -763,7 +763,11 @@ fn insert_name_sticker_words(words: &mut Vec<String>, text: &str, position: u8) 
     }
 }
 
-fn apply_ability_stickers(obj: &mut GameObject) {
+/// CR 123.5 + CR 123.7: apply every ability sticker the object retains,
+/// granting its keywords, abilities, triggers, replacements and static
+/// definitions. Shared by the public-zone rebuild and the Layer-6 remote
+/// baseline reset so retained stickers outlive a pass that touches the object.
+pub(crate) fn apply_ability_stickers(obj: &mut GameObject) {
     let texts: Vec<String> = obj
         .stickers
         .iter()

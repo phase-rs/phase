@@ -1295,6 +1295,12 @@ export function GameProvider({
             const adapter = useMultiplayerStore.getState().takeActiveP2PHost(gameId);
             if (adapter) {
               p2pAdapter = adapter;
+              // A replay loaded since the names were announced has cleared them.
+              useMultiplayerStore.setState({
+                playerNames: new Map(
+                  adapter.getPlayerSlots().filter((slot) => slot.name).map((slot) => [slot.playerId, slot.name]),
+                ),
+              });
               wireP2PEvents(adapter);
               await resumeP2PHost(gameId, adapter);
               signal.throwIfAborted();

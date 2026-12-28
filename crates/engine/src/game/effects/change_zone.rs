@@ -3,6 +3,7 @@ use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
 use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::layers::ExitLayersFlush;
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
@@ -1154,24 +1155,6 @@ pub(super) fn publish_finalized_owner_library_subjects(
     objects: &[ObjectId],
 ) {
     let mut participants = super::prospective_subject_participants(state, ability, objects);
-    // CR 701.24d: even when the zone is empty, the owner must be a recorded
-    // participant so the terminal owner-library shuffle includes their
-    // (empty) library in the shuffle. `collect_filter_participants` does not
-    // add players for a bare `TargetFilter::Controller` target, so an empty
-    // zone would otherwise publish nobody and the owner's shuffle would be
-    // dropped.
-    if objects.is_empty() {
-        if let Effect::ChangeZoneAll {
-            destination: Zone::Library,
-            target,
-            ..
-        } = &ability.effect
-        {
-            if let Some(player) = change_zone_all_player_scope(state, ability, target) {
-                participants.push(player);
-            }
-        }
-    }
     // CR 701.24c + CR 400.3: a compound "this creature and target …" move can
     // resolve after the source has left. The source object is then absent from
     // the moved set, but its owner is still an affected owner and must be
@@ -2841,6 +2824,10 @@ pub(super) fn resolve_with_arrivals(
             }
         }
     }
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        members.iter().map(|member| member.object_id),
+    );
     for (i, member) in members.iter().enumerate() {
         let obj_id = &member.object_id;
         if dest_zone == Zone::Exile {
@@ -2897,6 +2884,7 @@ pub(super) fn resolve_with_arrivals(
             &ctx,
             member,
             owner,
+            ExitLayersFlush::GroupAlreadyFlushed,
             logical_zone_change_group.announced_members(),
             events,
         ) {
@@ -3434,8 +3422,17 @@ pub(crate) fn process_one_zone_move(
     // so a paused attacking entry is seated by a seat frame parked at the
     // boundary captured here, before the move's operation pushes a frame.
     let attack_seat = crate::game::zone_pipeline::PausedEntryAttackSeat::seat_frame(state);
-    process_one_zone_move_with_attack_seat(state, ctx, member, attack_seat, None, &[], events)
-        .into_zone_move_result()
+    process_one_zone_move_with_attack_seat(
+        state,
+        ctx,
+        member,
+        attack_seat,
+        None,
+        ExitLayersFlush::BeforeExit,
+        &[],
+        events,
+    )
+    .into_zone_move_result()
 }
 
 /// CR 730.3 + CR 603.10a: the announcing owner of one ChangeZone-family
@@ -3463,12 +3460,16 @@ pub(crate) fn change_zone_member_owner(
 /// logical owner of a change, and the member is delivered with that change's
 /// prospective `entrants` published, which the caller collected once before its
 /// loop (`zone_pipeline::SimultaneousEntrants`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn process_one_zone_move_with_terminal(
     state: &mut GameState,
     entrants: &mut crate::game::zone_pipeline::SimultaneousEntrants,
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::ZoneMoveTerminalResult {
@@ -3479,18 +3480,21 @@ pub(crate) fn process_one_zone_move_with_terminal(
             member,
             crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
             owner,
+            exit_layers,
             event_members,
             events,
         )
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_one_zone_move_with_attack_seat(
     state: &mut GameState,
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
     attack_seat: crate::game::zone_pipeline::PausedEntryAttackSeat,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
+    exit_layers: ExitLayersFlush,
     // CR 614.4 + CR 614.12: the announced members of the entry event this member belongs to
     // (`LogicalZoneChangeGroup::announced_members`).
     event_members: &[ObjectIncarnationRef],
@@ -3556,6 +3560,7 @@ fn process_one_zone_move_with_attack_seat(
             ownership_actor: Some(ctx.controller),
         },
         owner,
+        exit_layers,
         events,
     );
 
@@ -5186,6 +5191,10 @@ pub(super) fn resolve_all_with_arrivals(
             }
         }
     }
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        matching.iter().copied(),
+    );
     for (i, obj_id) in matching.iter().enumerate() {
         let obj_id = *obj_id;
         let member_entry = &member_entries[i];
@@ -5256,6 +5265,7 @@ pub(super) fn resolve_all_with_arrivals(
                     ownership_actor: Some(ability.controller),
                 },
                 owner,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 events,
             )
         }) {
@@ -6500,6 +6510,7 @@ mod tests {
             &ctx,
             &member,
             None,
+            ExitLayersFlush::BeforeExit,
             group.announced_members(),
             &mut Vec::new(),
         );
