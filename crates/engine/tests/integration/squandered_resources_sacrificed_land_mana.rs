@@ -1342,7 +1342,12 @@ fn assert_seeker_resolutions(runner: &GameRunner, seeker: ObjectId, prior: u32) 
         runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seeker, 0))
+            .get(&engine::types::game_state::AbilityResolutionKey::Activated(
+                Box::new(
+                    engine::game::restrictions::ability_usage_key(runner.state(), seeker, 0)
+                        .expect("reach-guard: the ability resolves to a usage key"),
+                )
+            ))
             .copied(),
         (prior > 0).then_some(prior),
         "reach-guard: the Seeker's resolution ledger"
@@ -1622,8 +1627,13 @@ fn sacrificed_omnath_locus_of_creation_reads_its_landfall_ordinal() {
             .state()
             .ability_resolutions_this_turn
             .iter()
-            .filter(|((source, _), _)| *source == omnath)
-            .map(|((_, index), count)| (*index, *count))
+            .filter_map(|(key, count)| match key {
+                engine::types::game_state::AbilityResolutionKey::Indexed {
+                    source,
+                    ability_index,
+                } => (*source == omnath).then_some((*ability_index, *count)),
+                engine::types::game_state::AbilityResolutionKey::Activated(_) => None,
+            })
             .collect();
         let expected_ledger = if landfalls == 1 { vec![(1, 1)] } else { vec![] };
         assert_eq!(ledger, expected_ledger, "reach-guard: the landfall ledger");
