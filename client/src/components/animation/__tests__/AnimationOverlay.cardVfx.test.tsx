@@ -1495,8 +1495,11 @@ describe("commit-owned cast and arrival", () => {
       expect(document.querySelector("[data-board-card-still]")).toBeNull();
       expect(flightVeilCovers(useAnimationStore.getState(), objectId, "Battlefield")).toBe(true);
       const current = post.objects[objectId]!;
-      const changed = fate === "face"
-        ? { ...current, face_down: true, name: "Cyberman" }
+      const changed: GameObject = fate === "face"
+        ? { ...current, name: "", face_down: true, face_down_cause: "TurnedFaceDown", printed_ref: null,
+            card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Cyberman"] },
+            power: 2, toughness: 2, base_power: 2, base_toughness: 2, mana_cost: { type: "NoCost" },
+            color: [], base_color: [], keywords: [], base_keywords: [], abilities: [] }
         : fate === "hidden" ? { ...current, display_visible_to_viewer: false } : current;
       const nextState: GameState = {
         ...post,
@@ -1523,6 +1526,69 @@ describe("commit-owned cast and arrival", () => {
       host.placeholderTexture.dispose();
       act(() => discardPresentationTail(1));
     }
+  });
+
+  it("releases a Classic pile arrival's veil and arc when the manifested card turns face up on the same incarnation", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    classic.render = true;
+    layer.supported = false;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-library-pile", 0, 10, 20);
+
+    // Soul Summons manifests Glacial Stalker. An opponent sees the unnamed
+    // creature until its controller pays the printed morph cost.
+    const hidden = gameObjectFactory.withId(X).named("").params({
+      zone: "Library", incarnation: 1, display_visible_to_viewer: false,
+    }).build();
+    const manifested = gameObjectFactory.withId(X).named("").creature(2, 2).onBattlefield().params({
+      incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: false,
+    }).build();
+    const turnedUp = gameObjectFactory.withId(X).named("Glacial Stalker").creature(4, 5).colored("Blue")
+      .onBattlefield().params({
+        incarnation: 2, display_visible_to_viewer: true,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elemental"] },
+        mana_cost: { type: "Cost", shards: ["Blue"], generic: 5 },
+        printed_ref: { oracle_id: "49d06291-c8cb-4e22-b178-d0598582b2ee", face_name: "Glacial Stalker" },
+      }).build();
+    const arrival = { type: "ZoneChanged", data: {
+      object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const pre = buildGameState({ objects: buildObjectMap(hidden), battlefield: [] });
+    const post = buildGameState({ objects: buildObjectMap(manifested), battlefield: [X] });
+    useGameStore.setState({ gameState: pre });
+    useAnimationStore.getState().setAnimationNewState(post);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents([arrival], {
+      preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+    }), 1);
+    renderOverlay();
+    commitPresentedState([arrival]);
+    const tile = mountAnchor(container, "data-permanent-card", X, 300, 200);
+    tile.dataset.objectId = String(X);
+    tile.dataset.objectIncarnation = "2";
+    act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    const arc = document.querySelector('[data-board-card-flight="resolve-permanent"]');
+    expect(arc).toBeVisible();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    const priority: GameState = { ...post, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    act(() => useGameStore.getState().commitEngineSnapshot(
+      { state: priority, seq: 2, legalResult: buildLegalActionsResult() },
+      { events: [], presentedEvents: [] },
+    ));
+    expect(document.querySelector('[data-board-card-flight="resolve-permanent"]')).toBe(arc);
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+
+    const turn: GameEvent = { type: "TurnedFaceUp", data: { object_id: X, incarnation: 2, zone: "Battlefield" } };
+    act(() => useGameStore.getState().commitEngineSnapshot(
+      { state: { ...priority, objects: buildObjectMap(turnedUp) }, seq: 3, legalResult: buildLegalActionsResult() },
+      { events: [turn], presentedEvents: [turn] },
+    ));
+    expect(tile).toBeInTheDocument();
+    expect(arc).not.toBeInTheDocument();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    act(() => discardPresentationTail(1));
   });
 
   it("shares the open drawer destination with a covered entrant's inline representative", () => {

@@ -1664,20 +1664,22 @@ describe("commit-owned spell landing", () => {
     expect(spawnCastArc.mock.calls[0][3].from).toMatchObject({ x: 165, y: 286 });
   });
 
-  it("lands a face-down pile arrival without borrowing art", () => {
+  it("lands a Plains manifested by Soul Summons without borrowing art", () => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
     const card = gameObjectFactory.land().withId(X).named("Plains").params({
       display_visible_to_viewer: true, printed_ref: { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" },
     });
-    const pre = gameState(card.params({ zone: "Exile", incarnation: 1 }).build());
-    const post = gameState(card.onBattlefield().params({ incarnation: 2, face_down: true }).build());
+    const pre = gameState(card.params({ zone: "Library", incarnation: 1 }).build());
+    const manifested = gameObjectFactory.withId(X).named("").creature(2, 2).onBattlefield()
+      .params({ incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: true }).build();
+    const post = gameState(manifested);
     seed(pre, post);
     const pile = releasedElement();
-    pile.dataset.exilePile = "0";
+    pile.dataset.libraryPile = "0";
     const event = { type: "ZoneChanged", data: {
-      object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+      object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
     const [step] = normalizeEvents([event], positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
