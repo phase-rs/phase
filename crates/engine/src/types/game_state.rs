@@ -27327,19 +27327,21 @@ impl GameState {
     }
 
     /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
-    /// blocking intent from its wrapper `spec` onto its `copy` payload.
+    /// blocking intent, controller, and source from its wrapper `spec` onto
+    /// its `copy` payload.
     ///
     /// Saves written in 0.152.0 and earlier (before `enter_token_batch_as_copy`)
     /// overwrote a `CreateToken` event's `copy` with Mystic Reflection's default
-    /// `CopyTokenSpec` while leaving Mirror Match's (or an added token's)
-    /// blocking intent on `spec`. The old `apply_create_token_batch` patched
-    /// `copy` from `spec` when a single-batch event delivered; now that
-    /// `enter_token_batch_as_copy` writes the intent onto `copy` at replacement
-    /// time, restoring such a save at a later prompt without this migration
-    /// drops the block.
+    /// `CopyTokenSpec` — dropping the block and setting `copy.controller` and
+    /// `copy.source_id` to the replacement's own — while leaving Mirror Match's
+    /// (or an added token's) blocking intent, controller, and source on `spec`.
+    /// Restoring such a save at a later prompt without restoring all three
+    /// drops pinned blocks, asks the wrong player on an open `ControllerChooses`
+    /// block, and misattributes `TokenCreated`.
     ///
     /// Only fills a `copy` whose own blocking intent is unset (`Pinned` with no
-    /// attacker pin), leaving any intent `copy` already carries untouched.
+    /// attacker pin), leaving any `copy` that already carries blocking intent
+    /// untouched.
     fn migrate_restored_copy_token_blocking_intent(&mut self) {
         fn repair_pair(spec: &TokenSpec, copy: Option<&mut CopyTokenSpec>) {
             let Some(copy) = copy else {
@@ -27354,6 +27356,8 @@ impl GameState {
                 || spec.blocking_attacker_ref().is_some()
             {
                 copy.set_blocking_intent(spec.blocking_choice, spec.blocking_attacker_ref());
+                copy.controller = spec.controller;
+                copy.source_id = spec.source_id;
             }
         }
 
@@ -63811,6 +63815,9 @@ mod tests {
         );
         let pin_a = ObjectIncarnationRef::of(ObjectId(50), 1);
         let pin_b = ObjectIncarnationRef::of(ObjectId(51), 2);
+        // Match what 0.152.0 Mystic Reflection wrote: replacement's controller
+        // (`PlayerId(1)`) and floating-shield source (`ObjectId(0)`), distinct
+        // from `squirrel_spec()`'s `PlayerId(0)` and `ObjectId(3)`.
         let base_copy = || CopyTokenSpec {
             blocking_attacker: None,
             blocking_choice: TokenBlockingChoice::Pinned,
@@ -63827,8 +63834,8 @@ mod tests {
             enters_attacking: false,
             attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
             sacrifice_at: None,
-            source_id: obj,
-            controller: PlayerId(0),
+            source_id: ObjectId(0),
+            controller: PlayerId(1),
             donor: None,
             double_faced: None,
         };
@@ -63937,6 +63944,16 @@ mod tests {
             Some(pin_b),
             "existing copy pin must not be overwritten by spec"
         );
+        assert_eq!(
+            primary_copy.controller,
+            PlayerId(1),
+            "existing copy controller must not be overwritten when blocking intent is already set"
+        );
+        assert_eq!(
+            primary_copy.source_id,
+            ObjectId(0),
+            "existing copy source_id must not be overwritten when blocking intent is already set"
+        );
 
         let Some(PendingCostMoveResume::ReplacementMayCost {
             outer_replacement: Some(outer),
@@ -63958,6 +63975,16 @@ mod tests {
             "outer_replacement copy inherits ControllerChooses from spec"
         );
         assert_eq!(outer_copy.blocking_attacker, None);
+        assert_eq!(
+            outer_copy.controller,
+            PlayerId(0),
+            "outer_replacement copy restores controller from spec"
+        );
+        assert_eq!(
+            outer_copy.source_id,
+            ObjectId(3),
+            "outer_replacement copy restores source_id from spec"
+        );
 
         let Some(DeferredLifeCostResume::PayAmount {
             pending_entry: Some(entry),
@@ -63978,6 +64005,16 @@ mod tests {
             Some(pin_a),
             "pending_entry copy inherits pin from spec"
         );
+        assert_eq!(
+            entry_copy.controller,
+            PlayerId(0),
+            "pending_entry copy restores controller from spec"
+        );
+        assert_eq!(
+            entry_copy.source_id,
+            ObjectId(3),
+            "pending_entry copy restores source_id from spec"
+        );
 
         let queue = state
             .active_counter_additions()
@@ -63996,6 +64033,16 @@ mod tests {
             rem_copy.blocking_attacker,
             Some(pin_a),
             "remaining compound batch copy inherits pin from spec"
+        );
+        assert_eq!(
+            rem_copy.controller,
+            PlayerId(0),
+            "remaining compound batch copy restores controller from spec"
+        );
+        assert_eq!(
+            rem_copy.source_id,
+            ObjectId(3),
+            "remaining compound batch copy restores source_id from spec"
         );
     }
 
