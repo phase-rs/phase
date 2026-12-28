@@ -9,6 +9,11 @@ import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 
+// A self-closing Trans slot with children gets a fresh wrapper type on every render.
+function WaitingPlayer({ name, color }: { name: string; color: string }) {
+  return <span style={{ color }}>{name}</span>;
+}
+
 /**
  * Persistent one-line "who has priority / why" narration. Fills the gap where
  * the action rail goes quiet because the local player is waiting on someone
@@ -68,7 +73,7 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
   // Keep the name out of the markup parsed by Trans.
   const seatName = canIActNow ? t("player.you") : getOpponentDisplayName(waitingSeatId);
   const waitingComponents = canIActNow ? undefined : {
-    player: <span style={{ color: waitingSeatColor }}>{seatName}</span>,
+    player: <WaitingPlayer name={seatName} color={waitingSeatColor} />,
   };
   const statusSentence = canIActNow ? (
     // Declaring attackers is a decision of its own, not a priority window.
