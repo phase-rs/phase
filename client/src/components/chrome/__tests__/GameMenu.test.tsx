@@ -47,6 +47,13 @@ describe("GameMenu", () => {
     useUiStore.setState({ gameMenuOpen: false });
   });
 
+  it("omits the empty View section on a two-player board", () => {
+    renderGameMenu({ multiplayerBoardLayout: undefined, onToggleMultiplayerBoardLayout: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    expect(screen.getByText("Tools")).toBeInTheDocument();
+    expect(screen.queryByText("View")).not.toBeInTheDocument();
+  });
+
   it("renders the split/legacy board layout toggle inside the menu", () => {
     const { onToggleMultiplayerBoardLayout } = renderGameMenu();
 
@@ -378,6 +385,15 @@ describe("GameMenu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
 
     // Reach guard: the menu really did open, so the absence below is the gate.
+    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
+  });
+
+  it("offers a watcher no Concede, but the way out", () => {
+    renderGameMenu({ isOnlineMode: true, watching: true, onConcede: vi.fn() });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
     expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
   });

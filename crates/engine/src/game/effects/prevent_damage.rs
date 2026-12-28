@@ -9,7 +9,7 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
@@ -401,6 +401,7 @@ pub fn resolve(
         scope,
         effect_source_filter,
         prevention_duration,
+        lifetime,
     ) = match &ability.effect {
         Effect::PreventDamage {
             amount,
@@ -410,6 +411,7 @@ pub fn resolve(
             scope,
             damage_source_filter,
             prevention_duration,
+            lifetime,
         } => (
             *amount,
             amount_dynamic.clone(),
@@ -418,6 +420,7 @@ pub fn resolve(
             *scope,
             damage_source_filter.clone(),
             prevention_duration.clone(),
+            *lifetime,
         ),
         _ => {
             return Err(EffectError::InvalidParam(
@@ -522,10 +525,11 @@ pub fn resolve(
 
     // CR 615.1a + CR 615.3 + CR 614.1a: A one-shot "the next time [target
     // creature] would deal damage this turn, prevent that damage" shield (Awe
-    // Strike) is recognized by its EXACT source-filter shape — the shared
+    // Strike) carries no `lifetime` and is recognized by its EXACT source-filter
+    // shape — the shared
     // `is_oneshot_target_source_prevent_shape` predicate (the single authority,
-    // also consumed by the parser-side bare-rider gate in assembly.rs). Only
-    // this shape is one-shot: Dromoka's Command's source-scoped shield
+    // also consumed by the parser-side bare-rider gate in assembly.rs).
+    // Dromoka's Command's source-scoped shield
     // (`Typed(instant|sorcery)` leaf) is a duration-bound continuous
     // `Prevention { All }` that must keep re-firing, so it does NOT match here.
     //
@@ -538,7 +542,8 @@ pub fn resolve(
     let oneshot_source_shape = effect_source_filter
         .as_ref()
         .is_some_and(crate::types::ability::is_oneshot_target_source_prevent_shape);
-    if oneshot_source_shape {
+    // CR 615.8: every other "the next time" prevention says so in `lifetime`.
+    if lifetime.is_one_opportunity() || oneshot_source_shape {
         // CR 615.3: the single opportunity is bounded by the "the next time"
         // qualifier — consumed on apply; CR 514.2: expires at cleanup.
         shield.consume_on_apply = true;
@@ -664,6 +669,17 @@ pub fn resolve(
     // Filters using IsChosenColor need the chosen color resolved from the source object
     // and converted to a concrete HasColor filter for the shield.
     if let Some(src_filter) = effect_source_filter {
+        // CR 609.7a + CR 400.7: "the next time a source of your choice ..." names
+        // that one object, not whatever its card becomes after a zone change.
+        if lifetime.is_one_opportunity()
+            && matches!(src_filter, TargetFilter::ChosenDamageSource { .. })
+        {
+            shield.chosen_damage_source = state
+                .last_chosen_damage_source
+                .as_ref()
+                .and_then(|chosen| state.objects.get(&chosen.source_id))
+                .map(ObjectIncarnationRef::from_object);
+        }
         let resolved_filter = resolve_source_filter(&src_filter, state, ability);
         shield = shield.damage_source_filter(resolved_filter);
     }
@@ -722,12 +738,11 @@ pub fn resolve(
     // CR 615.5: which sentence-boundary riders arrive here as
     // `ContinuationStep` is decided by `assembly.rs`'s `prevented_this_way_gate`,
     // which has three arms. (1) An explicit `when|whenever|if … is prevented
-    // this way,` prelude — shape-unrestricted. (2) AWE STRIKE — "You gain life
-    // equal to the damage prevented this way" is a BARE rider (no prelude), and
-    // folds only when the chain root's prevention carries the
-    // `And{[ParentTargetSlot, Typed(creature)]}` source filter; for every other
-    // chain root (e.g. Reverse Damage's `ChosenDamageSource` shape) the bare
-    // rider stays a `SequentialSibling` and must NOT install here. (3) The
+    // this way,` prelude — shape-unrestricted. (2) AWE STRIKE, REVERSE DAMAGE —
+    // "You gain life equal to the damage prevented this way" is a BARE rider (no
+    // prelude), and folds only when the chain root's prevention is spent by one
+    // damage event (CR 615.8); under a turn-long prevention it stays a
+    // `SequentialSibling` and must NOT install here. (3) The
     // DISTRIBUTIVE rider "For each 1 damage prevented this way, <effect>",
     // recognized by its clause-level `repeat_for` reading `EventContextAmount`
     // plus the anaphor (#8777). Arm 3 has NO shape gate whatsoever — not on the
@@ -936,7 +951,7 @@ mod tests {
     };
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{ChosenDamageSource, StackEntry, StackEntryKind};
-    use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
+    use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
     use crate::types::mana::ManaColor;
     use crate::types::player::PlayerId;
@@ -962,6 +977,7 @@ mod tests {
                 scope,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             targets,
             source,
@@ -1109,6 +1125,7 @@ mod tests {
                     scope: PreventionScope::CombatDamage,
                     damage_source_filter: None,
                     prevention_duration: duration.clone(),
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![],
                 source,
@@ -1154,6 +1171,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -1209,6 +1227,7 @@ mod tests {
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![],
                 source,
@@ -1276,6 +1295,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -1290,6 +1310,65 @@ mod tests {
             Some(TargetFilter::And {
                 filters: vec![TargetFilter::SpecificObject { id: chosen }, source_filter],
             })
+        );
+    }
+
+    /// CR 615.8 + CR 609.7a: the one-opportunity twin is spent by one event and names
+    /// the chosen object itself.
+    #[test]
+    fn one_opportunity_chosen_source_is_spent_once_and_pins_the_object() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Prevention Spell".to_string(),
+            Zone::Stack,
+        );
+        let chosen = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Red Source".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&chosen).unwrap().color = vec![ManaColor::Red];
+        let source_filter = color_qualifier(ManaColor::Red);
+        state.last_chosen_damage_source = Some(ChosenDamageSource {
+            source_id: chosen,
+            source_filter: source_filter.clone(),
+        });
+
+        let ability = ResolvedAbility::new(
+            Effect::PreventDamage {
+                amount: PreventionAmount::All,
+                amount_dynamic: None,
+                target: TargetFilter::Controller,
+                recipient_scope: EffectScope::Single,
+                scope: PreventionScope::AllDamage,
+                damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
+                prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::OneOpportunity,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+
+        assert_eq!(state.pending_damage_replacements.len(), 1);
+        let shield = &state.pending_damage_replacements[0];
+        assert_eq!(shield.shield_kind, ShieldKind::PreventionOneShot);
+        assert!(shield.consume_on_apply);
+        assert_eq!(
+            shield.damage_source_filter,
+            Some(TargetFilter::And {
+                filters: vec![TargetFilter::SpecificObject { id: chosen }, source_filter],
+            })
+        );
+        assert_eq!(
+            shield.chosen_damage_source,
+            Some(ObjectIncarnationRef::from_object(&state.objects[&chosen]))
         );
     }
 
@@ -1317,6 +1396,7 @@ mod tests {
                     filter: qualifier.map(Box::new),
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -1726,6 +1806,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: Some(Duration::WhileControllingHost),
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -1934,6 +2015,7 @@ mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             shield_source,
@@ -2035,6 +2117,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             gideon,
@@ -2161,6 +2244,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             shield_source,
@@ -2305,6 +2389,7 @@ mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             pack_leader,
@@ -2425,6 +2510,7 @@ mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -3011,6 +3097,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(chosen)],
             source,
@@ -3186,6 +3273,7 @@ mod tests {
                     ],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(chosen_spell)],
             dromoka,
@@ -3469,6 +3557,7 @@ mod tests {
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![TargetRef::Object(a)],
                 source,
@@ -3527,6 +3616,7 @@ mod tests {
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![TargetRef::Object(a), TargetRef::Object(b)],
                 source,
@@ -3584,6 +3674,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(a), TargetRef::Object(b)],
             source,
@@ -3659,6 +3750,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(a)],
             source,
@@ -3720,6 +3812,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(a)],
             source,
@@ -3772,6 +3865,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(a)],
             source,
@@ -3871,6 +3965,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -3941,6 +4036,7 @@ mod tests {
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![TargetRef::Object(a)],
                 source2,
@@ -3981,6 +4077,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
@@ -4335,6 +4432,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Player(PlayerId(0))],
             emblem,
@@ -4479,6 +4577,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(host)],
             source,
@@ -4637,6 +4736,7 @@ mod tests {
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 vec![TargetRef::Object(host)],
                 shield_source,
@@ -4847,6 +4947,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(chosen)],
             source,
@@ -4896,6 +4997,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             source,
