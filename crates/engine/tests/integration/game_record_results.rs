@@ -42,6 +42,7 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::match_config::{
     DeckCardCount, MatchConfig, MatchForfeitCause, MatchPhase, MatchType,
@@ -3759,6 +3760,71 @@ fn suppressed_lifelink_preserves_the_redirected_final_blow() {
     );
 }
 
+/// Harm's Way ({W}, "The next 2 damage that a source of your choice would deal to you
+/// and/or permanents you control this turn is dealt to any target instead."): P1 casts it
+/// targeting P0 and chooses the unblocked Grizzly Bears. All 2 damage of the Bears' attack is
+/// redirected to P0, who is at 2 life. The Bears dealt the lethal damage, so the final blow
+/// names Grizzly Bears for 2, taken by P0.
+#[test]
+fn a_whole_harms_way_redirect_names_the_attacker_for_the_lethal_hit() {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let harms_way = in_hand(&mut scenario, P1, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0, P1], 2);
+    ready(&mut runner, P1, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P0).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1, "P1 chooses the source of its own redirection");
+    assert!(
+        options.contains(&bears),
+        "the unblocked attacker is a legal redirection source: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: bears })
+        .expect("P1 redirects all 2 of Grizzly Bears' damage to P0");
+    let state = runner.state();
+    assert!(state.stack.is_empty(), "reach guard: Harm's Way resolves");
+    assert_eq!(
+        state.objects[&harms_way].zone,
+        Zone::Graveyard,
+        "reach guard: Harm's Way is in the graveyard"
+    );
+    assert_eq!(runner.life(P0), 2, "reach guard: no damage has been dealt yet");
+    assert_eq!(runner.life(P1), 2, "reach guard: no damage has been dealt yet");
+
+    attack_player(&mut runner, &[bears], P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 2, "no residual damage reached P1");
+    assert!(!state.players[1].is_eliminated, "P1 survives");
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert!(
+        hit_amounts(state, bears, P1).is_empty(),
+        "none of the Bears' damage reached P1"
+    );
+    assert_eq!(hit_amounts(state, bears, P0), [2]);
+    assert_eq!(
+        combat_hits_on(state, P0, bears),
+        [("Grizzly Bears", P0, 2)],
+        "the redirected damage is still the Bears' combat damage"
+    );
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P0))
+    );
+}
+
 /// A spell that takes a player from above the limit to it names its damage; an earlier spell is
 /// not added to it.
 #[test]
@@ -4657,13 +4723,30 @@ fn two_players_out_in_one_check_each_name_their_own_card() {
     let bears = on_board(&mut scenario, P0, "Grizzly Bears");
     let giant = on_board(&mut scenario, P0, "Hill Giant");
     let mut runner = scenario.build();
-    // The Bears' first combat hit dirties layers. Deal it a turn earlier so the
-    // Giant's source can still be read after the Bears hit P1 in the lethal batch.
-    set_life(&mut runner, &[P1], 4);
-    attack_player(&mut runner, &[bears], P1);
-    assert_eq!(runner.life(P1), 2);
-    next_round(&mut runner);
+    set_life(&mut runner, &[P1], 2);
     set_life(&mut runner, &[P2], 3);
+    next_round(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        (state.turn_number, state.active_player, state.phase),
+        (5, P0, Phase::PreCombatMain),
+        "reach guard: P0's turn 5 begins"
+    );
+    assert_eq!(runner.life(P1), 2, "reach guard: P1 is at 2 life");
+    assert_eq!(runner.life(P2), 3, "reach guard: P2 is at 3 life");
+    assert!(
+        state.damage_dealt_this_turn.is_empty(),
+        "reach guard: neither attacker has hit this turn"
+    );
+    for (creature, name) in [(bears, "Grizzly Bears"), (giant, "Hill Giant")] {
+        let object = &state.objects[&creature];
+        assert_eq!(object.name, name);
+        assert!(!object.tapped, "{name} is untapped");
+        assert!(
+            !engine::game::combat::has_summoning_sickness(object),
+            "{name} is not summoning sick"
+        );
+    }
     play_until(&mut runner, "the attack", |runner| {
         matches!(
             runner.state().waiting_for,
@@ -5690,6 +5773,89 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_damage_clauses() {
         assert_eq!(left.life, Some(0));
         assert_eq!(final_blow(state, P0), None);
     }
+}
+
+/// P0's Orcish Artillery is enchanted by Unflinching Courage, which gives it +2/+2,
+/// trample and lifelink. Activating "{T}: This creature deals 2 damage to any target and
+/// 3 damage to you." at P1, who is at 2 life, deals P1 lethal damage and P0 3 damage.
+/// The one source's damage causes a single lifelink gain of 5, and P1's final blow names
+/// Orcish Artillery for 2.
+#[test]
+fn a_lifelinking_orcish_artillery_names_its_lethal_hit_and_gains_five_once() {
+    let mut scenario = duel();
+    let artillery = on_board(&mut scenario, P0, "Orcish Artillery");
+    let courage = in_hand(&mut scenario, P0, "Unflinching Courage");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    assert_eq!(runner.life(P0), 20, "reach guard: P0 starts with 20 life");
+    cast_at(
+        &mut runner,
+        P0,
+        courage,
+        &[GREEN, WHITE, ManaType::Colorless],
+        TargetRef::Object(artillery),
+    );
+    assert_eq!(
+        runner.state().objects[&courage].attached_to,
+        Some(AttachTarget::Object(artillery)),
+        "reach guard: Unflinching Courage enchants Orcish Artillery"
+    );
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert!(
+        runner.state().objects[&artillery].has_keyword(&Keyword::Lifelink),
+        "reach guard: Unflinching Courage gives Orcish Artillery lifelink"
+    );
+
+    let shot = damage_ability(&runner, artillery);
+    let outcome = runner.activate(artillery, shot).target_player(P1).resolve();
+    let gains: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } if *player_id == P0 && *amount > 0 => Some((*amount, damage_source.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        gains,
+        [(5, Some(artillery))],
+        "the source's 2 + 3 damage causes one lifelink gain of 5"
+    );
+    let losses: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } if *player_id == P0 && *amount < 0 => Some((*amount, damage_source.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        losses,
+        [(-3, Some(artillery))],
+        "Orcish Artillery deals 3 damage to P0"
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(runner.life(P0), 22, "20 - 3 + 5");
+    assert_eq!(runner.life(P1), 0, "the 2 damage dealt by Orcish Artillery");
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, artillery, P1), [2]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Orcish Artillery", P0, BlowCause::Damage, 2, Some(P1))
+    );
 }
 
 /// CR 117.2e + CR 704.4: Fiery Confluence hits both opponents twice. P1 still
