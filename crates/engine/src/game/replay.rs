@@ -1286,7 +1286,8 @@ fn reject_pre_stack_exit_exile_recording(
 
 /// Facts retained across one replay action or Resolve All boundary.
 /// Conservative: a draw or mill is refused whenever a token is in that library,
-/// even one below the cards taken.
+/// even one below the cards taken. An answer to a paused mass move is refused
+/// whenever later players or the rest of the spell wait on that player.
 struct LibraryReplayStep {
     cross_zone_spells: HashSet<ObjectId>,
     token_libraries: HashSet<PlayerId>,
