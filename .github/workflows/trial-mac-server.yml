@@ -1,0 +1,59 @@
+name: Trial - Mac server built on Linux
+
+on:
+  push:
+    branches: [ci/mac-server-on-linux]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PHASE_CHANNEL: preview
+      PHASE_ENGINE_FINGERPRINT: 0123456789abcdef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+      - run: |
+          pip install --break-system-packages --require-hashes -r scripts/requirements-zigbuild.txt
+          rustup target add aarch64-apple-darwin
+      - run: cargo zigbuild -p phase-server --profile server-release --bin phase-server --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trial-mac-server
+          path: target/aarch64-apple-darwin/server-release/phase-server
+          if-no-files-found: error
+          retention-days: 1
+
+  run-on-mac:
+    needs: [build]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: trial-mac-server
+      - name: Inspect
+        run: |
+          chmod +x phase-server
+          ls -l phase-server; file phase-server; otool -L phase-server
+          otool -l phase-server | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN'
+          codesign -dvv phase-server; codesign --verify --strict phase-server
+      - name: Run
+        run: |
+          ./phase-server --version || true
+          ./phase-server --help | head -40
+      - name: Start for 20 seconds
+        run: |
+          mkdir data
+          PHASE_DATA_DIR="$PWD/data" ./phase-server > server.log 2>&1 & pid=$!
+          sleep 20
+          if kill -0 "$pid" 2>/dev/null; then echo "still running"; kill "$pid"; else wait "$pid" || echo "exit code $?"; fi
+          head -60 server.log
