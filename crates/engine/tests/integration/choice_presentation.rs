@@ -3985,6 +3985,7 @@ fn selvala_equal_power_does_not_offer_a_draw() {
 
 mod bargain;
 mod buyback;
+mod casting_cost;
 mod casualty;
 mod conspire;
 mod kicker;
