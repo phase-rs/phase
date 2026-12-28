@@ -17,12 +17,10 @@ use engine::types::zones::Zone;
 const PROCESSOR_ASSAULT: &str = "Devoid (This card has no color.)\nAs an additional cost to cast this spell, put a card an opponent owns from exile into that player's graveyard.\nProcessor Assault deals 5 damage to target creature.";
 const CALLER_OF_THE_HUNT: &str = "As an additional cost to cast this spell, choose a creature type.\nCaller of the Hunt's power and toughness are each equal to the number of creatures of the chosen type on the battlefield.";
 const LIQUID_FIRE: &str = "As an additional cost to cast this spell, choose a number between 0 and 5.\nLiquid Fire deals X damage to target creature and 5 minus X damage to that creature's controller, where X is the chosen number.";
-const BURN_AT_THE_STAKE: &str = "As an additional cost to cast this spell, tap any number of untapped creatures you control.\nBurn at the Stake deals damage to any target equal to three times the number of creatures tapped this way.";
 const GREATEST_SHOW: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nAs an additional cost to cast this spell, exile five instant and/or sorcery cards you own with the same artist and different names from outside the game.\nI, II, III — Choose one of the exiled cards at random. You may cast it without paying its mana cost.";
 const URGENT_NECROPSY: &str = "As an additional cost to cast this spell, collect evidence X, where X is the total mana value of the permanents this spell targets.\nDestroy up to one target artifact, up to one target creature, up to one target enchantment, and up to one target planeswalker.";
 const PRIMITIVE_JUSTICE: &str = "As an additional cost to cast this spell, you may pay {1}{R} and/or {1}{G} any number of times.\nDestroy target artifact. For each additional {1}{R} you paid, destroy another target artifact. For each additional {1}{G} you paid, destroy another target artifact, and you gain 1 life.";
 const TASTE_OF_PARADISE: &str = "As an additional cost to cast this spell, you may pay {1}{G} any number of times.\nYou gain 3 life plus an additional 3 life for each additional {1}{G} you paid.";
-const EXPLOSIVE_SINGULARITY: &str = "As an additional cost to cast this spell, you may tap any number of untapped creatures you control. This spell costs {1} less to cast for each creature tapped this way.\nExplosive Singularity deals 10 damage to any target.";
 const LIGHT_UP_THE_NIGHT: &str = "Light Up the Night deals X damage to any target. It deals X plus 1 damage instead if that target is a creature or planeswalker.\nFlashback—{3}{R}, Remove X loyalty counters from among planeswalkers you control. If you cast this spell this way, X can't be 0. (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const FLASH_OF_INSIGHT: &str = "Look at the top X cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order.\nFlashback—{1}{U}, Exile X blue cards from your graveyard. (You may cast this card from your graveyard for its flashback cost, then exile it. You can't exile Flash of Insight to pay for its own flashback cost.)";
 const SPINNING_DARKNESS: &str = "You may exile the top three black cards of your graveyard rather than pay this spell's mana cost.\nSpinning Darkness deals 3 damage to target nonblack creature. You gain 3 life.";
@@ -131,7 +129,6 @@ fn a_required_cost_the_engine_cannot_pay_is_not_castable() {
         "Processor Assault",
         "Caller of the Hunt",
         "Liquid Fire",
-        "Burn at the Stake",
         "Greatest Show in the Multiverse",
         "Urgent Necropsy",
     ] {
@@ -147,9 +144,6 @@ fn a_required_cost_the_engine_cannot_pay_is_not_castable() {
         let spell = match name {
             "Processor Assault" => sorcery(name, false, PROCESSOR_ASSAULT, cost(1, &[red])),
             "Liquid Fire" => sorcery(name, false, LIQUID_FIRE, cost(4, &[red, red])),
-            "Burn at the Stake" => {
-                sorcery(name, false, BURN_AT_THE_STAKE, cost(2, &[red, red, red]))
-            }
             "Urgent Necropsy" => sorcery(
                 name,
                 true,
@@ -191,11 +185,6 @@ fn an_optional_cost_the_engine_cannot_pay_is_not_offered() {
             "Taste of Paradise",
             TASTE_OF_PARADISE,
             cost(3, &[ManaCostShard::Green]),
-        ),
-        (
-            "Explosive Singularity",
-            EXPLOSIVE_SINGULARITY,
-            cost(8, &[red, red]),
         ),
     ] {
         let mut scenario = scenario();

@@ -7783,6 +7783,7 @@ mod tests {
 
     const LETHAL_STING: &str = "As an additional cost to cast this spell, put a -1/-1 counter on a creature you control.\nDestroy target creature.";
     const BURN_AT_THE_STAKE: &str = "As an additional cost to cast this spell, tap any number of untapped creatures you control.\nBurn at the Stake deals damage to any target equal to three times the number of creatures tapped this way.";
+    const PROCESSOR_ASSAULT: &str = "Devoid (This card has no color.)\nAs an additional cost to cast this spell, put a card an opponent owns from exile into that player's graveyard.\nProcessor Assault deals 5 damage to target creature.";
     const SHOCK: &str = "Shock deals 2 damage to any target.";
     /// The first format with these rules, and the last one without them.
     const CURRENT: u32 = SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION;
@@ -7870,13 +7871,31 @@ mod tests {
         assert_refused(replay_at(&start, &log, OLDER), 0);
     }
 
-    /// CR 601.2h: Burn at the Stake's cost has no payment, so it can no longer be cast.
+    /// CR 601.2g + CR 601.2h: an older recording is refused at the step that asks which
+    /// creatures are tapped for Burn at the Stake.
     #[test]
-    fn an_older_cast_of_a_cost_without_payment_is_refused() {
+    fn an_older_any_number_tap_cost_is_refused_where_it_is_asked() {
         let (start, burn, victim) = holding_spell("Burn at the Stake", BURN_AT_THE_STAKE, 1);
         let p0 = PlayerId(0);
+        let (live, log) = record_steps(
+            &start,
+            &[
+                (p0, cast_of(&start, burn)),
+                (p0, target(victim)),
+                (p0, GameAction::SelectCards { cards: vec![] }),
+            ],
+        );
+        assert_refused(replay_at(&start, &log, OLDER), 1);
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+    }
+
+    /// CR 601.2h: Processor Assault's cost has no payment, so it can no longer be cast.
+    #[test]
+    fn an_older_cast_of_a_cost_without_payment_is_refused() {
+        let (start, assault, victim) = holding_spell("Processor Assault", PROCESSOR_ASSAULT, 1);
+        let p0 = PlayerId(0);
         let mut log = ReplayLog::new(two_player_header(start.rng_seed));
-        log.push_action(p0, cast_of(&start, burn));
+        log.push_action(p0, cast_of(&start, assault));
         log.push_action(p0, target(victim));
         assert_refused(replay_at(&start, &log, OLDER), 0);
     }
