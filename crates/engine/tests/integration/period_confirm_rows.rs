@@ -1,5 +1,6 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
+use engine::ai_support::{candidate_actions, legal_actions};
 use engine::analysis::decision_template::{
     ChoicePoint, DecisionPointKind, IterationCount, PinnedDecision, ReplayMode,
 };
@@ -14905,6 +14906,203 @@ fn a_recipient_choice_inside_an_isochron_cycle_is_applied() {
     let (state, counted) = take_both_ways(offered, 4);
     assert_eq!(state.players[0].mana_pool.total(), pool + 4);
     assert!(counted.applied > 0, "{counted:?}");
+}
+
+/// One board of [`a_mana_loop_is_counted_from_its_proposers_own_pool`]: the mana rock beside the
+/// Chimes, who the Chimes gives its {C}, P0's untapped Plains and hand, the spells castable after a
+/// decline (reach), and the offer's suggestion and shown count (`None`: only the decline).
+struct ChimesRow {
+    name: &'static str,
+    rock: &'static str,
+    recipient: PlayerId,
+    plains: usize,
+    hand: &'static [&'static str],
+    castable: &'static [&'static str],
+    suggestion: u32,
+    shown: Option<u32>,
+}
+
+/// Isochron Scepter imprinting Dramatic Reversal, under Power Artifact ("Enchanted artifact's
+/// activated abilities cost {2} less to activate. This effect can't reduce the mana in that cost to
+/// less than one mana."), beside `row`'s rock and Victory Chimes, P0 at 60 life, against P1's
+/// Burning-Tree Shaman ("Whenever a player activates an ability that isn't a mana ability, this
+/// creature deals 1 damage to that player."), driven to the offer.
+fn chimes_offer(db: &CardDatabase, row: &ChimesRow) -> GameState {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 60);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    for card in row.hand {
+        scenario.add_real_card(P0, card, Zone::Hand, db);
+    }
+    let rock = scenario.add_real_card(P0, row.rock, Zone::Battlefield, db);
+    let artifact = scenario.add_real_card(P0, "Power Artifact", Zone::Battlefield, db);
+    let chimes = scenario.add_real_card(P0, "Victory Chimes", Zone::Battlefield, db);
+    // Two more pay for the Scepter, so the rock is tapped in the first cycle.
+    let plains: Vec<ObjectId> = (0..row.plains + 2)
+        .map(|_| scenario.add_real_card(P0, "Plains", Zone::Battlefield, db))
+        .collect();
+    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let recipient = row.recipient.0.to_string();
+    let score = |action: &GameAction| {
+        2 * names(&[reversal])(action)
+            + i32::from(matches!(
+                action,
+                GameAction::DecideOptionalEffect { accept: true }
+            ))
+            + i32::from(
+                matches!(action, GameAction::ChooseOption { choice } if *choice == recipient),
+            )
+    };
+    for &land in &plains[..2] {
+        let index = ability(runner.state(), land, true);
+        activate(&mut runner, land, index);
+    }
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &score);
+    attach_to(runner.state_mut(), artifact, scepter);
+    for _ in 0..8 {
+        if !runner.state().objects[&rock].tapped && !is_offer(runner.state()) {
+            let index = ability(runner.state(), rock, true);
+            activate(&mut runner, rock, index);
+            settle(&mut runner, &score);
+        }
+        if !runner.state().objects[&chimes].tapped && !is_offer(runner.state()) {
+            let selection = activatable_mana_source_selections(runner.state(), P0)
+                .into_iter()
+                .find(|selection| selection.source.object_id == chimes)
+                .expect("Victory Chimes is activated directly");
+            act(&mut runner, GameAction::ActivateManaSource { selection });
+            settle(&mut runner, &score);
+        }
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), scepter, false);
+        activate(&mut runner, scepter, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    runner.state().clone()
+}
+
+/// CR 106.4 + CR 732.2a: a mana loop's proposer is shown the count its own pool needs, and only
+/// the decline when the loop's mana all goes to P1, though Avatar of Hope ("If you have 3 or less
+/// life, this spell costs {6} less to cast.") would become castable as its life falls, and though
+/// Ornithopter is castable at the decline.
+#[test]
+fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
+    let db = shared_card_db().expect("card db");
+    let rows = [
+        ChimesRow {
+            name: "P1's mana alone",
+            rock: "Prismatic Lens",
+            recipient: P1,
+            plains: 2,
+            hand: &["Avatar of Hope"],
+            castable: &[],
+            suggestion: 58,
+            shown: None,
+        },
+        ChimesRow {
+            name: "P1's mana alone, beside a free spell",
+            rock: "Prismatic Lens",
+            recipient: P1,
+            plains: 2,
+            hand: &["Avatar of Hope", "Ornithopter"],
+            castable: &["Ornithopter"],
+            suggestion: 58,
+            shown: None,
+        },
+        ChimesRow {
+            name: "P0's mana",
+            rock: "Prismatic Lens",
+            recipient: P0,
+            plains: 2,
+            hand: &["Avatar of Hope"],
+            castable: &[],
+            suggestion: 58,
+            shown: Some(3),
+        },
+        ChimesRow {
+            name: "mana for both",
+            rock: "Thran Dynamo",
+            recipient: P1,
+            plains: 0,
+            hand: &["Darksteel Colossus"],
+            castable: &[],
+            suggestion: 58,
+            shown: Some(3),
+        },
+    ];
+    let mut failures = Vec::new();
+    for row in &rows {
+        let state = chimes_offer(db, row);
+        let name = row.name;
+        let WaitingFor::LoopShortcut {
+            certificate,
+            schema,
+            declaration,
+            ..
+        } = &state.waiting_for
+        else {
+            failures.push(format!("{name}: no offer, {:?}", latest_verdict(&state)));
+            continue;
+        };
+        let axes = (certificate.per_cycle.as_ref())
+            .map(|signature| signature.period.delta.unbounded_axes_for(P0));
+        let reach = (schema.iteration_count.clone(), axes);
+        if reach
+            != (
+                IterationCount::Fixed(row.suggestion),
+                Some(vec![ResourceAxis::Mana(ManaType::Colorless)]),
+            )
+        {
+            failures.push(format!("{name}: reach {reach:?}"));
+        }
+        let mut declined = state.clone();
+        engine::game::engine::apply(&mut declined, P0, GameAction::DeclineShortcut)
+            .expect("the decline");
+        let castable: Vec<&str> = legal_actions(&declined)
+            .iter()
+            .filter_map(|action| match action {
+                GameAction::CastSpell { object_id, .. } => {
+                    Some(declined.objects[object_id].name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if castable != row.castable {
+            failures.push(format!("{name}: castable at the decline {castable:?}"));
+        }
+        let expected: Vec<GameAction> = (row.shown)
+            .map(|count| GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: schema.suggestion(declaration.as_ref()).cloned(),
+            })
+            .into_iter()
+            .chain([GameAction::DeclineShortcut])
+            .collect();
+        let issued: Vec<GameAction> = candidate_actions(&state)
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect();
+        if issued != expected {
+            let pools = [0, 1].map(|seat| state.players[seat].mana_pool.total());
+            failures.push(format!("{name}: pools {pools:?} issued {issued:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// CR 601.2h: Isochron Scepter's ("{2}, {T}: You may copy the exiled card. …") first cycle pays

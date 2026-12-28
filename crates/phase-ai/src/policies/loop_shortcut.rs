@@ -3016,9 +3016,18 @@ mod tests {
         OverBolt,
     }
 
+    /// Whose answers a [`MonolithRow`] reads.
+    #[derive(Clone, Copy)]
+    enum MonolithAnswers {
+        /// The issued candidates alone.
+        Candidates,
+        /// The candidates, and every difficulty's answer on every seed.
+        EveryDifficulty,
+    }
+
     /// One row: P0's board beside the Monolith loop, P1's beside Burning-Tree Shaman, the plays
     /// listed after a decline (reach), the offer's suggestion, the count the proposer is shown
-    /// (`None`: only the decline), and whether every difficulty and seed is asked.
+    /// (`None`: only the decline), and whose answers are read.
     struct MonolithRow {
         name: &'static str,
         phase: engine::types::phase::Phase,
@@ -3031,7 +3040,7 @@ mod tests {
         listed: &'static [&'static str],
         suggestion: u32,
         shown: Option<u32>,
-        every_difficulty: bool,
+        answers: MonolithAnswers,
     }
 
     /// The Monolith loop of [`a_count_of_mana_is_declared_at_what_the_next_play_needs`] driven to
@@ -3114,12 +3123,15 @@ mod tests {
             listed,
             suggestion: 18,
             shown,
-            every_difficulty: false,
+            answers: MonolithAnswers::Candidates,
         };
         const COLOSSUS: &[&str] = &["Darksteel Colossus"];
+        // Sphere of Resistance: "Spells cost {1} more to cast." No printed cost needs more than 64
+        // repetitions of {C}{C}, so 125 of them raise Darksteel Colossus's {11} past that.
+        const SPHERES: &[&str] = &["Sphere of Resistance"; 125];
         let rows = [
             MonolithRow {
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "no play needs the mana",
                     &["Plains"],
@@ -3144,7 +3156,50 @@ mod tests {
                 )
             },
             MonolithRow {
-                every_difficulty: true,
+                life: 100,
+                suggestion: 98,
+                ..row(
+                    "a first use past the scan's bound",
+                    &["Plains"],
+                    COLOSSUS,
+                    SPHERES,
+                    &[],
+                    &[],
+                    None,
+                )
+            },
+            MonolithRow {
+                life: 1000,
+                suggestion: 998,
+                ..row(
+                    "a suggestion past the scan's bound",
+                    &["Plains"],
+                    COLOSSUS,
+                    &[],
+                    &[],
+                    &[],
+                    Some(3),
+                )
+            },
+            MonolithRow {
+                life: 6,
+                suggestion: 4,
+                ..row(
+                    "a cost read from the life total",
+                    &["Forest", "Forest"],
+                    &["Ghalta, Primal Hunger"],
+                    &[
+                        "Serra Avatar",
+                        "Sphere of Resistance",
+                        "Sphere of Resistance",
+                    ],
+                    &[],
+                    &[],
+                    Some(2),
+                )
+            },
+            MonolithRow {
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "an X spell",
                     &["Mountain"],
@@ -3183,7 +3238,7 @@ mod tests {
                 Some(18),
             ),
             MonolithRow {
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "a free activation",
                     &["Plains"],
@@ -3204,7 +3259,7 @@ mod tests {
                 Some(3),
             ),
             MonolithRow {
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "a taxed loyalty ability",
                     &["Plains"],
@@ -3226,7 +3281,7 @@ mod tests {
             ),
             MonolithRow {
                 drive: MonolithDrive::OverBolt,
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "a stack below the offer",
                     &["Mountain", "Mountain"],
@@ -3239,7 +3294,7 @@ mod tests {
             },
             MonolithRow {
                 phase: Phase::Upkeep,
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "mana that empties in the upkeep",
                     &["Mountain"],
@@ -3252,7 +3307,7 @@ mod tests {
             },
             MonolithRow {
                 phase: Phase::Upkeep,
-                every_difficulty: true,
+                answers: MonolithAnswers::EveryDifficulty,
                 ..row(
                     "mana that outlasts the upkeep",
                     &["Mountain"],
@@ -3303,15 +3358,16 @@ mod tests {
             if candidates != expected {
                 failures.push(format!("{name}: issued {candidates:?}"));
             }
-            if row.every_difficulty {
-                failures.extend(
+            match row.answers {
+                MonolithAnswers::Candidates => {}
+                MonolithAnswers::EveryDifficulty => failures.extend(
                     every_answer(&state)
                         .into_iter()
                         .filter(|(_, _, action)| *action != Some(answer.clone()))
                         .map(|(difficulty, seed, action)| {
                             format!("{name}: {difficulty:?} seed {seed} answers {action:?}")
                         }),
-                );
+                ),
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");

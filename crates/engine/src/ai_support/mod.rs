@@ -1925,8 +1925,9 @@ pub fn shortened_priority_state(
 /// the turn structure takes (`draw_buffer`) up to and including its next turn's draw step
 /// (CR 504.1 + CR 704.5b). Draws from other abilities, such as Phyrexian Arena's, are not counted.
 /// For a bounded period whose only gain for it is mana, the count [`mana_loop_count`] reads.
-/// `None` for a `WithoutEnd` suggestion, when no repetition leaves those cards, or when no count
-/// gives the mana a use.
+/// `None` for a `WithoutEnd` suggestion, when no repetition leaves those cards, or for such a
+/// mana period when it gives the proposer no mana or no count within that scan's bound gives the
+/// mana a use.
 pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     use crate::analysis::decision_template::IterationCount;
     use crate::analysis::resource::SignatureScope;
@@ -1980,10 +1981,16 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     })
 }
 
-/// CR 732.2a: for a bounded offer whose only gain for `proposer` is mana, made by more than its
-/// mana abilities, the fewest repetitions after which a play outside the period that can spend
-/// mana is playable, read from the mana and life the offer's record states for each repetition;
-/// `None` when no count up to `suggestion` makes one playable. Every other offer keeps
+/// The most repetitions [`mana_loop_count`] scans. The largest generic mana cost printed on a
+/// tournament-legal card is {20} (Spawnsire of Ulamog, Avatar Kuruk), so a loop that makes its
+/// proposer mana has made any printed cost by then.
+const MANA_LOOP_SCAN: u32 = 64;
+
+/// CR 732.2a: for a bounded offer whose only gain is mana, made by more than `proposer`'s mana
+/// abilities, the fewest repetitions after which a play outside the period that can spend mana is
+/// playable, read from the mana and life the offer's record states for each repetition. `None`
+/// when the first repetition leaves `proposer` no more mana of any type, or when no count up to
+/// `suggestion` and [`MANA_LOOP_SCAN`] makes such a play playable. Every other offer keeps
 /// `suggestion`, as does one where such a play is already playable at the decline, the mana can
 /// outlast the moment, or the record does not state a repetition the scan reaches.
 fn mana_loop_count(
@@ -1995,7 +2002,7 @@ fn mana_loop_count(
     suggestion: u32,
 ) -> Option<u32> {
     use crate::analysis::resource::{PeriodSignature, ResourceAxis};
-    use crate::game::period_confirm::PeriodPerformance;
+    use crate::game::period_confirm::{PeriodPerformance, Reading};
 
     let Some(signature) = (certificate.per_cycle.as_ref())
         .and_then(PeriodSignature::bounding)
@@ -2009,12 +2016,19 @@ fn mana_loop_count(
     else {
         return Some(suggestion);
     };
+    // CR 106.4: the signature sums mana over every player's pool, so an opponent's is in it too.
+    let held = Reading::of(window, proposer).mana;
+    if counted_reading(signature.scope, period, 1)
+        .is_some_and(|first| std::iter::zip(first.mana, held).all(|(after, held)| after <= held))
+    {
+        return None;
+    }
     // CR 605.3a: mana a period of mana abilities alone makes is made while paying.
     let mana_abilities_only = period.performance() == Some(PeriodPerformance::ManaAbilitiesOnly);
     if !schema.is_bounded() || mana_abilities_only || !mana_ends_with_the_moment(window, proposer) {
         return Some(suggestion);
     }
-    for n in 0..=suggestion {
+    for n in 0..=suggestion.min(MANA_LOOP_SCAN) {
         let Some(frame) = count_frame(window, proposer, signature.scope, period, n) else {
             return Some(suggestion);
         };
@@ -2037,6 +2051,22 @@ fn mana_ends_with_the_moment(window: &GameState, proposer: PlayerId) -> bool {
         && crate::game::turns::scan_step_end_mana_handlers(window, proposer).is_empty()
 }
 
+/// What the period's holder held after repetition `n`; `None` when the offer's record does not
+/// state it.
+fn counted_reading(
+    scope: crate::analysis::resource::SignatureScope,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+    n: u32,
+) -> Option<crate::game::period_confirm::Reading> {
+    use crate::analysis::resource::SignatureScope;
+
+    match scope {
+        SignatureScope::OneRepetition => period.replayed_reading(n),
+        // Their signature sums mana over seats, so it states no seat's pool.
+        SignatureScope::EveryRepetition | SignatureScope::Unbounded => None,
+    }
+}
+
 /// `window` with what `proposer` held after repetition `n` of the offer's count applied: its
 /// life, and its pool gaining units of the one shape of each type it already holds; `None` when
 /// the record does not state that repetition or what its units could pay.
@@ -2047,16 +2077,12 @@ fn count_frame(
     period: &crate::game::period_confirm::ConfirmedPeriod,
     n: u32,
 ) -> Option<GameState> {
-    use crate::analysis::resource::{SignatureScope, MANA_INDEX};
+    use crate::analysis::resource::MANA_INDEX;
 
     if n == 0 {
         return Some(window.clone());
     }
-    let reading = match scope {
-        SignatureScope::OneRepetition => period.replayed_reading(n)?,
-        // Their signature sums mana over seats, so it states no seat's pool.
-        SignatureScope::EveryRepetition | SignatureScope::Unbounded => return None,
-    };
+    let reading = counted_reading(scope, period, n)?;
     let mut frame = window.clone();
     let player = frame
         .players
@@ -2087,6 +2113,11 @@ fn count_frame(
                 .add(shape.clone().with_pip(crate::types::mana::ManaPipId(0)));
         }
     }
+    // CR 611.3a: a static ability that reads the life total applies to the one just written.
+    layers::mark_layers_full_if_dimension_read_live(
+        &mut frame,
+        layers::LayerInvalidationDimension::LifeTotal,
+    );
     Some(frame)
 }
 
