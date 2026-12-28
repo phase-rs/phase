@@ -443,7 +443,7 @@ fn rejects_oversized_debug_token_keyword_ast_payload() {
     assert!(err.contains("Debug.CreateToken.request.characteristics.keywords[0]"));
 }
 
-// PR-7 Phase 3: CR 732.2a loop-shortcut declaration payload bounds.
+// PR-7 Phase 3: CR 733.2a loop-shortcut declaration payload bounds.
 
 fn shortcut_template(decision_count: usize) -> DecisionTemplate {
     let slot = DecisionSlot {
@@ -517,7 +517,7 @@ fn accepts_declare_shortcut_without_end() {
 
 #[test]
 fn rejects_over_cap_fixed_shortcut_count() {
-    // T3a (CR 732.2a): `Fixed(u32::MAX)` is the real Vector-1 count; the WS belt must reject
+    // T3a (CR 733.2a): `Fixed(u32::MAX)` is the real Vector-1 count; the WS belt must reject
     // it. Revert-probe: restore the `..` that discarded `count` ⇒ guard returns Ok ⇒ FAIL.
     let action = GameAction::DeclareShortcut {
         count: IterationCount::Fixed(u32::MAX),

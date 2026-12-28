@@ -2166,7 +2166,7 @@ pub(crate) enum ConditionGatePolarity {
 ///   evaluates `false` at this enforcement point: `game::layers` hard-codes
 ///   `UnlessPay` (CR 118.12a) and `CastingAsVariant` (CR 702.34a) to `false`,
 ///   `AdditionalCostPaid` (CR 601.2f) is `false` with no in-flight cast, and
-///   `evaluate_condition` rejects a scoped-player designation anchor (CR 725.1)
+///   `evaluate_condition` rejects a scoped-player designation anchor (CR 726.1)
 ///   at its entry boundary. A marker that reads `true` therefore INVERTS the
 ///   very truth value that justified rejecting the leaf, turning a
 ///   coverage-honesty deferral into a rules-behavior change. The inert marker

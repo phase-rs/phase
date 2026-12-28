@@ -12326,7 +12326,7 @@ pub(crate) fn parse_that_clause_suffix<'a>(
         }
     }
 
-    // CR 715.2a: "that has an Adventure" / "that have an Adventure" — an
+    // CR 716.2a: "that has an Adventure" / "that have an Adventure" — an
     // adventurer card has the alternative characteristics of an Adventure spell
     // even while it is using its normal face. Reuse the shared relative-clause
     // property path so spell filters and ordinary target filters agree on the

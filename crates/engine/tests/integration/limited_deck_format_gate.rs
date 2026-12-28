@@ -369,7 +369,7 @@ fn fixed_formats_refuse_each_supplementary_registration_and_preserve_card_reason
 fn constructed_registration_uses_each_section_identity_threshold_and_format_pool() {
     let db = shared_card_db().expect("curated card export is required");
     let rules = FormatConfig::freeform();
-    // CR 717.2a and CR 123.2a: constructed Attractions and sticker sheets each
+    // CR 718.2a and CR 123.2a: constructed Attractions and sticker sheets each
     // require ten distinct entries when registered.
     let deck = PlayerDeckList {
         attraction_deck: names(&ATTRACTIONS),
@@ -419,7 +419,7 @@ fn constructed_registration_uses_each_section_identity_threshold_and_format_pool
         ],
     );
     for (slot, replacement, reason) in [
-        // CR 717.2a: Attraction names must be distinct in constructed play.
+        // CR 718.2a: Attraction names must be distinct in constructed play.
         (0, "BALLOON STAND", "Attraction deck: duplicate"),
         (0, "Arms Depot", "Attraction deck: Arms Depot"),
         (1, "Plains", "Contraption deck: Plains"),
@@ -532,7 +532,7 @@ fn limited_registration_admits_opened_duplicates_and_measures_only_main_cards_fo
         (FormatConfig::limited(), plain_deck(40)),
         (FormatConfig::commander_draft(), commander_deck(60)),
     ] {
-        // CR 717.2b and CR 123.2b: Limited players can use three Attractions
+        // CR 718.2b and CR 123.2b: Limited players can use three Attractions
         // with the same name and up to three sticker sheets they opened.
         let deck = PlayerDeckList {
             attraction_deck: vec!["Clown Extruder".into(); 3],
@@ -554,7 +554,7 @@ fn limited_registration_admits_opened_duplicates_and_measures_only_main_cards_fo
         changed.attraction_deck.push("Clown Extruder".into());
         changed.sticker_sheets.push(SHEETS[1].into());
         check_registration(db, &changed, &rules, &["at most 3"]);
-        // CR 717.2b: only Attraction cards can go in the Attraction deck.
+        // CR 718.2b: only Attraction cards can go in the Attraction deck.
         let mut misplaced = deck.clone();
         misplaced.attraction_deck[0] = SHEETS[0].into();
         check_registration(

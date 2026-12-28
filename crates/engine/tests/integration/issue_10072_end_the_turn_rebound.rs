@@ -10,9 +10,9 @@
 //! cast from exile) may be created for them:
 //!
 //! - Time Stop: "End the turn. (Exile all spells and abilities, including this
-//!   spell. ...)" (CR 724.1b)
-//! - Ultima: "Destroy all artifacts and creatures. End the turn." (CR 724.1b)
-//! - Mandate of Peace: "End the combat phase." (CR 724.2b)
+//!   spell. ...)" (CR 725.1b)
+//! - Ultima: "Destroy all artifacts and creatures. End the turn." (CR 725.1b)
+//! - Mandate of Peace: "End the combat phase." (CR 725.2b)
 //! - Treasured Find: "Return target card from your graveyard to your hand.
 //!   Exile Treasured Find."
 //!
@@ -228,7 +228,7 @@ fn issue_10072_taigam_grants_rebound_to_an_ordinary_instant() {
     );
 }
 
-/// CR 724.1b + CR 702.88a: Time Stop's own end procedure exiles it, so it never
+/// CR 725.1b + CR 702.88a: Time Stop's own end procedure exiles it, so it never
 /// reaches the "putting it into your graveyard as it resolves" event rebound
 /// replaces.
 #[test]
@@ -244,7 +244,7 @@ fn issue_10072_time_stop_exiled_by_its_own_end_procedure_gets_no_rebound() {
     assert_exiled_without_rebound(runner.state(), stop);
 }
 
-/// CR 724.1b + CR 702.88a: the same end procedure after an earlier instruction
+/// CR 725.1b + CR 702.88a: the same end procedure after an earlier instruction
 /// of the same spell.
 #[test]
 fn issue_10072_ultima_gets_no_rebound() {
@@ -264,7 +264,7 @@ fn issue_10072_ultima_gets_no_rebound() {
     assert_exiled_without_rebound(runner.state(), ultima);
 }
 
-/// CR 724.2b + CR 702.88a: ending the combat phase also exiles the resolving
+/// CR 725.2b + CR 702.88a: ending the combat phase also exiles the resolving
 /// spell.
 #[test]
 fn issue_10072_mandate_of_peace_gets_no_rebound() {

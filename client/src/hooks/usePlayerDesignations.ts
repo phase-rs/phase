@@ -37,10 +37,10 @@ export interface PlayerDesignations {
   pendingSpellModifiers: PendingNextSpellModifier[];
   /** CR 601.2f: pending one-shot cost reductions for this player's next spell. */
   pendingSpellReductions: PendingSpellCostReduction[];
-  /** CR 732.2a: engine-attributed unbounded-resource (`∞`) rows for this player.
+  /** CR 733.2a: engine-attributed unbounded-resource (`∞`) rows for this player.
    *  Shared empty array when none, so the memoized result stays stable. */
   unboundedResources: UnboundedResourceView[];
-  /** CR 732.2a: the engine's per-display-family `∞` badges for this player.
+  /** CR 733.2a: the engine's per-display-family `∞` badges for this player.
    *  Shared empty array when none. The FE never re-derives these. */
   unboundedFamilies: UnboundedFamilyView[];
   hasAny: boolean;
@@ -159,7 +159,7 @@ export function useHasEnduringStory(playerId: PlayerId): boolean {
   return useGameStore((state) => state.gameState?.enduring_story?.includes(playerId) ?? false);
 }
 
-/** CR 732.2a: the engine-published repetition ceiling of the open loop-shortcut window, or
+/** CR 733.2a: the engine-published repetition ceiling of the open loop-shortcut window, or
  *  `null` when none is open. Seat-free: `waiting_for` holds at most one such window. */
 export function useBoundedLoopRepetitions(): number | null {
   return useGameStore((s) => s.gameState?.derived?.bounded_loop_max_repetitions ?? null);

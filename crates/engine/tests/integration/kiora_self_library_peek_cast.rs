@@ -1217,7 +1217,7 @@ fn cancel_bolt(r: &mut GameRunner, bolt: ObjectId) -> Vec<ObjectId> {
     r.state().players[0].library.iter().copied().collect()
 }
 
-// CR 733.1 + CR 608.2c: with one Bobblehead, the only card goes to the bottom.
+// CR 734.1 + CR 608.2c: with one Bobblehead, the only card goes to the bottom.
 #[test]
 fn perception_bobblehead_bottoms_the_only_pick_on_cancel() {
     let (mut r, bolt, island) = accept_top_card_cast("Perception Bobblehead", 1, 3);
@@ -1229,7 +1229,7 @@ fn perception_bobblehead_bottoms_the_only_pick_on_cancel() {
     assert_eq!(cancel_bolt(&mut r, bolt), [island, bolt]);
 }
 
-// CR 733.1 + CR 608.2c: Planetarium casts "that card" and leaves it on top on cancel.
+// CR 734.1 + CR 608.2c: Planetarium casts "that card" and leaves it on top on cancel.
 #[test]
 fn planetarium_cancel_keeps_the_top_card_in_place() {
     let (mut r, bolt, island) = accept_top_card_cast("Planetarium of Wan Shi Tong", 0, 1);

@@ -3,9 +3,9 @@
 //! CR 115.1c / CR 115.1d: an activated or triggered ability that says
 //! "target [something]" is targeted, and its target is chosen as the ability
 //! is put on the stack (CR 601.2c, via CR 602.2b for activated abilities and
-//! CR 603.3d for triggered abilities). CR 722.3a: only a permanent with a
+//! CR 603.3d for triggered abilities). CR 723.3a: only a permanent with a
 //! prepare spell can become prepared ("Only creatures with prepare spells can
-//! become prepared."). CR 722.3b: becoming unprepared removes the designation.
+//! become prepared."). CR 723.3b: becoming unprepared removes the designation.
 //!
 //! Cards (verbatim Oracle text, checked against Scryfall):
 //! - Skycoach Waypoint: `{3}, {T}: Target creature becomes prepared.`
@@ -66,7 +66,7 @@ const BIBLIOPLEX_TOMEKEEPER: &str = "When this creature enters, choose up to one
 // ---------------------------------------------------------------------------
 
 /// Give `id` the prepare-spell face that makes it eligible to become prepared
-/// (CR 722.3a). Mirrors `fra_bloodline_recollector.rs`.
+/// (CR 723.3a). Mirrors `fra_bloodline_recollector.rs`.
 fn give_prepare_face(runner: &mut GameRunner, id: ObjectId) {
     runner.state_mut().objects.get_mut(&id).unwrap().back_face = Some(BackFaceData {
         layout_kind: Some(LayoutKind::Prepare),
@@ -365,7 +365,7 @@ fn declared_target_subjects_keep_their_typed_filter() {
 // Skycoach Waypoint
 // ---------------------------------------------------------------------------
 
-/// CR 602.2b + CR 601.2c + CR 722.3a: the chosen creature becomes prepared;
+/// CR 602.2b + CR 601.2c + CR 723.3a: the chosen creature becomes prepared;
 /// no other creature does.
 ///
 /// DISCRIMINATION: reverted, no target prompt appears (`announce_activation`
@@ -431,7 +431,7 @@ fn skycoach_waypoint_prepares_an_opponents_creature() {
     assert!(!is_prepared(&runner, eligible));
 }
 
-/// CR 722.3a: a legal target with no prepare spell does not become prepared.
+/// CR 723.3a: a legal target with no prepare spell does not become prepared.
 /// Reach-guards: the target prompt accepted it and the effect resolved.
 #[test]
 fn skycoach_waypoint_ineligible_target_stays_unprepared() {
@@ -514,7 +514,7 @@ fn hexhaven_first_ability_targets_only_attackers() {
     assert!(!is_prepared(&runner, bystander));
 }
 
-/// CR 722.3a: an attacker without a prepare spell is a legal target of the
+/// CR 723.3a: an attacker without a prepare spell is a legal target of the
 /// {2} ability but does not become prepared.
 #[test]
 fn hexhaven_first_ability_ineligible_attacker_stays_unprepared() {
@@ -672,7 +672,7 @@ fn drive_tomekeeper_etb(
     panic!("Tomekeeper's ETB trigger did not resolve within the step budget");
 }
 
-/// CR 603.3d + CR 601.2c + CR 722.3a: the prepare mode targets a creature as
+/// CR 603.3d + CR 601.2c + CR 723.3a: the prepare mode targets a creature as
 /// the trigger goes on the stack; that creature becomes prepared and the
 /// trigger's source does not.
 ///
@@ -705,7 +705,7 @@ fn tomekeeper_prepare_mode_prepares_the_chosen_creature() {
     assert!(!is_prepared(&runner, ineligible));
 }
 
-/// CR 722.3b: the unprepare mode removes the designation from the chosen
+/// CR 723.3b: the unprepare mode removes the designation from the chosen
 /// creature only.
 ///
 /// DISCRIMINATION: reverted, there is no prompt and the source (not prepared)
@@ -738,7 +738,7 @@ fn tomekeeper_unprepare_mode_unprepares_the_chosen_creature() {
     assert!(!is_prepared(&runner, tomekeeper));
 }
 
-/// CR 722.3a: in the prepare mode, a legal target with no prepare spell does
+/// CR 723.3a: in the prepare mode, a legal target with no prepare spell does
 /// not become prepared. Reach-guards: the prompt offered it and the effect
 /// resolved.
 #[test]
@@ -950,7 +950,7 @@ fn assert_event_referent_prepares_entering_creature(watcher_text: &str) {
     assert!(!is_prepared(&runner, bystander));
 }
 
-/// CR 608.2k + CR 603.6a + CR 722.3a: "that creature" is the creature that
+/// CR 608.2k + CR 603.6a + CR 723.3a: "that creature" is the creature that
 /// entered.
 ///
 /// DISCRIMINATION: the parser half is pinned by
@@ -963,7 +963,7 @@ fn become_prepared_event_referent_that_creature_prepares_entering_creature() {
     assert_event_referent_prepares_entering_creature(ETB_THAT_CREATURE);
 }
 
-/// CR 608.2k + CR 603.6a + CR 722.3a: the bare pronoun "it" names the same
+/// CR 608.2k + CR 603.6a + CR 723.3a: the bare pronoun "it" names the same
 /// object.
 ///
 /// DISCRIMINATION: this text already parsed to `TriggeringSource`; with the
@@ -973,7 +973,7 @@ fn become_prepared_event_referent_it_prepares_entering_creature() {
     assert_event_referent_prepares_entering_creature(ETB_IT);
 }
 
-/// CR 722.3a: an entering creature without a prepare spell is skipped. Paired
+/// CR 723.3a: an entering creature without a prepare spell is skipped. Paired
 /// in the same game: an eligible creature entering under the same watcher
 /// becomes prepared.
 #[test]
@@ -1009,7 +1009,7 @@ fn become_prepared_event_referent_ineligible_entering_creature_is_skipped() {
     assert!(!is_prepared(&runner, watcher));
 }
 
-/// CR 722.3b + CR 608.2k + CR 508.1m: "that creature" in an attack trigger is
+/// CR 723.3b + CR 608.2k + CR 508.1m: "that creature" in an attack trigger is
 /// the attacking creature; only it loses the designation.
 ///
 /// DISCRIMINATION: attack events are seeded into `ability.targets`, so this test
@@ -1068,7 +1068,7 @@ fn become_unprepared_event_referent_attacker_loses_designation() {
     assert!(is_prepared(&runner, bystander));
 }
 
-/// CR 400.7 + CR 608.2k + CR 722.3b: the attack trigger is left on the stack and
+/// CR 400.7 + CR 608.2k + CR 723.3b: the attack trigger is left on the stack and
 /// the attacker is blinked and re-prepared (it "enters prepared") before the
 /// trigger resolves. The stale unprepare names the attacker that was declared,
 /// not the new object at the same `ObjectId`, so the returned creature keeps
@@ -1156,7 +1156,7 @@ fn become_unprepared_event_referent_ignores_a_blinked_attacker() {
     );
 }
 
-/// CR 608.2k + CR 603.2 + CR 722.3a: "that creature" in a "becomes tapped"
+/// CR 608.2k + CR 603.2 + CR 723.3a: "that creature" in a "becomes tapped"
 /// trigger is the creature that became tapped (here by attacking), not the
 /// trigger's source.
 ///
@@ -1214,7 +1214,7 @@ fn become_prepared_event_referent_unseeded_event_prepares_the_tapped_creature() 
     assert!(!is_prepared(&runner, bystander));
 }
 
-/// CR 400.7 + CR 608.2k + CR 722.3a: the tap trigger is left on the stack and
+/// CR 400.7 + CR 608.2k + CR 723.3a: the tap trigger is left on the stack and
 /// the tapped creature is blinked (battlefield -> exile -> battlefield, as
 /// Momentary Blink does) before it resolves. The returned creature is a new
 /// object with no relation to the one that became tapped, so the stale trigger

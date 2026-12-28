@@ -11567,7 +11567,7 @@ impl DelveWitness {
                 // CR 104.4b: monotone loop-decision tally; only a difference between reads counts.
                 || path == "/loop_decision_tally"
                 || path.starts_with("/loop_decision_tally/")
-                // CR 601.2a + CR 733.1: monotone spell-announcement counter; an
+                // CR 601.2a + CR 734.1: monotone spell-announcement counter; an
                 // undone announcement's id is never reminted.
                 || path == "/next_spell_announcement"
                 // Layer-pass caches derived from printed characteristics.
@@ -11591,7 +11591,7 @@ impl DelveWitness {
     }
 }
 
-/// CR 601.2h + CR 733.1: selecting delve cards moves nothing, so a cancelled
+/// CR 601.2h + CR 734.1: selecting delve cards moves nothing, so a cancelled
 /// cast leaves the game exactly as it was before the cast: no zone-change row,
 /// no battlefield entry, no death, no descend mark, no journal entry.
 #[test]

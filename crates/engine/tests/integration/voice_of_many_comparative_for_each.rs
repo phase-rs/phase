@@ -115,7 +115,7 @@ fn voice_of_many_ignores_an_opponent_who_left_the_game() {
     assert_eq!(hand_sizes(&runner)[..3], [1, 0, 0]);
 }
 
-/// CR 714.2b + CR 714.3c + CR 608.2h: the third lore counter triggers chapter III. P1 (0) and
+/// CR 715.2b + CR 715.3c + CR 608.2h: the third lore counter triggers chapter III. P1 (0) and
 /// P2 (1) control fewer creatures than P0 (2), P3 (2) ties: two cards for each of
 /// two opponents.
 #[test]

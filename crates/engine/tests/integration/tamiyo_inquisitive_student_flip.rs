@@ -24,7 +24,7 @@
 //!
 //! CR 608.2c: "read the whole text ... apply the rules of English" — the
 //! anaphor "her" binds to the named antecedent in the preceding clause.
-//! CR 712.14a: a double-faced card put onto the battlefield transformed enters
+//! CR 712.11a: a double-faced card put onto the battlefield transformed enters
 //! with its back face up.
 //! CR 603.2: the third-draw trigger fires only on the third draw of the turn.
 

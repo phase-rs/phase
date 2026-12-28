@@ -1222,7 +1222,7 @@ pub(crate) enum ImperativeFamilyAst {
     VentureIntoDungeon,
     /// CR 701.49d: "venture into the Undercity"
     VentureIntoUndercity,
-    /// CR 725: "take the initiative"
+    /// CR 727: "take the initiative"
     TakeTheInitiative,
     /// CR 701.31c: An ability instructs a player to planeswalk (TARDIS, Start
     /// the TARDIS, TARDIS Bay). Resolves to a no-op outside a Planechase game
@@ -1822,7 +1822,7 @@ pub(crate) enum TargetedImperativeAst {
     ControlNextTurn {
         target: TargetFilter,
         grant_extra_turn_after: bool,
-        /// CR 723.1 / CR 723.2: full-turn vs next-combat-phase control window.
+        /// CR 724.1 / CR 724.2: full-turn vs next-combat-phase control window.
         window: ControlWindow,
     },
     /// Earthbend: animate target land into a creature with haste (emits Earthbend event).
@@ -2319,7 +2319,7 @@ pub(crate) enum PutImperativeAst {
         enters_under: EntersUnderSpec,
         /// CR 603.6d: "enters tapped" — enters the battlefield tapped.
         enter_tapped: bool,
-        /// CR 712.14a: "transformed" — enters with its back face up.
+        /// CR 712.11a: "transformed" — enters with its back face up.
         enter_transformed: bool,
         /// CR 508.4: "tapped and attacking [<player_phrase>]" — the moved
         /// object enters the battlefield as an attacking creature (without
