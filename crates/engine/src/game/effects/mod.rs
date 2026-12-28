@@ -14019,7 +14019,7 @@ fn effect_fields_read_filter_population(
             has_filter(player_a) || has_filter(player_b)
         }
         Effect::GiveControl { target, recipient } => has_filter(target) || has_filter(recipient),
-        Effect::RemoveFromCombat { target } => has_filter(target),
+        Effect::RemoveFromCombat { target, .. } => has_filter(target),
         Effect::BecomeBlocked { target } => has_filter(target),
         Effect::ReselectAttackTarget { target } => has_filter(target),
         Effect::SetSchemeInMotion { target } => has_filter(target),
