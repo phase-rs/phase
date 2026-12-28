@@ -13,7 +13,8 @@ jobs:
     timeout-minutes: 60
     env:
       PHASE_CHANNEL: preview
-      PHASE_ENGINE_FINGERPRINT: 0123456789abcdef
+      PHASE_ENGINE_FINGERPRINT: 53b9c5064e09185c
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,10 +51,22 @@ jobs:
         run: |
           ./phase-server --version || true
           ./phase-server --help | head -40
-      - name: Start for 20 seconds
+      - name: Compare with the published Mac build
+        run: |
+          curl -fsS --retry 3 -o published https://data.phase-rs.dev/desktop/preview-server/53b9c5064e09185c/52156463663-1/phase-server-aarch64-apple-darwin
+          for f in published phase-server; do
+            echo "== $f"; ls -l "$f"; otool -L "$f"; otool -l "$f" | grep -A4 LC_BUILD_VERSION
+          done
+      - name: Serve and answer a health check
         run: |
           mkdir data
-          PHASE_DATA_DIR="$PWD/data" ./phase-server > server.log 2>&1 & pid=$!
-          sleep 20
-          if kill -0 "$pid" 2>/dev/null; then echo "still running"; kill "$pid"; else wait "$pid" || echo "exit code $?"; fi
-          head -60 server.log
+          ./phase-server --port 9374 --data-dir "$PWD/data" > server.log 2>&1 & pid=$!
+          ok=""
+          for _ in $(seq 60); do
+            if curl -fsS -m 2 http://127.0.0.1:9374/health; then ok=1; break; fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          echo; ls -l data; tail -40 server.log
+          test -n "$ok"
+          kill "$pid"
