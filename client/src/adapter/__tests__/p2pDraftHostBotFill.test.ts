@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftKind, DraftProcedure, MultiplayerSeatDescriptor, PackDistribution } from "../draft-adapter";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
 vi.mock("../draft-adapter", async (importOriginal) => ({
@@ -115,6 +115,7 @@ describe("P2PDraftHost bot fill dispatches on the host's request, not a per-kind
     // `p2pDraftHostWinstonBots.test.ts` owns that load's own two-sided test.
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => procedure),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({ pack_count: procedure.packs_per_player })),
       createMultiplayerDraft,
       getViewForSeat,
       loadCardDatabase: vi.fn(async () => 0),

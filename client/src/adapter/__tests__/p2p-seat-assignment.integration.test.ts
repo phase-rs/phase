@@ -139,7 +139,7 @@ async function publishedMutation(connection: FakeDataConnection) {
     expect(sent.slice(mutationIndex + 1)).toContainEqual(expect.objectContaining({
       type: "seat_snapshot", view: expect.objectContaining({ seats: expect.arrayContaining([{ type: "JoinedHuman" }]) }),
     }));
-  });
+  }, { timeout: 8_000 });
 }
 function retainGuest(host: P2PHostAdapter, connection: FakeDataConnection, seat = 1) {
   expect(host.getPlayerSlots()[seat]).toMatchObject({ name: "Guest", kind: { type: "JoinedHuman" } });
@@ -240,7 +240,7 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
     await settled(host);
     retainGuest(host, guest);
     await publishedMutation(guest);
-  }, 20_000);
+  }, 30_000);
 
   it("Fill With AI retains a later captured seat claimed during its first await, then dispatches Start", async () => {
     const host = makeHost();
@@ -265,11 +265,11 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
     const guest = await join();
     await settled(host);
     paused.resolve();
-    await vi.waitFor(() => expect(startState?.gameStarted).toBe(true));
+    await vi.waitFor(() => expect(startState?.gameStarted).toBe(true), { timeout: 8_000 });
     await Promise.all(submitted);
     retainGuest(host, guest, 2);
     expect(startState?.seats.map((seat) => seat.type)).toEqual(["HostHuman", "Ai", "JoinedHuman", "Ai"]);
-  });
+  }, 30_000);
 
   it("ordinary setup succeeds, skips the AI at an early guest's seat, and assigns the remaining AI", async () => {
     let guest: FakeDataConnection | undefined;

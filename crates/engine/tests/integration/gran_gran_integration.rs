@@ -195,8 +195,10 @@ fn gran_gran_taps_trigger_draws_before_discard_choice() {
         state,
         &[GameEvent::PermanentTapped {
             object_id: gran_gran,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         }],
     );
     assert_eq!(state.stack.len(), 1);

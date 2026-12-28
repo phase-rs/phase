@@ -17,6 +17,29 @@ export function scrollportRect(element: Element): DOMRect {
     element.clientWidth * sx, element.clientHeight * sy);
 }
 
+/** The part of the window `element` can be seen in: the client boxes of the
+ *  scrollports around it, intersected, on both axes. */
+export function scrollportClip(element: Element): PresentingBounds {
+  let left = 0;
+  let top = 0;
+  let right = window.innerWidth;
+  let bottom = window.innerHeight;
+  // A fitted creature row that has to scroll is marked only by its inline style.
+  const scrollports = `${ARROW_SCROLLPORTS}, [data-battlefield-row][style*="overflow-y"]`;
+  for (
+    let scroller = element.parentElement?.closest(scrollports) ?? null;
+    scroller;
+    scroller = scroller.parentElement?.closest(scrollports) ?? null
+  ) {
+    const band = scrollportRect(scroller);
+    left = Math.max(left, band.left);
+    top = Math.max(top, band.top);
+    right = Math.min(right, band.right);
+    bottom = Math.min(bottom, band.bottom);
+  }
+  return { left, top, right: Math.max(left, right), bottom: Math.max(top, bottom) };
+}
+
 /** Clip an anchor to its scrollports. Pass a captured box for a card already
  * moving away from its home. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.

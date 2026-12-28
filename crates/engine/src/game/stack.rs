@@ -116,6 +116,8 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
     // them, including one that paused for a replacement or copy choice.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2c: so does the chosen card name.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: so do the coin-flip results.
     state.coin_flips_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
@@ -203,6 +205,15 @@ pub(super) fn abandon_active_resolution_carrier(
 ) {
     super::priority::clear_priority_passes(state);
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
+    // CR 614.11a + CR 800.4a: the rest of a draw's replacement waits on top of that
+    // draw, and both are this family's.
+    if matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::AbilityContinuation(_))
+    ) && state.resolution_stack.interrupted_draw().is_some()
+    {
+        state.abandon_active_replacement_tails();
+    }
     // An owner drain whose chain raised no child is the active frame at its own
     // prompt.
     if matches!(
@@ -837,6 +848,7 @@ pub(crate) fn clear_stack_with_entry_tables(state: &mut GameState) {
     state.stack_paid_facts.clear();
     state.stack_trigger_event_batches.clear();
     state.stack_trigger_firings.clear();
+    state.trigger_placements.forget_all();
 }
 
 /// Takes the firing classification coupled to a stack entry.
@@ -893,8 +905,9 @@ fn remove_stack_entry_at_unobserved(
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
+    state.trigger_placements.forget(entry.id);
 
-    // CR 733: journal once ALL THREE removals have settled, so the record
+    // CR 733: journal once every per-entry removal has settled, so the record
     // describes a stack the entry has already left. An out-of-range index is the
     // one case that journals nothing — `?` returns above, because no mutation
     // happened at all.
@@ -1091,6 +1104,7 @@ pub fn apply_resolved_stack_removal(
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
+    state.trigger_placements.forget(entry.id);
     Ok(())
 }
 
@@ -1135,6 +1149,7 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
         state.stack_paid_facts.remove(&entry_id);
         state.stack_trigger_event_batches.remove(&entry_id);
         let firing = take_stack_trigger_firing(state, &entry);
+        state.trigger_placements.forget(entry_id);
         PoppedStackEntry {
             entry,
             stack_index,
@@ -1258,6 +1273,7 @@ pub fn apply_resolved_uncommitted_trigger_removal(
         state
             .stack_trigger_firings
             .remove(&command.consumed_entry_id);
+        state.trigger_placements.forget(command.consumed_entry_id);
     }
     Ok(())
 }
@@ -1778,6 +1794,22 @@ pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) ->
         .get(&entry.id)
         .filter(|obj| obj.zone == Zone::Stack)
         .map_or(entry.controller, |obj| obj.controller)
+}
+
+/// CR 707.10 + CR 707.12: whether a stack entry is a spell that no card
+/// represents — a copied spell (CR 707.10) or a cast copy of a card (CR 707.12).
+/// Asked of spells only; an ability of a token is no copy.
+///
+/// The single authority for the identity: [`group_key`] keeps two entries apart
+/// on it and `derived_views::stack_entry_detail` publishes it as `is_copy`, so a
+/// cast copy never coalesces with the card whose name, targets and payment it
+/// shares.
+pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
+    matches!(entry.kind, StackEntryKind::Spell { .. })
+        && state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|object| !object.is_represented_by_a_card())
 }
 
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
@@ -2933,6 +2965,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 706.4 + CR 608.2c: the individual die results a roll instruction
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
+    // chosen outside its own resolution.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: likewise the coin-flip results.
     state.coin_flips_this_resolution.clear();
 
@@ -7579,6 +7614,9 @@ struct StackGroupKey {
     target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
+    /// CR 707.10 + CR 707.12: a copy spell never coalesces with the card it
+    /// copies, even when every other display fact is identical.
+    is_copy: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
     /// CR 701.20a: the public names of the cards this entry keeps revealed.
     revealed: Vec<String>,
@@ -7642,6 +7680,7 @@ fn group_key(
         target_currency,
         paid,
         is_pending: effective_ability.is_pending,
+        is_copy: is_spell_copy(state, entry),
         provenance,
         revealed: revealed.get(&entry.id).cloned().unwrap_or_default(),
     }
@@ -9644,6 +9683,7 @@ mod tests {
         ability.set_trigger_source_recursive(source_context);
 
         let trigger_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: predator,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -11293,12 +11333,14 @@ mod tests {
         };
         for (idx, trigger_event) in [
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
                 damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -12781,6 +12823,7 @@ mod tests {
 
         fn life_event(player_id: PlayerId, amount: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -13313,6 +13356,7 @@ mod tests {
 
             state.pending_combat_lifelink =
                 Some(Box::new(crate::types::game_state::PendingCombatLifelink {
+                    damage_batch_id: Default::default(),
                     remaining: std::collections::VecDeque::from(vec![
                         crate::types::game_state::PendingLifelinkGain {
                             controller: PlayerId(0),
@@ -13498,6 +13542,7 @@ mod tests {
 
         fn reported_life_changed(amount: i32, total: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: crate::types::events::LifeChangePosition::Later,
                 player_id: PlayerId(0),
                 amount,
                 new_total: crate::types::events::LifeTotalReading(Some(
@@ -13567,6 +13612,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -13626,6 +13674,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -19105,6 +19156,7 @@ mod tests {
         // combat-damage trigger event (amount 6). Match-count is None so the
         // die slot is what the cascade must read.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,

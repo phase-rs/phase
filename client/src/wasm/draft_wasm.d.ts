@@ -17,6 +17,14 @@ export function advance_draft_clock(owner: number, now_ms: bigint): any;
 export function all_picks_submitted(): boolean;
 
 /**
+ * The engine's projection and signed impact of committing candidate pack
+ * card(s) and any activated draft-effect card(s) onto a pool
+ * (`draft_core::workspace::analyze_pick_preview`), read against the installed
+ * card database. Stateless with respect to any draft session.
+ */
+export function analyze_pick_preview(request_json: string): any;
+
+/**
  * The engine's classification and statistics for a workspace's Deck
  * (`draft_core::workspace::analyze_workspace_deck`), read against the
  * installed card database. Stateless with respect to any draft session.
@@ -130,6 +138,8 @@ export function companion_has_drafted_copy_outside_deck(pool_names_json: string,
  * for seat 0.
  */
 export function create_multiplayer_draft(pool_input_json: string, seats_json: string, kind: number, seed: number, draft_code: string, tournament_format: string, pod_policy: string, difficulty: number, settings_json?: string | null): any;
+
+export function draft_lobby_metadata(pool_input_json: string, kind: number, pod_policy: string): any;
 
 /**
  * The engine-owned per-kind axes for a numeric draft kind. The display layer
@@ -618,6 +628,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly advance_draft_clock: (a: number, b: bigint) => [number, number, number];
     readonly all_picks_submitted: () => [number, number, number];
+    readonly analyze_pick_preview: (a: number, b: number) => [number, number, number];
     readonly analyze_workspace_deck: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action_at: (a: number, b: number, c: number, d: bigint) => [number, number, number];
@@ -628,6 +639,7 @@ export interface InitOutput {
     readonly check_restorable_draft_session: (a: number, b: number) => any;
     readonly companion_has_drafted_copy_outside_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly create_multiplayer_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number];
+    readonly draft_lobby_metadata: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly draft_procedure: (a: number, b: number, c: number) => [number, number, number];
     readonly export_draft_session: () => [number, number, number, number];
     readonly export_local_fifo_session: (a: number) => [number, number, number, number];

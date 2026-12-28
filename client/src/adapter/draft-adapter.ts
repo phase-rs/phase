@@ -46,6 +46,9 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** CR 205.4c: engine-owned land classification of a resolved card. */
+export type DraftWorkspaceLandKind = "basic" | "nonbasic" | "nonland";
+
 /** Engine-authoritative visibility state for `DraftLogView` (`draft_core::view::DraftLogVisibility`). */
 export type DraftLogVisibility =
   | "OwnSeatUntilComplete"
@@ -104,6 +107,8 @@ export interface DraftCardInstance {
   colors: string[];
   cmc: number;
   type_line: string;
+  /** CR 205.4c: engine-owned land classification carried on the drafted copy. */
+  land_kind?: DraftWorkspaceLandKind;
   draft_effect?: "additional_pick";
 }
 
@@ -434,6 +439,19 @@ const DRAFT_KIND_WIRE_NUMBER: Record<Exclude<DraftKind, "Quick">, number> = {
 /** The discriminant of a set layout, without its payload. Mirrors the Rust
  *  `SetLayoutKind`. */
 export type SetLayoutKind = "UniformByRound" | "Chaos";
+
+// @sync-with: crates/draft-core/src/types.rs
+/** Engine-derived pick-clock classification for a draft lobby or session. */
+export type PickClockClassification = "Timed" | "Untimed" | "Inapplicable";
+
+// @sync-with: crates/draft-wasm/src/lib.rs
+/** Engine-owned pre-start lobby projection for a P2P pod. */
+export interface DraftLobbyMetadata {
+  source: DraftSourceView;
+  pack_count: number;
+  pack_set_codes: string[];
+  pick_clock: PickClockClassification;
+}
 
 export interface DraftProcedure {
   pod_size: number;
@@ -1344,6 +1362,11 @@ export interface DraftPlayerViewFields {
   tournament_format: TournamentFormat;
   pod_policy: PodPolicy;
   /**
+   * Engine-published effective pick-clock classification. Absent on views from
+   * older peers or legacy-barrier views without an attached host clock.
+   */
+  pick_clock?: PickClockClassification;
+  /**
    * Engine-published procedure fact: whether a submitted deck faces in-session
    * rounds (`TournamentPairings`) or the pod completes after deckbuilding
    * (`CompleteImmediately`, Commander Draft). Optional because hosts predating
@@ -1534,12 +1557,30 @@ export interface DraftWorkspacePolicyRequest {
   addable_cards: string[];
   grantable_commander_fillers: GrantableCommanderFiller[];
   virtual_copies: DraftWorkspaceVirtualCopy[];
+  /** The names of the drafted copies in the Deck, one entry per copy. */
+  drafted_deck: string[];
+  /**
+   * CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+   * `"basic"`, forwarded from the drafted copies on the view so a P2P guest or
+   * offline workspace recognizes importable basics before loading card data.
+   */
+  deck_basic_lands?: string[];
 }
 
 export interface DraftWorkspaceAdditionCapacity {
   name: string;
   /** Already bounded by `remaining_materialization`. */
   remaining: number;
+}
+
+/** The Deck's copies of one name, drafted and added together. */
+export interface DraftWorkspaceDeckCount {
+  name: string;
+  count: number;
+  /** CR 205.4c: `"basic"` when classified by the drafted copy's `land_kind`,
+   *  the installed card database's off-stack card type, or the printed basic
+   *  fallback; otherwise `null`. */
+  land_kind: DraftWorkspaceLandKind | null;
 }
 
 /**
@@ -1552,6 +1593,8 @@ export interface DraftWorkspacePolicy {
   remaining_materialization: number;
   virtual_deck_only_ids: string[];
   remove_virtual_ids: string[];
+  /** Every name in the Deck, in name order, whatever the event lets a player add. */
+  deck_counts: DraftWorkspaceDeckCount[];
 }
 
 export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
@@ -1620,6 +1663,9 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  /** Colored mana this land can produce as far as the card alone tells, WUBRG
+   *  (the scope of `color_sources`); `null` when unresolved. */
+  mana_colors: boolean[] | null;
   spell_stack: { row: number; column: number } | null;
 }
 
@@ -1647,6 +1693,16 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
+  /**
+   * Lands able to produce each color of mana as far as each card alone tells,
+   * WUBRG. A color the card names under a condition counts (River of Tears).
+   * Mana from a triggered ability (Crumbling Vestige) and a color the card
+   * leaves to other cards, a commander or other game state (Reflecting Pool,
+   * Command Tower) do not, so a display states that scope beside the counts.
+   */
+  color_sources: number[];
+  /** Cards of each color across the analyzed set (multicolor counts once per color). */
+  color_counts?: DraftPoolColorCounts;
 }
 
 export interface DraftWorkspaceDeckAnalysis {
@@ -1667,6 +1723,43 @@ export interface DraftWorkspaceDeckAnalysis {
   land_ids: string[];
 }
 
+/** Signed card-count delta per WUBRG color (`draft_core::workspace::DraftPoolColorDeltas`). */
+export interface DraftPoolColorDeltas {
+  white: number;
+  blue: number;
+  black: number;
+  red: number;
+  green: number;
+}
+
+/** Signed count delta for one workspace section (`draft_core::workspace::DraftWorkspaceSectionDelta`). */
+export interface DraftWorkspaceSectionDelta {
+  kind: DraftWorkspaceDeckSectionKind;
+  delta: number;
+}
+
+/** Engine-computed signed impact of committing a candidate pick (`draft_core::workspace::DraftPickPreviewImpact`). */
+export interface DraftPickPreviewImpact {
+  curve_deltas: number[];
+  section_deltas: DraftWorkspaceSectionDelta[];
+  color_deltas: DraftPoolColorDeltas;
+  mean_mana_value: number;
+  mean_mana_value_delta: number;
+}
+
+/** Request to project a candidate pick onto a pool (`draft_core::workspace::DraftPickPreviewRequest`). */
+export interface DraftPickPreviewRequest {
+  pool: DraftCardInstance[];
+  candidate_cards: DraftCardInstance[];
+  activated_effect_ids: string[];
+}
+
+/** Engine projection of a candidate pick against the current pool (`draft_core::workspace::DraftPickPreviewAnalysis`). */
+export interface DraftPickPreviewAnalysis {
+  projected: DraftWorkspaceDeckAnalysis | null;
+  impact: DraftPickPreviewImpact | null;
+}
+
 /** Mirrors `draft_core::workspace::DraftWorkspaceDeckSectionKind`. */
 export type DraftWorkspaceDeckSectionKind = "creatures" | "noncreature_spells" | "lands" | "unresolved";
 
@@ -1679,6 +1772,8 @@ export interface DraftWorkspaceDeckRow {
   mana_value: number | null;
   colors: string[];
   land_kind: "basic" | "nonbasic" | "nonland" | null;
+  /** As `DraftWorkspaceAddition.mana_colors`. */
+  mana_colors: boolean[] | null;
 }
 
 /** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
@@ -1767,9 +1862,9 @@ export function workspacePolicyPrepared(): boolean {
 }
 
 /**
- * The engine's workspace policy for `request`, or `null` while the draft engine
- * is not prepared. Stateless: it reads no session and no card database, so it
- * runs outside the operation queue.
+ * Resolve workspace policy synchronously. Returns `null` until draft WASM is
+ * prepared. Basic-land classification uses the installed card database when
+ * available.
  */
 export function resolveWorkspacePolicy(
   request: DraftWorkspacePolicyRequest,
@@ -1838,6 +1933,25 @@ export async function analyzeWorkspaceDeck(
       lease.loadCardDatabase(database);
     }
     return lease.analyzeWorkspaceDeck(request);
+  });
+}
+
+/**
+ * Project committing candidate pack card(s) (and any activated draft-effect
+ * cards their abilities return to the pack) onto the drafter's pool, returning
+ * the projected analysis and engine-computed signed deltas.
+ */
+export async function analyzePickPreview(
+  request: DraftPickPreviewRequest,
+): Promise<DraftPickPreviewAnalysis> {
+  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
+  const database = loaded ? null : await fetchDraftCardDatabase();
+  return withDraftEngineOperation((lease) => {
+    if (!lease.cardDatabaseLoaded()) {
+      if (database === null) throw new Error("Card database is not loaded");
+      lease.loadCardDatabase(database);
+    }
+    return lease.analyzePickPreview(request);
   });
 }
 
@@ -2051,6 +2165,11 @@ export class DraftEngineOperationLease {
   analyzeWorkspaceDeck(request: DraftWorkspaceDeckRequest): DraftWorkspaceDeckAnalysis {
     this.assertActive();
     return this.wasm.analyze_workspace_deck(JSON.stringify(request)) as DraftWorkspaceDeckAnalysis;
+  }
+
+  analyzePickPreview(request: DraftPickPreviewRequest): DraftPickPreviewAnalysis {
+    this.assertActive();
+    return this.wasm.analyze_pick_preview(JSON.stringify(request)) as DraftPickPreviewAnalysis;
   }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */
@@ -2769,6 +2888,19 @@ export class DraftEngineOperationLease {
     ) as DraftProcedure;
   }
 
+  draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): DraftLobbyMetadata {
+    this.assertActive();
+    return this.wasm.draft_lobby_metadata(
+      JSON.stringify(poolInput),
+      DRAFT_KIND_WIRE_NUMBER[kind],
+      podPolicy,
+    ) as DraftLobbyMetadata;
+  }
+
   applyActionAndGetHostView(actionJson: string): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
@@ -3171,6 +3303,18 @@ export class DraftAdapter {
     tournamentFormat: TournamentFormat,
   ): Promise<DraftProcedure> {
     return this.execute((lease) => lease.draftProcedure(kind, tournamentFormat), "stateless");
+  }
+
+  /** Engine-owned pre-start lobby projection for a P2P pod. */
+  async draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): Promise<DraftLobbyMetadata> {
+    return this.execute(
+      (lease) => lease.draftLobbyMetadata(poolInput, kind, podPolicy),
+      "stateless",
+    );
   }
 
   async submitPickWithDraftEffectForSeat(

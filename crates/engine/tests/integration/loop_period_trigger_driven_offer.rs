@@ -573,10 +573,10 @@ fn board_b_is_offered_at_its_base_window_with_its_target_answers() {
     );
 }
 
-/// The AI's candidates at Board A's offer, which names no winner, hold no declaration, so its one
-/// legal answer is the decline.
+/// The AI's candidates at Board A's offer, which names no winner and states no take of its own,
+/// are the declare at the offered count beside the decline (CR 732.2a).
 #[test]
-fn the_ai_answers_a_trigger_driven_offer_naming_no_winner_with_the_decline() {
+fn the_ai_is_shown_a_trigger_driven_offer_naming_no_winner_at_its_offered_count() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };
@@ -591,17 +591,21 @@ fn the_ai_answers_a_trigger_driven_offer_naming_no_winner_with_the_decline() {
         ),
         "reach: the offer names no winner"
     );
+    let expected = vec![
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1000),
+            template: None,
+        },
+        GameAction::DeclineShortcut,
+    ];
     assert_eq!(
         engine::ai_support::candidate_actions(state)
             .into_iter()
             .map(|candidate| candidate.action)
             .collect::<Vec<_>>(),
-        vec![GameAction::DeclineShortcut]
+        expected
     );
-    assert_eq!(
-        engine::ai_support::legal_actions(state),
-        vec![GameAction::DeclineShortcut]
-    );
+    assert_eq!(engine::ai_support::legal_actions(state), expected);
 }
 
 /// Each apply evaluates the loop shortcut at most once, through the take and on to the next window
