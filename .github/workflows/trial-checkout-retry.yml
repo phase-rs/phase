@@ -1,0 +1,64 @@
+name: Trial checkout retry
+on:
+  push:
+    branches: [ci/retry-stalled-checkouts]
+permissions:
+  contents: read
+jobs:
+  # git is killed partway through a real full-history download.
+  killed-mid-download:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome == 'failure'
+        with:
+          fetch-depth: 0
+      - shell: bash
+        run: |
+          echo "first=${{ steps.checkout.outcome }} head=$(git rev-parse HEAD) commits=$(git rev-list --count HEAD) dirty=$(git status --porcelain | wc -l)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fsck --connectivity-only
+  # The first fetch hangs without sending anything; git ignores SIGINT and SIGTERM.
+  hung-fetch:
+    strategy:
+      fail-fast: false
+      matrix:
+        hangs: [0, 1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          mkdir "$RUNNER_TEMP/bin"; echo ${{ matrix.hangs }} > "$RUNNER_TEMP/left"
+          cat > "$RUNNER_TEMP/bin/git" <<'G'
+          #!/bin/bash
+          for a in "$@"; do
+            if [ "$a" = fetch ] && [ "$(cat "$RUNNER_TEMP/left")" -gt 0 ]; then
+              echo 0 > "$RUNNER_TEMP/left"; trap '' INT TERM
+              for i in $(seq 600); do sleep 1; done
+            fi
+          done
+          exec /usr/bin/git "$@"
+          G
+          chmod +x "$RUNNER_TEMP/bin/git"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: again
+        if: steps.checkout.outcome == 'failure'
+      - run: |
+          echo "hangs=${{ matrix.hangs }} first=${{ steps.checkout.outcome }} retry=${{ steps.again.outcome }}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"; test -z "$(git status --porcelain)"
+          test "${{ steps.again.outcome }}" = "${{ matrix.hangs == 0 && 'skipped' || 'success' }}"
