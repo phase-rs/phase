@@ -115,7 +115,7 @@ jobs:
     env:
       PHASE_CHANNEL: preview
       PHASE_ENGINE_FINGERPRINT: ${{ inputs.fingerprint }}
-      # rustc's own default for aarch64-apple-darwin. zig would target macOS 13.
+      # rustc's own default for aarch64-apple-darwin; zig 0.16 defaults to 13.0.
       # The other targets ignore it.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     strategy:
