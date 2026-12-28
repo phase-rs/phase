@@ -186,7 +186,7 @@ export const LogEntry = memo(function LogEntry({
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
   const boardNames = useMultiplayerStore((s) => s.playerNames);
   // Use only the first card named by the row, never the live object or a later card.
-  // A token reference is not a printed-card name lookup: leave those rows text-only.
+  // A token row passes the reference the engine logged, so its picture is the token's own art.
   const card = resolution || presentation.visibility === "HiddenInformation"
     ? undefined
     : entry.segments.find((segment) => segment.type === "CardName");
