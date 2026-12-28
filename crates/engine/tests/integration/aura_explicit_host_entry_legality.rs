@@ -226,7 +226,21 @@ fn boonweaver_search(
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     (runner, giant, ids, events)
+}
+
+/// Chooses to search every listed zone (CR 608.2d).
+fn search_every_zone(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { .. }
+        ),
+        "the zone choice must open; waiting_for = {:?}",
+        runner.state().waiting_for
+    );
+    act(runner, GameAction::ChooseBranch { index: 0 }, events);
 }
 
 fn choose_search(runner: &mut GameRunner, pick: ObjectId, events: &mut Vec<GameEvent>) {
@@ -711,6 +725,7 @@ fn runed_crown_rune_of_might_enters_attached_to_equipment() {
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     choose_search(&mut runner, rune, &mut events);
 
     assert_settled(&runner);
@@ -1855,6 +1870,7 @@ fn lattice_giant(extra: Extra) -> (GameRunner, ObjectId, ObjectId, Vec<GameEvent
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     (runner, giant, pacifism, events)
 }
 
