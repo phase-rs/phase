@@ -63817,7 +63817,10 @@ fn parse_effect_chain_ir_body(
                     non_absorbed
                         .iter()
                         .any(|c| sequence::effect_wraps_copy_spell(&effective_effect_of(c)))
-                        .then_some(ContinuationAst::CopyMayRetarget { all_copies })
+                        .then_some(ContinuationAst::CopyRetarget {
+                            permission: CopyRetargetPermission::MayChooseNewTargets,
+                            all_copies,
+                        })
                 })
                 .or_else(|| {
                     // CR 116.2c + CR 608.2c: "You may pay {W} to end this effect"

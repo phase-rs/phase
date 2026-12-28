@@ -10267,7 +10267,8 @@ fn resolve_optional_effect_decision_step(
         && (!accepted_conjunction_commits(state, &ability)
             || optional_payment_is_unaffordable(state, &ability)
             || life::optional_loss_is_infeasible(state, &ability, None)
-            || become_copy::linked_copy_is_infeasible(state, &ability, None))
+            || become_copy::linked_copy_is_infeasible(state, &ability, None)
+            || copy_spell::specified_copy_is_infeasible(state, &ability, None))
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -24610,6 +24611,10 @@ fn optional_instruction_is_infeasible(
     pending: Option<&crate::types::game_state::StackEntry>,
 ) -> bool {
     match &ability.effect {
+        // CR 608.2d: An impossible copy cannot be chosen.
+        Effect::CopySpell { .. } => {
+            copy_spell::specified_copy_is_infeasible(state, ability, pending)
+        }
         Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
         // CR 608.2d: "you may choose a <card> in your hand" with no such card is
         // an impossible option. Hydrate event-context targets first, exactly as
@@ -35409,7 +35414,9 @@ fn resolve_chain_body(
         // CR 608.2d + CR 608.2c: an impossible pick is a declined option, so its
         // "If you do" follow-ups are treated as not performed.
         || is_mandatory_direct_zone_pick(&ability.effect)
-        || become_copy::linked_copy_filter(ability).is_some();
+        || become_copy::linked_copy_filter(ability).is_some()
+        // CR 707.10e: a copy whose specified target is illegal can't be made.
+        || ability.effect.specified_copy_target().is_some();
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
     // through would let the resolver sacrifice the short pool and run the
@@ -36895,6 +36902,15 @@ fn resolve_chain_body(
                         // zero against `total_iterations`). The drain driver
                         // owns iteration accounting via `next_iteration`.
                         let mut resume_ability = effective.clone();
+                        // CR 707.10c: once only the replacement's extra copies remain,
+                        // each still gets its own choice of new targets.
+                        if let (true, Effect::CopySpell { retarget, .. }) = (
+                            replacement_added_copy_start
+                                .is_some_and(|start| next_iteration >= start),
+                            &mut resume_ability.effect,
+                        ) {
+                            *retarget = CopyRetargetPermission::MayChooseNewTargets;
+                        }
                         resume_ability.repeat_for = None;
                         forget_pre_loop_object_choice(&mut resume_ability);
                         // CR 614.5: the copy-count replacement bonus is already

@@ -33451,6 +33451,13 @@ fn default_two_i32() -> i32 {
     2
 }
 
+/// CR 707.10e: The object named as the copy's target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyTargetReferent {
+    /// CR 400.7: The same permanent that supplied the trigger.
+    SourcePermanent,
+}
+
 /// CR 707.10c: Whether a copy effect grants its controller the choice to pick
 /// new targets for the copy. Only effects whose Oracle text states "you may
 /// choose new targets for the copy/copies" permit retargeting; a bare "copy"
@@ -33467,6 +33474,23 @@ pub enum CopyRetargetPermission {
     /// creatures"). No player choice — the member-driven `repeat_for` loop binds
     /// the target before the copy is created.
     RetargetEachCopyToIterationMember,
+    /// CR 707.10e: Every target must legally designate this object.
+    Specified { referent: CopyTargetReferent },
+}
+
+impl Effect {
+    /// CR 707.10e: The object a copy made by this effect must target, if any.
+    pub fn specified_copy_target(&self) -> Option<CopyTargetReferent> {
+        let Self::CopySpell { retarget, .. } = self else {
+            return None;
+        };
+        match retarget {
+            CopyRetargetPermission::Specified { referent } => Some(*referent),
+            CopyRetargetPermission::KeepOriginalTargets
+            | CopyRetargetPermission::MayChooseNewTargets
+            | CopyRetargetPermission::RetargetEachCopyToIterationMember => None,
+        }
+    }
 }
 
 /// CR 611.2c: Which of a donor object's abilities a resolution-time

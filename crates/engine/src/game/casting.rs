@@ -25417,20 +25417,7 @@ pub(super) fn keyword_spell_target_slot(
     object_id: ObjectId,
     controller: PlayerId,
 ) -> Option<TargetSelectionSlot> {
-    let (filter, effect_kind) = if let Some(filter) = aura_enchant_filter(state, object_id) {
-        // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
-        // (including Bestow) targets what its enchant ability can attach to.
-        (filter, EffectKind::Attach)
-    } else {
-        let obj = state
-            .objects
-            .get(&object_id)
-            .filter(|obj| obj.mutate_form.is_some())?;
-        // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
-        // with the same owner as the spell. It merges during resolution, not
-        // via an effect, so its slot displays the neutral Choose intent.
-        (mutate_target_filter(obj.owner), EffectKind::NoOp)
-    };
+    let (filter, effect_kind) = keyword_spell_target_filter(state, object_id)?;
     Some(TargetSelectionSlot {
         legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
         optional: false,
@@ -25438,6 +25425,22 @@ pub(super) fn keyword_spell_target_slot(
         effect_kind,
         effect_detail: TargetEffectDetail::None,
     })
+}
+
+// CR 115.1b + CR 115.1e: Casting and retargeting use the selected spell form.
+pub(super) fn keyword_spell_target_filter(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<(TargetFilter, EffectKind)> {
+    if let Some(filter) = aura_enchant_filter(state, object_id) {
+        // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
+        // (including Bestow) targets what its enchant ability can attach to.
+        return Some((filter, EffectKind::Attach));
+    }
+    // CR 702.140a: The mutating spell and its target must share an owner.
+    let obj = state.targeting_source_object(object_id)?;
+    obj.mutate_form.as_ref()?;
+    Some((mutate_target_filter(obj.owner), EffectKind::NoOp))
 }
 
 /// CR 601.2b + CR 601.2c + CR 601.2d: an X-dependent target set needs

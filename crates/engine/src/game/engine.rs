@@ -6015,7 +6015,8 @@ fn entry_announces(
     // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
     // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
     // most one entry projection per distinct Aura card, stopping once the pick's minimum can be
-    // chosen, and none when enough cards that aren't Auras can be).
+    // chosen, and none when enough cards that aren't Auras can be), or a `CopySpell` with a
+    // specified target (one state clone and one layer pass per probe).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
@@ -10704,20 +10705,23 @@ pub(super) fn resume_pending_continuation_if_priority(
 /// when such a frame is on top and the finished wait is `Priority`, the
 /// common priority boundary retires it and resumes the resolution beneath it
 /// (CR 608.2c); no player receives priority while that resolution is still
-/// following its instructions (CR 117.2e). Without that frame the boundary is
-/// not run here, so every other construction seam keeps its existing
-/// hand-off. Intermediate construction prompts are returned unchanged.
+/// following its instructions (CR 117.2e).
+///
+/// The same holds for a repeated instruction that such a construction paused
+/// (a copy made mid-loop triggers a "whenever you copy" ability that needs a
+/// target): its remaining iterations resume at this boundary.
 pub(super) fn finish_trigger_construction_at_priority_boundary(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     produced: WaitingFor,
 ) -> Result<WaitingFor, EngineError> {
-    let construction_held_completed_payment_frame = state
-        .active_repeated_optional_payment_frame()
-        .is_some_and(|frame| frame.pending.is_none());
+    let resume_resolution = state.active_repeat_for().is_some()
+        || state
+            .active_repeated_optional_payment_frame()
+            .is_some_and(|frame| frame.pending.is_none());
     let next = triggers::finish_trigger_construction_action(state, events, produced);
     state.set_waiting_for(next);
-    if construction_held_completed_payment_frame {
+    if resume_resolution {
         resume_pending_continuation_if_priority(state, events)?;
         if matches!(
             state.resolving_stack_outcome,
@@ -22137,6 +22141,48 @@ pub(crate) fn validate_retarget_submission(
     entry: &StackEntry,
     proposal: &RetargetProposal<'_>,
 ) -> Result<ResolvedAbility, EngineError> {
+    validate_target_assignment(state, entry, proposal, None)
+}
+
+/// CR 707.10e: Specify the same live object for every instance of “target”.
+pub(crate) fn mandatory_object_assignment(
+    state: &GameState,
+    entry: &StackEntry,
+    required: ObjectId,
+) -> Result<ResolvedAbility, EngineError> {
+    let ability = entry
+        .ability()
+        .ok_or_else(|| EngineError::InvalidAction("Copy has no targets".into()))?;
+    let bindings = crate::game::ability_utils::chain_retarget_slots(ability);
+    let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
+    if !crate::game::ability_utils::covers_declared_positions(ability, &slots) {
+        return Err(EngineError::InvalidAction(
+            "Incomplete copy target bindings".into(),
+        ));
+    }
+    let current: Vec<_> = bindings.iter().map(|b| b.current.clone()).collect();
+    let picks = vec![Some(TargetRef::Object(required)); slots.len()];
+    validate_target_assignment(
+        state,
+        entry,
+        &RetargetProposal {
+            scope: &RetargetScope::All,
+            current_targets: &current,
+            slots: &slots,
+            slot_pools: &[],
+            legal_new_targets: &[],
+            new_targets: &picks,
+        },
+        Some(required),
+    )
+}
+
+fn validate_target_assignment(
+    state: &GameState,
+    entry: &StackEntry,
+    proposal: &RetargetProposal<'_>,
+    required: Option<ObjectId>,
+) -> Result<ResolvedAbility, EngineError> {
     let RetargetProposal {
         scope,
         current_targets,
@@ -22211,11 +22257,13 @@ pub(crate) fn validate_retarget_submission(
         // when the re-derived pools fail it here too, trust them no further
         // and fall back to `legal_new_targets`, which is what the field's own
         // doc already promises ("behaves as at BASE").
-        if crate::game::effects::change_targets::retarget_prompt_is_dischargeable(
-            scope,
-            &derived_pools,
-            legal_new_targets,
-        ) {
+        if required.is_some()
+            || crate::game::effects::change_targets::retarget_prompt_is_dischargeable(
+                scope,
+                &derived_pools,
+                legal_new_targets,
+            )
+        {
             &derived_pools
         } else {
             &[]
@@ -22313,8 +22361,20 @@ pub(crate) fn validate_retarget_submission(
     // CR 115.7d + CR 400.7: THE shared changed verdict. `None` keeps;
     // `Some(t)` changes when `t` is a different target or the same id whose
     // announced incarnation is gone (an election of the returned object).
-    let positions_changed =
-        crate::game::ability_utils::retarget_positions_changed(state, pre, &written, new_targets);
+    let positions_changed = if let Some(required) = required {
+        // CR 707.10e: Even an unchanged target must be legal now.
+        if new_targets
+            .iter()
+            .any(|pick| *pick != Some(TargetRef::Object(required)))
+        {
+            return Err(EngineError::InvalidAction(
+                "Missing specified copy target".into(),
+            ));
+        }
+        vec![true; written.len()]
+    } else {
+        crate::game::ability_utils::retarget_positions_changed(state, pre, &written, new_targets)
+    };
     if missing_trigger_event && positions_changed.iter().any(|changed| *changed) {
         return Err(EngineError::InvalidAction(
             "Retarget: triggered entry is missing its event provenance".into(),
@@ -22414,6 +22474,19 @@ pub(crate) fn validate_retarget_submission(
             node.set_target_at(address.slot, new_target.clone(), pin);
         }
     }
+    // CR 115.7f: a divided effect keeps its division; each share follows its target.
+    let moved: Vec<(RetargetSlotAddress, TargetRef, TargetRef)> = written
+        .iter()
+        .zip(new_targets)
+        .filter_map(|(address, pick)| {
+            let new = pick.as_ref()?;
+            let old = crate::game::ability_utils::node_at(pre, &address.path)?
+                .targets
+                .get(address.slot)?;
+            (old != new).then(|| (address.clone(), old.clone(), new.clone()))
+        })
+        .collect();
+    crate::game::ability_utils::move_distribution_shares(&mut mutated, &moved);
     let pool_controller =
         crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     // CR 115.7d + CR 115.7e: "the new targets must be legal", judged as a final
