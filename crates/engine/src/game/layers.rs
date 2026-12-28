@@ -6083,6 +6083,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
@@ -6160,6 +6161,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -11864,6 +11866,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -11944,6 +11947,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown

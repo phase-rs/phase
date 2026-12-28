@@ -4482,6 +4482,7 @@ export type GameEvent =
   // trigger data.
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number; stack_entry?: ObjectId } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
+  | { type: "ControllerChanged"; data: { object_id: ObjectId; old_controller: PlayerId; new_controller: PlayerId } }
   // `from` is null for an object that enters from no zone (a created token).
   | {
       type: "ZoneChanged";

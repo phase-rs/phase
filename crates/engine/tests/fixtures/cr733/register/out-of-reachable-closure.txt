@@ -33,6 +33,10 @@ legacy_unmarked_placement_queue	pause	no
 legacy_unmarked_placement_queue	phase	16h
 legacy_unmarked_placement_queue	reachable_site_count	1
 legacy_unmarked_placement_queue	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+legacy_unrecorded_attack_requirements	classification	out_of_reachable_closure
+legacy_unrecorded_attack_requirements	pause	no
+legacy_unrecorded_attack_requirements	phase	16h
+legacy_unrecorded_attack_requirements	reason	Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer.
 legacy_unrecorded_damage_last_turn	classification	out_of_reachable_closure
 legacy_unrecorded_damage_last_turn	note	The decode-only previous-turn damage-history carrier records field absence at persistence ingress and is consumed after rehydration; no rules-resolution writer.
 legacy_unrecorded_damage_last_turn	pause	no

@@ -136,6 +136,10 @@ fn commit_validated_staged_attack_declaration(
     state.staged_attack_declarations.clear();
     state.cached_attack_target_support = None;
 
+    // CR 506.7: answered from the declaration itself, before a cost or a tap can
+    // change it.
+    let required_attackers = super::combat::required_attackers(state, attacks);
+
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
     // Propaganda, Sphere of Safety, …) and lock the aggregate total. If any tax
     // applies, pause WITHOUT tapping/committing — snapshot the (already-validated)
@@ -154,13 +158,14 @@ fn commit_validated_staged_attack_declaration(
             pending: CombatTaxPending::Attack {
                 attacks: snap_attacks,
                 bands: snap_bands,
+                required_attackers,
             },
         });
     }
 
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
-    super::combat::commit_attack_declaration(state, attacks, bands, events);
+    super::combat::commit_attack_declaration(state, attacks, bands, &required_attackers, events);
     continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
 }
 
@@ -827,7 +832,11 @@ pub(super) fn handle_pay_combat_tax(
         // is never required to pay). No tap, no partial commit, no
         // `declined_taxed_attackers` filter — rebuild a fresh `DeclareAttackers`
         // prompt so the active player re-declares.
-        CombatTaxPending::Attack { attacks, bands: _ } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands: _,
+            required_attackers: _,
+        } => {
             let dropped: Vec<ObjectId> = attacks.iter().map(|(r, _)| r.object_id).collect();
             events.push(GameEvent::CombatTaxDeclined { player, dropped });
             let _ = context;
@@ -988,13 +997,21 @@ fn accept_combat_tax(
         total_mana_value: total_cost.mana_value(),
     });
     match pending {
-        CombatTaxPending::Attack { attacks, bands } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands,
+            required_attackers,
+        } => {
             // CR 508.1k + CR 400.7: commit the already-validated snapshot,
             // keeping only current-incarnation, still-team-controlled refs.
             // Requirements/restrictions/taxes are NOT re-evaluated.
             let declaration_start = events.len();
             let committed = super::combat::commit_attack_declaration_from_snapshot(
-                state, &attacks, &bands, events,
+                state,
+                &attacks,
+                &bands,
+                &required_attackers,
+                events,
             );
             continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }

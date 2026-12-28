@@ -64,6 +64,8 @@ import { createQuietTurns, type QuietTurns } from "./quietTurns.ts";
  *  completion callback (context loss, unmount, handoff). */
 export interface SceneEffect {
   update(nowMs: number): boolean;
+  /** Runs once the frame `update` prepared is on the canvas. */
+  rendered?(): void;
   dispose(silent: boolean): void;
 }
 
@@ -398,6 +400,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       forget(this.boardEffects, effect);
     }
     this.renderer.render(this.scene, this.camera);
+    for (const effect of this.active) effect.rendered?.();
     // Render only while something runs: an idle overlay requests no frame.
     const running = this.active.size > 0;
     this.canvas.style.visibility = running ? "visible" : "hidden";

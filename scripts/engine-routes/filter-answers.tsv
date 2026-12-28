@@ -16,6 +16,7 @@
 # kept:inspects
 kept:inspects	crates/engine/src/game/casting.rs	analyze_cost_filter_on_view_with_projection	FilterProp	1
 kept:inspects	crates/engine/src/game/casting.rs	matches_via_origin_scoped_branch	FilterProp	1
+kept:inspects	crates/engine/src/game/combat.rs	validate_legacy_attack_requirements	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/change_zone.rs	resolve_with_arrivals	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/delayed_trigger.rs	resolve	FilterProp	1
 kept:inspects	crates/engine/src/game/effects/mod.rs	collect_filter_participants	FilterProp	1

@@ -879,6 +879,38 @@ pub(crate) fn emit_targeting_events(
     }
 }
 
+/// CR 602.2a + CR 603.3d + CR 113.7a: the ability of `source_id` whose targets
+/// were declared before it had a stack entry is now the entry `placed` names;
+/// record that on `event` if it is one of that declaration's `BecomesTarget`
+/// events. An event that already names its entry is another ability's.
+pub(crate) fn bind_ability_targeter(
+    event: &mut GameEvent,
+    source_id: ObjectId,
+    placed: crate::types::events::AbilityTargeter,
+) {
+    use crate::types::events::{AbilityTargeter, Targeter};
+    let GameEvent::BecomesTarget {
+        source_id: declared_by,
+        targeter,
+        ..
+    } = event
+    else {
+        return;
+    };
+    let unbound = match targeter {
+        Some(Targeter::Ability(AbilityTargeter {
+            kind,
+            stack_entry: None,
+        })) => *kind == placed.kind,
+        // A save paused mid-activation, written before the targeter was recorded.
+        None => true,
+        Some(Targeter::Ability(_) | Targeter::Spell(_)) => false,
+    };
+    if *declared_by == source_id && unbound {
+        *targeter = Some(Targeter::Ability(placed));
+    }
+}
+
 /// CR 601.2a + CR 601.2c: the targeter identity of a spell being cast, read from
 /// the announcement stamped on its object (`announce_spell_on_stack`).
 pub(crate) fn spell_targeter(
@@ -901,7 +933,7 @@ pub(crate) fn pending_cast_targeter(
 ) -> Option<crate::types::events::Targeter> {
     if pending.activation_ability_index.is_some() {
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Activated,
+            crate::types::events::AbilityTargeter::announced_activation(),
         ))
     } else {
         spell_targeter(state, pending.object_id)
@@ -1331,6 +1363,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -1412,6 +1445,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -17498,6 +17532,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::NonToken
                 | FilterProp::RepresentedByCard
                 | FilterProp::ControllerChoseLabel { .. }
+                | FilterProp::TopmostInGraveyard { .. }
                 | FilterProp::ControllerMatches { .. }
                 | FilterProp::WasPlayed
                 | FilterProp::CastFromZone { .. }
@@ -17575,6 +17610,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::AttackedThisTurn { .. }
                 | FilterProp::BlockedThisTurn
                 | FilterProp::FoughtThisTurn
+                | FilterProp::HadToAttackThisCombat
                 | FilterProp::AttackedOrBlockedThisTurn
                 | FilterProp::CountersPutOnThisTurn { .. }
                 | FilterProp::FaceDown
@@ -42594,7 +42630,7 @@ fn activate_with_cost_carrier_inner(
                 source_id,
                 player,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated,
+                    crate::types::events::AbilityTargeter::announced_activation(),
                 )),
                 events,
             );
@@ -44584,6 +44620,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
@@ -44651,6 +44688,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
