@@ -3771,8 +3771,8 @@ fn remove_owned_objects_on_player_left_game(
 /// CR 800.4a + CR 400.11: the last step of [`remove_owned_objects_on_player_left_game`]. Its
 /// moves have recorded how each object `player` owns left, so none of them is in any of the
 /// game's zones any longer. The object map is the population read here, because it also holds
-/// the cards no zone sweep lists: the cards a merged permanent split into (CR 730.3), and
-/// those of an Attraction (CR 717.2) or Contraption deck.
+/// the cards no zone sweep lists: the cards a merged permanent split into (CR 731.3), and
+/// those of an Attraction (CR 718.2) or Contraption deck.
 ///
 /// The planar and scheme decks are not touched. The planar deck has already passed to the next
 /// planar controller, who is considered its owner (CR 108.3a, CR 800.4p); without one, and when
@@ -3842,7 +3842,7 @@ fn reveal_face_down_objects_leaving_game(
         .map(|object| {
             // A card that lies face down keeps its printed face aside, and zone exit restores
             // it. Beneath a face-up card, `name` is that of the whole merged permanent
-            // (CR 730.2a), so the fallback is the name of the card itself.
+            // (CR 731.2a), so the fallback is the name of the card itself.
             let name = object
                 .back_face
                 .as_ref()
@@ -9385,7 +9385,7 @@ mod tests {
         );
     }
 
-    /// CR 800.4a + CR 717.2: the cards of a supplementary Attraction deck lie in the command
+    /// CR 800.4a + CR 718.2: the cards of a supplementary Attraction deck lie in the command
     /// zone but on no list a zone query reads. They leave with their owner too, and a surviving
     /// player's Attraction deck is untouched.
     #[test]

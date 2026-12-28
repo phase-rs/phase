@@ -2539,7 +2539,7 @@ fn exile_card_population_object_level_cast_is_preserved() {
 /// CR 800.4a consumer-contract regression (not revert-discriminating: the copy
 /// would also cease once its permanent left). The leave-the-game sweep reads
 /// every object a departing player owns: P0's real card in exile, P0's prepared
-/// permanent and the copy it retains there (CR 722.3c) leave the game with P0.
+/// permanent and the copy it retains there (CR 723.3c) leave the game with P0.
 #[test]
 fn exile_card_population_leave_the_game_sweep_still_reaches_objects() {
     let db = db();

@@ -1783,8 +1783,8 @@ fn a_manifested_card_is_revealed_when_its_owner_leaves() {
     departure.assert_reveals(P0, &[(dragon, "Shivan Dragon")]);
 }
 
-/// CR 730.2e + CR 708.9: Glowstone Recluse ("Mutate {3}{G}") merges over the manifested Shivan
-/// Dragon. The permanent is face up and called Glowstone Recluse (CR 730.2a), and the Dragon
+/// CR 731.2e + CR 708.9: Glowstone Recluse ("Mutate {3}{G}") merges over the manifested Shivan
+/// Dragon. The permanent is face up and called Glowstone Recluse (CR 731.2a), and the Dragon
 /// beneath is still a face-down component, so it is revealed when its owner leaves.
 #[test]
 fn a_manifested_card_beneath_a_mutating_creature_is_revealed_by_its_own_name() {

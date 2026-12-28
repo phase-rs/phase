@@ -883,7 +883,7 @@ pub(crate) fn departing_card_audiences(
 /// The card itself is gone from the game's objects, but the records of its departure still name
 /// it, and they are redacted by the ids this projection hides.
 ///
-/// Who knows one is asked about the viewer alone: CR 723.4 lets the controller of a player see
+/// Who knows one is asked about the viewer alone: CR 724.4 lets the controller of a player see
 /// what that player sees of the game, and this card has left it.
 ///
 /// A game saved before departed cards were removed from the game holds them in exile. There a
