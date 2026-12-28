@@ -67,12 +67,15 @@
 //! Undetected loops are watched only when two of the package's cards use an activated or triggered
 //! ability of their own; a loop such as Midnight Guard with Splinter Twin is not watched. A package
 //! is reported as watched when two of its cards have such an ability, even if its loop does not use
-//! both: Mikaeus, the Unhallowed with Ashnod's Altar is never counted.
+//! both: Mikaeus, the Unhallowed with Ashnod's Altar is never counted. Cards are known by their
+//! front faces, so a loop that needs a back face, as Kefka, Ruler of Ruin's with Niv-Mizzet, Parun
+//! does, is not counted either.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
-//! A repetition leaves the seat no fewer tokens, untapped permanents, counters, cards in hand or
-//! floating mana, so a loop that also taps lands is counted only once those are tapped. One paid
-//! with life, -1/-1 counters, or cards from the library, graveyard or exile is counted even though
-//! it cannot go on for ever.
+//! A repetition leaves the seat no fewer tokens, permanents it controls but does not own, untapped
+//! permanents, counters on permanents, energy counters, cards in hand or floating mana, so a loop
+//! that also taps lands is counted only once those are tapped. One paid with anything else, such as
+//! life, -1/-1 counters, or cards from the library, graveyard or exile, is counted even though it
+//! cannot go on for ever.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
 
@@ -1680,12 +1683,14 @@ impl Step {
 /// A kind of thing a seat can run out of.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Supply {
-    Token(String),
+    /// A token, or a permanent the seat controls but does not own.
+    Temporary(String),
     Untapped(String),
     Counter(CounterType),
     /// By name, because a drawn card refills a hand to the same size.
     Hand(String),
     Mana,
+    Energy,
     /// The source and text of a spell or ability on the stack: paid for, and still to come.
     Stack(Option<String>, Option<String>),
 }
@@ -1704,8 +1709,11 @@ struct Snapshot {
 impl Snapshot {
     fn of(state: &GameState, seat: PlayerId, cards: &BTreeSet<String>) -> Self {
         let (mut package, mut others) = (Vec::new(), Vec::new());
-        let floating = state.players[usize::from(seat.0)].mana_pool.total();
-        let mut supplies = BTreeMap::from([(Supply::Mana, floating)]);
+        let player = &state.players[usize::from(seat.0)];
+        let mut supplies = BTreeMap::from([
+            (Supply::Mana, player.mana_pool.total()),
+            (Supply::Energy, player.energy as usize),
+        ]);
         let mut supply = |kind, count| *supplies.entry(kind).or_default() += count;
         for entry in &state.stack {
             let source = state.objects.get(&entry.source_id);
@@ -1720,8 +1728,8 @@ impl Snapshot {
         for object in state.objects.values() {
             let name = || object.name.clone();
             if object.zone == Zone::Battlefield && object.controller == seat {
-                if object.is_token {
-                    supply(Supply::Token(name()), 1);
+                if object.is_token || object.owner != seat {
+                    supply(Supply::Temporary(name()), 1);
                 }
                 // A loop may bring a package card back tapped, as Reassembling Skeleton's does.
                 if !object.tapped && !cards.contains(&object.name) {
@@ -4183,6 +4191,7 @@ mod tests {
     mod shortcuts {
         use super::*;
         use engine::ai_support::{legal_actions, legal_actions_full};
+        use engine::game::combat::AttackTarget;
         use engine::game::engine::apply;
         use engine::game::object_reads::Reader;
         use engine::game::scenario::{GameScenario, P0, P1};
@@ -4262,6 +4271,12 @@ mod tests {
                 .iter()
                 .filter(|id| state.objects[*id].name == name)
                 .count()
+        }
+
+        fn permanent(state: &GameState, name: &str) -> ObjectId {
+            let mut ids = state.battlefield.iter().copied();
+            ids.find(|id| state.objects[id].name == name)
+                .unwrap_or_else(|| panic!("{name} is on the battlefield"))
         }
 
         fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
@@ -4521,13 +4536,7 @@ mod tests {
             let mut script = altar_board(LoopDetectionMode::Interactive, 3);
             let step = Step::of(&script.state);
             for _ in 0..3 {
-                let bear = script
-                    .state
-                    .battlefield
-                    .iter()
-                    .copied()
-                    .find(|id| script.state.objects[id].name == "Grizzly Bears")
-                    .expect("a Bear is left");
+                let bear = permanent(&script.state, "Grizzly Bears");
                 script.altar(bear);
             }
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
@@ -4586,13 +4595,7 @@ mod tests {
                 Script::new(board(2, LoopDetectionMode::Interactive, &listed), &package);
             let step = Step::of(&script.state);
             for creature in creatures {
-                let bear = script
-                    .state
-                    .battlefield
-                    .iter()
-                    .copied()
-                    .find(|id| script.state.objects[id].name == "Grizzly Bears")
-                    .expect("a Bear is left");
+                let bear = permanent(&script.state, "Grizzly Bears");
                 let horror = [
                     GameAction::SelectModes { indices: vec![1] },
                     target(TargetRef::Object(bear)),
@@ -4623,6 +4626,66 @@ mod tests {
                 let bear = named(&script.state, P0, "Grizzly Bears");
                 script.altar(bear);
             }
+            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Mob Rule lends P0 three Bears, which attack and are then fodder.
+        #[test]
+        fn sacrificed_stolen_creatures_are_no_repetition() {
+            let mut listed = vec![
+                (P0, "Mountain", Zone::Battlefield, 6),
+                (P0, "Mob Rule", Zone::Hand, 1),
+                (P1, "Grizzly Bears", Zone::Battlefield, 3),
+            ];
+            listed.extend(ALTAR_PACKAGE.map(|card| (P0, card, Zone::Battlefield, 1)));
+            let state = board(2, LoopDetectionMode::Interactive, &listed);
+            let mut script = Script::new(state, &ALTAR_PACKAGE);
+            let small = GameAction::SelectModes { indices: vec![1] };
+            script.cast("Mob Rule", &[small]);
+            script.act(GameAction::PassPriority);
+            script.settle(&[], |state| {
+                matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. })
+            });
+            let bears = script.state.battlefield.iter().copied();
+            let attacks = bears
+                .filter(|id| script.state.objects[id].name == "Grizzly Bears")
+                .map(|id| (id, AttackTarget::Player(P1)))
+                .collect();
+            script.act(GameAction::DeclareAttackers {
+                attacks,
+                bands: vec![],
+            });
+            script.settle(&[], |state| {
+                state.phase == Phase::PostCombatMain && idle(state)
+            });
+            for _ in 0..3 {
+                let bear = permanent(&script.state, "Grizzly Bears");
+                let object = &script.state.objects[&bear];
+                assert!(object.tapped && object.owner == P1, "reach guard");
+                script.altar(bear);
+            }
+            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Automated Assembly Line replaces each Robot, so only the energy runs down.
+        #[test]
+        fn spent_energy_is_no_repetition() {
+            let mut listed = vec![(P0, "Automated Assembly Line", Zone::Battlefield, 1)];
+            listed.extend(ALTAR_PACKAGE.map(|card| (P0, card, Zone::Battlefield, 1)));
+            let mut state = board(2, LoopDetectionMode::Off, &listed);
+            state.players[0].energy = 9;
+            let mut script = Script::new(state, &ALTAR_PACKAGE);
+            for _ in 0..3 {
+                let line = named(&script.state, P0, "Automated Assembly Line");
+                script.play(ability(&script.state, line, "Create a tapped"), &[]);
+                let robot = permanent(&script.state, "Robot");
+                script.altar(robot);
+            }
+            assert_eq!(script.state.players[0].energy, 0, "reach guard");
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(script.count(), 0);
             assert_eq!(script.violations(), []);
