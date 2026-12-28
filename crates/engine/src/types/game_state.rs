@@ -15433,11 +15433,16 @@ pub(crate) struct SpellPaymentInverse {
     pub journal_start: usize,
     pub undo: Vec<SpellCastUndo>,
     pub comparison_undo: Vec<SpellCastUndo>,
+    /// CR 734.1: no other payment for the spell came before this inverse. An older save doesn't say.
+    #[serde(default)]
+    pub undoes_every_payment: bool,
 }
 
 impl PartialEq for SpellPaymentInverse {
     fn eq(&self, other: &Self) -> bool {
-        self.journal_start == other.journal_start && self.comparison_undo == other.comparison_undo
+        self.journal_start == other.journal_start
+            && self.comparison_undo == other.comparison_undo
+            && self.undoes_every_payment == other.undoes_every_payment
     }
 }
 

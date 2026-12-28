@@ -561,25 +561,51 @@ pub(super) fn restore_sparse_cast_fields(
     Ok(())
 }
 
+/// CR 734.1: whether the inverse of the whole cast can take back every payment.
+fn whole_cast_is_reversible(cast: &SpellCastReversal) -> bool {
+    cast.undoes_every_payment && !cast.library_undo_forbidden
+}
+
 /// CR 734.1: whether the open cast can still be reversed, given what this action did since
 /// `journal_start`. "Players may not reverse actions that moved cards to a library", and the
-/// inverse has to take back every payment. The payment's own inverse does: it begins just before
-/// the first one.
+/// inverse has to take back every payment. The payment's own inverse does if no other payment
+/// came before it.
 pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -> bool {
     state.spell_cast_reversal.as_ref().is_some_and(|cast| {
-        cast.payment.is_some() || (cast.undoes_every_payment && !cast.library_undo_forbidden)
+        whole_cast_is_reversible(cast)
+            || cast
+                .payment
+                .as_ref()
+                .is_some_and(|payment| payment.undoes_every_payment)
     }) && !cast_has_library_barrier(state, journal_start)
+}
+
+/// CR 734.1: a cast that a player's departure left unpayable is reversed whole if it can be, with
+/// the mana abilities of its automatic payment. Only otherwise is the payment's own inverse kept.
+pub(super) fn prefer_whole_cast_inverse(state: &mut GameState) {
+    if let Some(cast) = state
+        .spell_cast_reversal
+        .as_mut()
+        .filter(|cast| cast.payment.is_some() && whole_cast_is_reversible(cast))
+    {
+        std::sync::Arc::make_mut(cast).payment = None;
+    }
+}
+
+/// CR 616.1: whether a payment or a mana ability is in progress and waits for a choice.
+fn payment_waits_for_choice(state: &GameState) -> bool {
+    state.pending_replacement.is_some()
+        || state.pending_cost_move_resume.is_some()
+        || state.pending_deferred_life_cost_resume.is_some()
+        || state.pending_discard_for_cost.is_some()
+        || state.pending_triggered_mana_resume.is_some()
 }
 
 /// CR 616.1 + CR 734.1: the inverse begins with the action that makes the first payment. Until
 /// then, notes at the end of each action whether anything waits for a choice, a mana ability
 /// included. An inverse that begins there can't take it back.
 pub(super) fn note_cast_undo_start(state: &mut GameState) {
-    let nothing_waits = state.pending_replacement.is_none()
-        && state.pending_cost_move_resume.is_none()
-        && state.pending_deferred_life_cost_resume.is_none()
-        && state.pending_discard_for_cost.is_none()
-        && state.pending_triggered_mana_resume.is_none();
+    let nothing_waits = !payment_waits_for_choice(state);
     if let Some(cast) = state
         .spell_cast_reversal
         .as_mut()
@@ -673,7 +699,26 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
     // would keep those abilities and lose the earlier refund. It is still
     // needed once a library operation forbids the whole-cast inverse:
     // without it a failed payment could be neither completed nor reversed.
-    if root.cost_mutations
+    // The action that spends the mana can also have made such a payment. If it
+    // answered a choice of a mana ability (CR 601.2g), it made none: the rest
+    // of that ability is only recorded like one.
+    let action = CAST_START_BOUNDARIES.with(|boundaries| {
+        let frames = boundaries.borrow();
+        let before = &frames.last()?.action_boundary;
+        Some((
+            before.resolved_rules_journal.entries().len(),
+            payment_waits_for_choice(before) && cast_awaits_mana(before),
+        ))
+    });
+    let Some((action_start, finished_mana_ability)) = action else {
+        return Ok(());
+    };
+    if !finished_mana_ability {
+        note_spell_cost_mutations(state, action_start);
+    }
+    let root = state.spell_cast_reversal.as_ref().unwrap();
+    let paid_before = root.cost_mutations;
+    if paid_before
         && !root.library_undo_forbidden
         && !cast_has_library_barrier(state, root.journal_start)
     {
@@ -697,10 +742,12 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
             return Ok(());
         };
         // A manual pass normally begins at the desired boundary. Only an
-        // activation in this same action needs a mid-action checkpoint.
+        // activation in this same action needs a mid-action checkpoint, or one
+        // that this action's answer completed (CR 616.1).
         let before = &frame.action_boundary;
-        let start = before.resolved_rules_journal.entries().len();
-        let edits = if generated_mana_since(state, start) || cast_has_library_barrier(state, start)
+        let edits = if payment_waits_for_choice(before)
+            || generated_mana_since(state, action_start)
+            || cast_has_library_barrier(state, action_start)
         {
             fold_cast_inverse(state, before, &[], Some(&[]))?
         } else {
@@ -716,6 +763,7 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
             comparison_undo: edits
                 .comparison
                 .expect("new payment has a rules projection"),
+            undoes_every_payment: !paid_before,
         }));
         Ok(())
     })
@@ -993,9 +1041,15 @@ pub(super) fn preserve_independent_cast_action(
     let Some(root) = before.spell_cast_reversal.as_ref() else {
         return Ok(());
     };
-    if state.spell_cast_reversal.is_none()
-        || (root.payment.is_none() && root.library_undo_forbidden)
-    {
+    let Some(current) = state.spell_cast_reversal.as_mut() else {
+        return Ok(());
+    };
+    // CR 800.4a: a payment that began while the player left has no inverse of its own, because
+    // that inverse would begin in the middle of the departure.
+    if root.payment.is_none() && current.payment.is_some() {
+        std::sync::Arc::make_mut(current).payment = None;
+    }
+    if root.payment.is_none() && root.library_undo_forbidden {
         return Ok(());
     }
     if root.payment.is_none() && !root.cost_mutations && root.undo.is_empty() {
@@ -1039,6 +1093,7 @@ pub(super) fn preserve_independent_cast_action(
             journal_start: retained.resolved_rules_journal.entries().len(),
             undo: lists.restoration,
             comparison_undo: lists.comparison.expect("payment has a rules projection"),
+            undoes_every_payment: payment.undoes_every_payment,
         }));
         if root.library_undo_forbidden {
             return Ok(());

@@ -11100,6 +11100,7 @@ fn continue_deferred_spell_sacrifice_batch(
                 // CR 734.1: a cast that moved a card to a library can't be reversed. The engine
                 // can't reverse one either if its inverse doesn't take back every payment. The
                 // other payments go on as they were chosen.
+                super::engine_casting::prefer_whole_cast_inverse(state);
                 return Err(EngineError::SpellCastReversed {
                     player,
                     pending: Box::new(pending),
@@ -20495,7 +20496,7 @@ fn pay_cost_leg(
     // CR 118.3 + CR 601.2b + CR 601.2h: the payer chooses the permanent that gets
     // the counters (Lethal Sting, Scarscale Ritual).
     if let Some(prompt) = counters_on_chosen_permanent_prompt(state, player, &cost, &pending)? {
-        return Ok(prompt);
+        return Ok(ControlFlow::Break(prompt));
     }
 
     match cost {
@@ -21172,7 +21173,7 @@ fn pay_cost_leg(
                     // With nothing to tap, zero is the only number to choose.
                     if eligible.is_empty() {
                         record_any_number_tap(state, player, &mut pending, mode, &[]);
-                        return finish_pending_cost_or_cast(state, player, pending, events);
+                        return Ok(ControlFlow::Continue(Box::new(pending)));
                     }
                     (
                         PayCostKind::TapCreatures { mode, direction },
@@ -30752,7 +30753,8 @@ pub(super) fn apply_committed_assist(
     }
     // CR 734.1: the helper's mana is a payment for the spell, so it belongs
     // to the inverse that a later failed cost restores.
-    if !pending.unpaid_spell_costs.is_empty() {
+    if !pending.unpaid_spell_costs.is_empty() || !pending.deferred_sacrificed_permanents.is_empty()
+    {
         super::engine_casting::begin_spell_payment(state)?;
     }
     let probe = ManaCost::Cost {
