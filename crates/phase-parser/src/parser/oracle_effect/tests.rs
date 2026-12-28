@@ -32170,7 +32170,9 @@ fn effect_emblem_tamiyo_field_researcher_hand_free_cast() {
             "You get an emblem with \"You may cast spells from your hand without paying their mana costs.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty());
             assert_eq!(statics.len(), 1);
             assert!(
@@ -32202,7 +32204,9 @@ fn effect_emblem_statics_declare_command_zone() {
     let e =
         parse_effect("You get an emblem with \"Instant and sorcery spells you cast have storm.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             assert_eq!(statics.len(), 1);
             assert_eq!(
@@ -32249,7 +32253,9 @@ fn effect_emblem_statics_declare_command_zone() {
         "You get an emblem with \"As long as you control a Gideon planeswalker, you can't lose the game and your opponents can't win the game.\"",
     );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             let modes: Vec<&StaticMode> = statics.iter().map(|s| &s.mode).collect();
             assert_eq!(
@@ -32305,7 +32311,9 @@ fn effect_emblem_with_whenever_trigger_extracts_trigger_definition() {
             "You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(
                 statics.is_empty(),
                 "trigger-only emblem should not install statics, got {statics:?}"
@@ -32402,7 +32410,9 @@ fn effect_emblem_with_static_still_parses_as_static() {
     // even after the trigger-first dispatch.
     let e = parse_effect("You get an emblem with \"Ninjas you control get +1/+1.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert_eq!(statics.len(), 1);
             assert!(triggers.is_empty());
         }
@@ -32422,7 +32432,10 @@ fn effect_koth_emblem_grants_activated_ability_to_mountains() {
     let e = parse_effect(
             "You get an emblem with \"Mountains you control have '{T}: This land deals 1 damage to any target.'\"",
         );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -32476,7 +32489,10 @@ fn effect_teferi_who_slows_the_sunset_emblem_parses_two_sibling_statics() {
     let e = parse_effect(
         "You get an emblem with \"Untap all permanents you control during each opponent's untap step\" and \"You draw a card during each opponent's draw step.\"",
     );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -39217,6 +39233,284 @@ fn dominating_licid_activation_is_not_optional() {
         }),
         "CR 116.2c: the later special-action cost must be bound to the exact \
          continuous effect installed by this activation"
+    );
+}
+
+/// CR 613.1f + CR 611.2a + CR 602.1: a Licid's "loses this ability" conjunct
+/// lowers to a layer-6 single-ability removal on the source, stamped with the
+/// activated ability's own printed slot, inside the same no-duration
+/// (`Permanent`) continuous effect that animates it into an Aura.
+///
+/// Whole-card parse, not a bare predicate: the printed slot is resolved by the
+/// post-assembly stamping pass in `oracle.rs`, which only runs over a parsed
+/// document. Before the fix the conjunct was silently dropped — the
+/// modification list began with `AddKeyword(Enchant)`.
+#[test]
+fn calming_licid_loses_this_ability_is_a_stamped_single_ability_removal() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{W}, {T}: This creature loses this ability and becomes an Aura enchantment with \
+         enchant creature. Attach it to target creature. You may pay {W} to end this effect.\n\
+         Enchanted creature can't attack.",
+        "Calming Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected the animation GenericEffect, got {:?}", def.effect);
+    };
+    assert_eq!(
+        *duration,
+        Some(Duration::Permanent),
+        "CR 611.2a: no stated duration means until the end of the game"
+    );
+    let static_def = &static_abilities[0];
+    assert_eq!(
+        static_def.affected,
+        Some(TargetFilter::SelfRef),
+        "CR 613.1f: the Licid removes its OWN ability"
+    );
+    assert_eq!(
+        static_def.modifications.first(),
+        Some(&ContinuousModification::RemoveSourceAbility {
+            ability_index: Some(0),
+            ability: None
+        }),
+        "the removal must lead the modification list, stamped with this \
+         ability's printed slot, got {:?}",
+        static_def.modifications
+    );
+    // Reach-guard: the animation conjuncts the removal shares the clause with
+    // are still produced, so the assertion above is not reading a clause that
+    // replaced them.
+    assert!(
+        static_def.modifications.iter().any(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Aura")
+        ),
+        "reach: the Aura animation survives beside the removal, got {:?}",
+        static_def.modifications
+    );
+}
+
+/// CR 113.10 + CR 400.7j: a "loses this ability" tail must NOT make its chain
+/// `forward_result`.
+///
+/// `lower::sub_targets_moved_card` stamps `forward_result` when a sub-ability
+/// anchors on the card the parent instruction just moved, detecting that by a
+/// bare `SelfRef`. A removal clause's `SelfRef` is an EXPLICIT self-reference to
+/// the printed source (CR 602.1), not that anaphor, so stamping the flag would
+/// make `effects/mod.rs` rewrite the removal onto the conjured card — which has
+/// no such ability — and silently no-op. The predicate declines it per static.
+///
+/// Revert probe: drop the `static_names_its_own_printed_ability` conjunct in
+/// `sub_targets_moved_card` and `forward_result` comes back `true`.
+///
+/// Synthetic text: Great Fang Chroniclers prints "…onto the battlefield, then this creature
+/// loses this ability", a tail the clause chunker does not cut, so the sentence is split here;
+/// nearest printed card: Great Fang Chroniclers.
+#[test]
+fn loses_this_ability_tail_does_not_forward_the_conjured_card() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{3}{G}: Conjure a card named Muraganda Petroglyphs onto the battlefield. \
+         Then this creature loses this ability. Activate only as a sorcery.",
+        "Great Fang Chroniclers",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Conjure { .. }),
+        "reach: the head clause is still the Conjure, got {:?}",
+        def.effect
+    );
+    assert!(
+        !def.forward_result,
+        "CR 400.7j: the removal tail names its own source, so the chain must \
+         not forward the conjured card to it"
+    );
+    let sub = def
+        .sub_ability
+        .as_ref()
+        .expect("reach: the removal tail is still a chained sub-ability");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected the removal GenericEffect, got {:?}", sub.effect);
+    };
+    assert_eq!(
+        static_abilities[0].affected,
+        Some(TargetFilter::SelfRef),
+        "the removal still names the source itself"
+    );
+}
+
+/// CR 205.1a + CR 611.2a: Flanking Licid's clause states a type-set exclusion
+/// ("… instead of a creature") the grammar cannot perform, so it gets no
+/// `RemoveSourceAbility`; a fully modelled Licid clause keeps it, permanently.
+///
+/// Revert probe: drop the strip in `build_continuous_clause` and Flanking
+/// Licid's clause carries the removal again.
+#[test]
+fn flanking_licid_type_exclusion_gets_no_removal() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{R}, {T}: Flanking Licid loses this ability and becomes a creature \
+         enchantment that reads \"Enchanted creature gains flanking\" instead of a \
+         creature. Move Flanking Licid onto target creature. You may pay {R} to \
+         end this effect.",
+        "Flanking Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected the animation GenericEffect, got {:?}", def.effect);
+    };
+    let modifications = &static_abilities[0].modifications;
+    assert!(
+        modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "reach: the clause was produced with its animation, got {modifications:?}"
+    );
+    assert!(
+        !modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
+        "a half-modelled clause gets no removal, got {modifications:?}"
+    );
+
+    // Paired positive on the same parser path: Calming Licid's verbatim clause.
+    let calming = crate::parser::oracle::parse_oracle_text(
+        "{W}, {T}: This creature loses this ability and becomes an Aura enchantment \
+         with enchant creature. Attach it to target creature. You may pay {W} to end \
+         this effect.\nEnchanted creature can't attack.",
+        "Calming Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = calming.abilities[0].effect.as_ref()
+    else {
+        panic!(
+            "expected the animation GenericEffect, got {:?}",
+            calming.abilities[0].effect
+        );
+    };
+    assert!(
+        static_abilities[0]
+            .modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
+        "Calming Licid's clause carries the removal, got {:?}",
+        static_abilities[0].modifications
+    );
+    assert_eq!(*duration, Some(Duration::Permanent));
+
+    // Synthetic paired positive (Great Fang Chroniclers' printed ", then" tail is not
+    // chunked, so it is split into two sentences here; nearest printed card: Great Fang
+    // Chroniclers), on a modification set with NO attachable subtype: the
+    // Great Fang Chroniclers tail lowers to a lone `RemoveSourceAbility`, so the
+    // `Permanent` below can only come from the CR 113.10 removal arm. (A Licid
+    // would be satisfied by the pre-existing animate-then-attach promotion
+    // instead, and would not guard this arm at all.)
+    let chroniclers = crate::parser::oracle::parse_oracle_text(
+        "{3}{G}: Conjure a card named Muraganda Petroglyphs onto the battlefield. \
+         Then this creature loses this ability. Activate only as a sorcery.",
+        "Great Fang Chroniclers",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let tail = chroniclers.abilities[0]
+        .sub_ability
+        .as_ref()
+        .expect("the removal tail");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = tail.effect.as_ref()
+    else {
+        panic!("expected the removal GenericEffect, got {:?}", tail.effect);
+    };
+    assert_eq!(
+        static_abilities[0].modifications.len(),
+        1,
+        "reach: the clause carries ONLY the removal, so no other promotion arm \
+         can be the one under test, got {:?}",
+        static_abilities[0].modifications
+    );
+    assert_eq!(
+        *duration,
+        Some(Duration::Permanent),
+        "CR 611.2a: a fully-modelled removal clause stating no duration is promoted"
+    );
+}
+
+/// TRIPWIRE — delete this test together with
+/// `subject::predicate_states_unmodeled_type_exclusion` and the removal strip
+/// it feeds.
+///
+/// It asserts the GAP, not the behaviour: Flanking Licid's clause still lowers
+/// to `SetCardTypes{[Creature, Enchantment]}`, keeping the very Creature type
+/// "instead of a creature" removes (CR 205.1a), and the CR 612.1 text change
+/// still has no modification. The moment that lowering is fixed this test FAILS,
+/// which is the signal that the strip withholding `RemoveSourceAbility` from
+/// this clause has nothing left to catch and must be removed with it.
+///
+/// Without this row the strip would outlive its gap silently, withholding the
+/// removal from a clause that had become correct.
+#[test]
+fn flanking_licid_type_exclusion_gap_tripwire() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{R}, {T}: Flanking Licid loses this ability and becomes a creature \
+         enchantment that reads \"Enchanted creature gains flanking\" instead of a \
+         creature. Move Flanking Licid onto target creature. You may pay {R} to \
+         end this effect.",
+        "Flanking Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!(
+            "expected the animation GenericEffect, got {:?}",
+            parsed.abilities[0].effect
+        );
+    };
+    let kept_creature = static_abilities[0].modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::SetCardTypes { core_types }
+                if core_types.contains(&crate::types::card_type::CoreType::Creature)
+        )
+    });
+    assert!(
+        kept_creature,
+        "GAP TRIPWIRE: the lowering no longer keeps the excluded Creature type, \
+         so the `instead of a <type>` exclusion is now modelled — delete \
+         `predicate_states_unmodeled_type_exclusion`, its removal strip in \
+         `build_continuous_clause`, and this test. Modifications: {:?}",
+        static_abilities[0].modifications
     );
 }
 
@@ -102971,7 +103265,10 @@ fn emblem_clause_with_any_color_concession_lowers_to_create_emblem() {
             .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
         "no gap anywhere in the chain: {effects:?}"
     );
-    let Effect::CreateEmblem { statics, triggers } = &*chain.effect else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = &*chain.effect
+    else {
         panic!("expected CreateEmblem, got {:?}", chain.effect);
     };
     assert!(triggers.is_empty(), "no emblem triggers: {triggers:?}");
@@ -132646,6 +132943,71 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
         .map(|def| &*def.effect)
         .collect();
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
+}
+
+/// The `spell_filter` of every temporary cost change `text` grants.
+fn temporary_cost_filters(name: &str, core_type: &str, text: &str) -> Vec<Option<TargetFilter>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    parsed_static_grants(&parsed)
+        .into_iter()
+        .filter_map(|(_, definition)| match &definition.mode {
+            StaticMode::ModifyCost { spell_filter, .. } => Some(spell_filter.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 601.2f + CR 105.2: a color clause after "this turn" stays in the filter.
+#[test]
+fn temporary_cost_change_reads_a_trailing_color_clause() {
+    let filters = temporary_cost_filters(
+        "Rowan, Scion of War",
+        "Creature",
+        "{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.",
+    );
+    assert_eq!(
+        filters,
+        [Some(TargetFilter::Typed(TypedFilter::card().properties(
+            vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Black,
+                    },
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                ],
+            }]
+        )))]
+    );
+}
+
+/// CR 601.2f: a quality the static authority cannot read leaves the sentence
+/// unimplemented. It must not become a change to every spell.
+/// "xyzzy" is made up: every printed quality in this wording is read. The
+/// nearest printed cards are Spellbinding Soprano and Rowan, Scion of War.
+#[test]
+fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
+    for text in [
+        "Whenever this creature attacks, xyzzy spells you cast this turn cost {1} less to cast.",
+        "{T}: Spells you cast this turn that are xyzzy cost {1} less to cast.",
+    ] {
+        let parsed = parse_oracle_text(text, "Probe", &[], &["Creature".to_string()], &[]);
+        let effects: Vec<&Effect> = all_card_defs(&parsed)
+            .into_iter()
+            .map(|def| &*def.effect)
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+            "{text}: {effects:#?}"
+        );
+        assert!(
+            temporary_cost_filters("Probe", "Creature", text).is_empty(),
+            "{text}"
+        );
+    }
 }
 
 /// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.

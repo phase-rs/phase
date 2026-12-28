@@ -1383,6 +1383,19 @@ fn tibalt_back_face_cast_creates_one_emblem_owned_by_caster() {
     assert_eq!(emblem.zone, Zone::Command);
     assert_eq!(emblem.owner, P0);
     assert_eq!(emblem.controller, P0);
+    let mut announcements = outcome.events().iter().filter_map(|event| match event {
+        GameEvent::EmblemCreated {
+            player_id,
+            object_id,
+        } => Some((*player_id, *object_id)),
+        _ => None,
+    });
+    assert_eq!(announcements.next(), Some((P0, emblem.id)));
+    assert_eq!(
+        announcements.next(),
+        None,
+        "no duplicate emblem announcement"
+    );
     assert_eq!(emblem.static_definitions.len(), 1);
     let permission = &emblem.static_definitions[0];
     assert_eq!(

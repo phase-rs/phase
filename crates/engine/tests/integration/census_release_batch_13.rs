@@ -1,4 +1,4 @@
-//! Runtime witnesses for the nine rows released in batch 13. Each card lets a
+//! Runtime witnesses for the rows released in batch 13. Each card lets a
 //! player cast a card from a graveyard (Storm of Memories exiles it first and casts
 //! it from exile) and adds "If that spell would be put into [a / your / their]
 //! graveyard, exile it instead."
@@ -8,9 +8,9 @@
 //! Desecrator; Wrexial, the Risen Deep; and Storm of Memories, whose tests are in
 //! `storm_of_memories.rs`.
 //!
-//! Not released: Emet-Selch of the Third Seat. His exile clause works and is
-//! tested here, but his cost reduction parses without "your" in "from your
-//! graveyard", so his row stays.
+//! Released later: Emet-Selch of the Third Seat, once his cost reduction kept
+//! "your" in "from your graveyard" (`your_graveyard_cost_reduction.rs`). His
+//! exile clause is tested here.
 //!
 //! CR 614.1a: an effect that uses "instead" is a replacement effect. This one
 //! follows the spell, so a permanent spell that resolved is not covered later
@@ -29,7 +29,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{SpellStackToGraveyardReplacement, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
-use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -266,13 +266,14 @@ fn assert_permission_ends_with_the_turn(
     assert_eq!(zone(r, permitted), Zone::Graveyard);
 }
 
-/// The nine released cards have no confirmed-misparse row; Emet-Selch keeps his.
+/// The released cards have no confirmed-misparse row.
 #[test]
-fn the_nine_rows_are_released_and_emet_selch_is_held() {
+fn the_released_rows_are_gone() {
     let committed = ConfirmedMisparses::committed();
     for key in [
         "arcane heist",
         "efreet flamepainter",
+        "emet-selch of the third seat",
         "jace, telepath unbound",
         "sins of the past",
         "storm of memories",
@@ -283,10 +284,6 @@ fn the_nine_rows_are_released_and_emet_selch_is_held() {
     ] {
         assert_eq!(committed.class_of(key), None, "{key}");
     }
-    assert_eq!(
-        committed.class_of("emet-selch of the third seat"),
-        Some(MisparseClass::DroppedQualifier)
-    );
 }
 
 // ---- Victor Timely, Wily Tycoon ----
@@ -854,7 +851,7 @@ fn jace_minus_nine_emblem_mills_five_when_a_spell_is_cast() {
     assert_eq!(r.state().players[0].library.len(), 6);
 }
 
-// ---- Emet-Selch of the Third Seat (not released) ----
+// ---- Emet-Selch of the Third Seat ----
 
 /// Angel's Mercy ({2}{W}{W}) costs {W}{W} when cast from the graveyard, and is
 /// exiled. "Do this only once each turn": the next life loss offers nothing.

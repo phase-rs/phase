@@ -827,27 +827,32 @@ pub(crate) fn resolve_it_pronoun(ctx: &ParseContext) -> TargetFilter {
 /// "Whenever Questing Beast deals combat damage to an opponent, it deals that
 /// much damage to target planeswalker that player controls.").
 pub(crate) fn resolve_subject_only_it_pronoun(ctx: &ParseContext) -> TargetFilter {
-    match &ctx.subject {
-        // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
-        // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
-        // `Effect::Sacrifice` arm) — a resolution-time referent, not a
-        // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
-        // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
-        // ability's source when no other typed trigger subject exists:
-        // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
-        // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
-        // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
-        // in `oracle_target::resolve_pronoun_target`.
-        Some(subject)
-            if !matches!(
-                subject,
-                TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
-            ) =>
-        {
-            TargetFilter::TriggeringSource
-        }
-        _ => TargetFilter::SelfRef,
+    if subject_binds_it_to_event_object(ctx.subject.as_ref()) {
+        TargetFilter::TriggeringSource
+    } else {
+        TargetFilter::SelfRef
     }
+}
+
+/// CR 608.2k: whether a bare "it" read from the trigger subject alone names the
+/// event's object instead of the ability's source.
+pub(crate) fn subject_binds_it_to_event_object(subject: Option<&TargetFilter>) -> bool {
+    // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
+    // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
+    // `Effect::Sacrifice` arm) — a resolution-time referent, not a
+    // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
+    // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
+    // ability's source when no other typed trigger subject exists:
+    // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
+    // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
+    // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
+    // in `oracle_target::resolve_pronoun_target`.
+    subject.is_some_and(|subject| {
+        !matches!(
+            subject,
+            TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
+        )
+    })
 }
 
 /// CR 122.1 + CR 608.2k: true when the expression reads a counter total on the
@@ -4052,8 +4057,9 @@ fn try_parse_whenever_this_turn_from<'a>(
 
     // Parse the condition as a trigger using the trigger parser. This is a DELAYED
     // trigger condition, so the `Delayed` scope enables anaphoric subject resolution
-    // ("he"/"she" → SelfRef, "those creatures" → ParentTarget) that is valid only as
-    // a back-reference to the creating ability. (Parser scaffolding — no CR citation:
+    // ("he"/"she" → SelfRef, "those creatures" → ParentTarget) and the damage
+    // recipient "to that player" (→ ParentTarget), which are valid only as a
+    // back-reference to the creating ability. (Parser scaffolding — no CR citation:
     // this selects a parsing mode, it does not implement a rule.)
     let mut inner_ctx = delayed_condition_context();
     let admission = if leading.is_none() {
@@ -4143,10 +4149,20 @@ fn lower_whenever_event<'a>(
     let anaphors =
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
+    // An intervening "if" in a delayed body is read by the chain parser below,
+    // so it does not take part in this pin.
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
     inner_ctx.subject = Some(anaphors.subject);
-    inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
-    inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
-    inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
+    inner_ctx.condition_object_antecedent = source_pin
+        .is_none()
+        .then_some(anaphors.condition_object_antecedent)
+        .flatten();
+    inner_ctx.object_pronoun_role = if source_pin.is_some() {
+        crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject
+    } else {
+        anaphors.object_pronoun_role
+    };
+    inner_ctx.object_pronoun_ref = source_pin.or(anaphors.object_pronoun_ref);
     let inner_lowered = if strict_body {
         let Some(body) = parse_delayed_player_damage_body(effect_text, &mut inner_ctx) else {
             return Some((
@@ -7996,11 +8012,11 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// end of turn.
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
-/// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
+/// `ModifyCost` payload (spell-quality `spell_filter`, dynamic-X
 /// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
-/// rather than re-implementing cost-modifier parsing. The grant is bound to the
-/// controller and read by the player-wide half of
-/// `collect_battlefield_cost_modifiers`.
+/// rather than re-implementing cost-modifier parsing. The resulting static is
+/// held by the player for the turn ([`player_held_static_grant`]) and read by the
+/// player-wide half of `collect_battlefield_cost_modifiers`.
 fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     // CR 611.2a: "this turn" is the duration of the effect, not part of the
     // subject. Without it the line is the printed static's own sentence, which
@@ -8016,18 +8032,41 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
         return None;
     }
 
-    let static_def =
-        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?
-            .description(tp.original.to_string());
-    if !matches!(static_def.mode, StaticMode::ModifyCost { .. }) {
+    let mut static_def =
+        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?;
+    let StaticMode::ModifyCost { spell_filter, .. } = &static_def.mode else {
+        return None;
+    };
+    // CR 601.2f: fail closed. A quality the static authority could not read must
+    // surface as unimplemented, never as a change to every spell.
+    let has_quality =
+        !kind.trim().is_empty() || tag::<_, _, OracleError<'_>>(" that ").parse(rest).is_ok();
+    if has_quality && spell_filter.is_none() {
         return None;
     }
+    static_def.description = Some(tp.original.to_string());
 
-    // CR 611.2c + CR 113.7a: the effect changes a rule for the player, not an
-    // object, so it is bound to the controller and outlives its source (Ballad
-    // of the Black Flag is sacrificed after this very chapter; a scheme and a
-    // plane never were on the battlefield).
-    Some(ParsedEffectClause {
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilEndOfTurn),
+    ))
+}
+
+/// A static ability that a resolving spell or ability gives to the player who
+/// controls it, rather than to any object.
+///
+/// CR 611.2a: the continuous effect lasts as long as the ability states.
+/// CR 611.2c: it does not modify the characteristics of
+/// objects, so it applies at large, including to objects that appear later.
+/// CR 113.7a: the effect exists independently of the source that created it
+/// (Ballad of the Black Flag is sacrificed after the chapter that grants its
+/// discount; a scheme and a plane never were on the battlefield).
+/// CR 109.5: "you" in the granted static is that controller.
+pub(super) fn player_held_static_grant(
+    definition: StaticDefinition,
+    duration: Option<Duration>,
+) -> ParsedEffectClause {
+    ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
         head_text: None,
@@ -8038,21 +8077,21 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
             static_abilities: vec![StaticDefinition::continuous()
                 .affected(TargetFilter::Controller)
                 .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
+                    definition: Box::new(definition.resolution_installed()),
                 }])],
-            duration: Some(Duration::UntilEndOfTurn),
+            duration: duration.clone(),
             target: None,
             end_cost: None,
         },
         distribute: None,
         multi_target: None,
-        duration: Some(Duration::UntilEndOfTurn),
+        duration,
         sub_ability: None,
         condition: None,
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    }
 }
 
 /// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until
@@ -11528,6 +11567,7 @@ fn try_parse_no_max_hand_size_effect(tp: TextPair<'_>) -> Option<Effect> {
     // emblem static it functions from the command zone (CR 114.4).
     declare_emblem_static_zones(&mut statics);
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::ContinuousEffectCarrier,
         statics,
         triggers: Vec::new(),
     })
@@ -21790,17 +21830,6 @@ fn clause_is_timing_permission_grant(clause: &ParsedEffectClause) -> bool {
 /// so no clause text is inspected.
 fn clause_is_extra_loyalty_activation_grant(clause: &ParsedEffectClause) -> bool {
     matches!(&clause.effect, Effect::GrantExtraLoyaltyActivations { .. })
-}
-
-/// CR 116.2c: no longer the PRIMARY path for the mana-cost shape — that clause is
-/// now absorbed into `Effect::GenericEffect.end_cost` by the `EndEffectCost`
-/// continuation. Kept as defense-in-depth for the non-mana shape (a hypothetical
-/// "pay 2 life to end this effect"), which the narrow extractor rejects and which
-/// therefore still lowers to a non-optional `PayCost`.
-fn clause_is_pay_to_end_effect_termination(source_text: &str) -> bool {
-    crate::parser::clause_shell::is_you_may_pay_to_end_effect_phrase(
-        &source_text.to_ascii_lowercase(),
-    )
 }
 
 pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
@@ -41892,6 +41921,7 @@ fn try_parse_emblem_creation(lower: &str, original: &str) -> Option<Effect> {
     }
 
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::RulesEmblem,
         statics: all_statics,
         triggers: all_triggers,
     })
@@ -51785,6 +51815,11 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     let own_scope = match player {
         TargetFilter::ScopedPlayer => PlayerFilter::All,
         TargetFilter::Opponent => PlayerFilter::Opponent,
+        // CR 603.2c: "each of those opponents' libraries"
+        // (`parse_event_players_library_suffix`).
+        TargetFilter::PlayerMatching { player } if **player == PlayerFilter::TriggeringPlayer => {
+            PlayerFilter::TriggeringPlayer
+        }
         // Every other owner is a real single-library reference (Controller, Player,
         // Typed{Opponent} for "target opponent's", ParentTarget, …): pass through untouched.
         _ => return,
@@ -51805,7 +51840,8 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     }
 }
 
-/// CR 401.1: `TargetFilter::Opponent` in an `Effect::ExileTop.player` slot is a PARSE-ONLY
+/// CR 401.1: `TargetFilter::Opponent` or `TargetFilter::PlayerMatching` in an
+/// `Effect::ExileTop.player` slot is a PARSE-ONLY
 /// scope sentinel that `lift_distributive_exile_top_scope` erases unconditionally.
 /// If one ever survives, `exile_top.rs` resolves it through `resolve_player_for_context_ref`,
 /// whose `Opponent` arm falls back to `opponents(..).first()` (`game/targeting.rs`) — silently
@@ -51821,8 +51857,9 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
 /// `lift_distributive_exile_top_scope`; this catches a future edit that reintroduces a
 /// conditional path.
 ///
-/// Roots are enumerated deliberately. Five of the seven cards in this class are TRIGGERS
-/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia; Processing Plant's
+/// Roots are enumerated deliberately. Six of the eight cards in this class are TRIGGERS
+/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia, Breeches, Brazen
+/// Plunderer; Processing Plant's
 /// sits in a trigger's `else_ability`) and only Fire Lord Ozai's is an activated ability, so a
 /// guard wired to `abilities` alone would be vacuous exactly where the class lives.
 /// `visit_ability_def` supplies the recursion through `sub_ability` / `else_ability` /
@@ -51838,13 +51875,14 @@ pub(super) fn debug_assert_exile_top_opponent_sentinel_lifted(
                 !matches!(
                     effect,
                     Effect::ExileTop {
-                        player: TargetFilter::Opponent,
+                        player: TargetFilter::Opponent | TargetFilter::PlayerMatching { .. },
                         ..
                     }
                 ),
-                "unlifted ExileTop opponent-scope sentinel on {card_name} ({root}): \
-                 `TargetFilter::Opponent` must be erased by lift_distributive_exile_top_scope, \
-                 otherwise exile_top resolves it to a single opponent instead of each opponent"
+                "unlifted ExileTop player-scope sentinel on {card_name} ({root}): \
+                 `TargetFilter::Opponent` / `PlayerMatching` must be erased by \
+                 lift_distributive_exile_top_scope, otherwise exile_top does not visit each \
+                 player's library"
             );
             std::ops::ControlFlow::Continue(())
         });
@@ -60831,6 +60869,7 @@ fn parse_effect_chain_ir_body(
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
+            plural_opponent_antecedent: ctx.plural_opponent_antecedent,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -62130,8 +62169,9 @@ fn parse_effect_chain_ir_body(
             bind_search_library_for_each_antecedent(&mut clause.effect, target, &text_no_qty_lower);
         }
         // CR 608.2: `parse_exile_ast` uses `ScopedPlayer` as the structural
-        // marker for "each player's library" and `Opponent` for "each
-        // opponent's library". Lower either into the same player_scope-driven
+        // marker for "each player's library", `Opponent` for "each opponent's
+        // library" and `PlayerMatching` for "each of those opponents'
+        // libraries". Lower each into the same player_scope-driven
         // shape used by Evelyn/Jeleva-class effects: the resolver iterates the
         // players in scope and `Controller` reads the rebound per-player
         // controller.
@@ -62897,7 +62937,17 @@ fn parse_effect_chain_ir_body(
             || clause_is_timing_permission_grant(&clause)
             || clause_is_free_hand_cast_permission(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
-            || clause_is_pay_to_end_effect_termination(normalized_text)
+        // CR 116.2c is deliberately ABSENT from this force-mandatory list:
+        // "You may pay {X} to end this effect" grants a standing permission
+        // ("any time they have priority"). The mana shape — every printed
+        // card (the thirteen Licids) — is absorbed into
+        // `Effect::GenericEffect.end_cost` by the `EndEffectCost`
+        // continuation and never reaches here. A non-mana cost to end the
+        // effect later (a hypothetical "pay 2 life to end this effect", printed
+        // by no card) would also be a CR 116.2c special action, but the narrow
+        // extractor rejects it; `oracle_effect/assembly.rs` governs that
+        // fallback, and its `is_pay_to_end_effect_termination` guards keep it
+        // a non-optional `PayCost`.
         {
             false
         } else {
@@ -70506,7 +70556,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("quoted phase grant must remain inside CreateEmblem: {def:?}");
         };
         assert!(statics.is_empty());
@@ -70571,7 +70624,10 @@ mod additional_phase_recipient_subject_tests {
             let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
             assert_eq!(parsed.abilities.len(), 1, "{text:?}");
             let def = &parsed.abilities[0];
-            let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+            let Effect::CreateEmblem {
+                statics, triggers, ..
+            } = &*def.effect
+            else {
                 panic!("expected creature-static emblem: {def:?}");
             };
             assert!(triggers.is_empty());
@@ -70615,7 +70671,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("expected nested quoted emblem: {def:?}");
         };
         assert!(triggers.is_empty());
