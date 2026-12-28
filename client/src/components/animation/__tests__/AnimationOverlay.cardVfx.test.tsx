@@ -944,12 +944,9 @@ describe("commit-owned cast and arrival", () => {
     },
   );
 
-  it.each([
-    ["summary", "minimal"], ["drawer", "minimal"],
-    ["summary", "reduced motion"], ["drawer", "reduced motion"],
-  ] as const)(
-    "paints one visible still cue on an advanced reply's %s fallback anchor at %s",
-    async (anchorKind, mode) => {
+  it.each(["minimal", "reduced motion"] as const)(
+    "paints one visible still cue on an advanced reply's drawer fallback anchor at %s",
+    async (mode) => {
       vi.useFakeTimers();
       layer.supported = true;
       if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
@@ -963,29 +960,13 @@ describe("commit-owned cast and arrival", () => {
       }
       const { container } = render(<div />);
       mountAnchor(container, "data-library-pile", 0, 10, 20);
-      let fallbackAnchor: HTMLElement;
-      let claimed: HTMLElement;
-      if (anchorKind === "summary") {
-        container.dataset.zoneSummary = "lands";
-        const summary = document.createElement("button");
-        summary.dataset.groupedIds = `${X} ${X + 1}`;
-        summary.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
-        Object.defineProperty(summary, "offsetWidth", { value: 40 });
-        Object.defineProperty(summary, "offsetHeight", { value: 56 });
-        container.append(summary);
-        fallbackAnchor = summary;
-        claimed = summary;
-      } else {
-        const drawer = document.createElement("div");
-        drawer.setAttribute("role", "dialog");
-        drawer.dataset.battlefieldDrawer = "right";
-        container.append(drawer);
-        const tile = mountAnchor(drawer, "data-permanent-card", X, 500, 100);
-        tile.dataset.objectId = String(X);
-        tile.dataset.objectIncarnation = "2";
-        fallbackAnchor = drawer;
-        claimed = tile;
-      }
+      const drawer = document.createElement("div");
+      drawer.setAttribute("role", "dialog");
+      drawer.dataset.battlefieldDrawer = "right";
+      container.append(drawer);
+      const tile = mountAnchor(drawer, "data-permanent-card", X, 500, 100);
+      tile.dataset.objectId = String(X);
+      tile.dataset.objectIncarnation = "2";
       const { pre, post, seq, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
       useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
@@ -1004,9 +985,9 @@ describe("commit-owned cast and arrival", () => {
         name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
       });
       expect(useGameStore.getState().presentedEvents).toBeNull();
-      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, claimed));
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, tile));
       await run;
-      const flashes = fallbackAnchor.querySelectorAll("[data-arrival-flash]");
+      const flashes = drawer.querySelectorAll("[data-arrival-flash]");
       expect(flashes).toHaveLength(1);
       expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
       expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
@@ -1016,6 +997,77 @@ describe("commit-owned cast and arrival", () => {
       expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
       expect(castArcs()).toEqual([]);
       act(() => discardPresentationTail(seq));
+    },
+  );
+
+  it.each(["minimal", "reduced motion"] as const)(
+    "paints one visible still cue on an unclaimed advanced arrival's real lands summary at %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      const { collapseLands } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ collapseLands: "on" });
+      if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
+      else {
+        motion.reduced = true;
+        vi.stubGlobal("matchMedia", (query: string) => ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          addEventListener() {},
+          removeEventListener() {},
+        }));
+      }
+      const { container } = render(<div />);
+      mountAnchor(container, "data-library-pile", 0, 10, 20);
+      const { pre, post, seq, adapter, selection, submitAction, expectAiFollowUp } = evolvingWildsAdvancedArrival();
+      useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
+      renderOverlay();
+      let run!: Promise<void>;
+      await act(async () => {
+        run = dispatchAction(selection, 0);
+      });
+      try {
+        // Stop at the commit, inside the still arrival's 160 ms claim window.
+        for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+          await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+        }
+        expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
+        expectAiFollowUp();
+        expect(useGameStore.getState().gameState).toBe(post);
+        expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+          name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
+        });
+        expect(useGameStore.getState().presentedEvents).toBeNull();
+        const lands = post.battlefield.map((id) => post.objects[id]);
+        expect(lands.map((land) => land.id)).toEqual([X]);
+        const groups = groupByName(lands, undefined, undefined, undefined, false);
+        expect(groups.flatMap((group) => group.ids)).toEqual([X]);
+        const row = render(<BattlefieldZoneOverflow groups={groups} zone="lands" side="left" />);
+        const summary = row.container.querySelector<HTMLElement>(`[data-zone-summary] > button[data-grouped-ids~="${X}"]`)!;
+        expect(summary).toBeInTheDocument();
+        expect(summary.dataset.groupedIds?.split(" ")).toEqual([String(X)]);
+        expect(row.container.querySelector(`[data-permanent-card="${X}"]`)).toBeNull();
+        // Supply only the mounted summary button's in-view box before the timeout.
+        summary.getBoundingClientRect = () => new DOMRect(360, 220, 80, 30);
+        Object.defineProperty(summary, "offsetWidth", { configurable: true, value: 80 });
+        expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(0);
+        // No claim arrives inside the 160 ms window: the timeout must ring the real summary.
+        await act(async () => { await vi.advanceTimersByTimeAsync(161); });
+        await run;
+        const flashes = summary.querySelectorAll("[data-arrival-flash]");
+        expect(flashes).toHaveLength(1);
+        expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+        expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
+        expect(flashes[0]?.textContent).toBe("");
+        expect(vi.mocked(CardRevealBurst)).not.toHaveBeenCalled();
+        expect(particles.summonBurst).not.toHaveBeenCalled();
+        expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+        expect(castArcs()).toEqual([]);
+      } finally {
+        act(() => {
+          discardPresentationTail(seq);
+          usePreferencesStore.setState({ collapseLands });
+        });
+      }
     },
   );
 
