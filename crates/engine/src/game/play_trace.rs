@@ -15,6 +15,7 @@ use crate::analysis::ability_graph::{
 use crate::analysis::resource::ResourceAxis;
 use crate::game::engine::in_simulation_probe;
 use crate::game::game_object::GameObject;
+use crate::game::period_confirm::{Approach, AwaitedCrossing};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, DelayedAbilityOrigin, ObjectSelectionCardinality,
     TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
@@ -614,6 +615,8 @@ pub(crate) struct PlayTrace {
     /// For each resolution entry, the identity of the stack entry directly beneath the one that
     /// resolved; `None` when it resolved alone.
     beneath: im::HashMap<usize, Option<crate::game::period_confirm::TopOfStack>>,
+    /// For each resolution entry, the CR 603.3b placement of the stack entry that resolved.
+    placed: im::HashMap<usize, Placement>,
 }
 
 /// What a rebuild of the window's trace carries instead of re-recording; each index in it counts
@@ -626,12 +629,26 @@ struct WindowMarks {
     living: BTreeSet<PlayerId>,
     /// The entry count when the trace last found one of `living` gone.
     departed_at: Option<usize>,
+    /// CR 104.4b: how near the loop has come to each crossing its conditions await. A play, an
+    /// optional answer or a departure clears it as it is recorded: the loop after it is another
+    /// one, whose approach an older and nearer distance would hide.
+    awaited: im::Vector<AwaitedRecord>,
+}
+
+/// The nearest a window's loop has come to one crossing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AwaitedRecord {
+    /// The crossing at the smallest `nearest` and the smallest `farthest` any reading gave it.
+    crossing: AwaitedCrossing,
+    /// The trace's entry count when either last got smaller.
+    at: usize,
 }
 
 impl WindowMarks {
     fn look(&mut self, living: BTreeSet<PlayerId>, end: usize) {
         if !self.living.is_subset(&living) {
             self.departed_at = Some(end);
+            self.awaited.clear();
         }
         self.living = living;
     }
@@ -642,6 +659,7 @@ impl WindowMarks {
             offered,
             living,
             departed_at,
+            awaited,
         } = self;
         let remap = |index: usize| kept_at.iter().filter(|&&at| at < index).count();
         Self {
@@ -653,6 +671,13 @@ impl WindowMarks {
                 .map(|(span, prefix)| (span, remap(prefix))),
             living: living.clone(),
             departed_at: departed_at.map(remap),
+            awaited: awaited
+                .iter()
+                .map(|record| AwaitedRecord {
+                    crossing: record.crossing.clone(),
+                    at: remap(record.at),
+                })
+                .collect(),
         }
     }
 }
@@ -688,6 +713,7 @@ impl PlayTrace {
             pending: Vec::new(),
             asking: None,
             beneath: im::HashMap::new(),
+            placed: im::HashMap::new(),
         }
     }
 
@@ -734,6 +760,7 @@ impl PlayTrace {
             // CR 117.1a + CR 117.1b: casting a spell or activating an ability is optional.
             self.last_optional = Some(at);
             self.last_play = Some(at);
+            self.marks.awaited.clear();
             if self.restored.get(&node) == Some(&None) {
                 self.restored.insert(node, Some(at));
             }
@@ -855,6 +882,7 @@ impl PlayTrace {
             }
             | EntryKind::Remembered { asked_by, .. } => {
                 self.last_optional = Some(self.entries.len());
+                self.marks.awaited.clear();
                 // CR 603.5: a trigger whose resolution asked an optional answer.
                 if let Some(node) = asked_by {
                     self.optional_triggers.insert(*node);
@@ -889,6 +917,9 @@ impl PlayTrace {
         self.record(&prior, entry, from.mana_ability_entries.get(&at).copied());
         if let Some(beneath) = from.beneath.get(&at) {
             self.beneath.insert(to, beneath.clone());
+        }
+        if let Some(placed) = from.placed.get(&at) {
+            self.placed.insert(to, *placed);
         }
         if begins_play {
             self.begin_play(Box::new(prior));
@@ -1659,6 +1690,7 @@ pub(crate) fn begin_action(
     metered(|| {
         let before = state.play_trace.clone();
         meter!(actions_recorded += 1);
+        crate::game::perf_counters::record_play_trace_action();
         // Every snapshot a reversal restores is this trace before the entry touches any field.
         let prior = trace_mut(state).clone();
         let at = prior.entries.len();
@@ -1925,10 +1957,51 @@ fn reverse(state: &mut GameState, reversal: Reversal) {
     state.play_trace = Some(Box::new(restored));
 }
 
-/// The stack and object-id counter as they stood before a priority pass resolved its top.
+/// CR 603.3b: the batch of triggered abilities put on the stack since a player last received
+/// priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placement(u64);
+
+/// CR 603.3b: which triggered stack entries were put on the stack in one batch.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TriggerPlacements {
+    priorities: u64,
+    placed: im::HashMap<ObjectId, Placement>,
+}
+
+impl TriggerPlacements {
+    /// CR 603.3b: a player received priority, so later triggers go on the stack in a new batch.
+    pub(crate) fn priority_received(&mut self) {
+        self.priorities += 1;
+    }
+
+    /// CR 603.3b: stamps `entry` with the current batch.
+    pub(crate) fn place(&mut self, entry: ObjectId) {
+        self.placed.insert(entry, Placement(self.priorities));
+    }
+
+    /// Drops the record of `entry`, which left the stack.
+    pub(crate) fn forget(&mut self, entry: ObjectId) {
+        self.placed.remove(&entry);
+    }
+
+    /// Drops every record, for a stack emptied at once.
+    pub(crate) fn forget_all(&mut self) {
+        self.placed.clear();
+    }
+
+    /// CR 603.3b: the batch `entry` was put on the stack in, when it was recorded.
+    pub(crate) fn of(&self, entry: ObjectId) -> Option<Placement> {
+        self.placed.get(&entry).copied()
+    }
+}
+
+/// The stack, object-id counter and trigger placements as they stood before a priority pass
+/// resolved its top.
 pub(crate) struct BeforeResolution {
     stack: im::Vector<StackEntry>,
     next_object_id: u64,
+    placements: TriggerPlacements,
 }
 
 /// The stack as it stood before a priority pass resolves its top, when the trace records it or a
@@ -1964,6 +2037,7 @@ pub(crate) fn stack_before_resolution(state: &mut GameState) -> Option<BeforeRes
     Some(BeforeResolution {
         stack: state.stack.clone(),
         next_object_id: state.next_object_id,
+        placements: state.trigger_placements.clone(),
     })
 }
 
@@ -2058,11 +2132,10 @@ fn record_held(state: &mut GameState, held: &mut Vec<HeldAnswer>, during: Option
 pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolution, consumed: u32) {
     let consumed = usize::try_from(consumed).unwrap_or(usize::MAX);
     if crate::game::period_confirm::cycle_resolutions_held() {
-        for (resolved, entry) in before.stack.iter().rev().take(consumed).enumerate() {
+        for entry in before.stack.iter().rev().take(consumed) {
             crate::game::period_confirm::note_cycle_resolution(
                 crate::game::period_confirm::entry_identity(entry),
-                before.stack.len() - resolved,
-                beneath_identity(&before.stack, resolved),
+                before.placements.of(entry.id),
             );
         }
     }
@@ -2094,6 +2167,9 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                 trace
                     .beneath
                     .insert(at, beneath_identity(&before.stack, resolved));
+                if let Some(placed) = before.placements.of(entry.id) {
+                    trace.placed.insert(at, placed);
+                }
             }
             record_held(state, &mut held, Some(entry.id));
         }
@@ -2249,25 +2325,15 @@ fn trigger_top_cause(
     (!answered).then_some((start, NamingCause::MandatoryRecurrence))
 }
 
-/// CR 603.3b: instances of one trigger put on the stack together are one point of the
-/// repetition, so a resolution of `top` at `depth` (counting itself) whose preceding resolution of
-/// it sat one deeper, directly on an instance of it, is a sibling in that batch.
-pub(crate) fn batched_sibling(
-    top: &crate::game::period_confirm::TopOfStack,
-    depth: usize,
-    preceding: Option<(usize, Option<&crate::game::period_confirm::TopOfStack>)>,
-) -> bool {
-    preceding.is_some_and(|(preceding_depth, beneath)| {
-        preceding_depth == depth + 1 && beneath == Some(top)
-    })
+/// CR 603.3b: two instances of one trigger put on the stack together, as recorded at placement.
+pub(crate) fn batched_sibling(placed: Option<Placement>, preceding: Option<Placement>) -> bool {
+    placed.is_some() && placed == preceding
 }
 
-/// CR 104.4b + CR 732.2a: a period's frame, by its depth, its top and the entry directly beneath
-/// its top.
+/// CR 104.4b + CR 732.2a: a period's frame, by its depth and the entry directly beneath its top.
 #[derive(Clone, Debug)]
 pub(crate) struct FrameBase {
     depth: usize,
-    top: Option<crate::game::period_confirm::TopOfStack>,
     beneath: Option<crate::game::period_confirm::TopOfStack>,
 }
 
@@ -2275,30 +2341,26 @@ impl FrameBase {
     pub(crate) fn of(stack: &im::Vector<StackEntry>) -> Self {
         Self {
             depth: stack.len(),
-            top: stack
-                .back()
-                .map(crate::game::period_confirm::entry_identity),
             beneath: beneath_identity(stack, 0),
         }
     }
 
-    /// Whether the frame's top node resolving at `depth` over `beneath`, after its `preceding`
-    /// resolution, is the frame again rather than a point inside its period (CR 603.2: a printed
-    /// trigger can resolve more than once a period); at another depth the frame may hold
-    /// accumulation beneath, which the replay's end admits, but a batched sibling is no new point.
+    /// Whether the frame's top node resolving at `depth` over `beneath`, placed as `placed`, is
+    /// the frame again rather than a point inside its period (CR 603.2: a printed trigger can
+    /// resolve more than once a period); at another depth the frame may hold accumulation
+    /// beneath, which the replay's end admits, but a batched sibling of its preceding resolution
+    /// is no new point.
     fn admits(
         &self,
         depth: usize,
         beneath: Option<&Option<crate::game::period_confirm::TopOfStack>>,
-        preceding: Option<(usize, Option<&crate::game::period_confirm::TopOfStack>)>,
+        placed: Option<Placement>,
+        preceding: Option<Placement>,
     ) -> bool {
         if depth == self.depth {
             return beneath == Some(&self.beneath);
         }
-        !self
-            .top
-            .as_ref()
-            .is_some_and(|top| batched_sibling(top, depth, preceding))
+        !batched_sibling(placed, preceding)
     }
 
     /// Whether the stack is at the same depth with a matching signature for the entry immediately
@@ -2323,12 +2385,7 @@ fn period_start(
         (0..at)
             .rev()
             .find(|&before| resolves_node(before))
-            .map(|before| {
-                (
-                    trace.entries[before].depth,
-                    trace.beneath.get(&before).and_then(Option::as_ref),
-                )
-            })
+            .and_then(|before| trace.placed.get(&before).copied())
     };
     // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame.
     (0..=*trace.last.get(&node)?)
@@ -2339,6 +2396,7 @@ fn period_start(
                 && frame.admits(
                     trace.entries[at].depth,
                     trace.beneath.get(&at),
+                    trace.placed.get(&at).copied(),
                     preceding(at),
                 )
         })
@@ -2443,6 +2501,65 @@ pub(crate) fn note_order_proof(
         .filter(|trace| trace.window == window)
     {
         trace.ordered[outcomes_slot(outcomes)] = Some((start, proof));
+    }
+}
+
+/// CR 104.4b: the current window's records once a reading found the loop on its way to `crossings`,
+/// and whether any of those is still being approached: it got nearer, by its nearest or its
+/// farthest frame, since the loop last resolved `cycle` triggered abilities, one cycle's. Both
+/// distances only shrink, so a loop that never ends stalls after finitely many readings.
+pub(crate) fn awaited(
+    state: &GameState,
+    crossings: Vec<AwaitedCrossing>,
+    cycle: usize,
+) -> (im::Vector<AwaitedRecord>, Approach) {
+    let Some(trace) = current(state) else {
+        return (im::Vector::new(), Approach::Stalled);
+    };
+    let now = trace.entries.len();
+    let mut records = trace.marks.awaited.clone();
+    let mut approach = Approach::Stalled;
+    for crossing in crossings {
+        let known = records
+            .iter_mut()
+            .find(|record| record.crossing.same_crossing(&crossing));
+        let at = match known {
+            Some(record) => {
+                let held = &mut record.crossing;
+                if crossing.nearest < held.nearest || crossing.farthest < held.farthest {
+                    held.nearest = held.nearest.min(crossing.nearest);
+                    held.farthest = held.farthest.min(crossing.farthest);
+                    record.at = now;
+                }
+                record.at
+            }
+            None => {
+                records.push_back(AwaitedRecord { crossing, at: now });
+                now
+            }
+        };
+        let resolved = trace
+            .entries
+            .iter()
+            .skip(at)
+            .filter(|entry| matches!(entry.kind, EntryKind::Resolution { .. }))
+            .count();
+        if resolved < cycle {
+            approach = Approach::Nearing;
+        }
+    }
+    (records, approach)
+}
+
+/// Keeps `records` for the current window.
+pub(crate) fn note_awaited(state: &mut GameState, records: im::Vector<AwaitedRecord>) {
+    let window = WindowKey::of(state);
+    if let Some(trace) = state
+        .play_trace
+        .as_deref_mut()
+        .filter(|trace| trace.window == window)
+    {
+        trace.marks.awaited = records;
     }
 }
 
@@ -2762,8 +2879,11 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
         .filter(|span| span.seat != holder)
         .cloned()
         .collect();
+    // CR 732.2a: the records outlive the entries, so a loop its holder declines is still found to
+    // have stalled.
     state.play_trace =
-        (!kept.entries.is_empty() || !kept.carried.is_empty()).then(|| Box::new(kept));
+        (!kept.entries.is_empty() || !kept.carried.is_empty() || !kept.marks.awaited.is_empty())
+            .then(|| Box::new(kept));
 }
 
 /// CR 732.2a: a seat's evidence never spans a change of its loop-recording key, so no period
@@ -2999,19 +3119,216 @@ mod tests {
         }
     }
 
+    /// The crossing `comparator` awaits as its margin moves from `first` to `second`, on P1's
+    /// `source`: P1's life against 20, as Transcendence reads it ("When you have 20 or more life,
+    /// you lose the game.").
+    fn awaited_crossing(
+        source: u64,
+        comparator: crate::types::ability::Comparator,
+        first: i64,
+        second: i64,
+    ) -> Option<AwaitedCrossing> {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator, ReadScope};
+        use crate::types::ability::{PlayerScope, QuantityExpr, QuantityRef};
+        let condition = crate::analysis::resource::FunctioningComparator {
+            source: ObjectId(source),
+            controller: PlayerId(1),
+            scoped: None,
+            read: ComparatorRead::Stated(ConditionComparator {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator,
+                rhs: QuantityExpr::Fixed { value: 20 },
+                scope: ReadScope::Source,
+            }),
+        };
+        AwaitedCrossing::between(&condition, first, second)
+    }
+
+    /// The record of a loop one short of Transcendence's threshold, last nearer at `at`.
+    fn awaited_record(at: usize) -> AwaitedRecord {
+        let crossing = awaited_crossing(1, crate::types::ability::Comparator::GE, -1, 0);
+        AwaitedRecord {
+            crossing: crossing.expect("the threshold is reached"),
+            at,
+        }
+    }
+
+    /// Records an entry of `seat` whose nodes `trace` has interned.
+    fn record_entry(trace: &mut PlayTrace, seat: PlayerId, kind: EntryKind) {
+        let prior = trace.clone();
+        let entry = TraceEntry {
+            seat,
+            kind,
+            depth: 1,
+            prompt: PromptClass::Priority,
+            next_object_id: 0,
+            pile_disclosure: None,
+            top: None,
+        };
+        trace.record(&prior, entry, None);
+    }
+
+    /// Records the resolution of a triggered ability `seat` controls.
+    fn record_resolved(trace: &mut PlayTrace, seat: PlayerId) {
+        let node = trace.intern(NodeKey::Unkeyed(trace.entries.len()));
+        record_entry(trace, seat, EntryKind::Resolution { node });
+    }
+
+    /// The awaited records `trace` holds once P1's entries are discarded from it; `None` when no
+    /// trace is left.
+    fn awaited_after_p1_discards(trace: PlayTrace) -> Option<(usize, Vec<AwaitedRecord>)> {
+        let mut state = GameState::new_two_player(1);
+        assert_eq!(trace.window, WindowKey::of(&state));
+        state.play_trace = Some(Box::new(trace));
+        discard_seat(&mut state, PlayerId(1));
+        let kept = state.play_trace?;
+        Some((
+            kept.entries.len(),
+            kept.marks.awaited.iter().cloned().collect(),
+        ))
+    }
+
+    /// CR 732.2a: a trace whose every entry the discarding seat made is kept for the records it
+    /// holds, and is dropped without any.
+    #[test]
+    fn a_discard_of_every_entry_keeps_the_awaited_records() {
+        let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
+        for _ in 0..2 {
+            record_resolved(&mut trace, PlayerId(1));
+        }
+        assert_eq!(awaited_after_p1_discards(trace.clone()), None);
+        trace.marks.awaited.push_back(awaited_record(2));
+        assert_eq!(
+            awaited_after_p1_discards(trace),
+            Some((0, vec![awaited_record(0)]))
+        );
+    }
+
+    /// CR 104.4b + CR 732.2a: a play or an optional answer ends the loop the records measured, even
+    /// where a later discard drops that play or answer from the trace.
+    #[test]
+    fn a_play_or_an_optional_answer_clears_the_awaited_records() {
+        let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
+        record_resolved(&mut trace, PlayerId(0));
+        record_resolved(&mut trace, PlayerId(1));
+        trace.marks.awaited.push_back(awaited_record(2));
+
+        let mut played = trace.clone();
+        let node = played.intern(NodeKey::Unkeyed(played.entries.len()));
+        let play = EntryKind::Play {
+            action: GameAction::PassPriority,
+            node,
+            locus: PlayLocus::Unread,
+        };
+        record_entry(&mut played, PlayerId(1), play);
+        assert_eq!(awaited_after_p1_discards(played), Some((1, vec![])));
+
+        let answer = |optional| EntryKind::Answer {
+            action: GameAction::DecideOptionalEffect { accept: true },
+            optional,
+            asked_by: None,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+            hidden_read: None,
+            searched_library: None,
+        };
+        let mut answered = trace.clone();
+        record_entry(
+            &mut answered,
+            PlayerId(1),
+            answer(AnswerOptionality::Optional),
+        );
+        assert_eq!(awaited_after_p1_discards(answered), Some((1, vec![])));
+
+        let mut forced = trace.clone();
+        record_entry(
+            &mut forced,
+            PlayerId(1),
+            answer(AnswerOptionality::Mandatory),
+        );
+        for kept in [trace, forced] {
+            assert_eq!(
+                awaited_after_p1_discards(kept),
+                Some((1, vec![awaited_record(1)]))
+            );
+        }
+    }
+
+    /// Whether each reading of `margins`, one a cycle of two resolutions and each moving its margin
+    /// to the next one round, finds the loop still approaching; `source` names each reading's
+    /// source.
+    fn approaches(
+        comparator: crate::types::ability::Comparator,
+        margins: &[(i64, i64)],
+        source: impl Fn(usize) -> u64,
+    ) -> Vec<Approach> {
+        let mut state = GameState::new_two_player(1);
+        let mut trace = PlayTrace::new(WindowKey::of(&state));
+        record_resolved(&mut trace, PlayerId(0));
+        state.play_trace = Some(Box::new(trace));
+        (0..2 * margins.len())
+            .map(|reading| {
+                let trace = state.play_trace.as_deref_mut().expect("installed above");
+                record_resolved(trace, PlayerId(0));
+                record_resolved(trace, PlayerId(1));
+                let (first, second) = margins[reading % margins.len()];
+                let crossing = awaited_crossing(source(reading), comparator, first, second)
+                    .expect("each reading awaits a crossing");
+                let (records, approach) = awaited(&state, vec![crossing], 2);
+                note_awaited(&mut state, records);
+                approach
+            })
+            .collect()
+    }
+
+    /// CR 104.4b: a loop whose distances repeat is found stalled on its second pass, whether each
+    /// cycle's condition stands on a source made afresh or one margin swings across its threshold
+    /// both ways.
+    #[test]
+    fn a_loop_that_comes_no_nearer_than_before_is_stalled() {
+        use crate::types::ability::Comparator::{GE, GT};
+        use Approach::{Nearing, Stalled};
+        let fresh = approaches(GE, &[(-3, -2), (-2, -1), (-1, 0)], |reading| reading as u64);
+        assert_eq!(
+            fresh,
+            [Nearing, Nearing, Nearing, Stalled, Stalled, Stalled]
+        );
+        let swinging = approaches(
+            GT,
+            &[(-3, -1), (-1, 1), (1, -2), (-2, 0), (0, 2), (2, -3)],
+            |_| 1,
+        );
+        assert_eq!(
+            swinging[..6],
+            [Nearing, Nearing, Nearing, Stalled, Nearing, Stalled]
+        );
+        assert_eq!(swinging[6..], [Stalled; 6]);
+    }
+
     /// CR 800.4a: the seats a window starts with are its first look, and a rebuild keeps both
-    /// marks with the departure's index remapped to the kept entries.
+    /// marks with the departure's index remapped to the kept entries. The departure clears the
+    /// awaited records, and one made after it is kept where its index meets the departure's.
     #[test]
     fn window_marks_note_a_departure_from_the_first_entry_and_survive_a_rebuild() {
         let mut state = GameState::new_two_player(1);
         let mut trace = PlayTrace::for_window(&state);
         state.players[1].is_eliminated = true;
+        trace.marks.awaited.push_back(awaited_record(3));
         trace
             .marks
             .look(crate::game::period_confirm::seats(&state), 4);
         assert_eq!(trace.marks.departed_at, Some(4));
+        assert!(trace.marks.awaited.is_empty());
+        trace.marks.awaited.push_back(awaited_record(5));
         let kept = trace.marks.kept(&[0, 2, 5]);
         assert_eq!(kept.departed_at, Some(2));
+        assert_eq!(kept.awaited, im::Vector::unit(awaited_record(2)));
         assert_eq!(kept.living, BTreeSet::from([PlayerId(0)]));
     }
 
@@ -3603,10 +3920,158 @@ mod tests {
         }
     }
 
-    /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second, resolving
-    /// one shallower after the first sat directly on it, is no new point of the repetition, so
-    /// the period starts at the first; a resolution at another depth after one that sat on
-    /// something else starts it. No card text is exercised.
+    /// CR 603.3b + CR 117.3d: under a standing auto-pass for both players, the Soul's Attendant
+    /// ("Whenever another creature enters, you may gain 1 life") triggers from two Ambush Vipers
+    /// resolving in turn go on the stack in separate batches, though only passes separate them.
+    #[test]
+    fn triggers_placed_across_automatic_passes_are_placed_apart() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{LoopDetectionMode, PriorityPassingMode};
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db);
+        let vipers = [(); 2].map(|()| scenario.add_real_card(P0, "Ambush Viper", Zone::Hand, db));
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        for seat in [P0, P1] {
+            for _ in 0..5 {
+                scenario.add_real_card(seat, "Island", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for viper in vipers {
+            drop(runner.cast(viper).commit());
+        }
+        for seat in [P1, P0] {
+            crate::game::engine::select_priority_passing_mode(
+                runner.state_mut(),
+                seat,
+                PriorityPassingMode::AutoPass,
+            )
+            .expect("a seat may set its own mode");
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 may pass priority");
+        let prompted = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        };
+        assert!(prompted(runner.state()), "reach: the first trigger asks");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("P0 may gain the life");
+        let state = runner.state();
+        assert!(prompted(state), "reach: the second trigger asks");
+        assert_eq!(
+            state.players[0].life, 21,
+            "reach: the first trigger resolved"
+        );
+        let trace = state.play_trace.as_deref().expect("the step's trace");
+        let mut placed: Vec<(usize, Placement)> = trace
+            .placed
+            .iter()
+            .map(|(at, placed)| (*at, *placed))
+            .collect();
+        placed.sort_by_key(|(at, _)| *at);
+        let nodes: Vec<Option<usize>> = placed
+            .iter()
+            .map(|(at, _)| match trace.entries[*at].kind {
+                EntryKind::Resolution { node } => Some(node),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            nodes.len() == 2 && nodes[0].is_some() && nodes[0] == nodes[1],
+            "reach: two resolutions of one trigger {nodes:?}"
+        );
+        assert_ne!(
+            placed[0].1, placed[1].1,
+            "the two Soul's Attendant triggers"
+        );
+    }
+
+    /// CR 603.3b + CR 405.5 + CR 701.6a: Young Pyromancer's "Whenever you cast an instant or
+    /// sorcery spell, create a 1/1 red Elemental creature token" triggers from Lightning Bolt and
+    /// Stifle ("Counter target activated or triggered ability.") lose their placements as they
+    /// leave the stack, the Stifle trigger by resolving and the Bolt trigger by being countered.
+    #[test]
+    fn a_trigger_that_leaves_the_stack_loses_its_placement() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let stifle = scenario.add_real_card(P0, "Stifle", Zone::Hand, db);
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        let (countered, resolved) = {
+            let mut bolt_cast = runner.cast(bolt).target_player(P1).commit();
+            let countered = bolt_cast.state().stack.back().expect("a trigger").id;
+            let stifle_cast = bolt_cast.cast(stifle).target_object(countered).commit();
+            let state = stifle_cast.state();
+            let names: Vec<&str> = state
+                .stack
+                .iter()
+                .map(|entry| match &entry.kind {
+                    StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+                    _ => state.objects[&entry.id].name.as_str(),
+                })
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "Lightning Bolt",
+                    "Young Pyromancer",
+                    "Stifle",
+                    "Young Pyromancer"
+                ],
+                "reach"
+            );
+            let resolved = state.stack.back().expect("a trigger").id;
+            for entry in [countered, resolved] {
+                assert!(state.trigger_placements.of(entry).is_some(), "reach");
+            }
+            (countered, resolved)
+        };
+        let elementals = |state: &GameState| {
+            state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[id].is_token)
+                .count()
+        };
+
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(elementals(state), 1, "reach: the Stifle trigger resolved");
+        assert_eq!(state.trigger_placements.of(resolved), None, "resolved");
+        assert!(
+            state.trigger_placements.of(countered).is_some(),
+            "still on the stack"
+        );
+
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(state.stack.len(), 1, "reach: Stifle resolved");
+        assert_eq!(
+            elementals(state),
+            1,
+            "reach: the Bolt trigger was countered"
+        );
+        assert_eq!(state.trigger_placements.of(countered), None, "countered");
+    }
+
+    /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second is no new
+    /// point of the repetition, so the period starts at the first; triggers placed in separate
+    /// batches each start one, whatever the stack's shape. No card text is exercised.
     #[test]
     fn a_batched_siblings_resolution_is_passed_over_as_a_period_start() {
         let stack = |names: &[&str]| -> im::Vector<StackEntry> {
@@ -3631,13 +4096,16 @@ mod tests {
                 })
                 .collect()
         };
-        let start = |first_on: &str| {
+        let start = |first_on: &str, placements: [u64; 2]| {
             let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
             let node = trace.intern(NodeKey::Unkeyed(0));
-            for (depth, before) in [
+            for ((depth, before), placed) in [
                 (3, stack(&["Rest in Peace", first_on, "Brain Maggot"])),
                 (2, stack(&["Rest in Peace", "Brain Maggot"])),
-            ] {
+            ]
+            .into_iter()
+            .zip(placements)
+            {
                 let at = trace.entries.len();
                 let prior = trace.clone();
                 let entry = TraceEntry {
@@ -3651,6 +4119,7 @@ mod tests {
                 };
                 trace.record(&prior, entry, None);
                 trace.beneath.insert(at, beneath_identity(&before, 0));
+                trace.placed.insert(at, Placement(placed));
             }
             let frame = stack(&[
                 "Rest in Peace",
@@ -3660,8 +4129,9 @@ mod tests {
             ]);
             period_start(&trace, node, &frame, None)
         };
-        assert_eq!(start("Brain Maggot"), Some(0), "batched");
-        assert_eq!(start("Animate Dead"), Some(1), "lone");
+        assert_eq!(start("Brain Maggot", [1, 1]), Some(0), "batched");
+        assert_eq!(start("Brain Maggot", [1, 2]), Some(1), "separate");
+        assert_eq!(start("Animate Dead", [1, 2]), Some(1), "lone");
     }
 
     /// CR 732.1b + CR 732.2a: a carried trigger's span holding an optional answer and no play is

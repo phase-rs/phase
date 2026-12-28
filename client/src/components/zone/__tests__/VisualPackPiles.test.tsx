@@ -46,10 +46,17 @@ vi.mock("../../../hooks/useInspectHoverProps.ts", () => ({
   }),
 }));
 
-vi.mock("../../../hooks/usePlayerId.ts", () => ({
-  useCanActForWaitingState: () => true,
-  usePlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId.ts", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId.ts")>();
+  return {
+    ...actual,
+    useCanActForWaitingState: () => true,
+    usePlayerId: () => 0,
+  };
+});
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => vi.fn(),

@@ -238,7 +238,7 @@ fn sacrifice_cause_muzzled(
         state, ability, object_id, player,
     ) || crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability.controller,
+        ability.cause_controller(),
         player,
         crate::types::ability::CostCategory::SacrificesPermanent,
     )

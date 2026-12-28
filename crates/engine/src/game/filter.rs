@@ -905,7 +905,7 @@ fn filter_prop_characteristic_reads_at(
         FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::IsChosenColor {
-            chosen_by: ChosenColorBy::Source,
+            chosen_by: ChosenColorBy::Source | ChosenColorBy::SourceLinked,
         }
         | FilterProp::ColorCount { .. } => CharacteristicKinds::COLOR,
         // CR 110.2 + CR 608.2c: the answer read is the candidate's current
@@ -3948,6 +3948,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -8095,6 +8096,15 @@ pub fn matches_target_filter_on_counter_added_record(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    // CR 122.6: the record keeps no power, toughness or counters, so a filter reading them fails closed.
+    // CR 122.1: a counter count reads the object's counters; "modified" also reads its Equipment and Auras (CR 700.9).
+    if target_filter_characteristic_reads(filter).intersects(CharacteristicKinds::POWER_TOUGHNESS)
+        || crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(prop, FilterProp::Counters { .. } | FilterProp::Modified)
+        })
+    {
+        return false;
+    }
     let mut obj = GameObject::new(
         record.object_id,
         CardId(0),
@@ -8103,15 +8113,12 @@ pub fn matches_target_filter_on_counter_added_record(
         Zone::Battlefield,
     );
     obj.controller = record.controller;
-    obj.set_power(record.power.read(Reader::Bookkeeping));
-    obj.set_toughness(record.toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.core_types.clone();
     obj.card_types.subtypes = record.subtypes.clone();
     obj.card_types.supertypes = record.supertypes.clone();
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.mana_value);
     obj.keywords = record.keywords.clone();
     obj.color = record.colors.clone();
-    *obj.counters_mut(Reader::Bookkeeping) = record.counters.read(Reader::Bookkeeping).clone();
 
     filter_inner_for_object(
         state,
@@ -10274,7 +10281,16 @@ fn zone_change_filter_inner(
                 ctx.granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => card_names_match(&record.name, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&record.name, n)
+                        // CR 709.4a: outside the stack a split card has both names.
+                        // The record keeps only the front one, so read the other
+                        // half from the card, as the live arm does.
+                        || state.objects.get(&record.object_id).is_some_and(|obj| {
+                            obj.split_half_to_combine(record.from_zone.unwrap_or(obj.zone))
+                                .is_some_and(|half| card_names_match(&half.name, n))
+                        })
+                }
                 _ => false,
             })
         }
@@ -10540,6 +10556,12 @@ pub(crate) fn feasible_behold_creature_types(
         .collect()
 }
 
+/// CR 406.3a: a card exiled face down has no characteristics, so the type and
+/// keyword filters can't read its stored ones.
+fn is_exiled_face_down(obj: &GameObject) -> bool {
+    obj.zone == Zone::Exile && obj.face_down
+}
+
 /// Check if an object matches a TypeFilter variant.
 /// Check if an object's card types match a `TypeFilter`.
 /// CR 205.2a: Each card type has its own rules for how it behaves.
@@ -10558,7 +10580,7 @@ pub fn type_filter_matches(
     // Negation and disjunction keep their ordinary truth tables over that
     // characteristic-free reading: "noncreature" matches, and a characteristic-
     // free disjunct can still match.
-    if obj.zone == Zone::Exile && obj.face_down {
+    if is_exiled_face_down(obj) {
         return match tf {
             TypeFilter::Card | TypeFilter::Any => true,
             TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
@@ -11583,7 +11605,7 @@ fn spell_object_matches_property(
             chosen_by: ChosenCreatureTypeBy::AnyPlayer,
         }
         | FilterProp::IsChosenColor {
-            chosen_by: ChosenColorBy::ObjectController,
+            chosen_by: ChosenColorBy::ObjectController | ChosenColorBy::SourceLinked,
         } => false,
         FilterProp::IsChosenCardType => context.is_some_and(|context| {
             // CR 205.2a: `chosen_card_type()` resolves both the `CardType`
@@ -12298,7 +12320,7 @@ fn source_context_from_filter<'a>(
         )
     } else {
         let source_obj = state.targeting_source_object(source_id);
-        let lki = source_obj
+        let mut lki = source_obj
             .map(GameObject::snapshot_public_characteristics)
             .or_else(|| state.lki_cache.get(&source_id).cloned())
             .unwrap_or_else(|| LKISnapshot {
@@ -12326,6 +12348,18 @@ fn source_context_from_filter<'a>(
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
             });
+        // CR 113.7a + CR 608.2c: a source that has ceased to exist could not
+        // store the name this resolution chose, and its last known information
+        // may hold an earlier one. With no choice in this resolution, a name
+        // chosen before it left still counts.
+        if source_obj.is_none() && ability.is_some() {
+            if let Some(name) = &state.named_card_name_this_resolution {
+                lki.chosen_attributes
+                    .retain(|attribute| !matches!(attribute, ChosenAttribute::CardName(_)));
+                lki.chosen_attributes
+                    .push(ChosenAttribute::CardName(name.clone()));
+            }
+        }
         (
             lki,
             source_obj.and_then(|source| source.attached_to),
@@ -13487,7 +13521,9 @@ fn matches_filter_prop(
             obj.card_types.core_types.contains(&CoreType::Creature)
                 && !combat::has_summoning_sickness(obj)
         }
-        FilterProp::WithKeyword { value } => obj.has_keyword(value),
+        // CR 406.3a: a card exiled face down has no keywords, here and in the
+        // three sibling arms below.
+        FilterProp::WithKeyword { value } => !is_exiled_face_down(obj) && obj.has_keyword(value),
         // CR 115.1 + CR 707.10: Zada — "creature you control that the spell could target".
         FilterProp::CouldBeTargetedByTriggeringSpell => {
             crate::game::targeting::object_could_be_targeted_by_triggering_spell(state, object_id)
@@ -13513,12 +13549,14 @@ fn matches_filter_prop(
         // holds, the same object WithKeyword reads; a Live door adds the live
         // object's off-zone grants.
         FilterProp::HasKeywordKind { value } => {
-            crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            !is_exiled_face_down(obj)
+                && crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 702: "without [keyword]" — negated keyword filter.
-        FilterProp::WithoutKeyword { value } => !obj.has_keyword(value),
+        FilterProp::WithoutKeyword { value } => is_exiled_face_down(obj) || !obj.has_keyword(value),
         FilterProp::WithoutKeywordKind { value } => {
-            !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            is_exiled_face_down(obj)
+                || !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 122.1: Counter count threshold over `counters` (a specific type or
         // any type, summed). Dynamic thresholds (`QuantityRef::Variable { "X" }`)
@@ -14017,6 +14055,22 @@ fn matches_filter_prop(
             })
             // CR 709.4b: combined colors off the stack for a split card.
             .is_some_and(|chosen| obj.effective_colors().contains(chosen)),
+        // CR 607.2d: the linked choice. `triggers::match_linked_color_cast`
+        // replaces the context's colors with `GameObject::linked_color`, the
+        // answer given as the source entered, so the one color here is that
+        // answer. The source's own list is not a safe place to read it: a mana
+        // ability replaces its colors (`mana_abilities.rs`).
+        FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::SourceLinked,
+        } => source
+            .chosen_attributes
+            .iter()
+            .find_map(|a| match a {
+                crate::types::ability::ChosenAttribute::Color(c) => Some(c),
+                _ => None,
+            })
+            // CR 709.4b: combined colors off the stack for a split card.
+            .is_some_and(|chosen| obj.with_effective_colors(|colors| colors.contains(chosen))),
         // CR 205 + CR 205.2a: Match objects whose core type includes the
         // source's chosen card type. Used for "spells of the chosen type"
         // (Archon of Valor's Reach) and "all cards of the chosen type revealed
@@ -14279,8 +14333,10 @@ fn matches_filter_prop(
             };
             let total: u32 = state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .filter(|record| {
+                .filter(|entry| {
+                    let record = &entry.record;
                     record.object_id == object_id
                         // `None` is a legacy record with no provable stamp: object-id-only.
                         && record
@@ -14289,7 +14345,9 @@ fn matches_filter_prop(
                         && counters.matches(&record.counter_type)
                         && filter_count_scope_actor_matches(actor, controller, record.actor)
                 })
-                .fold(0, |sum: u32, record| sum.saturating_add(record.count));
+                .fold(0, |sum: u32, entry| {
+                    sum.saturating_add(entry.counters_placed())
+                });
             comparator.evaluate(i32::try_from(total).unwrap_or(i32::MAX), *count as i32)
         }
         FilterProp::HasSingleTarget => true,
@@ -15362,7 +15420,7 @@ fn is_land_type(subtype: &str) -> bool {
 }
 
 struct SharedQualitySource<'a> {
-    name: &'a str,
+    names: smallvec::SmallVec<[&'a str; 2]>,
     power: Option<i32>,
     toughness: Option<i32>,
     mana_value: u32,
@@ -15382,16 +15440,24 @@ fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// CR 201.2a: the name value set of a single name. A nameless object yields the
-/// EMPTY set (via `name_value`, the single nameless test), which
-/// `quality_sets_overlap` can never intersect; a named object yields its
-/// ASCII-folded name. Delegating to `name_value` keeps the value-set answer
-/// identical to `names_shared`.
+/// CR 201.2a + CR 709.4a: the name value set of all names an object carries
+/// (both halves of a split card off the stack or fused on the stack). A
+/// nameless object yields the EMPTY set (via `name_value`, the single nameless
+/// test), which `quality_sets_overlap` can never intersect; each non-empty name
+/// is ASCII-folded.
+fn shared_names_values(names: &[&str]) -> HashSet<String> {
+    names
+        .iter()
+        .filter_map(|name| name_value(name))
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
+/// CR 201.2a: single-name wrapper used by unit tests pinning equivalence with
+/// `names_shared`.
+#[cfg(test)]
 fn shared_name_values(name: &str) -> HashSet<String> {
-    match name_value(name) {
-        Some(name) => HashSet::from([name.to_ascii_lowercase()]),
-        None => HashSet::new(),
-    }
+    shared_names_values(&[name])
 }
 
 /// CR 201.2a: the one same-name test for the object-to-object name predicates
@@ -15416,7 +15482,10 @@ fn shared_quality_values(
     all_creature_types: &[String],
 ) -> HashSet<String> {
     match quality {
-        SharedQuality::Name => shared_name_values(source.name),
+        // CR 201.2a + CR 709.4a: Each non-empty name of the object (both halves
+        // of a split card off the stack or fused on the stack) belongs to its
+        // name set.
+        SharedQuality::Name => shared_names_values(&source.names),
         SharedQuality::ManaValue => HashSet::from([source.mana_value.to_string()]),
         SharedQuality::Power => source
             .power
@@ -15485,6 +15554,93 @@ fn shared_quality_values(
     }
 }
 
+/// CR 202.3d + CR 709.4b + CR 712.8a: Off-stack mana value of a bare `CardFace`,
+/// honoring the combined split-card / front-face override when present.
+pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
+    face.metadata
+        .off_stack_mana_value_override
+        .unwrap_or_else(|| face.mana_cost.mana_value())
+}
+
+/// CR 109.3 + CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
+/// Shared-quality extractor for a bare `CardFace` (sideboard, revealed companion,
+/// or opened booster pack card outside the game). Delegates directly to the
+/// single `shared_quality_values` authority so all 10 `SharedQuality` variants
+/// stay in lockstep with live `GameObject`s.
+pub(crate) fn face_shared_quality_values(
+    face: &CardFace,
+    quality: &SharedQuality,
+    all_creature_types: &[String],
+) -> HashSet<String> {
+    let eff = face.metadata.off_stack_face.as_deref().unwrap_or(face);
+    let card_type = face
+        .metadata
+        .off_stack_card_type
+        .as_ref()
+        .unwrap_or(&eff.card_type);
+    // CR 105.2 + CR 202.2 + CR 604.3 + CR 709.4b: Explicit color override wins;
+    // otherwise split cards union colors across all off-stack halves, and single
+    // faces read `face_colors`.
+    let colors: Vec<ManaColor> = if let Some(override_colors) = &eff.color_override {
+        override_colors.clone()
+    } else if !face.metadata.off_stack_mana_costs.is_empty() {
+        [
+            ManaColor::White,
+            ManaColor::Blue,
+            ManaColor::Black,
+            ManaColor::Red,
+            ManaColor::Green,
+        ]
+        .into_iter()
+        .filter(|color| {
+            face.metadata.off_stack_mana_costs.iter().any(|cost| {
+                matches!(
+                    cost,
+                    ManaCost::Cost { shards, .. }
+                        if shards.iter().any(|shard| shard.contributes_to(*color))
+                )
+            })
+        })
+        .collect()
+    } else {
+        face_colors(eff)
+    };
+    // CR 208.1 + CR 208.2a: Variable (`*`) power/toughness outside the game
+    // evaluates to 0 without live board state.
+    let resolve_pt = |pt: &Option<crate::types::ability::PtValue>| -> Option<i32> {
+        pt.as_ref().map(|val| match val {
+            crate::types::ability::PtValue::Fixed(n) => *n,
+            crate::types::ability::PtValue::Variable(_)
+            | crate::types::ability::PtValue::Quantity(_) => 0,
+        })
+    };
+    // CR 709.4a + CR 712.8a: A split card off the stack has the names of both
+    // halves (`off_stack_names`); a DFC/flip/adventure reads its front face's name.
+    let names: smallvec::SmallVec<[&str; 2]> = if !face.metadata.off_stack_names.is_empty() {
+        face.metadata
+            .off_stack_names
+            .iter()
+            .map(String::as_str)
+            .collect()
+    } else {
+        smallvec::smallvec![eff.name.as_str()]
+    };
+    shared_quality_values(
+        SharedQualitySource {
+            names,
+            power: resolve_pt(&eff.power),
+            toughness: resolve_pt(&eff.toughness),
+            mana_value: face_effective_mana_value(face),
+            core_types: &card_type.core_types,
+            subtypes: &card_type.subtypes,
+            colors: &colors,
+            keywords: &eff.keywords,
+        },
+        quality,
+        all_creature_types,
+    )
+}
+
 /// CR 201.2 + CR 603.4: Public re-export of the per-object quality extractor.
 /// Used by the `QuantityRef::ObjectCountDistinct` resolver so the
 /// count-expression side and the constraint side share one vocabulary for
@@ -15511,9 +15667,15 @@ fn object_shared_quality_values(
     // value and combined colors; both no-op for single-face cards. Bound to a
     // local because `SharedQualitySource.colors` borrows a slice.
     let effective_colors = obj.effective_colors();
+    // CR 709.4a + CR 709.4d: A split card off the stack (or fused on the stack)
+    // carries both halves' names.
+    let mut names: smallvec::SmallVec<[&str; 2]> = smallvec::smallvec![obj.name.as_str()];
+    if let Some(half) = obj.split_half_to_combine(obj.zone) {
+        names.push(half.name.as_str());
+    }
     shared_quality_values(
         SharedQualitySource {
-            name: &obj.name,
+            names,
             power: obj.power(Reader::Ability),
             toughness: obj.toughness(Reader::Ability),
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
@@ -15538,7 +15700,7 @@ pub(crate) fn lki_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &lki.name,
+            names: smallvec::smallvec![lki.name.as_str()],
             power: lki.power.read(Reader::Ability),
             toughness: lki.toughness.read(Reader::Ability),
             mana_value: lki.mana_value,
@@ -15586,7 +15748,7 @@ fn record_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &record.name,
+            names: smallvec::smallvec![record.name.as_str()],
             power: record.power.read(Reader::Ability),
             toughness: record.toughness.read(Reader::Ability),
             mana_value: record.mana_value,
@@ -16142,7 +16304,7 @@ pub fn objects_have_common_quality_value(
 
 /// CR 201.2b: in a multiple-object selection with different names, every
 /// object has a name and no name belongs to two of the selected objects.
-pub(super) fn chosen_quality_sets_satisfy_relation(
+pub(crate) fn chosen_quality_sets_satisfy_relation(
     sets: &[HashSet<String>],
     quality: &SharedQuality,
     relation: SharedQualityRelation,
@@ -16375,6 +16537,8 @@ pub fn player_matches_target_filter(
         // / `TriggeringPlayer` siblings already carry, and pinned by
         // `player_matching_fails_closed_without_state`.
         &|_, _| false,
+        // CR 303.4b: the source's attachment is game state too; fail closed.
+        &|| None,
     )
 }
 
@@ -16468,6 +16632,10 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
             }
             _ => false,
         },
+        &|| {
+            source_id
+                .and_then(|source| crate::game::effects::enchanted_player_anchor(state, source))
+        },
     )
 }
 
@@ -16477,6 +16645,7 @@ fn player_matches_target_filter_with(
     source_controller: Option<PlayerId>,
     is_opponent: &impl Fn(PlayerId, PlayerId) -> bool,
     matches_player_scope: &impl Fn(&PlayerFilter, PlayerId) -> bool,
+    enchanted_player: &impl Fn() -> Option<PlayerId>,
 ) -> bool {
     match filter {
         TargetFilter::Any | TargetFilter::Player => true,
@@ -16545,6 +16714,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         TargetFilter::And { filters } => filters.iter().all(|f| {
@@ -16554,6 +16724,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         // CR 102.1 + CR 103.1: seating-neighbor resolution requires
@@ -16562,6 +16733,8 @@ fn player_matches_target_filter_with(
         // (`gain_control::unique_recipient_from_filter`). Fail closed here —
         // mirrors the `TriggeringPlayer` / `TargetPlayer` fail-closed arms.
         TargetFilter::Neighbor { .. } => false,
+        // CR 303.4b + CR 303.4m: "enchanted player" is the player the source is attached to.
+        TargetFilter::AttachedTo => enchanted_player() == Some(player_id),
         _ => false,
     }
 }
@@ -18849,6 +19022,65 @@ mod tests {
         // Face-up control.
         state.objects.get_mut(&hidden).unwrap().face_down = false;
         assert!(matches_target_filter(&state, hidden, &creature, source));
+    }
+
+    /// CR 406.3a: a card exiled face down has no keywords, so "with" filters
+    /// miss it and "without" filters match it.
+    #[test]
+    fn face_down_exile_has_no_keywords_for_keyword_filters() {
+        use crate::types::keywords::KeywordKind;
+
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let hidden = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Ornithopter".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hidden).unwrap();
+            obj.keywords.push(Keyword::Flying);
+            obj.base_keywords.push(Keyword::Flying);
+        }
+
+        for face_down in [true, false] {
+            state.objects.get_mut(&hidden).unwrap().face_down = face_down;
+            for (prop, matches_face_up) in [
+                (
+                    FilterProp::WithKeyword {
+                        value: Keyword::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::HasKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::WithoutKeyword {
+                        value: Keyword::Flying,
+                    },
+                    false,
+                ),
+                (
+                    FilterProp::WithoutKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    false,
+                ),
+            ] {
+                let filter = TargetFilter::Typed(TypedFilter::card().properties(vec![prop]));
+                assert_eq!(
+                    matches_target_filter(&state, hidden, &filter, source),
+                    matches_face_up != face_down,
+                    "{filter:?}, face down: {face_down}"
+                );
+            }
+        }
     }
 
     /// CR 205.1: the `type_filters` conjunction, pinned at all three arities

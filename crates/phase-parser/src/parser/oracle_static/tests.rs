@@ -11278,9 +11278,71 @@ fn static_enchanted_creature_doesnt_untap_if_sleep_counter() {
     )
     .unwrap();
     assert_eq!(def.mode, StaticMode::CantUntap);
-    assert!(
-        def.condition.is_some(),
-        "if-clause must become a static condition"
+    // CR 502.3 + CR 611.3a: "it" is the enchanted creature (Venarian Gold).
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::RecipientHasCounters {
+            counters: CounterMatch::OfType(CounterType::Generic("sleep".to_string())),
+            minimum: 1,
+            maximum: None,
+        }),
+        "{def:?}"
+    );
+}
+
+/// CR 700.7 + CR 611.3a: "this Equipment" / "this Aura" (`~`) holds the counters
+/// itself, on the grant route (Gavel of the Righteous) and the untap route
+/// (Merseine, Cocoon).
+#[test]
+fn attached_static_counter_condition_on_self_reference_stays_on_source() {
+    for (line, kind, minimum) in [
+        (
+            "As long as ~ has four or more counters on it, equipped creature has double strike.",
+            CounterMatch::Any,
+            4,
+        ),
+        (
+            "Enchanted creature doesn't untap during its controller's untap step if ~ has a net counter on it.",
+            CounterMatch::OfType(CounterType::Generic("net".to_string())),
+            1,
+        ),
+        (
+            "Enchanted creature doesn't untap during your untap step if ~ has a pupa counter on it.",
+            CounterMatch::OfType(CounterType::Generic("pupa".to_string())),
+            1,
+        ),
+    ] {
+        let def = parse_static_line(line).expect(line);
+        assert_eq!(
+            def.condition,
+            Some(StaticCondition::HasCounters {
+                counters: kind,
+                minimum,
+                maximum: None,
+            }),
+            "{line}: {def:?}"
+        );
+    }
+}
+
+/// CR 700.7: the holder decision also reaches the `unless` split, under `Not`.
+/// Synthetic: no printed card has an attached "unless ~ has ... counter" rider;
+/// Gavel of the Righteous is the nearest.
+#[test]
+fn attached_unless_counter_condition_on_self_reference_stays_on_source() {
+    let def =
+        parse_static_line("Equipped creature gets +1/+1 unless ~ has a charge counter on it.")
+            .expect("unless form");
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::HasCounters {
+                counters: CounterMatch::OfType(CounterType::Generic("charge".to_string())),
+                minimum: 1,
+                maximum: None,
+            }),
+        }),
+        "{def:?}"
     );
 }
 
@@ -25852,6 +25914,44 @@ fn creatures_you_control_that_are_enchanted() {
 }
 
 #[test]
+fn creatures_you_control_that_are_zombies_and_or_tokens() {
+    // CR 111.1 + CR 205.3m: On Wings of Gold restricts the anthem to creatures
+    // that are Zombies, tokens, or both.
+    let def = parse_static_line(
+        "Creatures you control that are Zombies and/or tokens get +1/+1 and have flying.",
+    )
+    .unwrap();
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .subtype("Zombie".to_string())
+                        .controller(ControllerRef::You),
+                ),
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::Token]),
+                ),
+            ],
+        })
+    );
+    assert_eq!(
+        def.modifications,
+        vec![
+            ContinuousModification::AddPower { value: 1 },
+            ContinuousModification::AddToughness { value: 1 },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying,
+            },
+        ]
+    );
+}
+
+#[test]
 fn creatures_you_control_that_are_enchanted_or_equipped_have_keyword() {
     let def = parse_static_line(
         "Creatures you control that are enchanted or equipped have double strike.",
@@ -26472,13 +26572,113 @@ fn cant_cast_noncreature_spells() {
     );
 }
 
-// --- "don't lose the game" ---
+// --- "don't lose the game for <reason>" ---
+
+fn loss_exemption(action: RuleModExemptionAction) -> StaticMode {
+    StaticMode::RuleModExemption { action }
+}
+
+fn you_filter() -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You))
+}
 
 #[test]
 fn dont_lose_the_game() {
-    // CR 104.3b: Phyrexian Unlife — "You don't lose the game for having 0 or less life."
-    let def = parse_static_line("You don't lose the game for having 0 or less life.").unwrap();
-    assert_eq!(def.mode, StaticMode::CantLoseTheGame);
+    // CR 704.5a: Phyrexian Unlife — "You don't lose the game for having 0 or less life."
+    for text in [
+        "You don't lose the game for having 0 or less life.",
+        "You don\u{2019}t lose the game for having 0 or less life.",
+    ] {
+        let def = parse_static_line(text).unwrap();
+        assert_eq!(def.mode, loss_exemption(RuleModExemptionAction::ZeroLife));
+        assert_eq!(def.affected, Some(you_filter()));
+        assert_eq!(def.condition, None);
+        assert_eq!(def.description.as_deref(), Some(text));
+        assert_eq!(parse_static_line_multi(text), vec![def]);
+    }
+}
+
+/// CR 704.5a + CR 704.5b + CR 402.2: Marina Vendrell's Grimoire and Mine, Mine,
+/// Mine! (verbatim lines) each state two rules, so each yields two statics with
+/// the same affected players.
+#[test]
+fn no_maximum_hand_size_and_loss_exemption_emits_both_statics() {
+    for (text, affected, action) in [
+        (
+            "You have no maximum hand size and don't lose the game for having 0 or less life.",
+            you_filter(),
+            RuleModExemptionAction::ZeroLife,
+        ),
+        (
+            "Players have no maximum hand size and don't lose the game for drawing from an empty library.",
+            TargetFilter::Player,
+            RuleModExemptionAction::EmptyLibraryDraw,
+        ),
+    ] {
+        let defs = parse_static_line_multi(text);
+        let modes: Vec<_> = defs.iter().map(|def| def.mode.clone()).collect();
+        assert_eq!(
+            modes,
+            vec![StaticMode::NoMaximumHandSize, loss_exemption(action)],
+            "{defs:?}"
+        );
+        for def in &defs {
+            assert_eq!(def.affected, Some(affected.clone()));
+            assert_eq!(def.condition, None);
+            assert_eq!(def.description.as_deref(), Some(text));
+        }
+    }
+}
+
+/// CR 611.3a + CR 704.5a: Pact Weapon (verbatim line, self-reference normalized
+/// as in the full pipeline) protects only while it is attached to a creature.
+#[test]
+fn conditional_loss_exemption_keeps_its_condition() {
+    let text = crate::parser::oracle_util::normalize_card_name_refs(
+        "As long as this Equipment is attached to a creature, you don't lose the game for having 0 or less life.",
+        "Pact Weapon",
+    );
+    let defs = parse_static_line_multi(&text);
+    assert_eq!(defs.len(), 1, "{defs:?}");
+    assert_eq!(
+        defs[0].mode,
+        loss_exemption(RuleModExemptionAction::ZeroLife)
+    );
+    assert_eq!(defs[0].affected, Some(you_filter()));
+    assert_eq!(
+        defs[0].condition,
+        Some(StaticCondition::SourceAttachedToCreature)
+    );
+    assert_eq!(
+        defs[0].description.as_deref(),
+        Some("As long as ~ is attached to a creature, you don't lose the game for having 0 or less life.")
+    );
+}
+
+/// CR 704.5a + CR 101.2: a line this parser does not know in full yields neither
+/// the exemption nor the broader "can't lose the game" protection. The rejected
+/// lines are invented variations of printed lines, not printed Oracle text.
+#[test]
+fn unknown_loss_exemption_lines_grant_no_protection() {
+    for text in [
+        "You don't lose the game for having ten or more poison counters.",
+        "Your opponents don't lose the game for having 0 or less life.",
+        "You don't lose the game for having 0 or less life this turn.",
+        "As long as the froopiness is maximal, you don't lose the game for having 0 or less life.",
+    ] {
+        let defs = parse_static_line_multi(text);
+        assert!(
+            defs.iter().all(|def| !matches!(
+                def.mode,
+                StaticMode::CantLoseTheGame | StaticMode::RuleModExemption { .. }
+            )),
+            "{text:?} must grant no loss protection: {defs:?}"
+        );
+    }
+
+    // Reach guard: Platinum Angel's half-line keeps the broad mode.
+    let broad = parse_static_line("You can't lose the game.").unwrap();
+    assert_eq!(broad.mode, StaticMode::CantLoseTheGame);
 }
 
 // --- PerTurnDrawLimit tests ---
@@ -31360,67 +31560,126 @@ fn static_creature_cards_not_on_battlefield_have_flash() {
     }
 }
 
-// CR 611.3 + CR 205.1b + CR 109.5: Dune Chanter. "Lands you control" and "land cards you own that
-// aren't on the battlefield" are separate subject conjuncts, and no handler parses the second for
-// a land type change. The whole line must decline rather than parse with only the first conjunct.
-#[test]
-fn dune_chanter_compound_off_battlefield_type_change_declines_rather_than_misrepresent() {
-    let result = parse_static_line(
-        "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.",
+const DUNE_CHANTER_DESERT_LINE: &str = "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.";
+
+/// Asserts the Dune Chanter line's one static: `Or` of the battlefield lands you
+/// control and the land cards you own in every other zone, adding Desert.
+fn assert_dune_chanter_desert_static(def: &StaticDefinition) {
+    use crate::types::zones::Zone;
+
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.modifications,
+        vec![ContinuousModification::AddSubtype {
+            subtype: "Desert".to_string(),
+        }]
     );
-    assert!(
-        result.is_none(),
-        "must decline rather than silently under-scope or over-claim the off-battlefield conjunct: {result:?}"
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Land)
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::InZone {
+                            zone: Zone::Battlefield,
+                        }])
+                ),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    },
+                    FilterProp::RepresentedByCard,
+                    FilterProp::InAnyZone {
+                        zones: vec![
+                            Zone::Library,
+                            Zone::Hand,
+                            Zone::Graveyard,
+                            Zone::Stack,
+                            Zone::Exile,
+                            Zone::Command,
+                        ],
+                    },
+                ])),
+            ],
+        })
     );
 }
 
-// Dune Chanter's full printed oracle text: the off-battlefield type-change line
-// must NOT produce any static claiming to cover it (see the test above), but
-// its sibling single-subject static ("Lands you control have '{T}: Add one
-// mana of any color.'") must still parse unchanged, and the activated mill
-// ability must still parse — proving the guard fixes in this PR are additive
-// (removing a silently-wrong parse) rather than a regression on the rest of
-// the card.
+// CR 611.3a + CR 613.1d + CR 205.1b + CR 109.5: Dune Chanter's compound subject
+// is one static with a battlefield arm scoped by controller and a card arm scoped
+// by owner. Runtime coverage: `tests/integration/dune_chanter_deserts.rs`.
 #[test]
-fn parse_dune_chanter_full_oracle_gaps_off_battlefield_line_preserves_siblings() {
+fn dune_chanter_compound_land_type_change_covers_battlefield_and_owned_cards() {
+    let def = parse_static_line(DUNE_CHANTER_DESERT_LINE)
+        .expect("the compound land-type static must parse");
+    assert_dune_chanter_desert_static(&def);
+}
+
+// Dune Chanter's full printed Oracle text: every line is supported. The Desert
+// line routes to the static parser rather than the spell-effect catch-all.
+#[test]
+fn parse_dune_chanter_full_oracle_text_is_fully_supported() {
     let oracle = "Reach\nLands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.\nLands you control have \"{T}: Add one mana of any color.\"\n{T}: Mill two cards. You gain 1 life for each land card milled this way.";
     let result = crate::parser::oracle::parse_oracle_text(
         oracle,
         "Dune Chanter",
-        &[],
+        &["reach".to_string()],
         &["Creature".to_string()],
-        &[],
+        &["Plant".to_string(), "Druid".to_string()],
     );
-    let has_wrong_desert_static = result.statics.iter().any(|def| {
-        def.modifications.iter().any(
-            |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Desert"),
-        )
-    });
+    let debug = format!("{result:#?}");
     assert!(
-        !has_wrong_desert_static,
-        "must not claim the Desert grant while the off-battlefield conjunct is unparsed: {:?}",
-        result.statics
+        !debug.contains("Unimplemented"),
+        "no line may be left unsupported:\n{debug}"
     );
 
-    let has_mana_grant = result.statics.iter().any(|def| {
-        matches!(def.affected, Some(TargetFilter::Typed(ref tf))
-            if tf.type_filters.contains(&TypeFilter::Land) && tf.controller == Some(ControllerRef::You))
-            && def
-                .modifications
-                .iter()
-                .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))
-    });
+    assert_eq!(result.statics.len(), 2, "{:#?}", result.statics);
+    assert_dune_chanter_desert_static(&result.statics[0]);
+    let mana_grant = &result.statics[1];
     assert!(
-        has_mana_grant,
-        "the sibling 'Lands you control have mana ability' static must still parse unchanged: {:?}",
-        result.statics
+        matches!(&mana_grant.affected, Some(TargetFilter::Typed(tf))
+            if tf.type_filters == vec![TypeFilter::Land]
+                && tf.controller == Some(ControllerRef::You)),
+        "the mana grant covers lands you control: {mana_grant:#?}"
+    );
+    assert!(
+        matches!(
+            mana_grant.modifications.as_slice(),
+            [ContinuousModification::GrantAbility { .. }]
+        ),
+        "{mana_grant:#?}"
     );
 
-    assert!(
-        !result.abilities.is_empty(),
-        "the mill activated ability must still parse: {:?}",
-        result.abilities
+    assert_eq!(result.abilities.len(), 1, "{:#?}", result.abilities);
+    assert_eq!(result.abilities[0].kind, AbilityKind::Activated);
+}
+
+// The compound grammar is all-consuming and takes only a subtype addition. The
+// verbatim line is the positive control; the altered lines are synthetic.
+#[test]
+fn compound_owned_card_type_static_declines_other_predicates_and_subjects() {
+    assert_dune_chanter_desert_static(
+        &parse_static_line(DUNE_CHANTER_DESERT_LINE).expect("the printed line must parse"),
     );
+
+    // A trailing keyword grant is outside this grammar, so the whole line must
+    // be declined, not half accepted.
+    let with_keyword = "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types and have flying.";
+    assert_eq!(parse_static_line(with_keyword), None);
+
+    // Without "that aren't on the battlefield" the second subject is not this
+    // grammar's card subject.
+    let without_zone_clause =
+        "Lands you control and land cards you own are Deserts in addition to their other types.";
+    assert_eq!(parse_static_line(without_zone_clause), None);
+
+    // Synthetic, nearest printed card Dune Chanter: a card type addition and an
+    // ability grant are not subtype additions.
+    let card_type = "Lands you control and land cards you own that aren't on the battlefield are artifacts in addition to their other types.";
+    assert_eq!(parse_static_line(card_type), None);
+    let ability = "Lands you control and land cards you own that aren't on the battlefield have \"{T}: Add {G}.\"";
+    assert_eq!(parse_static_line(ability), None);
 }
 
 // No-regression: a single-subject additive land-type line (no " and ") has
@@ -48244,4 +48503,192 @@ fn dark_tutor_face_carries_its_cast_zone_rule() {
         !parsed.abilities.is_empty(),
         "the spell ability still parses"
     );
+}
+
+const AKROMA_VISION_ORACLE: &str = "Flying, first strike, vigilance, trample\nAt the beginning of each combat, until end of turn, each other creature you control gets +1/+1 if it has flying, +1/+1 if it has first strike, and so on for double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, trample, vigilance, and partner.\nPartner";
+
+const AKROMA_LISTED_KINDS: [KeywordKind; 14] = [
+    KeywordKind::Flying,
+    KeywordKind::FirstStrike,
+    KeywordKind::DoubleStrike,
+    KeywordKind::Deathtouch,
+    KeywordKind::Haste,
+    KeywordKind::Hexproof,
+    KeywordKind::Indestructible,
+    KeywordKind::Lifelink,
+    KeywordKind::Menace,
+    KeywordKind::Protection,
+    KeywordKind::Reach,
+    KeywordKind::Trample,
+    KeywordKind::Vigilance,
+    KeywordKind::Partner,
+];
+
+/// Akroma, Vision of Ixidor: the "and so on for" tail repeats the shared P/T grant
+/// once per named keyword.
+#[test]
+fn recipient_qualified_grant_list_expands_and_so_on_tail() {
+    let (rest, grants) = parse_recipient_qualified_grants(
+        "+1/+1 if it has flying, +1/+1 if it has first strike, and so on for double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, trample, vigilance, and partner",
+    )
+    .expect("Akroma's list parses");
+    assert_eq!(rest, "");
+    assert_eq!(grants.len(), AKROMA_LISTED_KINDS.len());
+    for (grant, value) in grants.iter().zip(AKROMA_LISTED_KINDS) {
+        assert_eq!(
+            grant.modifications,
+            vec![
+                ContinuousModification::AddPower { value: 1 },
+                ContinuousModification::AddToughness { value: 1 },
+            ]
+        );
+        assert_eq!(grant.quality, FilterProp::HasKeywordKind { value });
+    }
+}
+
+/// Synthetic grammar checks: lists the reader must decline or leave partly unread.
+#[test]
+fn recipient_qualified_grant_list_declines_or_leaves_input() {
+    for input in [
+        "vigilance if it's white, and so on for blue",
+        "+1/+1 if it has flying, +2/+2 if it has reach, and so on for haste",
+        "+1/+1 if it has protection from red",
+        "+2/+0, trample if it's red",
+    ] {
+        let fully_read = matches!(parse_recipient_qualified_grants(input), Ok(("", _)));
+        assert!(!fully_read, "{input}");
+    }
+}
+
+#[test]
+fn akroma_vision_trigger_lowers_to_one_definition_per_keyword() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        AKROMA_VISION_ORACLE,
+        "Akroma, Vision of Ixidor",
+        &["flying", "first strike", "vigilance", "trample", "partner"].map(String::from),
+        &["Creature".to_string()],
+        &["Angel".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trigger = &parsed.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::BeginCombat));
+    let execute = trigger.execute.as_ref().expect("trigger body");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected GenericEffect, got {:?}", execute.effect);
+    };
+    assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+    assert_eq!(static_abilities.len(), AKROMA_LISTED_KINDS.len());
+    for (def, value) in static_abilities.iter().zip(AKROMA_LISTED_KINDS) {
+        let Some(TargetFilter::Typed(typed)) = &def.affected else {
+            panic!("expected a typed filter, got {:?}", def.affected);
+        };
+        assert!(typed.properties.contains(&FilterProp::Another));
+        assert!(typed
+            .properties
+            .contains(&FilterProp::HasKeywordKind { value }));
+        assert!(!def
+            .modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::AddKeyword { .. })));
+    }
+}
+
+/// phase-rs/phase#6910: one spell subject yields the discount and the
+/// prohibition, the latter bound to the caster (CR 707.10: copies aren't cast).
+#[test]
+fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
+    for (line, property) in [
+        (
+            "Spells you cast with mana value 5 or greater cost {1} less to cast and can't be countered.",
+            FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 5 },
+            },
+        ),
+        (
+            "Spells with flash you cast cost {1} less to cast and can't be countered.",
+            FilterProp::WithKeyword {
+                value: Keyword::Flash,
+            },
+        ),
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 2, "{defs:?}");
+        let StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount,
+            spell_filter: Some(spell_filter),
+            ..
+        } = &defs[0].mode
+        else {
+            panic!("expected a reducer: {defs:?}");
+        };
+        assert_eq!(amount, &ManaCost::generic(1));
+        assert!(
+            matches!(spell_filter, TargetFilter::Typed(typed) if typed.properties.contains(&property)),
+            "{spell_filter:?}"
+        );
+        assert_eq!(
+            defs[0].affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::card().controller(ControllerRef::You)
+            ))
+        );
+        assert_eq!(defs[1].mode, StaticMode::CantBeCountered);
+        assert_eq!(
+            defs[1].affected,
+            Some(TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    spell_filter.clone(),
+                    TargetFilter::Typed(TypedFilter::card().properties(vec![
+                        FilterProp::CastThisTurn {
+                            caster: ControllerRef::You,
+                        },
+                    ])),
+                ],
+            })
+        );
+    }
+}
+
+/// Lines with only one of the two predicates keep their single static.
+#[test]
+fn single_predicate_cost_and_countering_lines_stay_single() {
+    for line in [
+        "Spells you cast with mana value 5 or greater cost {1} less to cast.",
+        "Green spells you control can't be countered.",
+        "This spell can't be countered.",
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 1, "{line}: {defs:?}");
+    }
+}
+
+/// Fail closed: a gated or named-origin-zone cost half can't be restated as a filter
+/// over stack spells, so neither static is kept. Synthetic: no printed card has
+/// either shape; Radagast of Rhosgobel and Thryx, the Sudden Storm are nearest.
+#[test]
+fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
+    for line in [
+        "The first creature spell you cast each turn costs {1} less to cast and can't be countered.",
+        "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
+    ] {
+        assert_eq!(
+            parse_static_line_multi(line),
+            Vec::new(),
+            "must fail closed: {line}"
+        );
+    }
 }

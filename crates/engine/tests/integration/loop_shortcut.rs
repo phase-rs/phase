@@ -28,8 +28,8 @@ use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -216,6 +216,59 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
         "the shortcut crowned early — the victim should still be at positive life, not {}",
         life(&runner, P1)
     );
+}
+
+/// Marauding Blight-Priest and Exquisite Blood. Without an answer in P1's hand the engine crowns
+/// P0 and P1's life total is unbounded. With one, P1 accepts a number of repetitions, which are
+/// played, so P1 leaves with the life total they reached.
+#[test]
+fn a_printed_drain_shows_a_life_total_only_where_its_repetitions_are_played() {
+    let lives = |runner: &GameRunner| -> Vec<Option<i32>> {
+        let standings = recorded_result(runner).standings;
+        assert_eq!(
+            standings
+                .iter()
+                .map(|standing| (standing.players.clone(), standing.place, standing.won))
+                .collect::<Vec<_>>(),
+            [(vec![P0], 1, true), (vec![P1], 2, false)]
+        );
+        standings.iter().map(|standing| standing.life).collect()
+    };
+
+    let (mut crowned, wine) = setup_2p_drain(LoopDetectionMode::Interactive);
+    let _ = crowned.cast(wine).resolve();
+    let (_events, end) = drive_collect(&mut crowned, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(
+        life(&crowned, P1) > 0 && !is_eliminated(&crowned, P1),
+        "reach guard: the shortcut ended the game"
+    );
+    assert_eq!(lives(&crowned), [None, None]);
+
+    let (mut played, wine, _bolt, _priest) = setup_2p_blight_priest_drain();
+    let _ = played.cast(wine).resolve();
+    let (_events, offer) = drive_collect(&mut played, 500);
+    assert!(
+        matches!(offer, WaitingFor::LoopShortcut { .. }),
+        "{offer:?}"
+    );
+    declare_and_accept(&mut played, IterationCount::Fixed(19));
+    assert_eq!(
+        played.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        lives(&played),
+        [Some(life(&played, P0)), Some(life(&played, P1))]
+    );
+    assert!(life(&played, P1) <= 0);
+}
+
+fn recorded_result(runner: &GameRunner) -> engine::types::game_record::FinishedGame {
+    let record = runner.state().game_record.get().as_ref();
+    let finished = &record.expect("the game is recorded").finished;
+    assert_eq!(finished.len(), 1);
+    finished[0].clone()
 }
 
 /// CR 601.2f + CR 107.14 + CR 732.2a: the control that keeps the test above from being a blanket
@@ -1809,6 +1862,49 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
 
 // ─────────────────────────── T-3p-draw ────────────────────────────
 
+/// CR 104.4b: a loop of mandatory actions draws the game for those still in it. A player who
+/// left before the loop did worse.
+#[test]
+fn a_loop_draw_ranks_an_earlier_departure_below_those_still_in() {
+    let p3 = PlayerId(3);
+    let (mut runner, animate, dragon) = setup_worldgorger(4, LoopDetectionMode::Interactive);
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    let _ = runner.cast(animate).target_object(dragon).resolve();
+    let (_events, end) = drive_collect(&mut runner, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: None });
+    let gone: Vec<PlayerId> = [P0, P1, P2, p3]
+        .into_iter()
+        .filter(|&seat| is_eliminated(&runner, seat))
+        .collect();
+    assert_eq!(gone, [P2], "reach guard: the loop ended the game");
+
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty());
+    let left: Vec<PlayerId> = result
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| departed.player)
+        .collect();
+    assert_eq!(left, [P2]);
+    let places: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![p3], 1, false),
+            (vec![P2], 4, false),
+        ]
+    );
+}
+
 /// T-3p-draw: a ≥3p MANDATORY, net-progress, no-loss, unstoppable loop draws under
 /// `Interactive` (CR 732.4). Discriminator: the SAME fixture under `Off` does NOT draw (it
 /// grinds / halts, never reaching the draw branch), proving the draw is the Interactive path,
@@ -1823,6 +1919,21 @@ fn interactive_3p_mandatory_no_loss_draw() {
         wf,
         WaitingFor::GameOver { winner: None },
         "Interactive: an all-mandatory, no-loss, unstoppable net-progress loop is a CR 732.4 draw"
+    );
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty() && result.departures.is_empty());
+    let standings: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![P2], 1, false),
+        ]
     );
 
     // Discriminator: under Off the same fixture never draws via that branch (it grinds to the
@@ -7110,8 +7221,8 @@ impl TakeHistoryVector {
                 &copy.battlefield_entries_this_turn,
             ),
             Self::CountersAdded => of(
-                &original.counter_added_this_turn,
-                &copy.counter_added_this_turn,
+                original.counter_added_this_turn.entries(),
+                copy.counter_added_this_turn.entries(),
             ),
         }
     }
@@ -13303,10 +13414,10 @@ fn match_reading(state: &GameState) -> MatchReading {
     )
 }
 
-/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner`; a best-of-one is complete,
-/// and a best-of-three asks P0 to sideboard for game 2.
-fn ended(match_type: MatchType, winner: Option<PlayerId>) -> MatchReading {
-    let record = Some(GameEnd { winner });
+/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner` by `cause`; a best-of-one is
+/// complete, and a best-of-three asks P0 to sideboard for game 2.
+fn ended(match_type: MatchType, winner: Option<PlayerId>, cause: GameEndCause) -> MatchReading {
+    let record = Some(GameEnd { winner, cause });
     match match_type {
         MatchType::Bo1 => (record, MatchPhase::Completed, 1, "GameOver", None),
         MatchType::Bo3 => (
@@ -13361,7 +13472,11 @@ fn a_crowned_mandatory_drain_is_recorded_and_reaches_its_match() {
             "{mode:?} {match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((mode, match_type, match_reading(runner.state())));
-        want.push((mode, match_type, ended(match_type, Some(P0))));
+        want.push((
+            mode,
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13377,7 +13492,7 @@ fn a_natural_drain_death_in_a_best_of_three_reaches_sideboarding() {
     assert!(is_eliminated(&runner, P1) && life(&runner, P1) == 0);
     assert_eq!(
         match_reading(runner.state()),
-        ended(MatchType::Bo3, Some(P0))
+        ended(MatchType::Bo3, Some(P0), GameEndCause::Rules)
     );
 }
 
@@ -13394,7 +13509,10 @@ fn a_mandatory_no_loss_loop_draw_in_a_best_of_three_reaches_sideboarding() {
     let state = runner.state();
     assert_eq!(state.match_score.draws, 1, "reach: the game was drawn");
     assert!(state.players.iter().all(|p| !p.is_eliminated));
-    assert_eq!(match_reading(state), ended(MatchType::Bo3, None));
+    assert_eq!(
+        match_reading(state),
+        ended(MatchType::Bo3, None, GameEndCause::MandatoryLoop)
+    );
 }
 
 /// CR 704.5a + CR 104.2a: a take whose own driven cycle takes the opponent to 0 ends the game
@@ -13433,7 +13551,7 @@ fn a_take_whose_drive_ends_the_game_commits_that_ending() {
         ));
         want.push((
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             0,
             true,
             vec![GameEvent::GameOver { winner: Some(P0) }],
@@ -13493,7 +13611,10 @@ fn a_drain_crowned_after_an_auto_pass_advance_reaches_its_match() {
             "{match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((match_type, match_reading(runner.state())));
-        want.push((match_type, ended(match_type, Some(P0))));
+        want.push((
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13558,7 +13679,7 @@ fn a_take_ending_at_an_answer_beat_ends_where_play_by_hand_does() {
         want.push((
             count,
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             by_hand_life,
             vec![GameEvent::GameOver { winner: Some(P0) }],
         ));

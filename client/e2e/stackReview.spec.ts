@@ -48,6 +48,7 @@ const optExport = cardExport("opt");
 const mountainExport = cardExport("mountain");
 const islandExport = cardExport("island");
 const shockExport = cardExport("shock");
+const braingeyserExport = cardExport("braingeyser");
 // Festival Crasher (MID #140), verified Oracle text: "Whenever you cast an instant or sorcery spell,
 // this creature gets +2/+0 until end of turn." Cast a spell while controlling it, and its trigger
 // goes on the stack right above that spell (CR 603.3), a legal spell-then-trigger pair.
@@ -69,6 +70,9 @@ const cost = (generic: number, shards: string[] = []) => ({ type: "Cost", generi
 const permanent = { type: "Typed", type_filters: ["Permanent"], properties: [] };
 const tapEffect = { type: "SetTapState", target: permanent, scope: { type: "Single" }, state: { type: "Tap" } };
 const shockEffect = { type: "DealDamage", amount: { type: "Fixed", value: 2 }, target: { type: "Any" } };
+const braingeyserEffect = { type: "Draw", count: { type: "Ref", qty: { type: "Variable", name: "X" } }, target: { type: "Player" } };
+// Mystic Confluence's first mode (Scryfall Oracle text); the copy below chose it three times.
+const mysticCounterMode = "Counter target spell unless its controller pays {3}.";
 const emptyDefinitions = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const database = {
   "elder deep-fiend": {
@@ -91,12 +95,14 @@ const database = {
     card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: ["Mountain"] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {R}.)",
   },
+  braingeyser: braingeyserExport,
   shock: {
     ...emptyDefinitions, name: "Shock", mana_cost: cost(0, ["Red"]),
     card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "Shock deals 2 damage to any target.",
     abilities: [{ kind: "Spell", effect: shockEffect }],
   },
+  "mystic confluence": cardExport("mystic confluence"),
   asmoranomardicadaistinaculdacar: {
     ...emptyDefinitions, name: longControllerName, mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
@@ -230,6 +236,41 @@ function modalBoardState(targetCount: 1 | 2, paid: boolean) {
       } },
     }],
     stack_paid_facts: paid ? { [modalId]: { actual_mana_spent: 4, distinct_colors_spent: 1 } } : {},
+  };
+}
+
+// A top copy of Mystic Confluence whose three chosen modes overflow the compact
+// spell-details viewport, over the cast Shock (a non-copy) below it. All three
+// modes target that Shock.
+function mysticCopyBoardState({ copy = true }: { copy?: boolean } = {}) {
+  const base = shockBoardState();
+  const copyId = 21;
+  const card = database["mystic confluence"];
+  const mode = (sub_ability?: Record<string, unknown>): Record<string, unknown> => ({
+    source_id: copyId, controller: 0, effect: { type: "Counter" }, targets: [{ Object: 2 }],
+    description: mysticCounterMode,
+    ...(sub_ability ? { sub_ability } : {}),
+  });
+  return {
+    ...base,
+    objects: {
+      ...base.objects,
+      [copyId]: {
+        ...base.objects[2], id: copyId, card_id: 10, owner: 0, controller: 0, timestamp: copyId,
+        name: "Mystic Confluence", mana_cost: card.mana_cost, color: ["Blue"], base_color: ["Blue"],
+        abilities: card.abilities, ...(copy ? { is_token: true } : {}),
+      },
+    },
+    stack: [...base.stack, {
+      id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
+        card_id: 10, actual_mana_spent: 5,
+        ability: {
+          ...mode(mode(mode())),
+          selected_mode_labels: [mysticCounterMode, mysticCounterMode, mysticCounterMode],
+        },
+      } },
+    }],
+    stack_paid_facts: {},
   };
 }
 
@@ -996,6 +1037,232 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   await tap(page, targets);
   await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li")).toHaveText(["→ You"]);
   expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+});
+
+// happy-dom has no layout, so the room the name leaves the tag is measured here.
+test("a long player name leaves a covered copy's whole Copy tag in sight on the smallest card", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const board = boardState(true, targetIds.length, true);
+  // Shock 5 is the spell; Shock 2, above it, becomes its copy.
+  const shock = board.stack.find((entry) => entry.id === 2)!;
+  const state = {
+    ...board,
+    objects: { ...board.objects, 2: { ...board.objects[2], is_token: true }, 5: { ...board.objects[2], id: 5, timestamp: 5 } },
+    // A different target, so the two are not drawn as one group.
+    stack: [{ ...shock, id: 5, source_id: 5, kind: { type: "Spell", data: {
+      card_id: 3, actual_mana_spent: 1, ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
+    } } }, ...board.stack],
+  };
+  await loadBoard(page, { custom: { state, count: state.stack.length } });
+  const copy = page.locator('[data-stack-entry="2"]');
+  const card = await rectangle(copy);
+  expect([card.width, card.height].map(Math.round)).toEqual([112, 156]);
+
+  const tag = copy.getByTestId("stack-copy-badge");
+  await expect(tag).toHaveText("Copy");
+  const pill = copy.getByTestId("stack-controller-name-pill");
+  await expect(pill).toHaveText(longControllerName);
+  expect(await pill.evaluate((element) => element.scrollWidth > element.clientWidth), "the name is cut short").toBe(true);
+  const [tagBox, pillBox] = [await rectangle(tag), await rectangle(pill)];
+  expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(tagBox.x);
+  expect(tagBox.x + tagBox.width).toBeLessThanOrEqual(card.x + card.width);
+  expect(tagBox.y + tagBox.height).toBeLessThanOrEqual((await rectangle(page.locator('[data-stack-entry="1"]'))).y);
+
+  const name = await rectangle(copy.getByRole("button", { name: longControllerName, exact: true }));
+  expect(name.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
+  expect(name.height).toBeGreaterThanOrEqual(43.99);
+});
+
+/** Garth's copy of Braingeyser with X paid, covered by Elder Deep-Fiend; `below` also puts Shock under it. */
+function braingeyserCopyState(x: number, below = true) {
+  const board = boardState(true, targetIds.length, true);
+  const card = database.braingeyser;
+  const copyId = 2;
+  const state = {
+    ...board,
+    objects: {
+      ...board.objects,
+      2: {
+        ...board.objects[2], id: copyId, card_id: 21, owner: 0, controller: 0,
+        name: "Braingeyser", mana_cost: card.mana_cost, card_types: card.card_type,
+        color: ["Blue"], base_color: ["Blue"], abilities: card.abilities, is_token: true,
+      },
+      5: { ...board.objects[2], id: 5, timestamp: 5 },
+    },
+    stack: [
+      {
+        ...board.stack[0], id: 5, source_id: 5, controller: 1, kind: { type: "Spell", data: {
+          card_id: 3, actual_mana_spent: 1,
+          ability: { source_id: 5, controller: 1, effect: shockEffect, targets: [{ Player: 1 }] },
+        } },
+      },
+      {
+        ...board.stack[0], id: copyId, source_id: copyId, controller: 0, kind: { type: "Spell", data: {
+          card_id: 21, actual_mana_spent: x + 2,
+          ability: { source_id: copyId, controller: 0, effect: braingeyserEffect, targets: [{ Player: 0 }], chosen_x: x },
+        } },
+      },
+      ...board.stack.slice(1),
+    ],
+    // The engine's paid-fact snapshot for the copy: X is a paid fact of this cast.
+    stack_paid_facts: { [copyId]: { actual_mana_spent: x + 2, x_value: x } },
+  };
+  return { state: { ...state, stack: below ? state.stack : state.stack.slice(1) }, copyId };
+}
+
+// Braingeyser is "Target player draws X cards." A cast copy with X covered by the
+// spell above it keeps its whole Copy badge and X chip inside the 112px card.
+for (const x of [2, 10, 100]) {
+  test(`a covered Braingeyser copy keeps its Copy badge and X=${x} chip on the smallest card and the controller button tappable`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    const { state, copyId } = braingeyserCopyState(x);
+    await loadBoard(page, { custom: { state, count: state.stack.length } });
+    const copy = page.locator(`[data-stack-entry="${copyId}"]`);
+    const cardBox = await rectangle(copy);
+    expect([cardBox.width, cardBox.height].map(Math.round)).toEqual([112, 156]);
+    const covering = await rectangle(page.locator('[data-stack-entry="1"]'));
+
+    const chip = copy.getByTestId("stack-x-badge");
+    await expect(chip).toHaveText(`X=${x}`);
+    const badge = copy.getByTestId("stack-copy-badge");
+    await expect(badge).toHaveText("Copy");
+    const pill = copy.getByTestId("stack-controller-name-pill");
+    await expect(pill).toBeVisible();
+    // No room for the name here: its glyph stands whole in the pill, with no cut-off text beside it.
+    await expect(pill).toHaveText("");
+    expect(await pill.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const button = copy.getByTestId("stack-controller-name");
+    const [chipBox, badgeBox, pillBox, buttonBox] = await Promise.all([
+      rectangle(chip), rectangle(badge), rectangle(pill), rectangle(button),
+    ]);
+    // The whole chip, the badge and the name pill lie inside the card and above the covering card.
+    for (const box of [chipBox, badgeBox, pillBox]) {
+      expect(box.x).toBeGreaterThanOrEqual(cardBox.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5);
+      expect(box.y + box.height).toBeLessThanOrEqual(covering.y + 0.5);
+    }
+    // Chip, pill and badge are clear of each other.
+    expect(apart(asRect(chipBox), asRect(badgeBox))).toBe(true);
+    expect(apart(asRect(chipBox), asRect(pillBox))).toBe(true);
+    expect(apart(asRect(badgeBox), asRect(pillBox))).toBe(true);
+    // The chip is inside the controller button, which keeps its 44x44 target.
+    expect(asRect(buttonBox).left).toBeLessThanOrEqual(asRect(chipBox).left + 0.5);
+    expect(asRect(buttonBox).right).toBeGreaterThanOrEqual(asRect(chipBox).right - 0.5);
+    expect(buttonBox.width).toBeGreaterThanOrEqual(43.99);
+    expect(buttonBox.height).toBeGreaterThanOrEqual(43.99);
+    // The X value is announced on the entry, and a real tap reaches the controller button.
+    await expect(copy).toHaveAccessibleName(new RegExp(`X=${x}`));
+    await tap(page, button);
+    await expect(copy.getByRole("tooltip")).toHaveText("You");
+    await expect(button).toBeFocused();
+  });
+}
+
+// From 160px of card the X chip stands beside the name, from 200px the mana spent stands in it.
+for (const { below, viewport, widths, chipText } of [
+  { below: false, viewport: { width: 2560, height: 1440 }, widths: [200, 400], chipText: "X=2 \u00b7 4 mana" },
+  { below: false, viewport: { width: 1440, height: 820 }, widths: [160, 199], chipText: "X=2" },
+  { below: true, viewport: { width: 1440, height: 820 }, widths: [130, 159], chipText: "X=2" },
+]) {
+  test(`a covered Braingeyser copy keeps its X, its controller's name and its Copy badge on a card ${widths.join(" to ")}px wide`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const { state, copyId } = braingeyserCopyState(2, below);
+    await loadBoard(page, { custom: { state, count: state.stack.length }, scale: 1 });
+    const copy = page.locator(`[data-stack-entry="${copyId}"]`);
+    const card = await rectangle(copy);
+    expect(card.width).toBeGreaterThanOrEqual(widths[0]!);
+    expect(card.width).toBeLessThanOrEqual(widths[1]!);
+    const chip = copy.getByTestId("stack-x-badge");
+    await expect(chip).toHaveText(chipText);
+    const pill = copy.getByTestId("stack-controller-name-pill");
+    await expect(pill).toHaveText("You");
+    expect(await pill.evaluate((element) => element.scrollWidth <= element.clientWidth), "the whole name shows").toBe(true);
+    const boxes = [await rectangle(chip), await rectangle(pill), await rectangle(copy.getByTestId("stack-copy-badge"))];
+    for (const [index, box] of boxes.entries()) {
+      expect(box.x + box.width).toBeLessThanOrEqual(boxes[index + 1]?.x ?? card.x + card.width);
+    }
+  });
+}
+
+test("a top copy's spell details scroll clear of the Copy badge", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const state = mysticCopyBoardState();
+  await loadBoard(page, { custom: { state, count: state.stack.length } });
+  const entry = page.locator('[data-stack-entry="21"]');
+  await expectCompactEntry(entry);
+  await waitForStill(entry);
+  const badge = entry.getByTestId("stack-copy-badge");
+  await expect(badge).toHaveText("Copy");
+  const details = entry.getByTestId("stack-spell-details");
+  const modes = entry.getByRole("region", { name: "Selected modes", exact: true });
+  const items = modes.locator("li");
+  await expect(items).toHaveText([mysticCounterMode, mysticCounterMode, mysticCounterMode]);
+  // All three modes target the Shock, in a fixed 44px row above the scroll box.
+  const targets = entry.getByRole("button", { name: "+1 more", exact: true });
+  await expect(targets).toBeVisible();
+  await waitForStill(targets);
+  const targetsBox = await rectangle(targets);
+  expect(targetsBox.height).toBeGreaterThanOrEqual(43.99);
+  expect(targetsBox.y + targetsBox.height).toBeLessThanOrEqual((await rectangle(details)).y + 0.5);
+  // Premise: the chosen modes overflow the scroll viewport, so a mode can be taller than it.
+  expect(await details.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+
+  type Box = { x: number; y: number; width: number; height: number };
+  const overlaps = (a: Box, b: Box) =>
+    a.x + a.width > b.x + 0.5 && b.x + b.width > a.x + 0.5
+    && a.y + a.height > b.y + 0.5 && b.y + b.height > a.y + 0.5;
+  const inside = (inner: Box, outer: Box) =>
+    inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5
+    && inner.x + inner.width <= outer.x + outer.width + 0.5
+    && inner.y + inner.height <= outer.y + outer.height + 0.5;
+
+  // A mode can be taller than the scroll box: its first and last lines of text each scroll clear.
+  const lineBox = (item: Locator, end: "first" | "last", scroll: boolean) => item.evaluate((element, options) => {
+    const viewport = element.closest<HTMLElement>('[data-testid="stack-spell-details"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const line = () => {
+      const lines = Array.from(range.getClientRects()).filter(({ width, height }) => width > 0 && height > 0);
+      return options.end === "first" ? lines[0] : lines[lines.length - 1];
+    };
+    if (options.scroll) {
+      const box = viewport.getBoundingClientRect();
+      viewport.scrollTop += line().top - box.top - (box.height - line().height) / 2;
+    }
+    const { x, y, width, height } = line();
+    return { x, y, width, height };
+  }, { end, scroll });
+
+  for (let index = 0; index < 3; index++) {
+    for (const end of ["first", "last"] as const) {
+      await lineBox(items.nth(index), end, true);
+      await waitForStill(items.nth(index));
+      const box = await rectangle(details);
+      expect(inside(await lineBox(items.nth(index), end, false), box), `mode ${index + 1}, ${end} line`).toBe(true);
+      expect(overlaps(box, await rectangle(badge))).toBe(false);
+    }
+  }
+
+  // A non-copy spell below keeps its column reaching the card's bottom.
+  const shock = page.locator('[data-stack-entry="2"]');
+  const shockCard = await rectangle(shock);
+  const shockColumn = await rectangle(shock.getByTestId("stack-spell-column"));
+  expect(Math.abs(shockColumn.y + shockColumn.height - (shockCard.y + shockCard.height))).toBeLessThanOrEqual(0.5);
+});
+
+test("a non-copy top spell keeps its column at the card's bottom edge and has no Copy badge", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  // The same board, with is_token absent on the Confluence: represented by its card.
+  const state = mysticCopyBoardState({ copy: false });
+  await loadBoard(page, { custom: { state, count: state.stack.length } });
+  const entry = page.locator('[data-stack-entry="21"]');
+  await expectCompactEntry(entry);
+  await waitForStill(entry);
+  await expect(entry).toContainText("Mystic Confluence");
+  await expect(entry.getByTestId("stack-copy-badge")).toHaveCount(0);
+  const card = await rectangle(entry);
+  const column = await rectangle(entry.getByTestId("stack-spell-column"));
+  expect(Math.abs(column.y + column.height - (card.y + card.height))).toBeLessThanOrEqual(0.5);
 });
 
 // Second and third review boards, before any spell is cast: player 0's main phase, empty stack,
@@ -2332,8 +2599,9 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }])
   }
 }
 
-// Focus can scroll the board despite its hidden overflow. The bubble's containing block
-// moves with that scroll on both axes; its panel gap and card anchor must stay unchanged.
+// Where overflow: clip is missing (Safari before 16) the board keeps overflow: hidden, and focus can
+// scroll it. The bubble's containing block moves with that scroll on both axes; its panel gap and
+// card anchor must stay unchanged.
 for (const dock of ["left", "right"] as const) {
   test(`bolt tab: the bubble stays beside the panel on a scrolled board, docked ${dock}`, async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 820 });
@@ -2346,6 +2614,7 @@ for (const dock of ["left", "right"] as const) {
     // Scroll both axes; make room if the board has none.
     const scrolled = await panel.evaluate((element) => {
       const board = element.closest<HTMLElement>(".contain-paint")!;
+      board.style.overflow = "hidden"; // that browser's board
       if (board.scrollWidth <= board.clientWidth + 16 || board.scrollHeight <= board.clientHeight + 32) {
         const room = document.createElement("div");
         room.style.cssText = "position:absolute;left:0;top:0;width:calc(100% + 64px);height:calc(100% + 64px);pointer-events:none";

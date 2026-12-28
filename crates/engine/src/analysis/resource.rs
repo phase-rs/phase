@@ -3922,7 +3922,9 @@ fn cover_projection(state: &GameState) -> CoverProjection {
 /// next repeat differently from the one it extrapolates. The remaining assumption is a dormant
 /// intervening-if / static / replacement CONDITION reading a projected resource, which could
 /// arm mid-extrapolation; the shipped 2p drain detection depends on this behaviour and is
-/// regression-pinned. [`loop_states_cover_modulo_growth`] closes both surfaces by
+/// regression-pinned. The mandatory-loop draw and its offer guard it themselves
+/// (`MandatoryReading::awaited_crossings` in `game::period_confirm`); a forced win does not.
+/// [`loop_states_cover_modulo_growth`] closes both surfaces by
 /// construction rather than inheriting the assumption.
 ///
 /// The `compares_equal_modulo_resources` tick lives HERE and at no other site.
@@ -5222,6 +5224,7 @@ fn certify_executed_library_departure(
                             current_order,
                             source.id,
                             GameEvent::LifeChanged {
+                                position: crate::types::events::LifeChangePosition::Unreported,
                                 player_id,
                                 amount: i32::try_from(amount).unwrap_or(i32::MAX),
                                 new_total: Default::default(),
@@ -6232,6 +6235,8 @@ macro_rules! history_members {
             PlayerGraveyards,
             /// Dependency marker for the completed cycling ledger, outside history equalization.
             CompletedCyclingHistory,
+            /// The batched zone-change trigger records (CR 603.2c), each naming the move it fired on.
+            BatchedZoneChangeTriggerFired,
         }
 
         impl HistoryMember {
@@ -6267,6 +6272,10 @@ macro_rules! history_members {
                         equalize_field(&mut into.lki_copiable_values, &from.lki_copiable_values)
                             || records
                     }
+                    HistoryMember::BatchedZoneChangeTriggerFired => equalize_field(
+                        &mut into.batched_zone_change_trigger_fired,
+                        &from.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => false,
                 }
             }
@@ -6288,6 +6297,10 @@ macro_rules! history_members {
                         rise(&prior.tracked_object_sets, &current.tracked_object_sets)
                     }
                     HistoryMember::LastKnownRecords => rise(&prior.lki_cache, &current.lki_cache),
+                    HistoryMember::BatchedZoneChangeTriggerFired => rise(
+                        &prior.batched_zone_change_trigger_fired,
+                        &current.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::CompletedCyclingHistory => 0,
                     HistoryMember::PlayerGraveyards => prior
                         .players
@@ -6309,10 +6322,43 @@ macro_rules! history_members {
                     HistoryMember::LastKnownRecords => false,
                     HistoryMember::PlayerGraveyards => true,
                     HistoryMember::CompletedCyclingHistory => false,
+                    HistoryMember::BatchedZoneChangeTriggerFired => true,
+                }
+            }
+
+            /// How `equalize_history` judges this member's growth.
+            fn growth_judge(self) -> GrowthJudge {
+                match self {
+                    $(HistoryMember::$sv => GrowthJudge::Unread,)*
+                    $(HistoryMember::$pv => GrowthJudge::Unread,)*
+                    HistoryMember::TrackedObjectSets => {
+                        GrowthJudge::UnreadAnd(tracked_sets_grow_unread)
+                    }
+                    HistoryMember::LastKnownRecords => {
+                        GrowthJudge::Own(last_known_records_grow_unread)
+                    }
+                    HistoryMember::BatchedZoneChangeTriggerFired => {
+                        GrowthJudge::Own(batched_records_grow_stale)
+                    }
+                    HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => {
+                        GrowthJudge::Unread
+                    }
                 }
             }
         }
     };
+}
+
+/// How `equalize_history` judges a grown history member: it stays equalized only when this holds.
+#[derive(Clone, Copy)]
+enum GrowthJudge {
+    /// Attributed and unread.
+    Unread,
+    /// Attributed, unread, and its own predicate holds across the judged frames.
+    UnreadAnd(fn(&GameState, &GameState) -> bool),
+    /// CR 608.2h + CR 603.2c: read by id from whatever holds it, or only by the move it names, so
+    /// only its own predicate judges it.
+    Own(fn(&GameState, &GameState) -> bool),
 }
 
 history_members! {
@@ -6322,7 +6368,6 @@ history_members! {
         AttackedDefendersThisTurn => attacked_defenders_this_turn: false,
         AttackerDeclarationsThisTurn => attacker_declarations_this_turn: true,
         AttackingCreaturesThisTurn => attacking_creatures_this_turn: true,
-        BatchedZoneChangeTriggerFired => batched_zone_change_trigger_fired: true,
         CardsDiscardedThisTurnByPlayer => cards_discarded_this_turn_by_player: true,
         CardsExiledWithSourceThisTurn => cards_exiled_with_source_this_turn: false,
         CreatureAttackedDefendersThisTurn => creature_attacked_defenders_this_turn: false,
@@ -6588,21 +6633,15 @@ fn equalize_history(
     }
     let [before, after] = judged;
     for member in grown {
-        // CR 608.2h + CR 603.2c: a last-known record is read by id from whatever holds the id,
-        // and a batched record only by the move it names; each is judged by its own predicate.
-        let blocked = !matches!(
-            member,
-            HistoryMember::LastKnownRecords | HistoryMember::BatchedZoneChangeTriggerFired
-        ) && (!member.is_attributed() || reads.reads(member));
-        let holds: Option<fn(&GameState, &GameState) -> bool> = match member {
-            HistoryMember::TrackedObjectSets => Some(tracked_sets_grow_unread),
-            HistoryMember::LastKnownRecords => Some(last_known_records_grow_unread),
-            HistoryMember::BatchedZoneChangeTriggerFired => Some(batched_records_grow_stale),
-            _ => None,
+        let unread = || member.is_attributed() && !reads.reads(member);
+        let stays = match member.growth_judge() {
+            GrowthJudge::Unread => unread(),
+            GrowthJudge::UnreadAnd(holds) => unread() && holds(before, after),
+            GrowthJudge::Own(holds) => holds(before, after),
         };
         // CR 732.2a: a member some surface reads, or whose growth its judge refuses, is part of
         // the remainder, so it is put back for the comparison.
-        if blocked || holds.is_some_and(|holds| !holds(before, after)) {
+        if !stays {
             member.equalize(copy, &original);
         }
     }
@@ -8358,42 +8397,42 @@ fn ability_acts_only_on(
     disregarded: &impl Fn(ObjectId) -> bool,
     sets: &im::HashMap<crate::types::identifiers::TrackedSetId, Vec<ObjectId>>,
 ) -> bool {
-    use crate::types::ability::{Effect, TargetFilter, TargetRef};
+    use crate::types::ability::{Effect, TargetRef};
     let targets_disregarded = !ability.targets.is_empty()
         && ability
             .targets
             .iter()
             .all(|t| matches!(t, TargetRef::Object(id) if disregarded(*id)));
-    let set_disregarded = |target: &TargetFilter| {
-        tracked_set_read(target)
-            .and_then(|id| sets.get(&id))
-            .is_some_and(|members| {
-                !members.is_empty() && members.iter().all(|member| disregarded(*member))
-            })
+    let set_disregarded = |id| {
+        sets.get(&id).is_some_and(|members| {
+            !members.is_empty() && members.iter().all(|member| disregarded(*member))
+        })
     };
-    let acts_only_on = match &ability.effect {
-        Effect::Sacrifice { target, .. }
-        | Effect::ChangeZone {
-            destination: Zone::Exile | Zone::Hand,
-            target,
-            ..
-        }
-        | Effect::Bounce {
-            destination: None | Some(Zone::Hand),
-            target,
-            ..
-        } => match target {
-            TargetFilter::ParentTarget | TargetFilter::LastCreated => targets_disregarded,
-            target => set_disregarded(target),
-        },
-        Effect::ChangeZoneAll {
-            origin: Some(Zone::Battlefield),
-            destination: Zone::Exile | Zone::Hand,
-            target,
-            ..
-        } => set_disregarded(target),
-        _ => false,
-    };
+    let to_exile_or_hand = matches!(
+        &ability.effect,
+        Effect::Sacrifice { .. }
+            | Effect::Bounce {
+                destination: None | Some(Zone::Hand),
+                ..
+            }
+            | Effect::ChangeZone {
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+            | Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+    );
+    let acts_only_on = to_exile_or_hand
+        && crate::types::ability::battlefield_departure_slot(&ability.effect).is_some_and(
+            |target| match filter_referent(target) {
+                FilterReferent::Targets | FilterReferent::Created => targets_disregarded,
+                FilterReferent::TrackedSet(id) => set_disregarded(id),
+                FilterReferent::All(_) | FilterReferent::Other => false,
+            },
+        );
     acts_only_on
         && [&ability.sub_ability, &ability.else_ability]
             .into_iter()
@@ -8401,14 +8440,88 @@ fn ability_acts_only_on(
             .all(|next| ability_acts_only_on(next, disregarded, sets))
 }
 
-/// CR 603.7c: the tracked set `filter` reads, whole or narrowed to some of its members.
-fn tracked_set_read(
-    filter: &crate::types::ability::TargetFilter,
-) -> Option<crate::types::identifiers::TrackedSetId> {
+/// CR 603.7c + CR 608.2c: what an instruction's object filter names, as the covers read it.
+enum FilterReferent<'a> {
+    /// The ability's own targets.
+    Targets,
+    /// What an earlier instruction of its resolution made.
+    Created,
+    /// The tracked set it reads, whole or narrowed to some of its members.
+    TrackedSet(crate::types::identifiers::TrackedSetId),
+    /// The objects every one of these filters admits.
+    All(&'a [crate::types::ability::TargetFilter]),
+    /// Any other population.
+    Other,
+}
+
+/// What `filter` names.
+fn filter_referent(filter: &crate::types::ability::TargetFilter) -> FilterReferent<'_> {
     use crate::types::ability::TargetFilter;
     match filter {
-        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => Some(*id),
-        _ => None,
+        TargetFilter::ParentTarget => FilterReferent::Targets,
+        TargetFilter::LastCreated => FilterReferent::Created,
+        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => {
+            FilterReferent::TrackedSet(*id)
+        }
+        TargetFilter::And { filters } => FilterReferent::All(filters),
+        TargetFilter::Typed(_)
+        | TargetFilter::Or { .. }
+        | TargetFilter::Not { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => FilterReferent::Other,
     }
 }
 
@@ -8741,10 +8854,10 @@ fn grown_objects_read_by_another_with(
     // CR 608.2c + CR 603.7c: a set within what an earlier instruction of the reader's own
     // resolution made.
     fn names_only_own_made(filter: &TargetFilter) -> bool {
-        match filter {
-            TargetFilter::LastCreated => true,
-            TargetFilter::And { filters } => filters.iter().any(names_only_own_made),
-            filter => tracked_set_read(filter).is_some(),
+        match filter_referent(filter) {
+            FilterReferent::Created | FilterReferent::TrackedSet(_) => true,
+            FilterReferent::All(filters) => filters.iter().any(names_only_own_made),
+            FilterReferent::Targets | FilterReferent::Other => false,
         }
     }
     fire_time_surfaces(current, &mut |source, surface| {
@@ -8769,7 +8882,7 @@ fn grown_objects_read_by_another_with(
                     SiblingReads::Reads(kept)
                 }
             }
-            reads => reads,
+            reads @ (SiblingReads::None | SiblingReads::Any) => reads,
         };
         members.iter().any(|&member| {
             source != Some(member)
@@ -9915,6 +10028,13 @@ impl FunctioningComparator {
         };
         Some((side(&read.lhs), side(&read.rhs)))
     }
+
+    /// Whether `other` is the same condition, read for the same players, on any source.
+    pub(crate) fn same_condition(&self, other: &Self) -> bool {
+        self.controller == other.controller
+            && self.scoped == other.scoped
+            && self.read == other.read
+    }
 }
 
 /// `reads` bound to `source` and `controller`; a per-player read becomes one record for each
@@ -9958,9 +10078,29 @@ pub(crate) fn functioning_comparators(
     state: &GameState,
     triggers: crate::game::ability_scan::DefinitionPart,
 ) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(state, triggers, |_| true)
+}
+
+/// CR 603.2b + CR 500.2: the comparisons [`functioning_comparators`] reads that a loop inside one
+/// step can consult. An ability that triggers when a phase or step begins cannot trigger before
+/// that step ends.
+pub(crate) fn in_step_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(
+        state,
+        crate::game::ability_scan::DefinitionPart::Whole,
+        |def| def.mode != crate::types::triggers::TriggerMode::Phase,
+    )
+}
+
+/// [`functioning_comparators`], reading only the triggers `admits` keeps.
+fn comparators_with_triggers(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+    admits: impl Fn(&crate::types::ability::TriggerDefinition) -> bool,
+) -> Vec<FunctioningComparator> {
     use crate::game::ability_scan as scan;
     let mut records = Vec::new();
-    for (obj, def) in functioning_board_triggers(state) {
+    for (obj, def) in functioning_board_triggers(state).filter(|(_, def)| admits(def)) {
         let mut reads = Vec::new();
         scan::trigger_definition_comparators(def, triggers, &mut reads);
         records.extend(bound_comparators(state, obj.id, obj.controller, reads));
@@ -12130,6 +12270,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                     }
                 } else {
                     Effect::SetTapState {
@@ -16342,15 +16483,24 @@ mod tests {
     /// assertion to `false`.
     #[test]
     fn modulo_equal_ignores_a_carried_life_total_reading() {
-        use crate::types::events::GameEvent;
+        use crate::types::events::{
+            GameEvent, LifeChangePosition,
+            LifeChangePosition::{First, Later},
+        };
         use crate::types::game_state::StackEntryKind;
 
-        fn cycle_point(amount: i32, reported_total: i32) -> GameState {
+        /// Capture a loss at a given point in the turn.
+        fn cycle_point(
+            amount: i32,
+            reported_total: i32,
+            position: LifeChangePosition,
+        ) -> GameState {
             let mut state = GameState::new_two_player(7);
             state.players[1].life = reported_total;
             let mut entry = trigger_entry(1, 500, 0);
             if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind {
                 *trigger_event = Some(GameEvent::LifeChanged {
+                    position,
                     player_id: PlayerId(1),
                     amount,
                     new_total: crate::types::events::LifeTotalReading(Some(
@@ -16370,15 +16520,25 @@ mod tests {
         }
 
         assert!(
-            loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-1, 198)),
+            loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-1, 198, Later)
+            ),
             "two drain cycles differing only in the life total their firing event reports \
              must stay modulo-equal (CR 732.2a), or the loop is never certified"
         );
         assert!(
-            !loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-2, 198)),
+            !loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-2, 198, Later)
+            ),
             "a different life-change amount is a real difference in the period and must \
              still compare UNEQUAL"
         );
+        assert!(!loop_states_equal_modulo_resources(
+            &cycle_point(-1, 199, First),
+            &cycle_point(-1, 199, Later)
+        ));
     }
 
     /// The modulo comparator must treat two cascade cycle points whose stacks hold
@@ -31233,10 +31393,10 @@ mod tests {
         );
     }
 
-    /// CR 732.2a + CR 603.6a + CR 608.2c: beside Twinflame's token of Grizzly Bears, Dualcaster
-    /// Mage's "When this creature enters, copy target instant or sorcery spell." reads it only when
-    /// Dualcaster Mage was not already the same object on the battlefield, and Twinflame's "Exile
-    /// those tokens at the beginning of the next end step" never counts as reading it.
+    /// CR 603.6a: Dualcaster Mage's "When this creature enters, copy target instant or sorcery
+    /// spell" is a self-enter trigger. This comparison test checks that the conservative scanner
+    /// skips it for an unchanged Dualcaster Mage. Twinflame's "Exile those tokens at the beginning
+    /// of the next end step" names the tokens its resolution created (CR 608.2c, CR 603.7c).
     #[test]
     fn the_growth_reader_walk_skips_a_dormant_enters_trigger_and_a_read_of_its_own_tokens() {
         use crate::game::scenario::GameScenario;
@@ -31275,7 +31435,7 @@ mod tests {
         assert!(!read(&prior, &current));
         assert!(
             read(&frame_without(&prior, [&dualcaster]), &current),
-            "a Dualcaster Mage new to the pair reads the token"
+            "the scanner retains the enters trigger when Dualcaster Mage is absent from the prior frame"
         );
         assert!(!read(
             &frame_without(&prior, [&dualcaster]),
@@ -31286,7 +31446,9 @@ mod tests {
     /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards
     /// equal to the sacrificed creature's power", paid with a Kiki-Jiki, Mirror Breaker token
     /// copying Su-Chi, reads that token's last-known power while the activation is on the stack,
-    /// so the carrier walk holds the token's incarnation.
+    /// so the carrier walk holds the token's incarnation, and the comparison that drops the stack
+    /// keeps that record while the activation is on the stack, but not a record no carrier names
+    /// (CR 608.2h).
     #[test]
     fn the_carrier_walk_reaches_a_sacrificed_token_an_activation_on_the_stack_reads() {
         use crate::game::scenario::GameScenario;
@@ -31336,6 +31498,99 @@ mod tests {
             "reach: Altar's activation on the stack"
         );
         assert!(altar_only.carrier_referenced_lki().contains(&paid));
+
+        let mut prior = state.clone();
+        prior.lki_cache.remove(&token);
+        prior.lki_copiable_values.remove(&token);
+        assert!(
+            state.lki_cache.contains_key(&token) && !prior.stack.is_empty(),
+            "reach: the record grew while the stacks stand"
+        );
+        // The unread record differs from the live one only in an id no carrier names.
+        let mut unread = prior.clone();
+        let unnamed = ObjectId(state.next_object_id);
+        unread
+            .lki_cache
+            .insert(unnamed, state.lki_cache[&token].clone());
+        if let Some(values) = state.lki_copiable_values.get(&token) {
+            unread.lki_copiable_values.insert(unnamed, values.clone());
+        }
+        let refusals = |current: &GameState| {
+            fodder_classes_growth_cover_refusals(
+                &prior,
+                current,
+                std::slice::from_ref(&state.objects[&su_chi]),
+                p0,
+            )
+        };
+        assert!(
+            refusals(state).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "live"
+        );
+        assert!(
+            !refusals(&unread).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "unread"
+        );
+    }
+
+    /// CR 603.7c: Saheeli Rai's "Exile it at the beginning of the next end step." refers to the
+    /// token its -2 made, so with that token disregarded the delayed trigger acts only on it; the
+    /// same trigger expecting its object in the graveyard may still act, since the token's absence
+    /// from the battlefield says nothing of the graveyard. The graveyard origin is hand-set: no
+    /// printed delayed exile of one object from the graveyard reaches this predicate.
+    #[test]
+    fn a_delayed_exile_acts_only_on_its_referent_only_from_the_battlefield() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{Effect, TargetFilter};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let saheeli = sc.add_real_card(p0, "Saheeli Rai", Zone::Battlefield, db);
+        let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let minus_two = crate::types::actions::GameAction::ActivateAbility {
+            source_id: saheeli,
+            ability_index: 1,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        };
+        play_and_settle(&mut runner, minus_two, &[bears], p0);
+        let made = runner.state();
+        let token = new_token(&before, made, "Grizzly Bears");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                trigger.ability.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            trigger.ability.effect
+        );
+        assert_eq!(trigger.ability.targets, [TargetRef::Object(token)], "reach");
+        let acts_only_on_token = |trigger: &crate::types::game_state::DelayedTrigger| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| id == token,
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(acts_only_on_token(trigger), "printed");
+        let mut from_graveyard = trigger.clone();
+        if let Effect::ChangeZone { origin, .. } = &mut from_graveyard.ability.effect {
+            *origin = Some(Zone::Graveyard);
+        }
+        assert!(!acts_only_on_token(&from_graveyard), "graveyard origin");
     }
 
     /// CR 732.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you

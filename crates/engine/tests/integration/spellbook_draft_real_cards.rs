@@ -122,7 +122,7 @@ use engine::types::game_state::{
     PersistedRestoreFinalization, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::ProposedEvent;
@@ -295,6 +295,7 @@ fn battlefield_spellbook_database_arc() -> &'static std::sync::Arc<CardDatabase>
             "Cling to Dust",
             "Rhythm of the Wild",
             "Stonebound Mentor",
+            "Diamond Mare",
             "Clone",
             "Copy Enchantment",
             "Grizzly Bears",
@@ -544,6 +545,14 @@ const TROLL: &str = "Barkhide Troll";
 const AUTOMATON: &str = "Adaptive Automaton";
 const PEACEKEEPER: &str = "Anointed Peacekeeper";
 const MIRROR_IMAGE: &str = "Mirror Image";
+const DIAMOND_MARE: &str = "Diamond Mare";
+/// Textless free instants that differ only in color.
+const COLOR_PROBES: [(&str, Option<ManaColor>); 4] = [
+    ("Red Probe", Some(ManaColor::Red)),
+    ("Green Probe", Some(ManaColor::Green)),
+    ("Blue Probe", Some(ManaColor::Blue)),
+    ("Colorless Probe", None),
+];
 
 fn garruk_draft(extra: &[&str], donor: Option<&str>) -> (GameRunner, ObjectId, Option<ObjectId>) {
     let db = battlefield_spellbook_database();
@@ -558,6 +567,12 @@ fn garruk_draft(extra: &[&str], donor: Option<&str>) -> (GameRunner, ObjectId, O
             if donor == MIRROR_IMAGE {
                 game.add_real_card(P0, AUTOMATON, Zone::Hand, db);
                 game.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+            }
+            if donor == DIAMOND_MARE {
+                for (name, color) in COLOR_PROBES {
+                    game.add_spell_to_hand_from_oracle(P0, name, true, "")
+                        .with_color(color.into_iter().collect());
+                }
             }
             if donor == PEACEKEEPER {
                 game.add_real_card(P1, "Consider", Zone::Hand, db);
@@ -597,6 +612,10 @@ fn garruk_draft(extra: &[&str], donor: Option<&str>) -> (GameRunner, ObjectId, O
                     runner.cast(original).resolve();
                     choose_construct(&mut runner);
                 }
+                DIAMOND_MARE => {
+                    runner.cast(original).resolve();
+                    choose_named(&mut runner, &ChoiceType::Color { excluded: vec![] }, "Red");
+                }
                 _ => unreachable!("unsupported reflection witness"),
             }
             assert!(settled(runner.state()));
@@ -611,6 +630,70 @@ fn garruk_draft(extra: &[&str], donor: Option<&str>) -> (GameRunner, ObjectId, O
         }
     }
     panic!("the real Garruk draft never offered Barkhide Troll");
+}
+
+/// CR 607.2d + CR 707.6: a drafted Barkhide Troll that enters as a copy of
+/// Diamond Mare (Mystic Reflection) is asked for a color of its own, and the
+/// copied trigger reads that answer, not the donor's.
+#[test]
+fn drafted_copy_reads_its_own_color_choice() {
+    let (mut runner, _, donor) = garruk_draft(&[], Some(DIAMOND_MARE));
+    let donor = donor.expect("the donor Mare");
+    submit(&mut runner, TROLL);
+    choose_named(
+        &mut runner,
+        &ChoiceType::Color { excluded: vec![] },
+        "Green",
+    );
+    assert!(settled(runner.state()), "{:?}", runner.state().waiting_for);
+    let entrant = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| {
+            object.zone == Zone::Battlefield && object.name == DIAMOND_MARE && object.id != donor
+        })
+        .expect("the drafted card entered as a Mare")
+        .id;
+
+    let mut seen = Vec::new();
+    for (name, _) in COLOR_PROBES {
+        let probe = object_named(runner.state(), name);
+        let card_id = runner.state().objects[&probe].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: probe,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast the probe");
+        if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+            let order = (0..triggers.len()).collect();
+            runner
+                .act(GameAction::OrderTriggers { order })
+                .expect("order the triggers");
+        }
+        let fired = |id| {
+            runner
+                .state()
+                .stack
+                .iter()
+                .any(|entry| entry.source_id == id)
+        };
+        seen.push((name, fired(donor), fired(entrant)));
+        runner.advance_until_stack_empty();
+    }
+    assert_eq!(
+        seen,
+        [
+            ("Red Probe", true, false),
+            ("Green Probe", false, true),
+            ("Blue Probe", false, false),
+            ("Colorless Probe", false, false),
+        ],
+        "(probe, donor fired, entrant fired)"
+    );
 }
 
 fn choose_named(runner: &mut GameRunner, expected: &ChoiceType, choice: &str) -> Vec<GameEvent> {

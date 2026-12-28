@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
-  tailPoint, type Box, type Label,
+  covers, tailPoint, uncovered, type Box, type Label,
 } from "../arrowGeometry.ts";
+import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
 
 const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
 const ALONE = { slot: 0, count: 1 };
@@ -46,6 +47,107 @@ describe("ends on cards", () => {
   it("takes a turned card's own size from its outline", () => {
     expect(boxOf({ left: 0, top: 0, width: 120, height: 160, outline: { width: 160, height: 120, angleDeg: 90 } }))
       .toEqual({ x: 60, y: 80, width: 160, height: 120, turn: Math.PI / 2 });
+  });
+});
+
+describe("uncovered", () => {
+  it("keeps to the largest part of the card beside the panel", () => {
+    // 160 by 120 around (400, 200); the panel covers its lower right.
+    const part = uncovered(card(400, 200), { left: 350, top: 180, width: 400, height: 500 });
+    expect(part).toEqual({ x: 400, y: 160, width: 160, height: 40, turn: 0 });
+    expect(uncovered(card(400, 200), { left: 420, top: 100, width: 400, height: 500 }))
+      .toEqual({ x: 370, y: 200, width: 100, height: 120, turn: 0 });
+  });
+
+  it("measures a card lying on its side as it lies", () => {
+    // 160 by 120 upright, so 120 wide and 160 high here.
+    const part = uncovered(card(200, 200, 90), { left: 100, top: 210, width: 300, height: 400 });
+    expect(part.x).toBeCloseTo(200);
+    expect(part.width).toBeCloseTo(120);
+    expect(part.y).toBeCloseTo(165);
+    expect(part.height).toBeCloseTo(90);
+    expect(covers({ left: 100, top: 210, width: 300, height: 400 }, part)).toBe(false);
+  });
+
+  it.each([12, -12, 33])("finds room on the painted outline of a card tilted %s degrees", (degrees) => {
+    const tilted = card(400, 200, degrees);
+    // All but a strip of the card's bounds is covered, from each side in turn.
+    const reach = (160 * Math.abs(Math.cos(tilted.turn)) + 120 * Math.abs(Math.sin(tilted.turn))) / 2;
+    for (const cover of [
+      { left: 400 - reach + 20, top: -400, width: 900, height: 1200 },
+      { left: -600, top: -400, width: 1000 + reach - 20, height: 1200 },
+    ]) {
+      const part = uncovered(tilted, cover);
+      expect(contains(tilted, part), "on the card").toBe(true);
+      expect(covers(cover, part), "beside the cover").toBe(false);
+      // The room around that point, where shared tips stand, is on the card too.
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        expect(contains(tilted, { x: part.x + u * part.width * 0.499, y: part.y + v * part.height * 0.499 })).toBe(true);
+      }
+    }
+  });
+
+  describe("on a tilted card that its row cuts", () => {
+    // 100 by 140 around (200, 300), tilted 12 degrees; the row ends 60px below its middle.
+    const tilted: Box = { x: 200, y: 300, width: 100, height: 140, turn: 12 * Math.PI / 180 };
+    const reach = (100 * Math.cos(tilted.turn) + 140 * Math.sin(tilted.turn)) / 2;
+    const left = { left: 200 - reach, top: 200, width: 2 * reach, height: 160 };
+    const shows = (view: LiveRect, cover: LiveRect | null) => {
+      const part = uncovered(tilted, cover, view);
+      expect(contains(tilted, part), "on the card").toBe(true);
+      expect(covers(view, part), "in the row").toBe(true);
+      return part;
+    };
+    const beside = (edge: number) => ({ left: edge, top: 0, width: 600, height: 700 });
+
+    it.each([15, 8, 1])("points at the card beside a panel that leaves %spx of its bounds", (strip) => {
+      const part = shows(left, beside(200 - reach + strip));
+      // Under 14px there is no room beside the panel: the tip stays on the card, under it.
+      if (strip >= 14) expect(part.x).toBeLessThan(200 - reach + strip);
+    });
+
+    it("keeps to the card where the row cuts its side, with and without a panel", () => {
+      const side = { left: 200 - reach, top: 200, width: 30, height: 200 };
+      shows(side, null);
+      shows(side, { left: 0, top: 330, width: 600, height: 400 });
+    });
+
+    it("keeps to the row where only the row cuts the card", () => {
+      shows(left, null);
+    });
+  });
+
+  it("takes its tips to the row's edge without a jump as a tilted card scrolls out", () => {
+    const tilted: Box = { x: 200, y: 300, width: 100, height: 140, turn: 12 * Math.PI / 180 };
+    const width = 100 * Math.cos(tilted.turn) + 140 * Math.sin(tilted.turn);
+    const height = 100 * Math.sin(tilted.turn) + 140 * Math.cos(tilted.turn);
+    // One tip, and the outer one of three, as the row's edge rises past the card's top.
+    for (const place of [{ slot: 0, count: 1 }, { slot: 1, count: 3 }]) {
+      const tips = Array.from({ length: 61 }, (_, step) => {
+        const shown = (60 - step) / 2;
+        const view = { left: 200 - width / 2, top: 300 - height / 2, width, height: shown };
+        return cardTipPoint(uncovered(tilted, null, view), place, false, 0, 1);
+      });
+      for (let i = 1; i < tips.length; i++) expect(Math.abs(tips[i].x - tips[i - 1].x)).toBeLessThan(6);
+    }
+  });
+
+  it("is the upright part where the card lies a quarter turned", () => {
+    const view = { left: 130, top: 300, width: 140, height: 50 };
+    expect(uncovered(card(200, 300, 90), null, view)).toEqual({ x: 200, y: 325, width: 120, height: 50, turn: 0 });
+  });
+
+  it("moves its point without a jump while the card taps", () => {
+    const cover = { left: 380, top: -400, width: 900, height: 1200 };
+    const points = Array.from({ length: 181 }, (_, step) => uncovered(card(400, 200, step / 2), cover));
+    for (let i = 1; i < points.length; i++) {
+      expect(Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)).toBeLessThan(3);
+    }
+  });
+
+  it("is the whole card where nothing covers it, or nearly all of it is covered", () => {
+    expect(uncovered(card(400, 200), { left: 600, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
+    expect(uncovered(card(400, 200), { left: 325, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
   });
 });
 

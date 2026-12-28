@@ -69,12 +69,12 @@ use super::oracle_nom::target::{
     parse_owner_hand_possessive, split_counted_return_to_hand_object, CountedReturnObject,
 };
 use super::oracle_static::{
-    add_property, parse_cant_attack_defended_scope_nom, parse_commander_subject_filter_prefix,
-    typed_filter_for_subtype,
+    add_property, bind_shares_quality_to_linked_exile, parse_cant_attack_defended_scope_nom,
+    parse_commander_subject_filter_prefix, typed_filter_for_subtype,
 };
 use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_shared_quality_predicate, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     starts_with_type_list_continuation, starts_with_type_word,
     target_filter_has_meaningful_content,
 };
@@ -101,7 +101,7 @@ use crate::types::ability::{
     CoinFlipResult, CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
     CounterTriggerFilter, DamageAmountScope, DamageAmountThreshold, DamageChannel,
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
-    DieResultFilter, Duration, Effect, EffectScope, FilterProp, GameRestriction,
+    DieResultFilter, Duration, Effect, EffectScope, EventOccurrence, FilterProp, GameRestriction,
     IllegalTargetsDisposition, LibraryInstructionActor, ManaAbilityProducedFilter, ObjectScope,
     OriginConstraint, ParsedCondition, PermissionGrantee, PlayOriginQualifier, PlayerFilter,
     PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope,
@@ -109,7 +109,7 @@ use crate::types::ability::{
     SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
     SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
-    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChangeOccurrence, ZoneRef,
+    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -1287,35 +1287,74 @@ fn parse_one_of_your_opponents(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 508.1b + CR 508.3a: both legs name attack destinations. The
-/// planeswalker leg carries the same opponent relation as the player leg.
-fn parse_opponent_attack_destination(input: &str) -> OracleResult<'_, AttackTargetFilter> {
-    let (rest, ()) = parse_one_of_your_opponents(input)?;
+/// CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
+/// opponents. "One of your opponents" (Breena, the Demagogue) is one occurrence
+/// per attacked opponent; "one or more of your opponents" (Jolene, the Plunder
+/// Queen) is one occurrence however many are attacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttackedOpponents {
+    Each,
+    Set,
+}
+
+impl AttackedOpponents {
+    /// CR 102.3: both scopes admit opponents only. The bare `Opponent` is the set
+    /// encoding the passive "one or more of your opponents are attacked" head uses.
+    fn scope(self) -> TargetFilter {
+        match self {
+            Self::Each => {
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+            }
+            Self::Set => TargetFilter::Opponent,
+        }
+    }
+}
+
+fn parse_attacked_opponents(input: &str) -> OracleResult<'_, AttackedOpponents> {
     alt((
         value(
-            AttackTargetFilter::PlayerOrPlaneswalker,
-            (
-                tag(" or a planeswalker "),
-                alt((tag("they control"), tag("an opponent controls"))),
-                nom_primitives::peek_clause_terminator,
-            ),
+            AttackedOpponents::Set,
+            tag::<_, _, OracleError<'_>>("one or more of your opponents"),
         ),
-        value(
-            AttackTargetFilter::Player,
-            not(tag::<_, _, OracleError<'_>>(" or ")),
-        ),
+        value(AttackedOpponents::Each, parse_one_of_your_opponents),
     ))
-    .parse(rest)
+    .parse(input)
+}
+
+/// CR 508.1b + CR 508.3a: both legs name attack destinations. The
+/// planeswalker leg carries the same opponent relation as the player leg.
+/// CR 508.3e: the opponent-set head names attacked players only, and must end
+/// its clause.
+fn parse_opponent_attack_destination(input: &str) -> OracleResult<'_, AttackTargetFilter> {
+    let (rest, opponents) = parse_attacked_opponents(input)?;
+    match opponents {
+        AttackedOpponents::Each => alt((
+            value(
+                AttackTargetFilter::PlayerOrPlaneswalker,
+                (
+                    tag(" or a planeswalker "),
+                    alt((tag("they control"), tag("an opponent controls"))),
+                    nom_primitives::peek_clause_terminator,
+                ),
+            ),
+            value(
+                AttackTargetFilter::Player,
+                not(tag::<_, _, OracleError<'_>>(" or ")),
+            ),
+        ))
+        .parse(rest),
+        AttackedOpponents::Set => value(
+            AttackTargetFilter::Player,
+            nom_primitives::peek_clause_terminator,
+        )
+        .parse(rest),
+    }
 }
 
 fn parse_referenced_player_phrase(input: &str) -> OracleResult<'_, ()> {
     alt((
-        value(
-            (),
-            tag::<_, _, OracleError<'_>>("one or more of your opponents"),
-        ),
-        parse_one_of_your_opponents,
-        value((), tag("another player")),
+        value((), parse_attacked_opponents),
+        value((), tag::<_, _, OracleError<'_>>("another player")),
         value((), tag("an opponent")),
         value((), tag("a player")),
         // CR 508.1a + CR 725.1: "attacks the monarch ... that player controls" —
@@ -2317,7 +2356,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     let effect_final = strip_constraint_sentences(&effect_without_if);
 
     // CR 118.12: Detect "unless [player] pays {cost}" in effect text.
-    let (effect_for_parse, unless_pay) = extract_unless_pay_modifier(&effect_final, &cond_lower);
+    let (effect_for_parse, unless_pay) = extract_unless_pay_modifier(&effect_final);
     // CR 118.12 (unit 3b): third-party-voice may-pay with a decline
     // restriction ("that opponent may pay {X}, where X is <quantity>. If
     // they don't, <consequence>"). The "unless" extractor above declines
@@ -3901,6 +3940,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
+    if lower_first_time_event(modifiers.first_time_limit, &mut def).is_err() {
+        return crate::parser::oracle_ir::history_provenance::Lowered {
+            value: unknown_trigger_definition(&ir.source_text).1,
+            history: Vec::new(),
+        };
+    }
     let selected = lowered_trigger_constraint(modifiers, &def);
     if modifiers
         .constraint
@@ -3914,12 +3959,6 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         attach_event_window(&mut def, window);
     }
     def.constraint = selected;
-    if lower_first_time_own_turn(modifiers, &mut def).is_err() {
-        return crate::parser::oracle_ir::history_provenance::Lowered {
-            value: unknown_trigger_definition(&ir.source_text).1,
-            history: Vec::new(),
-        };
-    }
     // CR 603.2h + CR 608.2d: the engine observes the indicated action as the controller
     // accepting the ability's single non-iterated "you may" instruction. Any other body
     // names an action the engine cannot observe — strict failure, not a limit that never
@@ -4147,8 +4186,8 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
-    // CR 120.1 + CR 109.4 + CR 608.2c: An ACTIVE-voice damage trigger with an
-    // OBJECT recipient makes "that creature's controller" / "its controller"
+    // CR 120.1 + CR 109.4 + CR 608.2c: A damage trigger with an OBJECT
+    // recipient makes "that creature's controller" / "its controller"
     // the controller of the damage RECIPIENT. Both `ParentTargetController` and
     // `TriggeringSpellController` resolve via `extract_source_from_event` — the
     // DEALER — so without this rebind every card in the class punishes its own
@@ -4156,8 +4195,10 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // modifier is the same anaphor in a different slot (Plague Fiend, Death
     // Charmer, Soul Charmer).
     //
-    // Gated on `valid_target` naming an object-only recipient, so
-    // "deals combat damage to a player" triggers are untouched.
+    // Gated on the condition naming an object recipient, so
+    // "deals combat damage to a player" triggers are untouched. A self-scoped
+    // `DamageReceived` stays out: it shares its shape with "a source deals
+    // damage to ~", where "that source's controller" is the dealer.
     //
     // Deliberately NOT gated on `execute.optional_targeting`, unlike the
     // event-SOURCE lift above. That flag marks an optional object SLOT
@@ -4175,12 +4216,8 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // inside the rebind helper, which rewrites the current link and then stops
     // as soon as that link introduces a player-chosen object target. Both sides
     // are pinned in `oracle_trigger_tests.rs`.
-    if def.mode == TriggerMode::DamageDone
-        && def
-            .valid_target
-            .as_ref()
-            .is_some_and(damage_recipient_is_object_only)
-    {
+    let recipient_is_event_object = damage_recipient_is_event_object(&def);
+    if recipient_is_event_object {
         if let Some(execute) = def.execute.as_deref_mut() {
             rebind_immediate_parent_target_controller_to_event_target_controller(execute);
         }
@@ -4199,12 +4236,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // exile-performer and play-grant slots are re-pointed at
     // `TriggeringSourceController`, the event-source referent. The gates are
     // mutually exclusive, so neither rebind steals the other's cases.
-    if def.mode == TriggerMode::DamageDone
-        && !def
-            .valid_target
-            .as_ref()
-            .is_some_and(damage_recipient_is_object_only)
-    {
+    if def.mode == TriggerMode::DamageDone && !recipient_is_event_object {
         if let Some(execute) = def.execute.as_deref_mut() {
             rebind_dealer_anaphor_to_triggering_source(execute);
         }
@@ -4754,7 +4786,7 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
     }
 }
 
-/// CR 120.1 + CR 109.4 + CR 608.2c: On an ACTIVE-voice damage trigger whose
+/// CR 120.1 + CR 109.4 + CR 608.2c: On a damage trigger whose
 /// recipient is an object ("Whenever ~ deals damage to a creature, that
 /// creature's controller …"), rebind the possessive anaphor's player reference
 /// from the dealer-derived `ParentTargetController` / `TriggeringSpellController`
@@ -4788,6 +4820,7 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         rebind_immediate_parent_target_controller_to_event_target_controller(mode);
     }
 
+    let mut exile_performer_rebound = false;
     let mut node = Some(ability);
     while let Some(link) = node {
         if matches!(link.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
@@ -4795,6 +4828,27 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         }
         if let Some(else_ability) = link.else_ability.as_deref_mut() {
             rebind_immediate_parent_target_controller_to_event_target_controller(else_ability);
+        }
+        exile_performer_rebound |= matches!(
+            link.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::ParentTargetController,
+                actor: LibraryInstructionActor::LibraryPlayer,
+                ..
+            } | Effect::ExileTop {
+                actor: LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController
+                },
+                ..
+            }
+        );
+        if exile_performer_rebound {
+            // CR 608.2c: "they may play those cards" names the player who performed the exile.
+            if let Effect::GrantCastingPermission { grantee, .. } = link.effect.as_mut() {
+                if matches!(grantee, PermissionGrantee::ParentTargetController) {
+                    *grantee = PermissionGrantee::ObjectExiler;
+                }
+            }
         }
         rebind_parent_target_controller_in_effect(link.effect.as_mut());
         // CR 118.12 + CR 608.2c: the unless-clause payer is the same possessive
@@ -4804,6 +4858,10 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         // clause, whereas Plague Fiend's lands on the trigger).
         if let Some(unless) = link.unless_pay.as_mut() {
             rebind_parent_target_controller_in_filter(&mut unless.payer);
+        }
+        // CR 608.2d: the player who makes this link's "may" choice is the same anaphor.
+        if let Some(player) = link.optional_player.as_mut() {
+            rebind_parent_target_controller_in_filter(player);
         }
         if introduces_chosen_object_target(link.effect.as_ref()) {
             break;
@@ -4939,6 +4997,11 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
         | Effect::DoublePTAll { target, .. } => rebind_parent_target_controller_in_filter(target),
         _ => {}
     }
+
+    // CR 111.2: "its controller creates" names the token's creator.
+    if let Effect::Token { owner, .. } = effect {
+        rebind_parent_target_controller_in_filter(owner);
+    }
 }
 
 /// The player-reference half of the rebind. `TriggeringSpellController` is
@@ -5025,6 +5088,21 @@ fn damage_recipient_is_object_only(filter: &TargetFilter) -> bool {
         TargetFilter::And { filters } => filters.iter().any(damage_recipient_is_object_only),
         TargetFilter::Or { filters } => {
             !filters.is_empty() && filters.iter().all(damage_recipient_is_object_only)
+        }
+        _ => false,
+    }
+}
+
+/// CR 120.1: the condition names an object as the damage recipient — an object-only
+/// active `valid_target`, or a passive `valid_card` subject other than this object.
+fn damage_recipient_is_event_object(def: &TriggerDefinition) -> bool {
+    match def.mode {
+        TriggerMode::DamageDone => def
+            .valid_target
+            .as_ref()
+            .is_some_and(damage_recipient_is_object_only),
+        TriggerMode::DamageReceived => {
+            !matches!(def.valid_card, None | Some(TargetFilter::SelfRef))
         }
         _ => false,
     }
@@ -5510,6 +5588,41 @@ pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
 }
 
+/// CR 603.2: older life triggers used a firing limit for a first event.
+/// Only the definition's own head can distinguish it from a printed limit.
+pub fn restore_life_trigger_occurrence(
+    mut def: TriggerDefinition,
+) -> Result<Option<TriggerDefinition>, &'static str> {
+    if def.event_occurrence.is_some()
+        || !matches!(def.mode, TriggerMode::LifeGained | TriggerMode::LifeLost)
+    {
+        return Ok(None);
+    }
+    let expected = match def.constraint {
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }) => FirstTimeLimit::Turn,
+        Some(TriggerConstraint::OncePerOpponentPerTurn) => FirstTimeLimit::OpponentTurn,
+        // Before v0.147.1 "during each of your turns" was dropped without a limit.
+        None => FirstTimeLimit::OwnTurn,
+        _ => return Ok(None),
+    };
+    let lower = match def.description.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_lowercase(),
+        _ if def.constraint.is_none() => return Ok(None),
+        _ => return Err("incompatible life trigger limit: missing trigger description"),
+    };
+    let (head, _) = split_trigger(TextPair::new(&lower, &lower));
+    let (_, limit) = strip_first_time_each_turn_qualifier(&head);
+    if limit != Some(expected) || explicit_trigger_constraint(&lower).is_some() {
+        return Ok(None);
+    }
+    def.constraint = None;
+    lower_first_time_event(limit, &mut def)
+        .map_err(|()| "incompatible life trigger limit: unsupported first event")?;
+    Ok(Some(def))
+}
+
 /// Older saves omitted the Card qualifier. Recognize the saved event head
 /// without parsing the effect or treating a death trigger as a card arrival.
 pub fn has_grouped_graveyard_card_head(lower: &str) -> bool {
@@ -5674,49 +5787,55 @@ fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) 
     .then_some(1)
 }
 
-/// CR 603.2 + CR 109.5: the single lowering authority for the "for the first time
-/// during each of your turns" trigger-event qualifier. "Your" is the trigger's
-/// controller (CR 603.3a), read when the event happens: an event in another
-/// player's turn does not match and spends nothing (`OnlyDuringYourTurn`).
-///
+/// CR 603.2 + CR 109.5: the single lowering authority for a "for the first time"
+/// trigger-event qualifier whose event has its own history (life changes, taps).
 /// "For the first time" is part of the trigger event, not an intervening "if"
-/// (CR 603.4), so the first-occurrence test is an `EventTime` condition: read
-/// when the event happens and never rechecked on resolution. It reads the
-/// event's own history, not how often this ability fired, so an event that
-/// happened before the ability existed still counts as the first.
+/// (CR 603.4) and not a limit on how often the ability fires, so an event that
+/// happened before the ability existed still counts as the first. Runs before the
+/// constraint is chosen, so a qualified event leaves that slot to a printed limit.
 ///
-/// Only an event mode with a per-object history building block is lowered.
-/// Every other mode is `Err`, and the caller turns the line into a strict
-/// failure: a qualifier the engine cannot honor must never be dropped.
-fn lower_first_time_own_turn(
-    modifiers: &TriggerModifiers,
+/// `Err` when the qualifier can't be honored: the caller turns the line into a
+/// strict failure instead of dropping it. Other "each turn" events keep the
+/// firing-count fallback in [`lowered_trigger_constraint`].
+fn lower_first_time_event(
+    first_time_limit: Option<FirstTimeLimit>,
     def: &mut TriggerDefinition,
 ) -> Result<(), ()> {
-    if modifiers.first_time_limit != Some(FirstTimeLimit::OwnTurn) {
+    let Some(limit) = first_time_limit else {
         return Ok(());
-    }
-    let first_occurrence = match def.mode {
-        // CR 701.26a + CR 603.2e: the tap history counts every time the event's
-        // object became tapped this turn, whatever tapped it.
-        TriggerMode::Taps => TriggerCondition::FirstTimeObjectTappedThisTurn,
-        // Only taps are wired for this own-turn first-time qualifier. Cat Collector's
-        // "gain life" needs player-scoped life-gain history, and a firing-count
-        // limit would read the wrong fact.
-        _ => return Err(()),
     };
-    def.constraint = match def.constraint.take() {
-        None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
-            Some(TriggerConstraint::OnlyDuringYourTurn)
+    match def.mode {
+        TriggerMode::LifeGained | TriggerMode::LifeLost if def.life_amount.is_none() => {
+            def.event_occurrence = Some(EventOccurrence::FirstEachTurn);
+            if limit == FirstTimeLimit::OpponentTurn {
+                attach_event_window(
+                    def,
+                    Some(TriggerCondition::DuringPlayersTurn {
+                        player: PlayerFilter::TriggeringPlayer,
+                    }),
+                );
+            }
         }
-        // A second printed limit would displace the own-turn gate.
-        Some(_) => return Err(()),
-    };
-    def.condition = Some(and_trigger_conditions(
-        def.condition.take(),
-        TriggerCondition::EventTime {
-            condition: Box::new(first_occurrence),
-        },
-    ));
+        // Direction totals cannot identify the first matching amount or combined event.
+        TriggerMode::LifeGained
+        | TriggerMode::LifeLost
+        | TriggerMode::LifeChanged
+        | TriggerMode::LifeLostAll => return Err(()),
+        TriggerMode::Taps if limit == FirstTimeLimit::OwnTurn => {
+            // CR 701.26a + CR 603.2e: count every tap of the event's object.
+            attach_event_window(def, Some(TriggerCondition::FirstTimeObjectTappedThisTurn));
+        }
+        _ if limit != FirstTimeLimit::Turn => return Err(()),
+        _ => return Ok(()),
+    }
+    if limit == FirstTimeLimit::OwnTurn {
+        match def.constraint {
+            None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
+                def.constraint = Some(TriggerConstraint::OnlyDuringYourTurn)
+            }
+            _ => return Err(()),
+        }
+    }
     Ok(())
 }
 
@@ -5732,7 +5851,7 @@ fn lowered_trigger_constraint(
         .or_else(|| def.constraint.clone())
         .or_else(|| {
             if attack_declaration_ordinal(modifiers, &def.mode).is_some()
-                || def.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn)
+                || def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
             {
                 return None;
             }
@@ -5743,9 +5862,8 @@ fn lowered_trigger_constraint(
                 FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
                     spent_by: TriggerLimitSpend::Triggering,
                 }),
-                FirstTimeLimit::OpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
-                // Lowered by `lower_first_time_own_turn`, which owns this limit.
-                FirstTimeLimit::OwnTurn => None,
+                // Lowered by `lower_first_time_event`, which owns these limits.
+                FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn => None,
             })
         })
 }
@@ -6227,11 +6345,8 @@ fn payer_is_scope_bound(payer: &TargetFilter) -> bool {
 /// CR 118.12: Extract a trigger-level "unless [player] pays {cost}" modifier,
 /// declining the hoist when the payer is scope-bound (the three text-shape
 /// deferrals live in [`hoist_unless_pay_modifier`]).
-fn extract_unless_pay_modifier(
-    text: &str,
-    condition_lower: &str,
-) -> (String, Option<UnlessPayModifier>) {
-    match hoist_unless_pay_modifier(text, condition_lower) {
+fn extract_unless_pay_modifier(text: &str) -> (String, Option<UnlessPayModifier>) {
+    match hoist_unless_pay_modifier(text) {
         // CR 608.2f + CR 101.4: an "each opponent / each player … unless they …"
         // payment is one payment per affected player, offered in APNAP order, so
         // its payer is bound only by the per-iteration fan-out. Hoisting it to the
@@ -6276,10 +6391,7 @@ fn unless_binds_to_later_instruction(lower: &str, unless_pos: usize) -> bool {
 /// - "destroy it unless you sacrifice a creature"        (UnlessCost::Sacrifice)
 /// - "draw a card unless you pay 2 life"                 (CR 119.4 — UnlessCost::PayLife)
 /// - "sacrifice it unless you pay {E}{E}"                (CR 107.14 — UnlessCost::PayEnergy)
-fn hoist_unless_pay_modifier(
-    text: &str,
-    condition_lower: &str,
-) -> (String, Option<UnlessPayModifier>) {
+fn hoist_unless_pay_modifier(text: &str) -> (String, Option<UnlessPayModifier>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
     let Some(unless_pos) = tp.find(" unless ") else {
@@ -6341,7 +6453,7 @@ fn hoist_unless_pay_modifier(
     }
 
     if let Some((cost, payer)) =
-        parse_inferred_pronoun_unless_alt_cost(after_unless, &lower[..unless_pos], condition_lower)
+        parse_inferred_pronoun_unless_alt_cost(after_unless, &lower[..unless_pos])
     {
         let cleaned = text[..unless_pos].trim().to_string();
         return (
@@ -6375,7 +6487,7 @@ fn hoist_unless_pay_modifier(
             // outranks the anaphoric inference below, which exists only to
             // find the referent of a pronoun.
             let payer = alt_cost.payer.unwrap_or_else(|| {
-                infer_pronoun_unless_payer(&lower[..unless_pos], condition_lower)
+                infer_pronoun_unless_payer(&lower[..unless_pos])
                     .unwrap_or(TargetFilter::TriggeringPlayer)
             });
             let cleaned = text[..unless_pos].trim().to_string();
@@ -6433,7 +6545,7 @@ fn hoist_unless_pay_modifier(
             Some(UnlessPayModifier {
                 kind: Default::default(),
                 cost,
-                payer: TargetFilter::Controller,
+                payer: TargetFilter::OriginalController,
             }),
         );
     }
@@ -6442,14 +6554,13 @@ fn hoist_unless_pay_modifier(
         .parse(after_unless)
         .ok()
         .and_then(|(rest, _)| {
-            infer_pronoun_unless_payer(&lower[..unless_pos], condition_lower)
-                .map(|payer| (rest, payer))
+            infer_pronoun_unless_payer(&lower[..unless_pos]).map(|payer| (rest, payer))
         });
 
     // Parse payer + payment verb as a single combinator: "(payer) pay(s) " → (TargetFilter, &str).
     let payer_result: Result<(&str, TargetFilter), _> = alt((
         value(
-            TargetFilter::Controller,
+            TargetFilter::OriginalController,
             tag::<_, _, OracleError<'_>>("you pay "),
         ),
         value(
@@ -6781,19 +6892,12 @@ fn parse_scoped_player_subject(input: &str) -> OracleResult<'_, TargetFilter> {
     .parse(input)
 }
 
-fn infer_pronoun_unless_payer(
-    effect_before_unless: &str,
-    condition_lower: &str,
-) -> Option<TargetFilter> {
-    // CR 503.1a + CR 603.2: "At the beginning of each player's upkeep, that
-    // player ... unless they pay" refers to the active player for that phase.
-    if condition_introduces_scoped_phase_player(condition_lower)
-        && effect_references_that_player(effect_before_unless)
-    {
-        return Some(TargetFilter::Controller);
-    }
+fn infer_pronoun_unless_payer(effect_before_unless: &str) -> Option<TargetFilter> {
     // CR 603.2 + CR 118.12: "that player/that opponent ... unless they pay"
     // refers to the player from the triggering event.
+    // CR 603.2b + CR 805.4d: "that player" is the player identified by this
+    // upkeep firing. A shared team upkeep can produce a separate firing for each
+    // appropriate player.
     if effect_references_that_player(effect_before_unless) {
         return Some(TargetFilter::TriggeringPlayer);
     }
@@ -6803,8 +6907,8 @@ fn infer_pronoun_unless_payer(
     // `ability.scoped_player` to each scoped player per iteration. The payer
     // must read that per-iteration binding via `ScopedPlayer` —
     // `resolve_effect_player_ref` maps `ScopedPlayer -> ability.scoped_player`
-    // (targeting.rs). `Controller` would wrongly resolve to `state.active_player`
-    // (effects/mod.rs), which is not the scoped opponent on a non-active turn.
+    // (targeting.rs). `OriginalController` is the ability's controller, not the
+    // scoped player.
     if let Some(payer) =
         nom_primitives::scan_at_word_boundaries(effect_before_unless, parse_scoped_player_subject)
     {
@@ -7050,7 +7154,6 @@ fn cost_contains_tap_creatures(cost: &AbilityCost) -> bool {
 fn parse_inferred_pronoun_unless_alt_cost(
     after_unless: &str,
     effect_before_unless: &str,
-    condition_lower: &str,
 ) -> Option<(AbilityCost, TargetFilter)> {
     let cost = if let Ok((rest, _)) =
         tag::<_, _, OracleError<'_>>("they discard ").parse(after_unless)
@@ -7061,7 +7164,7 @@ fn parse_inferred_pronoun_unless_alt_cost(
     } else {
         return None;
     };
-    let payer = infer_pronoun_unless_payer(effect_before_unless, condition_lower)?;
+    let payer = infer_pronoun_unless_payer(effect_before_unless)?;
     Some((cost, payer))
 }
 
@@ -8808,6 +8911,9 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         | StaticCondition::SourceIsBlocked
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceIsMonstrous
+        // CR 702.169b: the solved gate of a static ability. The triggered form
+        // (CR 702.169c) has its own rule and is not bridged from here.
+        | StaticCondition::SourceIsSolved
         // CR 110.5b + CR 611.2b: `IsTapped { scope }` is a duration-only
         // target-relative tap condition (Zygon Infiltrator's copy duration). It
         // is never produced as an intervening-if, so there is no
@@ -9101,9 +9207,9 @@ fn parse_first_time_tapped_intervening_if(input: &str) -> OracleResult<'_, Trigg
 /// "it's" is the expletive subject; the real object is "that creature" / "that
 /// permanent" / "it", which binds to the object carried by the `CounterAdded`
 /// event. Sibling in SHAPE of `parse_first_time_tapped_intervening_if`, but the
-/// runtime arm and fail-open walker classifications mirror `CounterAddedThisTurn`
-/// (same `counter_added_this_turn` board ledger), NOT the tapped sibling — see
-/// `game/triggers.rs` (per-object count) and the B1 walker classification.
+/// fail-open walker classifications mirror `CounterAddedThisTurn`, NOT the tapped
+/// sibling — see `game/triggers.rs` (per-object placement tally) and the B1 walker
+/// classification.
 fn parse_first_time_counters_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
     let (rest, _) = alt((
         tag("if it's the first time "),
@@ -10347,7 +10453,19 @@ fn extract_if_condition_with_card_name(
         let clause_len = lower.len() - before.len() - rest.len();
         // CR 603.4 + CR 603.10: route zone-change triggers (dies/leaves) through
         // the event-snapshot evaluator; non-zone events (CounterAdded) stay live.
-        let condition = build_event_object_subtype_condition(filter, negated, trigger_zone_change);
+        let condition = build_event_object_condition(filter, negated, trigger_zone_change);
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
+    }
+
+    // CR 603.4: "if it shares a <quality> with <reference>" in the same leading
+    // position. A trailing "if it shares ..." stays an effect condition.
+    if let Some((before, filter, rest)) =
+        scan_preceded(&lower, parse_event_object_shares_quality_intervening_if)
+            .filter(|(before, _, _)| before.trim_start().is_empty())
+    {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        let condition = build_event_object_condition(filter, false, trigger_zone_change);
         return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
     }
 
@@ -10809,7 +10927,7 @@ fn parse_entering_object_name_comparison(input: &str) -> OracleResult<'_, Trigge
             // enters, if it doesn't have the same name as ..."). Type-open
             // mirrors the sibling event-object condition builders
             // (`parse_gendered_dies_event_object_condition`,
-            // `build_event_object_subtype_condition`), which likewise derive any
+            // `build_event_object_condition`), which likewise derive any
             // type constraint from the parsed text rather than hardcoding one.
             filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
                 FilterProp::SharesQuality {
@@ -10913,7 +11031,7 @@ fn parse_event_damage_source_chain(phrase: &str) -> TargetFilter {
 
 /// CR 603.4 + CR 205.3: parse "if it's [not] a <subtype>" and return the typed
 /// subject filter plus whether it is negated. The CALLER
-/// (`build_event_object_subtype_condition`) chooses the evaluator authority,
+/// (`build_event_object_condition`) chooses the evaluator authority,
 /// because the correct "it" resolution depends on the TRIGGER KIND, not on this
 /// phrase: a zone-change trigger judges the event snapshot, a non-zone event
 /// judges the live event object.
@@ -10951,8 +11069,32 @@ fn parse_event_object_subtype_intervening_if(
     Ok((rest, (filter, negated)))
 }
 
-/// CR 603.4 + CR 603.10: Build the trigger condition for a recognized "if it's
-/// [not] a <subtype>" intervening-if, choosing the evaluator authority by trigger
+/// CR 603.4 + CR 607.2a: leading "if it shares a <quality> with <reference>",
+/// where "it" is the triggering event's object. A leading guard is checked
+/// before its own resolution does anything, so "the exiled card" can only name
+/// the source's linked exile pile. The trailing comma is required, so a partly
+/// read reference declines.
+fn parse_event_object_shares_quality_intervening_if(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, _) = tag("if it ").parse(input)?;
+    let (rest, mut prop) = parse_shared_quality_predicate(rest, &ParseContext::default())?;
+    if !matches!(
+        prop,
+        FilterProp::SharesQuality {
+            reference: Some(_),
+            ..
+        }
+    ) {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = peek(tag(", ")).parse(rest)?;
+    bind_shares_quality_to_linked_exile(&mut prop);
+    let filter = TargetFilter::Typed(TypedFilter::card().properties(vec![prop]));
+    Ok((rest, filter))
+}
+
+/// CR 603.4 + CR 603.10: Build the trigger condition for a recognized
+/// event-object intervening-if ("if it's [not] a <subtype>", "if it shares a
+/// <quality> with <reference>"), choosing the evaluator authority by trigger
 /// kind. For a ZONE-CHANGE trigger (Otherworldly Escort: "when this creature
 /// dies, if it's not a Spirit") the subject "it" is the object AS IT EXISTED in
 /// the zone-change event, so it must be judged from the event snapshot via
@@ -10962,7 +11104,7 @@ fn parse_event_object_subtype_intervening_if(
 /// that left. For a non-zone event (Captain Marvel's `CounterAdded` "if it's not
 /// a Kree") there is no zone snapshot and the event object is resolved live via
 /// `EventObjectMatchesFilter`.
-fn build_event_object_subtype_condition(
+fn build_event_object_condition(
     filter: TargetFilter,
     negated: bool,
     trigger_zone_change: Option<(Zone, Zone)>,
@@ -15595,13 +15737,13 @@ fn parse_trigger_condition_with_limit(
     if let Some((mode, mut def)) = try_parse_special_trigger_pattern(&lower, constraint) {
         // CR 603.2c: only the grouped arrival grammar supplies this occurrence
         // slot. The turn history matcher supports arrivals from anywhere.
-        if def.zone_change_occurrence == Some(ZoneChangeOccurrence::Any) {
-            def.zone_change_occurrence = match first_time_limit {
+        if def.event_occurrence == Some(EventOccurrence::Any) {
+            def.event_occurrence = match first_time_limit {
                 Some(FirstTimeLimit::Turn) => {
                     if def.origin.is_some() || !def.origin_zones.is_empty() {
                         return unknown_trigger_definition(&lower);
                     }
-                    Some(ZoneChangeOccurrence::FirstEachTurn)
+                    Some(EventOccurrence::FirstEachTurn)
                 }
                 None | Some(FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn) => None,
             };
@@ -15894,6 +16036,36 @@ impl TriggerConditionAnaphors {
     ) -> Option<Box<DemonstrativeObjectPin>> {
         if let Some(filter) = &self.demonstrative_object_ref {
             return Some(DemonstrativeObjectPin::object(filter.clone()));
+        }
+
+        // CR 608.2k: these events happen to one permanent, not always the
+        // source, which "that <permanent>" names.
+        let another_object =
+            |filter: &Option<TargetFilter>| !matches!(filter, None | Some(TargetFilter::SelfRef));
+        let names_event_permanent = match definition.mode {
+            // CR 708.8 + CR 122.1 + CR 106.12a: the permanent turned face up,
+            // given counters, or tapped for mana.
+            TriggerMode::TurnFaceUp | TriggerMode::CounterAdded | TriggerMode::TapsForMana => {
+                another_object(&definition.valid_card)
+            }
+            // CR 701.3d: the permanent it became unattached from.
+            TriggerMode::Unattach => definition
+                .valid_target
+                .as_ref()
+                .is_some_and(|host| !host.is_player_scope()),
+            // CR 120.1: with a player recipient the dealer is the only object.
+            // An absent recipient may be a dropped object, so it does not count.
+            TriggerMode::DamageDone => {
+                another_object(&definition.valid_source)
+                    && definition
+                        .valid_target
+                        .as_ref()
+                        .is_some_and(TargetFilter::is_player_scope)
+            }
+            _ => false,
+        };
+        if names_event_permanent {
+            return Some(Box::new(DemonstrativeObjectPin::EventPermanent));
         }
 
         // CR 608.2k: a characteristic comparand can name the singular event
@@ -16228,7 +16400,7 @@ fn trigger_condition_objects(
         gotcha_condition,
         attack_target_filter,
         attack_declaration_ordinal: _,
-        zone_change_occurrence: _,
+        event_occurrence: _,
         // CR 115.1: the player leaf of a becomes-target subject — a player,
         // never an object.
         valid_subject_player: _,
@@ -16554,7 +16726,9 @@ fn parse_bare_becomes_blocked(input: &str) -> OracleResult<'_, ()> {
 /// because which references a given antecedent may capture is a property of the
 /// grammar, not of the antecedent alone.
 ///
-/// Only the damage-RECIPIENT provenance qualifies for a direct-object pin.
+/// Only the damage-RECIPIENT provenance qualifies for a filter-valued pin
+/// read off the condition text. `TriggerConditionAnaphors::demonstrative_pin`
+/// adds the event's permanent from the parsed definition.
 /// A mana-value comparand uses the typed pin on `TriggerConditionAnaphors`.
 /// A direct-object demonstrative names an
 /// object the condition acted UPON, which is exactly what the `"to <object>"`
@@ -17280,6 +17454,21 @@ fn conjoin_filter_property(filter: TargetFilter, prop: FilterProp) -> TargetFilt
             ],
         },
     }
+}
+
+/// CR 607.2d + CR 105.4: "of the chosen color" after "spell" names the colour
+/// recorded by the source's linked "choose a color" ability (Prism Ring,
+/// Paradise Plume). The whole modifier must be that phrase.
+fn parse_chosen_color_spell_modifier(modifier: &str) -> Option<FilterProp> {
+    all_consuming(value(
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+        },
+        tag::<_, _, OracleError<'_>>("of the chosen color"),
+    ))
+    .parse(modifier.trim())
+    .ok()
+    .map(|(_, prop)| prop)
 }
 
 /// CR 700.2 + CR 722.3d: spell-designation adjectives that qualify "spell" in a
@@ -18736,13 +18925,20 @@ fn try_parse_event(
             return None;
         }
         let attack_target_filter = attack_target_parsed.as_ref().map(|(_, f)| f.clone());
-        let attacks_one_of_your_opponents = preceded(
-            tag::<_, _, OracleError<'_>>(" "),
-            parse_one_of_your_opponents,
-        )
-        .parse(after)
-        .is_ok();
-        if attacks_one_of_your_opponents && attack_target_parsed.is_none() {
+        let attacked_opponents =
+            preceded(tag::<_, _, OracleError<'_>>(" "), parse_attacked_opponents)
+                .parse(after)
+                .ok()
+                .map(|(_, opponents)| opponents);
+        // CR 508.1b: each attacking creature is announced as attacking one
+        // player, planeswalker, or battle, so a single-creature subject has no
+        // opponent-set event; fail closed instead of batching creatures.
+        let set_without_group_subject = attacked_opponents == Some(AttackedOpponents::Set)
+            && !subject_is_player(subject)
+            && !nom_primitives::scan_contains(subject_text, "one or more ");
+        if set_without_group_subject
+            || (attacked_opponents.is_some() && attack_target_parsed.is_none())
+        {
             return Some(unknown_trigger_definition(full_lower));
         }
         let mut def = make_base();
@@ -18839,7 +19035,7 @@ fn try_parse_event(
                 // no opponent relation the printed text does not state — the
                 // predicate is evaluated against the TRIGGER CONTROLLER, which
                 // on a player-subject attack trigger need not be the attacker.
-                let relation = if attacks_one_of_your_opponents {
+                let relation = if attacked_opponents.is_some() {
                     PlayerRelation::Opponent
                 } else {
                     PlayerRelation::All
@@ -18914,10 +19110,8 @@ fn try_parse_event(
         if def.valid_target.is_some() {
             // The predicate branch already bound the attacked-player scope;
             // the coarser fallbacks below must not clobber it.
-        } else if attacks_one_of_your_opponents {
-            def.valid_target = Some(TargetFilter::Typed(
-                TypedFilter::default().controller(ControllerRef::Opponent),
-            ));
+        } else if let Some(opponents) = attacked_opponents {
+            def.valid_target = Some(opponents.scope());
         } else if tag::<_, _, OracleError<'_>>(" enchanted player")
             .parse(after)
             .is_ok()
@@ -20548,7 +20742,7 @@ fn try_parse_named_trigger_mode(lower: &str) -> Option<(TriggerMode, TriggerDefi
     // arm cannot claim them.
     //
     // No damage-kind qualifier is admitted. `GameEvent::DamagePrevented` carries
-    // no `is_combat` flag, so a "combat damage ... is prevented" line cannot have
+    // no combat flag a rule may read (its `is_combat` is display only), so a "combat damage ... is prevented" line cannot have
     // its qualifier honored; it stays `TriggerMode::Unknown` (honestly red)
     // rather than being accepted with its semantics dropped. Zero cards are
     // printed in that shape today.
@@ -24461,7 +24655,24 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         }
 
         // Fall back to the classic type-phrase parser for bare type filters.
-        let (filter, _rest) = parse_type_phrase_folding(payload);
+        let (filter, rest) = parse_type_phrase_folding(payload);
+        // CR 607.2d: "spell of the chosen color" restricts colour only, so the
+        // `Card` read from the head noun "spell" is not a type restriction.
+        let filter = match parse_chosen_color_spell_modifier(rest) {
+            Some(prop) => {
+                let filter = match filter {
+                    TargetFilter::Typed(mut typed) => {
+                        typed
+                            .type_filters
+                            .retain(|ty| !matches!(ty, TypeFilter::Card));
+                        TargetFilter::Typed(typed)
+                    }
+                    other => other,
+                };
+                conjoin_filter_property(filter, prop)
+            }
+            None => filter,
+        };
         let filter = if is_another {
             add_another_prop(filter)
         } else {
@@ -24614,12 +24825,20 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                 };
                 def.valid_card = Some(filter);
             } else {
-                let (filter, _rest) = parse_type_phrase_folding(spell_clause);
+                let (filter, rest) = parse_type_phrase_folding(spell_clause);
+                let chosen_color = parse_chosen_color_spell_modifier(rest);
                 let filter = with_spell_designation(filter, designation);
-                let is_meaningful = match &filter {
-                    TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
-                    TargetFilter::Or { .. } => true,
-                    _ => false,
+                // A colour restriction is meaningful with no type restriction:
+                // "a spell of the chosen color" must not fire on every spell.
+                let is_meaningful = chosen_color.is_some()
+                    || match &filter {
+                        TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
+                        TargetFilter::Or { .. } => true,
+                        _ => false,
+                    };
+                let filter = match chosen_color {
+                    Some(prop) => conjoin_filter_property(filter, prop),
+                    None => filter,
                 };
                 let filter = if spell_not_owned_by_caster {
                     conjoin_filter_property(
@@ -27737,7 +27956,7 @@ fn try_parse_one_or_more_put_into_graveyard(
         def.valid_target = valid_target;
         def.batched = true;
         // The enclosing condition parser binds the stripped qualifier here.
-        def.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+        def.event_occurrence = Some(EventOccurrence::Any);
         attach_event_window(&mut def, window);
         // CR 603.2c + CR 603.2d: the explicit limit counts firings, including
         // additional ones. A first-event qualifier alone still allows those.
@@ -30692,7 +30911,8 @@ mod damage_prevented_trigger_tests {
 
     /// Combat-qualified prevention is REFUSED by design, not silently accepted.
     ///
-    /// `GameEvent::DamagePrevented` carries no `is_combat` field, so the qualifier
+    /// `GameEvent::DamagePrevented` carries no rules-readable combat flag (its
+    /// `is_combat` is display only), so the qualifier
     /// cannot be honored. Accepting the text and dropping the qualifier would be
     /// the "text accepted, semantics dropped" failure. Zero cards are printed in
     /// this shape; the refusal is a forward correctness guard.

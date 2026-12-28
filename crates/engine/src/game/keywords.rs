@@ -176,13 +176,22 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
+/// CR 608.2n: `resolve_top` pops the resolving spell out of `state.stack` into
+/// `state.resolving_stack_entry` while it is still on the stack; include that
+/// carrier while `resolving_spell_is_still_on_the_stack` says it is still there
+/// (left-stack/recast cases are handled by that authority).
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    state.stack.iter().any(|entry| {
+    let has_split_second = |id: ObjectId| {
         state
             .objects
-            .get(&entry.id)
+            .get(&id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    })
+    };
+    state.stack.iter().any(|entry| has_split_second(entry.id))
+        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
+                && has_split_second(entry.id)
+        })
 }
 
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
@@ -2133,6 +2142,11 @@ pub fn activate_ninjutsu(
                 "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
                     .to_string(),
             );
+        }
+        // CR 702.26b + CR 702.49a: a phased-out permanent is on the battlefield, where
+        // ninjutsu doesn't function.
+        Some(super::casting::NonManaKeywordActivationBlock::PhasedOut) => {
+            return Err("Ninjutsu-family card not in hand or command zone".to_string());
         }
     }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.

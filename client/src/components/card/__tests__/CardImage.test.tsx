@@ -452,6 +452,133 @@ it("uses per-seat private images while respecting the opponent sleeve preference
   }
 });
 
+describe("CardImage on a board tile", () => {
+  const loading = { src: null, isLoading: true, isRotated: false, isFlip: false };
+  const ready = (src: string) => ({ src, isLoading: false, isRotated: false, isFlip: false });
+  const face = (key: string) => ({ occurrence: "900:1", face: key, session: 1 });
+  const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+
+  afterEach(() => {
+    if (decode) Object.defineProperty(HTMLImageElement.prototype, "decode", decode);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+  });
+
+  it("marks a decoded face, and hides a later one over the name tile until it has decoded", async () => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    mockUseCardImage.mockReturnValue(ready("front.png"));
+    const { container, rerender } = render(<CardImage battlefieldTile cardName="Front" tileFace={face("front")} />);
+    const marked = () => container.querySelector("[data-painted-face]")?.getAttribute("data-painted-face") ?? null;
+    expect(marked()).toBeNull();
+    await act(async () => { fireEvent.load(screen.getByRole("img", { name: "Front" })); });
+    expect(marked()).toBe("front");
+
+    mockUseCardImage.mockReturnValue(loading);
+    rerender(<CardImage battlefieldTile cardName="Back" tileFace={face("back")} />);
+    expect(marked()).toBeNull();
+
+    mockUseCardImage.mockReturnValue(ready("back.png"));
+    rerender(<CardImage battlefieldTile cardName="Back" tileFace={face("back")} />);
+    expect(container.querySelector('img[src="back.png"]')).toHaveStyle({ opacity: "0" });
+    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent("Back");
+    await act(async () => { fireEvent.load(container.querySelector('img[src="back.png"]')!); });
+    expect(container.querySelector<HTMLElement>('img[src="back.png"]')!.style.opacity).toBe("");
+    expect(marked()).toBe("back");
+  });
+
+  it("never hides a new picture of the same face", async () => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const tileFace = { occurrence: "901:1", face: "same", session: 1 };
+    mockUseCardImage.mockReturnValue(ready("a.png"));
+    const { container, rerender } = render(<CardImage cardName="Front" tileFace={tileFace} />);
+    await act(async () => { fireEvent.load(container.querySelector('img[src="a.png"]')!); });
+    mockUseCardImage.mockReturnValue(ready("b.png"));
+    rerender(<CardImage cardName="Front" tileFace={tileFace} />);
+
+    expect(container.querySelector<HTMLElement>('img[src="b.png"]')!.style.opacity).toBe("");
+  });
+
+  const decodes = (result: () => Promise<void>) => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: result });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  };
+  const marker = (container: HTMLElement) =>
+    container.querySelector("[data-painted-face]")?.getAttribute("data-painted-face") ?? null;
+  const load = (container: HTMLElement) =>
+    act(async () => { fireEvent.load(container.querySelector("img")!); });
+  const tileFace = (occurrence: string, key: string) => ({ occurrence, face: key, session: 1 });
+
+  it("marks a new face at once when it shares the decoded picture's URL", async () => {
+    decodes(() => Promise.resolve());
+    mockUseCardImage.mockReturnValue(ready("flip.png"));
+    const { container, rerender } = render(<CardImage cardName="Flip" tileFace={tileFace("902:1", "upright")} />);
+    await load(container);
+    rerender(<CardImage cardName="Flip" tileFace={tileFace("902:1", "flipped")} />);
+
+    expect(marker(container)).toBe("flipped");
+  });
+
+  it("marks a new face whose lookup passes through no URL back to the same one", async () => {
+    decodes(() => Promise.resolve());
+    mockUseCardImage.mockReturnValue(ready("flip.png"));
+    const { container, rerender } = render(<CardImage cardName="Flip" tileFace={tileFace("905:1", "upright")} />);
+    await load(container);
+    const painted = container.querySelector("img");
+
+    // As the real lookup does: no URL for one render of a changed request.
+    mockUseCardImage.mockReturnValueOnce(loading);
+    rerender(<CardImage cardName="Flip" tileFace={tileFace("905:1", "flipped")} />);
+    // Only a new element loads again.
+    if (container.querySelector("img") !== painted) await load(container);
+
+    expect(marker(container)).toBe("flipped");
+  });
+
+  it("decodes again when a rejected picture is retried at the same URL", async () => {
+    decodes(() => Promise.reject(new Error("broken")));
+    mockUseCardImage.mockReturnValue(ready("retry.png"));
+    const { container } = render(<CardImage cardName="Retry" tileFace={tileFace("903:1", "retry")} />);
+    await load(container);
+    const image = container.querySelector<HTMLElement>("img")!;
+    expect(image.style.opacity).toBe("0");
+
+    decodes(() => Promise.resolve());
+    await load(container);
+
+    expect(image.style.opacity).toBe("");
+    expect(marker(container)).toBe("retry");
+  });
+
+  it("drops the mark when the offered widths change under one URL", async () => {
+    decodes(() => Promise.resolve());
+    const offered = (small: string) => ({ ...ready("wide.png"), rungs: { small, normal: "wide.png" } });
+    mockUseCardImage.mockReturnValue(offered("one.png"));
+    const { container, rerender } = render(<CardImage cardName="Wide" tileFace={tileFace("904:1", "wide")} />);
+    await load(container);
+    expect(marker(container)).toBe("wide");
+
+    mockUseCardImage.mockReturnValue(offered("two.png"));
+    rerender(<CardImage cardName="Wide" tileFace={tileFace("904:1", "wide")} />);
+
+    expect(marker(container)).toBeNull();
+  });
+
+  it("does nothing away from a board tile, also when the URL changes", async () => {
+    mockUseCardImage.mockReturnValue(ready("front.png"));
+    const { container, rerender } = render(<CardImage cardName="Front" />);
+    await load(container);
+    expect(marker(container)).toBeNull();
+
+    mockUseCardImage.mockReturnValue(ready("back.png"));
+    mockUseCardImage.mockClear();
+    rerender(<CardImage cardName="Front" />);
+
+    // A state update while rendering would run the card a second time.
+    expect(mockUseCardImage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("CardImage as a battlefield tile", () => {
   it("shows the card's name instead of the pulse while art is resolving", () => {
     mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });

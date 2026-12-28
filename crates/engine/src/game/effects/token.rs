@@ -2829,18 +2829,31 @@ pub(crate) fn materialize_token_copy_body(
 /// `token_copy::fold_copy_exceptions_into_face` to a double-faced copy's stored
 /// face (CR 707.8a), so the grant has one authority.
 pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Keyword]) {
-    for kw in keywords {
-        let already_live = object.keywords.contains(kw); // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
-        if !already_live {
-            object.keywords.push(kw.clone());
-        }
-        if !object.base_keywords.contains(kw) {
-            object.base_keywords.push(kw.clone());
+    for keyword in keywords {
+        add_copy_exception_keyword(object, keyword);
+    }
+}
+
+/// CR 707.9a: one keyword a copy exception adds, live and base, with what
+/// printing that keyword would bring: Changeling's characteristic-defining ability
+/// (CR 702.73a + CR 604.3a; Dominion Infiltration) and equip's activated ability
+/// (CR 702.6a). The single authority for stamping such a keyword onto a copy
+/// object. A keyword the copied values already had keeps the ability they had.
+pub(crate) fn add_copy_exception_keyword(object: &mut GameObject, keyword: &Keyword) {
+    // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
+    if !object.keywords.contains(keyword) {
+        object.keywords.push(keyword.clone());
+    }
+    if !object.base_keywords.contains(keyword) {
+        object.base_keywords.push(keyword.clone());
+        for abilities in [&mut object.abilities, &mut object.base_abilities] {
+            crate::database::synthesis::install_copy_exception_equip_ability(
+                keyword,
+                &object.mana_cost,
+                abilities,
+            );
         }
     }
-    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
-    // characteristic-defining ability (Dominion Infiltration's "a copy of that
-    // creature, except it has changeling").
     ensure_changeling_cda(object);
 }
 

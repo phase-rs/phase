@@ -35,7 +35,9 @@ use crate::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
+use crate::types::game_state::{
+    CastPaymentMode, GameEndCause, GameState, LoopDetectionMode, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaType;
 use crate::types::match_config::MatchConfig;
@@ -391,6 +393,7 @@ fn judge_compares_reading_against_expectation() {
         assert!(is_failed(&celebrant_refused(Some(Driven::Resolved))));
         assert!(is_failed(&celebrant_refused(Some(Driven::GameOver {
             winner: Some(P0),
+            cause: GameEndCause::MandatoryLoop,
             falling: vec![ResourceAxis::Life(P1)],
         }))));
     }
@@ -435,9 +438,18 @@ fn judge_compares_reading_against_expectation() {
     assert!(is_failed(&judged(heliod, Some(lethal_to_p1(18)))));
     assert!(is_failed(&judged(heliod, None)));
 
-    let ended = |name: &str, winner: Option<PlayerId>, falling: Vec<ResourceAxis>| {
-        judged(name, Some(Driven::GameOver { winner, falling }))
-    };
+    let ended =
+        |name: &str, winner: Option<PlayerId>, cause: GameEndCause, falling: Vec<ResourceAxis>| {
+            judged(
+                name,
+                Some(Driven::GameOver {
+                    winner,
+                    cause,
+                    falling,
+                }),
+            )
+        };
+    let mandatory = GameEndCause::MandatoryLoop;
     let declared_by = |status: &RowStatus, winner: Option<PlayerId>| {
         matches!(
             status,
@@ -449,31 +461,56 @@ fn judge_compares_reading_against_expectation() {
     };
     let p1_falling = || vec![ResourceAxis::Life(P1)];
     assert!(declared_by(
-        &ended(SANGUINE_EXQUISITE, Some(P0), p1_falling()),
+        &ended(SANGUINE_EXQUISITE, Some(P0), mandatory, p1_falling()),
         Some(P0)
     ));
-    assert!(is_failed(&ended(SANGUINE_EXQUISITE, Some(P0), vec![])));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        Some(P0),
+        GameEndCause::Rules,
+        p1_falling()
+    )));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        Some(P0),
+        mandatory,
+        vec![]
+    )));
     assert!(is_failed(&ended(
         SANGUINE_EXQUISITE,
         Some(P1),
+        mandatory,
         vec![ResourceAxis::Life(P0)]
     )));
-    assert!(is_failed(&ended(SANGUINE_EXQUISITE, None, vec![])));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        None,
+        mandatory,
+        vec![]
+    )));
     assert!(is_failed(&corpus::judge(
         named(SANGUINE_EXQUISITE),
         &Expect::DetectorDeclaredEnd { winner: None },
         Some(Driven::GameOver {
             winner: Some(P0),
+            cause: mandatory,
             falling: p1_falling(),
         }),
     )));
     assert!(declared_by(
-        &ended(WORLDGORGER_MANDATORY, None, vec![]),
+        &ended(WORLDGORGER_MANDATORY, None, mandatory, vec![]),
         None
     ));
     assert!(is_failed(&ended(
         WORLDGORGER_MANDATORY,
+        None,
+        GameEndCause::Rules,
+        vec![]
+    )));
+    assert!(is_failed(&ended(
+        WORLDGORGER_MANDATORY,
         Some(P0),
+        mandatory,
         p1_falling()
     )));
 
@@ -757,7 +794,7 @@ fn every_offered_family_is_answered_by_a_response() {
         let (held, state) = board(db, Some(response))
             .unwrap_or_else(|| panic!("{name}: board"))
             .against(response, corpus::Stance::Holds);
-        let status = corpus::judge(row, expect, held);
+        let status = corpus::judge(row, expect, held.ok());
         assert!(
             matches!(status, corpus::RowStatus::Confirmed { .. }),
             "{name} held: {status:?}"
@@ -772,9 +809,11 @@ fn every_offered_family_is_answered_by_a_response() {
             .unwrap_or_else(|| panic!("{name}: board"))
             .against(response, corpus::Stance::Casts);
         match &cast {
-            None => panic!("{name} cast: drive did not finish"),
-            Some(corpus::Driven::Offered { .. }) => panic!("{name} cast: {cast:?}"),
-            Some(
+            Err(failure) => panic!("{name} cast: {failure:?}"),
+            Ok(corpus::Driven::Offered { .. } | corpus::Driven::SpanConfirmed) => {
+                panic!("{name} cast: {cast:?}")
+            }
+            Ok(
                 corpus::Driven::Refused(_)
                 | corpus::Driven::NoSpanNamed
                 | corpus::Driven::Resolved
@@ -2508,7 +2547,7 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
         view.offered.map(|span| (span.start, span.end)),
         Some((second[0], returns[1]))
     );
-    assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
+    assert!(matches!(reading, Ok(corpus::Driven::Offered { .. })));
 }
 
 /// CR 701.17a + CR 603.2: on Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of
@@ -2519,12 +2558,11 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
 #[test]
 fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
     let db = card_db();
-    let library_offered = |reading: &Option<corpus::Driven>| {
-        matches!(
-            reading,
-            Some(corpus::Driven::Offered { certificate, .. })
-                if certificate.unbounded.contains(&ResourceAxis::LibraryDelta(P1))
-        )
+    let library_offered = |reading: &Result<corpus::Driven, corpus::DriveFailure>| match reading {
+        Ok(corpus::Driven::Offered { certificate, .. }) => certificate
+            .unbounded
+            .contains(&ResourceAxis::LibraryDelta(P1)),
+        other => panic!("the drive ends offered: {other:?}"),
     };
     let (bare, _) = corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &[])
         .expect(
@@ -2545,6 +2583,191 @@ fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
         "reach: Sidisi made a Zombie"
     );
     assert!(!library_offered(&watched), "{watched:?}");
+}
+
+/// CR 603.3b: under Vedalken Orrery + Omniscience, Shrieking Drake recast over one Soul's
+/// Attendant's trigger puts its own trigger and a second Attendant trigger on the stack in one
+/// batch, apart from the first Attendant trigger, put on the stack before a player received
+/// priority.
+#[test]
+fn triggers_put_on_the_stack_together_share_a_placement_apart_from_an_earlier_one() {
+    use crate::types::game_state::StackEntryKind;
+    let state = corpus::drake_attendants_board(card_db(), 1)
+        .expect("Vedalken Orrery + Omniscience + Soul's Attendant + Shrieking Drake's board")
+        .played_until(|s| s.stack.len() == 3);
+    let names: Vec<&str> = state
+        .stack
+        .iter()
+        .map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Soul's Attendant", "Soul's Attendant", "Shrieking Drake"],
+        "reach"
+    );
+    let placed: Vec<_> = state
+        .stack
+        .iter()
+        .map(|entry| state.trigger_placements.of(entry.id))
+        .collect();
+    assert!(placed.iter().all(Option::is_some), "{placed:?}");
+    assert_eq!(
+        placed[1], placed[2],
+        "the second Attendant and Drake's trigger"
+    );
+    assert_ne!(placed[0], placed[1], "the first and second Attendant");
+}
+
+/// CR 603.3b + CR 117.3c: Young Pyromancer's "Whenever you cast an instant or sorcery spell,
+/// create a 1/1 red Elemental creature token" triggers from two Lightning Bolts cast while P0
+/// holds priority go on the stack in separate batches.
+#[test]
+fn triggers_from_casts_at_one_held_priority_are_placed_apart() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::game_state::StackEntryKind;
+    use crate::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+    let bolts = [(); 2].map(|()| scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db));
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    let mut first = runner.cast(bolts[0]).target_player(P1).commit();
+    let second = first.cast(bolts[1]).target_player(P1).commit();
+    let state = second.state();
+    let names: Vec<&str> = state
+        .stack
+        .iter()
+        .map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+            _ => state.objects[&entry.id].name.as_str(),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Lightning Bolt",
+            "Young Pyromancer",
+            "Lightning Bolt",
+            "Young Pyromancer"
+        ],
+        "reach"
+    );
+    let placed = [1, 3].map(|at| state.trigger_placements.of(state.stack[at].id));
+    assert!(placed.iter().all(Option::is_some), "{placed:?}");
+    assert_ne!(placed[0], placed[1], "the two Young Pyromancer triggers");
+}
+
+/// Shrieking Drake's loop under Vedalken Orrery + Omniscience with `attendants` Soul's Attendants,
+/// played to its offer.
+fn drake_offer(attendants: usize) -> Box<LoopCertificate> {
+    let (reading, _) = corpus::drake_attendants_board(card_db(), attendants)
+        .expect("Vedalken Orrery + Omniscience + Soul's Attendant + Shrieking Drake's board")
+        .played_to();
+    let Ok(corpus::Driven::Offered { certificate, .. }) = reading else {
+        panic!("{attendants} Soul's Attendants offered: {reading:?}");
+    };
+    certificate
+}
+
+/// P0's life change over one repetition of `certificate`'s period.
+fn life_per_repetition(certificate: &LoopCertificate) -> Option<i64> {
+    certificate
+        .per_cycle
+        .as_ref()
+        .and_then(|signature| signature.period.delta.life.get(&P0).copied())
+}
+
+/// CR 603.3b + CR 732.2a: two Soul's Attendants' triggers put on the stack together by each
+/// Shrieking Drake entry are one point of the repetition, so the loop is offered with both
+/// resolving inside it.
+#[test]
+fn co_stacked_attendant_triggers_are_one_point_of_the_offered_repetition() {
+    let certificate = drake_offer(2);
+    assert!(
+        certificate.unbounded.contains(&ResourceAxis::Life(P0)),
+        "{certificate:?}"
+    );
+    assert_eq!(
+        life_per_repetition(&certificate),
+        Some(2),
+        "{certificate:?}"
+    );
+}
+
+/// CR 603.3b + CR 732.2a: one Soul's Attendant's triggers, put on the stack at separate
+/// priorities, keep the repetition's boundary between them, so the loop is offered with life and
+/// casts unbounded, gaining 1 life a repetition.
+#[test]
+fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
+    let certificate = drake_offer(1);
+    for axis in [ResourceAxis::Life(P0), ResourceAxis::Casts] {
+        assert!(certificate.unbounded.contains(&axis), "{certificate:?}");
+    }
+    assert_eq!(
+        life_per_repetition(&certificate),
+        Some(1),
+        "{certificate:?}"
+    );
+}
+
+/// CR 104.4a: Earthquake ("Earthquake deals X damage to each creature without flying and each
+/// player.") for 1 with both players at 1 life draws the game by the rules, which is no
+/// detector-declared end, while Worldgorger Dragon + Animate Dead's declared draw is (CR 104.4b +
+/// CR 732.4).
+#[test]
+fn a_simultaneous_loss_draw_is_no_detector_declared_end() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::game_state::{GameEnd, GameEndCause};
+    use crate::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let quake = scenario.add_real_card(P0, "Earthquake", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for seat in [P0, P1] {
+        for _ in 0..5 {
+            scenario.add_real_card(seat, "Island", Zone::Library, db);
+        }
+        scenario.with_life(seat, 1);
+    }
+    let mut runner = scenario.build();
+    runner.cast(quake).x(1).resolve();
+    let state = runner.state();
+    assert_eq!(
+        state.game_end,
+        Some(GameEnd {
+            winner: None,
+            cause: GameEndCause::Rules,
+        }),
+        "reach: the game was drawn"
+    );
+    assert!(state.players.iter().all(|player| player.life <= 0));
+    let (row, expect) = declared(WORLDGORGER_MANDATORY);
+    let status = corpus::judge(row, expect, corpus::offered_or_over(state));
+    assert!(
+        matches!(status, corpus::RowStatus::Failed { .. }),
+        "{status:?}"
+    );
+    let status = corpus::drive_row(db, row_idx(WORLDGORGER_MANDATORY)).status;
+    assert!(
+        matches!(
+            status,
+            corpus::RowStatus::Confirmed {
+                by: corpus::Confirmation::DetectorDeclaredEnd { winner: None },
+                ..
+            }
+        ),
+        "{status:?}"
+    );
 }
 
 /// CR 732.2b + CR 405.5: from every P0 priority of Worldgorger Dragon + Animate Dead's loop the
