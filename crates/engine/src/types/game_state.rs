@@ -59628,11 +59628,21 @@ pub(crate) fn projected_states_equal(a: &GameState, b: &GameState) -> bool {
 pub(crate) fn same_position(a: &GameState, b: &GameState) -> bool {
     // CR 104.4b: PartialEq omits transient effects, but which combat
     // carries a requirement or restriction changes the legal declarations.
-    fn combat_grants(state: &GameState) -> impl Iterator<Item = &TransientContinuousEffect> {
+    fn combat_grants(state: &GameState) -> impl Iterator<Item = impl PartialEq + '_> {
         state
             .transient_continuous_effects
             .iter()
             .filter(|effect| matches!(effect.duration, Duration::UntilEndOfAddedCombat { .. }))
+            .map(|effect| {
+                (
+                    effect.controller,
+                    &effect.duration,
+                    &effect.affected,
+                    &effect.affected_recipient,
+                    &effect.modifications,
+                    &effect.condition,
+                )
+            })
     }
     a == b
         && combat_grants(a).eq(combat_grants(b))
@@ -82072,7 +82082,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     // the current combat must differ from one naming its successor.
     #[test]
     fn normalize_for_loop_keeps_which_combat_an_attack_grant_names() {
-        let position = |current, queued, bound| {
+        let position = |current, queued, bound, prior_effects| {
             let mut state = GameState::new_two_player(7);
             let segment = TurnSegment::Phase(PhaseGroup::Combat);
             state.extra_phases.push(ExtraPhase {
@@ -82088,25 +82098,35 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 entry: ExtraPhaseId(current),
             });
             state.current_added_combat = Some(ExtraPhaseId(current));
-            state
-                .add_transient_continuous_effect(
-                    ObjectId(90),
-                    PlayerId(0),
-                    Duration::UntilEndOfAddedCombat {
-                        entry: Some(ExtraPhaseId(bound)),
-                    },
-                    TargetFilter::Any,
-                    vec![ContinuousModification::AddStaticMode {
-                        mode: crate::types::statics::StaticMode::MustAttack,
-                    }],
-                    None,
-                )
-                .unwrap();
+            let install = |state: &mut GameState, duration| {
+                state
+                    .add_transient_continuous_effect(
+                        ObjectId(90),
+                        PlayerId(0),
+                        duration,
+                        TargetFilter::Any,
+                        vec![ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::MustAttack,
+                        }],
+                        None,
+                    )
+                    .unwrap();
+            };
+            for _ in 0..prior_effects {
+                install(&mut state, Duration::UntilEndOfTurn);
+            }
+            state.transient_continuous_effects.clear();
+            install(
+                &mut state,
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(bound)),
+                },
+            );
             state.normalize_for_loop()
         };
-        let first = position(1, 2, 1);
-        assert!(loop_states_equal(&first, &position(7, 8, 7)));
-        assert!(!loop_states_equal(&first, &position(1, 2, 2)));
+        let first = position(1, 2, 1, 0);
+        assert!(loop_states_equal(&first, &position(7, 8, 7, 2)));
+        assert!(!loop_states_equal(&first, &position(1, 2, 2, 0)));
         let mut pending = first.clone();
         pending.current_added_combat = None;
         assert!(!loop_states_equal(&first, &pending));

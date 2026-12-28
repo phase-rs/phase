@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::combat::{compute_attack_tax, validate_attack_declaration, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Duration, ReplacementDefinition, ReplacementMode};
+use engine::types::ability::{Duration, ReplacementDefinition, ReplacementMode, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{ExtraPhaseId, ObjectId};
@@ -82,7 +82,7 @@ fn cast(
     spell: ObjectId,
     mana: ManaType,
     amount: usize,
-    target: Option<ObjectId>,
+    target: Option<TargetRef>,
 ) {
     priority(runner, player);
     for _ in 0..amount {
@@ -92,11 +92,12 @@ fn cast(
             .unwrap();
     }
     let cast = runner.cast(spell);
-    if let Some(id) = target {
-        cast.target_object(id).resolve();
-    } else {
-        cast.resolve();
+    match target {
+        Some(TargetRef::Object(id)) => cast.target_object(id),
+        Some(TargetRef::Player(id)) => cast.target_player(id),
+        None => cast,
     }
+    .resolve();
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,
@@ -269,6 +270,7 @@ fn two_bindings_retire_separately_or_together_on_discard() {
     let angel = scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
     let save_point = scenario.add_real_card(P1, "Save Point", Zone::Battlefield, db);
     let second = scenario.add_real_card(P0, "Illusionist's Gambit", Zone::Hand, db);
+    let silence = scenario.add_real_card(P0, "Moment of Silence", Zone::Hand, db);
     let stop = scenario.add_real_card(P0, "Time Stop", Zone::Hand, db);
     let (mut runner, spell) = begin(scenario, &[bear]);
     let older = gambit(&mut runner, spell);
@@ -279,6 +281,23 @@ fn two_bindings_retire_separately_or_together_on_discard() {
     assert_ne!(older, newer);
     assert_eq!(bindings(&runner, older), 2);
     assert_eq!(bindings(&runner, newer), 2);
+
+    // CR 614.10a: only the grants for the skipped combat expire.
+    let mut skip = GameRunner::from_state(runner.state().clone());
+    cast(
+        &mut skip,
+        P0,
+        silence,
+        ManaType::White,
+        1,
+        Some(TargetRef::Player(P1)),
+    );
+    advance(&mut skip, Phase::BeginCombat);
+    assert_eq!(bindings(&skip, newer), 0);
+    assert_eq!(bindings(&skip, older), 2);
+    assert_eq!(skip.state().current_added_combat, Some(older));
+    next_combat(&mut skip);
+    bound(&skip, &[bear]);
 
     // CR 724.1d: ending the turn discards both queued combats.
     let mut discard = GameRunner::from_state(runner.state().clone());
@@ -375,7 +394,14 @@ fn stun_replaces_untapping_without_changing_membership() {
     let stasis = scenario.add_real_card(P0, "Cryogenic Stasis", Zone::Hand, db);
     let vitalize = scenario.add_real_card(P1, "Vitalize", Zone::Hand, db);
     let (mut runner, spell) = begin(scenario, &[bear]);
-    cast(&mut runner, P0, stasis, ManaType::Blue, 2, Some(bear));
+    cast(
+        &mut runner,
+        P0,
+        stasis,
+        ManaType::Blue,
+        2,
+        Some(TargetRef::Object(bear)),
+    );
     let id = gambit(&mut runner, spell);
     assert!(runner.state().objects[&bear].tapped);
     assert_eq!(bindings(&runner, id), 2);
@@ -396,7 +422,14 @@ fn tapping_a_removed_creature_before_the_window_excuses_it() {
     let (mut runner, spell) = begin(scenario, &[bear, angel]);
     gambit(&mut runner, spell);
     assert!(!runner.state().objects[&bear].tapped);
-    cast(&mut runner, P0, stasis, ManaType::Blue, 2, Some(bear));
+    cast(
+        &mut runner,
+        P0,
+        stasis,
+        ManaType::Blue,
+        2,
+        Some(TargetRef::Object(bear)),
+    );
     next_combat(&mut runner);
     assert!(runner.state().objects[&bear].tapped);
     bound(&runner, &[angel]);
@@ -415,7 +448,14 @@ fn returned_attacker_is_free() {
     let (mut runner, spell) = begin(scenario, &[goblin]);
     let id = gambit(&mut runner, spell);
     assert_eq!(bindings(&runner, id), 2);
-    cast(&mut runner, P1, blink, ManaType::White, 1, Some(goblin));
+    cast(
+        &mut runner,
+        P1,
+        blink,
+        ManaType::White,
+        1,
+        Some(TargetRef::Object(goblin)),
+    );
     next_combat(&mut runner);
     free(&runner, &[goblin]);
 }
