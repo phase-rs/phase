@@ -464,7 +464,7 @@ fn contamination_prevents_shimmering_grotto_from_paying_z() {
 /// {2}, {Q} activation, so the final refusal no longer isolates the
 /// recipient-choice revoke in `mana_abilities`, which is redundant with it.
 #[test]
-fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
+fn paid_mana_activation_withdraws_an_earlier_tap_undo_from_the_same_source() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     // Ashaya supplies Marvin's reversible Forest tap. Marvin borrows Pili-Pala's
@@ -637,7 +637,7 @@ fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() 
         runner
             .act(GameAction::UntapLandForMana { object_id: marvin })
             .is_err(),
-        "the recipient activation must revoke the earlier tap undo"
+        "the withdrawn undo stays refused after the recipient activation"
     );
     assert!(runner.state().objects[&marvin].tapped);
     assert_eq!(pools(&runner), before);
