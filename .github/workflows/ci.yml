@@ -47,13 +47,12 @@ concurrency:
 permissions:
   contents: read
 
-# Fail a git download that stalls for a minute. actions/checkout then tries it
-# again, up to three times in all. Without this, a stalled checkout holds the
-# job until its timeout: on 2026-12-27 one held a frontend job for 25 minutes
-# and dropped its pull request from the merge queue.
-env:
-  GIT_HTTP_LOW_SPEED_LIMIT: 1000
-  GIT_HTTP_LOW_SPEED_TIME: 60
+# Every job but the required rust-check, where no step may ignore a failure,
+# limits its checkout and tries once more if that fails. Now and then a
+# download from GitHub takes ten minutes instead of 20 seconds (about 100 with
+# full history), which has run jobs into their timeout and dropped pull
+# requests from the merge queue. git's own low-speed limit never caught one.
+# The second try has no limit of its own, so a slow day still gets through.
 
 jobs:
   rust-lint:
@@ -66,6 +65,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history so the parser-combinator gate can diff against origin/main.
+          fetch-depth: 0
+        id: checkout
+        timeout-minutes: 5
+        continue-on-error: true
+      - name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 0
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
@@ -272,7 +279,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+      - &checkout_retry
+        name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - &free_runner_disk_cleanup
         name: Free runner disk for Rust test linking and extraction
@@ -453,7 +468,8 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - *free_runner_disk_cleanup
 
@@ -529,6 +545,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Parse-diff reads both parents of GitHub's synthetic PR merge commit.
+          fetch-depth: 2
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 2
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
@@ -957,7 +981,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
@@ -1006,7 +1031,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
@@ -1024,7 +1050,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
@@ -1069,7 +1096,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
@@ -1289,7 +1317,8 @@ jobs:
     # Cache-hit npm ci runs have exceeded five minutes; leave room for the measured slow tail.
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *checkout_retry
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
@@ -1312,9 +1341,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The tests never touch git; don't leave the token in .git/config.
+      - &checkout_without_token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The tests never touch git; don't leave the token in .git/config.
+          persist-credentials: false
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+      - &checkout_without_token_retry
+        name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -1347,6 +1386,15 @@ jobs:
           fetch-depth: 0
           # The tests read local git only.
           persist-credentials: false
+        id: checkout
+        timeout-minutes: 5
+        continue-on-error: true
+      - name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: PR review script tests
         # Hermetic: no network or gh; state lives in temporary directories.
@@ -1362,6 +1410,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+        id: checkout
+        timeout-minutes: 5
+        continue-on-error: true
+      - name: Check out again if the first try failed
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -1430,9 +1486,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout_without_token
+      - *checkout_without_token_retry
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
@@ -1480,9 +1535,8 @@ jobs:
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout_without_token
+      - *checkout_without_token_retry
 
       - name: Pick the browser test tier
         id: plan
@@ -1501,9 +1555,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout_without_token
+      - *checkout_without_token_retry
 
       - uses: ./.github/actions/build-browser-wasm
 
@@ -1523,9 +1576,8 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout_without_token
+      - *checkout_without_token_retry
 
       - uses: ./.github/actions/run-browser-tests
         with:
@@ -1541,9 +1593,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout_without_token
+      - *checkout_without_token_retry
 
       - uses: ./.github/actions/run-browser-tests
         with:
