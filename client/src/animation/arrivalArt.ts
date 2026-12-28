@@ -67,13 +67,24 @@ export function startArrivalArtWarmup(): () => void {
 interface ArtTarget { pose: CardPose; imageAspect: number }
 export type ArrivalArtAim = (front: HTMLImageElement | null | undefined) => ArtTarget | null;
 
+/** Whether an arrival-close aim may warm its printing or only read resident
+ *  metadata; a warm aim stops when its abort signal fires. */
+export type ArrivalArtWarmth =
+  | { kind: "resident-only" }
+  | { kind: "warm"; signal?: AbortSignal };
+
 /** Use the committed public face, including when the flying card will turn up. */
-export function arrivalArtAim(surface: HTMLElement, obj: GameObject | undefined, warmUnlessAborted?: AbortSignal | false): ArrivalArtAim | undefined {
+export function arrivalArtAim(
+  surface: HTMLElement,
+  obj: GameObject | undefined,
+  warmth: ArrivalArtWarmth = { kind: "warm" },
+): ArrivalArtAim | undefined {
   if (!canCropArrival()) return;
   const oracleId = candidateOracleId(obj);
   if (!oracleId) return;
-  if (warmUnlessAborted !== false) {
-    void warmArrivalPrinting(oracleId, obj, () => !warmUnlessAborted?.aborted && surface.isConnected && canCropArrival());
+  if (warmth.kind === "warm") {
+    const { signal } = warmth;
+    void warmArrivalPrinting(oracleId, obj, () => !signal?.aborted && surface.isConnected && canCropArrival());
   }
   let matched: { normal: string; art: string; image: HTMLImageElement } | null | undefined;
   return (front) => {

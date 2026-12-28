@@ -133,6 +133,13 @@ const MERGE_TYPES = new Set(["ZoneChanged", "LifeChanged"]);
 
 type GroupingStrategy = (effect: StepEffect, lastStep: AnimationStep) => boolean;
 
+/** How pile arrivals in this batch are presented: the ordinary arrival route,
+ *  or one owned by the commit. A commit-owned arrival keeps the reply's
+ *  delivery fact only to authorize its still receipt. */
+export type PileArrivalPolicy =
+  | { kind: "ordinary" }
+  | { kind: "commit-owned"; delivery?: SubmitResult["delivery"] };
+
 interface NormalizeEventsOptions {
   /** Per-category pacing multipliers. Each event's category is resolved via
    *  `eventCategory()` and the matching multiplier scales its base duration.
@@ -151,12 +158,9 @@ interface NormalizeEventsOptions {
   postEventState?: GameState | null;
   positions?: PositionSnapshot;
   skipDrawMotion?: boolean;
-  /** A reply whose `delivery` moved the board on takes the ordinary arrival
-   *  presentation instead of a commit-landed pile flight. */
-  skipPileArrivals?: boolean;
-  /** The reply's delivery disposition, carried on each pile-arrival marker so
-   *  only an explicitly advanced arrival may omit its presented receipt. */
-  delivery?: SubmitResult["delivery"];
+  /** How pile arrivals in this batch are presented. Defaults to commit-owned
+   *  with no delivery fact (the direct and remote routes). */
+  pileArrivalPolicy?: PileArrivalPolicy;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
@@ -1582,6 +1586,8 @@ export function normalizeEvents(
   }
 
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
+  const pileArrivalPolicy = options?.pileArrivalPolicy;
+  const pileArrivalDelivery = pileArrivalPolicy?.kind === "commit-owned" ? pileArrivalPolicy.delivery : undefined;
   const pileArrivals: NonNullable<StepEffect["pileArrival"]>[] = [];
   for (const step of steps) {
     for (const effect of step.effects) {
@@ -1604,13 +1610,13 @@ export function normalizeEvents(
       }
       if (effect.event.type !== "ZoneChanged") continue;
       // Played lands already own a board flight, including any drag release.
-      if (after && options?.positions && !options?.skipPileArrivals && effect.boardFlightPacing === undefined
+      if (after && options?.positions && pileArrivalPolicy?.kind !== "ordinary" && effect.boardFlightPacing === undefined
         && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after, options.positions);
         if (pose) {
           effect.pileArrival = {
             from: pose, index: pileArrivals.length, size: 0,
-            ...(options?.delivery && { delivery: options.delivery }),
+            ...(pileArrivalDelivery && { delivery: pileArrivalDelivery }),
           };
           pileArrivals.push(effect.pileArrival);
           effect.boardFlightPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;

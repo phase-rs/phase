@@ -389,6 +389,17 @@ export function battlefieldSummary(id: ObjectId): HTMLElement | null {
   return creaturePileButton(id) ?? firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
 }
 
+/** The summary button a pile arrival may paint on: laid out, not hidden by
+ *  computed (inherited) visibility, and showing through its scrollports. A
+ *  summary wholly clipped by an opponent rows scroller cannot paint a cue. */
+export function arrivalSummarySurface(id: ObjectId): HTMLElement | null {
+  const summary = battlefieldSummary(id);
+  if (!summary) return null;
+  const { visibility } = getComputedStyle(summary);
+  if (visibility === "hidden" || visibility === "collapse") return null;
+  return showsThroughScrollport(summary) ? summary : null;
+}
+
 /** A refused arrival reveals the board tile, not a drawer copy or the whole row. */
 export function pileArrivalRect(id: ObjectId): DOMRect | undefined {
   for (const selector of permanentSelectors(id)) {
@@ -400,7 +411,8 @@ export function pileArrivalRect(id: ObjectId): DOMRect | undefined {
       if (visibility !== "hidden" && visibility !== "collapse") return rect;
     }
   }
-  return battlefieldSummary(id)?.getBoundingClientRect();
+  const summary = arrivalSummarySurface(id);
+  return summary ? visibleRect(summary, undefined, undefined, CARD_SCROLLPORTS) : undefined;
 }
 
 /** Permanent `id`'s card in an open battlefield drawer, which covers the board's own copy of it. */

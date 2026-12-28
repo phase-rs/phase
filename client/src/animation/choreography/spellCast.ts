@@ -1,5 +1,5 @@
 import {
-  battlefieldSummary, boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow,
+  arrivalSummarySurface, boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow,
   showsThroughScrollport, sourceElement, viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -193,7 +193,7 @@ export const presentBoardFlight = (
     const visibleArrivalSurface = (): HTMLElement | null => {
       const drawer = drawerPermanentSurface(objectId);
       if (drawer) return showsThroughScrollport(drawer) ? drawer : null;
-      return inlineArrivalSurface() ?? battlefieldSummary(objectId);
+      return inlineArrivalSurface() ?? arrivalSummarySurface(objectId);
     };
     const arrive = (surface: HTMLElement, commit = useGameStore.getState(), admission?: BoardArcAdmission): boolean => {
       const pose = surface.closest(drawerSelector) && !showsThroughScrollport(surface) ? null : viewportCardPose(surface);
@@ -242,7 +242,8 @@ export const presentBoardFlight = (
       // A joined pile or a sibling's tile does not lend the entrant its art.
       const sharedSurface = pileArrival && !hasOwnArtSurface(surface);
       const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
-        ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
+        ? arrivalArtAim(surface, gameState?.objects[objectId],
+          pileArrival ? { kind: "resident-only" } : { kind: "warm", signal: context.presentationLifetime }) : undefined;
       if (!pileArrival || (!newTravel && !sharedSurface && !isFoldedSurface(surface))) {
         return launch(() => viewportCardPose(surface), artAim);
       }

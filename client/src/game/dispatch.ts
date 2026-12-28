@@ -8,7 +8,7 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
-import { normalizeEvents } from "../animation/eventNormalizer";
+import { normalizeEvents, type PileArrivalPolicy } from "../animation/eventNormalizer";
 import { capturePositionSnapshot } from "../components/animation/cardVfx/cardAnchors";
 import { preparePhasingCues } from "../animation/phasingCues";
 import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
@@ -1038,6 +1038,13 @@ async function runAction(
 
     // 6. Normalize events into animation steps
     const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
+    // A still arrival (reduced motion or minimal effects) keeps its pile
+    // marker for the still ring; a delivered reply otherwise takes the
+    // ordinary arrival.
+    const pileArrivalPolicy: PileArrivalPolicy = result.delivery !== undefined
+      && !skipsDrawMotion() && usePreferencesStore.getState().vfxQuality !== "minimal"
+      ? { kind: "ordinary" }
+      : { kind: "commit-owned", ...(result.delivery && { delivery: result.delivery }) };
     const normalized = skipPresentation
       ? null
       : normalizeEvents(events, {
@@ -1049,12 +1056,7 @@ async function runAction(
           positions,
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
-          // A still arrival (reduced motion or minimal effects) keeps its pile
-          // marker for the still ring; a delivered reply otherwise takes the
-          // ordinary arrival.
-          skipPileArrivals: result.delivery !== undefined
-            && !skipsDrawMotion() && usePreferencesStore.getState().vfxQuality !== "minimal",
-          delivery: result.delivery,
+          pileArrivalPolicy,
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
     const steps = normalized ?? [];

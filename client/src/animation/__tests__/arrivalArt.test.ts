@@ -15,6 +15,7 @@ vi.mock("../../services/scryfall.ts", async (original) => ({
 }));
 
 const ORACLE = "bc71ebf6-2056-41f7-be35-b2e5c34afa99";
+const HAND_ORACLE = "b2c6aa39-2d2a-459c-a555-fb48ba993373";
 const NORMAL = "https://cards.scryfall.io/normal/front/a/b/ab.jpg";
 const ART = "https://cards.scryfall.io/art_crop/front/a/b/ab.jpg";
 const PRINTING: PrintingEntry = {
@@ -94,6 +95,12 @@ it("closes only with the tile's own loaded printing, not an override, missing, o
   expect(arrivalArtAim(tile(), card)).toBeUndefined();
 });
 
+it("does not warm a resident-only arrival aim", () => {
+  const aim = arrivalArtAim(tile(), plains.build(), { kind: "resident-only" });
+  expect(aim?.(image(NORMAL))?.pose.w).toBe(110);
+  expect(warmCardPrintingMetadata).not.toHaveBeenCalled();
+});
+
 it("abandons a closing window when its tile is rebuilt and does not adopt the replacement", () => {
   const surface = tile();
   const front = image(NORMAL);
@@ -149,13 +156,26 @@ it("reads a hidden hand card's printing only once its landing face is public", (
 });
 
 it.each(["Graveyard", "Exile", "Library"] as const)("does not warm an exposed %s card", (zone) => {
-  const card = plains.ownedBy(0).params({ zone, display_visible_to_viewer: true }).build();
+  const hand = gameObjectFactory.withId(1).land().named("Island").inHand().ownedBy(0).params({
+    display_visible_to_viewer: true, printed_ref: { oracle_id: HAND_ORACLE, face_name: "Island" },
+  }).build();
+  const card = plains.withId(2).ownedBy(0).params({
+    zone, display_visible_to_viewer: true, printed_ref: { oracle_id: ORACLE, face_name: "Plains" },
+  }).build();
   const state = gameStateFactory
-    .withPlayers({ id: 0, graveyard: zone === "Graveyard" ? [card.id] : [], library: zone === "Library" ? [card.id] : [] }, 1)
-    .withObjects(card).params({ exile: zone === "Exile" ? [card.id] : [] }).build();
+    .withPlayers({
+      id: 0,
+      hand: [hand.id],
+      graveyard: zone === "Graveyard" ? [card.id] : [],
+      library: zone === "Library" ? [card.id] : [],
+    }, 1)
+    .withObjects(hand, card).params({ exile: zone === "Exile" ? [card.id] : [] }).build();
+  expect(state.players[0]?.hand).toEqual([hand.id]);
+  expect(zone === "Graveyard" ? state.players[0]?.graveyard
+    : zone === "Library" ? state.players[0]?.library : state.exile).toEqual([card.id]);
   useGameStore.setState({ gameState: state });
   startArrivalArtWarmup()();
-  expect(warmCardPrintingMetadata).not.toHaveBeenCalled();
+  expect(warmCardPrintingMetadata).toHaveBeenCalledExactlyOnceWith(HAND_ORACLE, expect.any(Function));
 });
 
 it("Work Offline prevents reads and ends a crop already in progress", () => {
