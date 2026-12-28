@@ -1,6 +1,7 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::engine::EngineError;
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -11,9 +12,10 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, ManaChoice, PayCostKind, PersistedGameState, PersistedRestoreError,
+    CastPaymentMode, GameState, ManaChoice, PayCostKind, PersistedGameState, PersistedRestoreError,
     PersistedRestoreFinalization, PreparedPersistedGameState, ShardChoice, StackEntryKind,
     WaitingFor,
 };
@@ -2062,7 +2064,13 @@ fn name_hill_giant_and_the_bears_of_p2(
     loop {
         let action = match &runner.state().waiting_for {
             WaitingFor::ReplacementChoice { .. } => return (runner, spell, [giant, bears]),
+            WaitingFor::TargetSelection { selection, .. } => GameAction::ChooseTarget {
+                target: selection.current_legal_targets.first().cloned(),
+            },
             WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::BlightChoice { creatures, .. } => GameAction::SelectCards {
+                cards: vec![creatures[0]],
+            },
             WaitingFor::PayCost {
                 kind: PayCostKind::Discard,
                 ..
@@ -2118,13 +2126,15 @@ fn finish_turn(runner: &mut GameRunner) {
 }
 
 /// CR 616.1 + CR 733.1: before the first sacrifice, P0 already had to choose for another payment:
-/// what exiles the card that is discarded for Thrill of Possibility, what exiles Lotus Petal, or
-/// whether Furnace of Rath or Torbran is applied first to the damage of Overabundance ("Whenever a
-/// player taps a land for mana, that player adds one mana of any type that land produced, and this
-/// enchantment deals 1 damage to the player."). P2 concedes at the next choice, and the Bears
-/// leave. The inverse of the cast begins in the middle of that other payment, so the cast isn't
-/// reversed, and the game goes on. When P0 taps the Swamp by hand, the choice for its damage is
-/// over before the payment begins, and the cast is reversed, although P3 also concedes in between.
+/// what exiles the card that is discarded for Thrill of Possibility, whether Winding Constrictor or
+/// Vorinclex changes the counters for Cinder Strike first ("As an additional cost to cast this
+/// spell, you may blight 1."), what exiles Lotus Petal, or whether Furnace of Rath or Torbran is
+/// applied first to the damage of Overabundance ("Whenever a player taps a land for mana, that
+/// player adds one mana of any type that land produced, and this enchantment deals 1 damage to the
+/// player."). P2 concedes at the next choice, and the Bears leave. The inverse of the cast begins
+/// in the middle of that other payment, so the cast isn't reversed, and the game goes on. When P0
+/// taps the Swamp by hand, the choice for its damage is over before the payment begins, and the
+/// cast is reversed, although P3 also concedes in between.
 #[test]
 fn a_cast_is_not_reversed_into_the_middle_of_another_payment() {
     use CastPaymentMode::{Auto, Manual};
@@ -2141,6 +2151,17 @@ fn a_cast_is_not_reversed_into_the_middle_of_another_payment() {
             "Thrill of Possibility",
             Auto,
             &[leyline, (P0, "Anhelo, the Painter"), (P0, "Mirror Gallery")][..],
+        ),
+        (
+            "Cinder Strike",
+            Auto,
+            &[
+                leyline,
+                (P0, "Anhelo, the Painter"),
+                (P0, "Mirror Gallery"),
+                (P0, "Winding Constrictor"),
+                (P1, "Vorinclex, Monstrous Raider"),
+            ],
         ),
         ("Village Rites", Auto, &[leyline, (P0, "Lotus Petal")]),
         ("Village Rites", Auto, &damage),
@@ -2178,45 +2199,95 @@ fn a_cast_is_not_reversed_into_the_middle_of_another_payment() {
     }
 }
 
-/// CR 616.1 + CR 733.1: P0 discards a card for Thrill of Possibility and has to choose whether Rest
-/// in Peace or P3's Leyline of the Void exiles it. P3 concedes instead, so only Rest in Peace is
-/// left, and the card is exiled as part of the concession. P0 pays the mana, and P2 concedes while
-/// P0 chooses whether Rest in Peace or Kalitas exiles Hill Giant. The Bears leave, but the inverse
-/// of the cast doesn't have the discard, so the cast isn't reversed.
+/// CR 616.1 + CR 733.1: a payment waits because two effects could change it. P3 controls one of them
+/// and concedes, and the other one finishes the payment as part of the concession. That is the
+/// discard for Thrill of Possibility, or the blight for Cinder Strike. For Kaervek's Spite it is the
+/// sacrifice of Lotus Petal, after which the automatic payment also spends the mana, before P0
+/// arranges the permanents that Spite sacrifices (CR 404.3). P0 goes on, and P2 concedes while P0
+/// chooses whether Rest in Peace or Kalitas exiles Hill Giant. The Bears leave, but the inverse of
+/// the cast doesn't have the first payment, so the cast isn't reversed.
 #[test]
-fn a_cast_is_not_reversed_without_a_discard_that_a_concession_finished() {
-    let (mut runner, thrill, [giant, _]) = name_hill_giant_and_the_bears_of_p2(
-        "Thrill of Possibility",
-        CastPaymentMode::Manual,
-        &[
+fn a_cast_is_not_reversed_without_a_payment_that_a_concession_finished() {
+    use CastPaymentMode::{Auto, Manual};
+    // The cards in P0's hand, the -1/-1 counters and the mana spent on the spell.
+    let paid = |state: &GameState, spell: ObjectId| {
+        let counters: u32 = state
+            .battlefield
+            .iter()
+            .filter_map(|id| {
+                let counters = state.objects[id].counters(Reader::Outside);
+                counters.get(&CounterType::Minus1Minus1)
+            })
+            .sum();
+        let mana = state.objects[&spell].mana_spent_to_cast_amount;
+        (state.players[0].hand.len(), counters, mana)
+    };
+    for (name, payment_mode, permanents, payment) in [
+        (
+            "Thrill of Possibility",
+            Manual,
+            &[(P3, "Leyline of the Void")][..],
+            (1, 0, 0),
+        ),
+        (
+            "Cinder Strike",
+            Manual,
+            &[
+                (P0, "Winding Constrictor"),
+                (P3, "Vorinclex, Monstrous Raider"),
+            ],
+            (2, 2, 0),
+        ),
+        (
+            "Kaervek's Spite",
+            Auto,
+            &[
+                (P0, "Swamp"),
+                (P0, "Swamp"),
+                (P0, "Lotus Petal"),
+                (P3, "Leyline of the Void"),
+            ],
+            (2, 0, 3),
+        ),
+    ] {
+        let others = [
             (P0, "Anhelo, the Painter"),
             (P0, "Mirror Gallery"),
             (P1, "Kalitas, Traitor of Ghet"),
-            (P3, "Leyline of the Void"),
-        ],
-    );
-    let discarded = waits_for(&runner).expect("the discard waits for a choice");
-    assert_eq!(runner.state().objects[&discarded].zone, Zone::Hand);
-    runner
-        .act(GameAction::Concede { player_id: P3 })
-        .expect("a player can concede at any time");
-    assert_eq!(runner.state().objects[&discarded].zone, Zone::Exile);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ManaPayment { player: P0, .. }
-    ));
-    runner
-        .act(GameAction::PassPriority)
-        .expect("P0 pays with the mana in the pool");
-    assert_eq!(waits_for(&runner), Some(giant));
-    runner
-        .act(GameAction::Concede { player_id: P2 })
-        .expect("a player can concede at any time");
-    finish_turn(&mut runner);
-    assert_eq!(
-        [discarded, thrill, giant].map(|id| runner.state().objects[&id].zone),
-        [Zone::Exile; 3]
-    );
+        ];
+        let permanents = [&others[..], permanents].concat();
+        let (mut runner, spell, [giant, _]) =
+            name_hill_giant_and_the_bears_of_p2(name, payment_mode, &permanents);
+        // The announced spell stays in hand until its costs are paid, so the
+        // hand holds the spell and the card the first payment waits for.
+        assert_eq!(paid(runner.state(), spell), (2, 0, 0), "{name}");
+        runner
+            .act(GameAction::Concede { player_id: P3 })
+            .expect("a player can concede at any time");
+        assert_eq!(paid(runner.state(), spell), payment, "{name}");
+        let action = match &runner.state().waiting_for {
+            WaitingFor::ManaPayment { player: P0, .. } => GameAction::PassPriority,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                choices,
+                ..
+            } => GameAction::SelectCards {
+                cards: choices.clone(),
+            },
+            other => panic!("{name}: unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("P0 goes on with the payment");
+        assert_eq!(waits_for(&runner), Some(giant), "{name}");
+        runner
+            .act(GameAction::Concede { player_id: P2 })
+            .expect("a player can concede at any time");
+        finish_turn(&mut runner);
+        assert_eq!(
+            [spell, giant].map(|id| runner.state().objects[&id].zone),
+            [Zone::Exile, Zone::Exile],
+            "{name}"
+        );
+    }
 }
 
 /// CR 601.2g + CR 733.1: what is left of a mana ability doesn't pay for the spell. P0 sacrifices

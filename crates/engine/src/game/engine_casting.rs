@@ -578,6 +578,14 @@ pub(super) fn note_cast_undo_start(state: &mut GameState) {
     }
 }
 
+/// CR 601.2g: whether the open cast waits for its mana payment. A blight cost that waits for a
+/// choice keeps the cast in the same place, but it is a payment for the spell (CR 601.2h).
+fn cast_awaits_mana(state: &GameState) -> bool {
+    state
+        .pending_cast_at(PendingCastOwner::External)
+        .is_some_and(|cast| cast.blight_in_flight.is_none())
+}
+
 fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
     state
         .resolved_rules_journal
@@ -803,10 +811,9 @@ pub(super) fn preserve_independent_cast_action(
     if !root.cost_mutations {
         // CR 616.1 + CR 733.1: a payment that waited for a choice can go on when a player leaves.
         // The inverse begins after this action, so it can't take that payment back.
-        // CR 601.2g: a cast that is still held for its mana payment waited for a mana ability, and
-        // the rest of that ability is no payment for the spell. If the payment goes on after it,
-        // the cast is complete or waits for a choice again, which `note_cast_undo_start` notes.
-        if before.pending_cast_at(PendingCastOwner::External).is_none() {
+        // CR 601.2g: if the cast still waits for its mana payment, only a mana ability went on, and
+        // the rest of that ability is no payment for the spell.
+        if !(cast_awaits_mana(before) && cast_awaits_mana(state)) {
             note_spell_cost_mutations(state, before.resolved_rules_journal.entries().len());
             let cast = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
             cast.undoes_every_payment &= !cast.cost_mutations;
