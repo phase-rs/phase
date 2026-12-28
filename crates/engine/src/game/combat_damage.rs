@@ -3169,15 +3169,9 @@ fn run_phase_c_legs(
     for index in 0..legs.len() {
         // CR 616.1 + CR 101.4: stage gains whose choices precede this result.
         if let Some(rank) = survivor_apnap_rank(state, &legs[index]) {
-            if let Err(pause) = stage_earlier_apnap_lifelink(
-                state,
-                legs,
-                index,
-                rank,
-                accums,
-                &mut dealers,
-                events,
-            ) {
+            if let Err(pause) =
+                stage_earlier_apnap_lifelink(state, legs, index, rank, accums, &mut dealers, events)
+            {
                 return PhaseCRunOutcome::PausedOnGain { index, pause };
             }
             if state.game_end.is_some() {
