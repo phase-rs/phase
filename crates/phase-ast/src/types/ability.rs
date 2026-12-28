@@ -33614,6 +33614,8 @@ fn default_two_i32() -> i32 {
 pub enum CopyTargetReferent {
     /// CR 400.7: The same permanent that supplied the trigger.
     SourcePermanent,
+    /// CR 707.10e: The preceding creation's tokens, including replacements.
+    LastCreated,
 }
 
 /// CR 707.10c: Whether a copy effect grants its controller the choice to pick

@@ -55827,6 +55827,20 @@ struct SearchDeliveryEvidence {
     entry_counters: Vec<(CounterType, QuantityExpr)>,
 }
 
+// CR 608.2c: "that token" must come from the instruction just before the copy.
+fn copy_producer<'a>(clauses: &[&'a ClauseIr]) -> Option<&'a Effect> {
+    let [copy, producer, ..] = clauses else {
+        return None;
+    };
+    (matches!(copy.parsed.effect, Effect::CopySpell { .. })
+        && copy.disposition.is_plain_emit()
+        && is_plain_effect_clause(copy)
+        && producer.boundary == Some(ClauseBoundary::Then)
+        && producer.disposition.is_plain_emit()
+        && is_plain_effect_clause(producer))
+    .then_some(&producer.parsed.effect)
+}
+
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
     clause.parsed.sub_ability.is_none() && is_plain_clause_head(clause)
 }
@@ -63622,11 +63636,12 @@ fn parse_effect_chain_ir_body(
             let mut followup_continuation = effective_prev_effect
                 .as_ref()
                 .and_then(|eff| {
-                    sequence::parse_followup_continuation_ast_with_search_destination(
+                    sequence::parse_followup_continuation_ast_with_provenance(
                         normalized_text,
                         eff,
                         ctx,
                         effective_prev_is_search_destination_exile,
+                        copy_producer(&non_absorbed),
                     )
                     .or_else(|| {
                         let previous = *non_absorbed.first()?;
