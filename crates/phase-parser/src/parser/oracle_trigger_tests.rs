@@ -3061,6 +3061,81 @@ fn attacked_or_blocked_this_combat_is_the_trigger_condition() {
     }
 }
 
+fn damage_source_had_to_attack() -> TriggerCondition {
+    TriggerCondition::EventDamageSourceMatchesFilter {
+        filter: TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        ),
+    }
+}
+
+/// CR 506.7 + CR 603.4: Firkraag, Cunning Instigator's intervening-if, with its whole
+/// body kept.
+#[test]
+fn had_to_attack_this_combat_is_the_trigger_condition() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag and you draw a card.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.condition, Some(damage_source_had_to_attack()));
+    let body = trigger.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "got {:?}",
+        body.effect
+    );
+    let draw = body.sub_ability.as_deref().expect("the draw");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "got {:?}",
+        draw.effect
+    );
+}
+
+/// SYNTHETIC (Firkraag, Cunning Instigator is the only printed card with this clause):
+/// the clause is read only when the head proves that one creature dealt damage to a
+/// player. Otherwise it stays a strict failure.
+#[test]
+fn had_to_attack_needs_a_head_that_names_the_damage_source() {
+    let equipped = parse_trigger_line(
+        "Whenever equipped creature deals combat damage to a player, if it had to attack this combat, draw a card.",
+        "Synthetic Blade",
+    );
+    assert_eq!(equipped.condition, Some(damage_source_had_to_attack()));
+
+    for line in [
+        "Whenever a creature attacks, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a creature, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player or planeswalker, if that creature had to attack this combat, draw a card.",
+        "Whenever one or more creatures you control deal combat damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a source you control deals damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this turn, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this combat and you control a Dragon, draw a card.",
+    ] {
+        let trigger = parse_trigger_line(line, "Synthetic Instigator");
+        assert_eq!(trigger.condition, None, "{line}");
+        let body = trigger.execute.as_deref().expect("execute ability");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+            "{line}: {:?}",
+            body.effect
+        );
+    }
+}
+
 #[test]
 fn kjeldoran_home_guard_body_is_a_counter_then_a_deserter() {
     let trigger = parse_trigger_line(
@@ -16080,7 +16155,7 @@ fn subtype_intervening_if_dispatches_by_trigger_kind() {
         "",
         None,
         Some((Zone::Battlefield, Zone::Graveyard)),
-        false,
+        None,
         None,
     );
     let zone_change = extraction.condition;
@@ -20826,6 +20901,10 @@ fn attack_head_scope_requires_a_batch_creature_subject() {
     assert!(
         attack_head_scope("whenever one or more creatures attack you").is_some(),
         "the batch 'attacks you' form must satisfy the prover"
+    );
+    // Firkraag, Cunning Instigator's head: the prover does not read "an opponent".
+    assert!(
+        attack_head_scope("whenever one or more dragons you control attack an opponent").is_none()
     );
     for hostile in [
         // Single attacker — no batch quantifier.
@@ -28679,12 +28758,106 @@ fn ivy_specified_copy_shape() {
     );
 }
 
-// Frontline Heroism reaches the new recognizer with a destination it must refuse;
-// the other rows pin parses that stop before it.
+// CR 115.9c + CR 707.10e: One distinct creature, then the new token.
+#[test]
+fn frontline_heroism_shape() {
+    let parsed = parse_oracle_text(
+        "When this enchantment enters, create a 1/1 red Soldier creature token with haste.\n\
+         Whenever you cast a spell that targets only a single creature you control, \
+         create a 1/1 red Soldier creature token with haste, then copy that spell. \
+         The copy targets that token.",
+        "Frontline Heroism",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let [etb, cast] = parsed.triggers.as_slice() else {
+        panic!("expected two triggers")
+    };
+    assert_eq!(etb.mode, TriggerMode::ChangesZone);
+    assert_eq!(etb.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(etb.destination, Some(Zone::Battlefield));
+    assert_eq!(cast.mode, TriggerMode::SpellCast);
+    assert_eq!(cast.valid_target, Some(TargetFilter::Controller));
+    let mut creature = TypedFilter::creature();
+    creature.controller = Some(ControllerRef::You);
+    let card = TypedFilter {
+        properties: vec![
+            FilterProp::TargetsOnly {
+                filter: Box::new(TargetFilter::Typed(creature)),
+            },
+            FilterProp::HasSingleTarget,
+        ],
+        ..Default::default()
+    };
+    assert_eq!(cast.valid_card, Some(TargetFilter::Typed(card)));
+    assert!(!etb.optional && !cast.optional);
+    let first = etb.execute.as_deref().unwrap();
+    let create = cast.execute.as_deref().unwrap();
+    assert!(first.sub_ability.is_none());
+    assert_eq!(first.effect, create.effect);
+    assert!(matches!(create.effect.as_ref(), Effect::Token {
+        name, power: PtValue::Fixed(1), toughness: PtValue::Fixed(1),
+        types, colors, keywords, count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller, tapped: false, enters_attacking: false, ..
+    } if name == "Soldier" && types.as_slice() == ["Creature", "Soldier"]
+        && colors.as_slice() == [ManaColor::Red] && keywords.as_slice() == [Keyword::Haste]));
+    let copy = create.sub_ability.as_deref().unwrap();
+    for node in [first, create, copy] {
+        assert_eq!(node.kind, AbilityKind::Spell);
+        assert!(!node.optional && node.repeat_for.is_none());
+    }
+    assert_eq!(copy.sub_link, SubAbilityLink::ContinuationStep);
+    assert!(copy.sub_ability.is_none());
+    assert_eq!(
+        *copy.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: None,
+            retarget: CopyRetargetPermission::Specified {
+                referent: CopyTargetReferent::LastCreated
+            },
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+}
+
+// CR 608.2c + CR 707.10e: A copy alone supplies no token antecedent.
+// No printed card uses these wordings: Frontline Heroism is the only card with
+// "The copy targets that token", and its copy directly follows its token.
+// They guard the recognizer's refusal arm.
+#[test]
+fn frontline_requires_adjacent_token_producer() {
+    for prefix in [
+        "",
+        "draw a card, then ",
+        "create a 1/1 red Soldier creature token with haste, then draw a card, then ",
+    ] {
+        let text = format!(
+            "Whenever you cast a spell that targets only a single creature you control, \
+             {prefix}copy that spell. The copy targets that token."
+        );
+        let trigger = parse_trigger_line(&text, "Frontline Heroism");
+        let mut node = trigger.execute.as_deref().unwrap();
+        while !matches!(*node.effect, Effect::CopySpell { .. }) {
+            node = node.sub_ability.as_deref().expect("must reach the copy");
+        }
+        assert!(matches!(
+            *node.effect,
+            Effect::CopySpell {
+                target: TargetFilter::TriggeringSource,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                ..
+            }
+        ));
+        assert!(has_unimplemented(node), "{text}");
+    }
+}
+
 #[test]
 fn ivy_neighbours_keep_their_unsupported_destinations() {
     for (name, text, types, subtypes, keywords, gaps) in [
-        ("Frontline Heroism", "When this enchantment enters, create a 1/1 red Soldier creature token with haste.\nWhenever you cast a spell that targets only a single creature you control, create a 1/1 red Soldier creature token with haste, then copy that spell. The copy targets that token.", &["Enchantment"][..], &[][..], &[][..], 1),
         ("Beamsplitter Mage", "Whenever you cast an instant or sorcery spell that targets only this creature, if you control one or more other creatures that spell could target, choose one of those creatures. Copy that spell. The copy targets the chosen creature.", &["Creature"][..], &["Vedalken", "Wizard"][..], &[][..], 1),
         ("Exterminator Magmarch", "Whenever you cast an instant or sorcery spell that targets only a single nonland permanent an opponent controls, if another opponent controls one or more nonland permanents that spell could target, choose one of those permanents. Copy that spell. The copy targets the chosen permanent.\n{1}{B}: Regenerate this creature.", &["Artifact", "Creature"][..], &["Phyrexian", "Construct"][..], &["Regenerate"][..], 1),
         ("Feather, Radiant Arbiter", "Flying, lifelink\nWhenever you cast a noncreature spell that targets only Feather, you may choose any number of other creatures that spell could target and pay {2} for each of those creatures. If you do, for each of those creatures, copy that spell. The copy targets that creature. (Copies of permanent spells become tokens.)", &["Creature"][..], &["Angel"][..], &["Flying", "Lifelink"][..], 2),
@@ -38475,6 +38648,83 @@ fn attack_head_distinguishes_opponent_set_from_each_opponent() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         ))
     );
+}
+
+/// CR 508.3a + CR 603.2c + CR 102.3: "attack(s) an opponent" names the attacked
+/// player with the same per-opponent scope as "one of your opponents".
+#[test]
+fn attack_an_opponent_head_names_each_attacked_opponent() {
+    let each_opponent = Some(TargetFilter::Typed(
+        TypedFilter::default().controller(ControllerRef::Opponent),
+    ));
+
+    let firkraag = parse_trigger_line(
+        "Whenever one or more Dragons you control attack an opponent, goad target creature that player controls.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(firkraag.mode, TriggerMode::Attacks);
+    assert!(firkraag.batched);
+    assert_eq!(firkraag.valid_target, each_opponent);
+    assert_eq!(
+        firkraag.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = firkraag.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Goad {
+            target: TargetFilter::Typed(target),
+        } => assert_eq!(
+            target.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        ),
+        other => panic!("expected Goad with a typed target, got {other:?}"),
+    }
+
+    let kaalia = parse_trigger_line(
+        "Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent.",
+        "Kaalia of the Vast",
+    );
+    assert_eq!(kaalia.mode, TriggerMode::Attacks);
+    assert!(!kaalia.batched);
+    assert_eq!(kaalia.valid_target, each_opponent);
+    assert_eq!(
+        kaalia.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = kaalia.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ChangeZone {
+                enters_attacking: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+}
+
+/// The possessive names something the opponent controls, not the player. No
+/// printed attack head has it; the nearest is Frontier Warmonger ("... attack one
+/// of your opponents or a planeswalker they control, ...").
+#[test]
+fn attacked_opponents_phrase_rejects_the_possessive() {
+    assert_eq!(
+        parse_attacked_opponents("an opponent").ok(),
+        Some(("", AttackedOpponents::Each))
+    );
+    for possessive in [
+        "an opponent's planeswalker",
+        "an opponent\u{2019}s planeswalker",
+    ] {
+        assert!(
+            parse_attacked_opponents(possessive).is_err(),
+            "{possessive}"
+        );
+    }
 }
 
 /// CR 508.3e: a set head with an unmodelled tail, or with a single-creature
@@ -54128,7 +54378,7 @@ fn intervening_kicker_etb_payment_grammar() {
             "Test",
             Some(&TargetFilter::SelfRef),
             None,
-            true,
+            Some(HeadEvent::EntersBattlefield),
             None,
         );
         let body = expected_remainder.strip_prefix(", ").unwrap();
