@@ -20814,8 +20814,9 @@ mod tests {
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library
     /// occurrence is dropped from the viewer copy of the event stream and of
     /// every projected event carrier, and a ResolvedAbility's library
-    /// `effect_context_object` is dropped from the projection; a battlefield
-    /// subject is untouched in both. The authoritative state keeps all of it.
+    /// `effect_context_object` and `sacrificed_object` are dropped from the
+    /// projection; a battlefield subject is untouched in both. The authoritative
+    /// state keeps all of it.
     #[test]
     fn hidden_library_identity_is_dropped_from_viewer_event_and_ability_carriers() {
         use crate::types::game_state::StackEntry;
@@ -20859,6 +20860,7 @@ mod tests {
                 object,
                 object.snapshot_public_characteristics(),
             ));
+            ability.sacrificed_object = ability.effect_context_object.clone();
             ability
         };
         for (id, object, event) in [
@@ -20972,7 +20974,8 @@ mod tests {
                         trigger_event,
                         ..
                     } => (
-                        ability.effect_context_object.as_ref().map(|s| s.object_id),
+                        [&ability.effect_context_object, &ability.sacrificed_object]
+                            .map(|slot| slot.as_ref().map(|s| s.object_id)),
                         trigger_event.clone(),
                     ),
                     _ => unreachable!(),
@@ -20981,8 +20984,8 @@ mod tests {
             assert_eq!(
                 carried,
                 vec![
-                    (None, Some(stripped(&library_event))),
-                    (Some(permanent), Some(permanent_event.clone())),
+                    ([None; 2], Some(stripped(&library_event))),
+                    ([Some(permanent); 2], Some(permanent_event.clone())),
                 ],
                 "stack carriers, viewer {viewer:?}"
             );
