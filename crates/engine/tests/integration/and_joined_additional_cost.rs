@@ -87,7 +87,7 @@ fn ruthless_disposal_pays_the_discard_and_the_sacrifice() {
 }
 
 /// Ruling: Ruthless Disposal can't be cast without a creature to sacrifice, so
-/// the cast is reversed (CR 733.1) rather than completed on the discard alone.
+/// the cast is reversed (CR 734.1) rather than completed on the discard alone.
 #[test]
 fn ruthless_disposal_without_a_creature_is_not_cast() {
     let (mut board, _) = ruthless_board(false);
@@ -134,7 +134,7 @@ fn ruthless_disposal_without_a_creature_is_not_cast() {
         "the cast is reversed, not continued to a discard prompt: {:?}",
         result.waiting_for
     );
-    // CR 733.1: reversing the cast reports it (so a viewer can return the card)
+    // CR 734.1: reversing the cast reports it (so a viewer can return the card)
     // and nothing else: no ability triggers and no effect applies.
     assert_eq!(
         result.events,
@@ -714,7 +714,7 @@ fn kaerveks_spite_keeps_its_spent_mana_through_the_hand_discard() {
     }
 }
 
-/// CR 733.1: cancelling at the hand-discard prompt reverses the whole cast,
+/// CR 734.1: cancelling at the hand-discard prompt reverses the whole cast,
 /// including the permanents already sacrificed for it.
 #[test]
 fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
@@ -1284,7 +1284,7 @@ fn kaerveks_spite_sacrifice_arrangement_survives_each_replacement_choice() {
     }
 }
 
-/// CR 733.1: cancelling at the arrangement prompt reverses the cast before anything is
+/// CR 734.1: cancelling at the arrangement prompt reverses the cast before anything is
 /// sacrificed.
 #[test]
 fn kaerveks_spite_cancelled_at_the_sacrifice_arrangement_restores_the_board() {

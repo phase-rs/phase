@@ -616,7 +616,7 @@ describe("custom Cube submission to real Limited game", () => {
     }
   });
 
-  // CR 712.8a: "While a double-faced card is outside the game or in a zone
+  // CR 712.6a: "While a double-faced card is outside the game or in a zone
   // other than the battlefield or stack, it has only the characteristics of its
   // front face." CR 702.139a: a companion's condition must be "fulfilled by
   // your starting deck". The Cube records Bala Ged Recovery (a {2}{G} sorcery,
@@ -661,7 +661,7 @@ describe("custom Cube submission to real Limited game", () => {
     expect(statistics[0]?.type_rows.find((row) => row.core_type === "Sorcery")?.count).toBe(1);
   }, 300_000);
 
-  // CR 712.8a + CR 105.2: the deck builder's search (the engine's search
+  // CR 712.6a + CR 105.2: the deck builder's search (the engine's search
   // export) reads one whole card per filter set: Bala Ged is a green sorcery,
   // never a green land, and either face's name finds it.
   it("searches Bala Ged as a green sorcery under either face's name", () => {

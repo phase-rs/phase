@@ -689,7 +689,7 @@ fn visit_characteristic_leaf<'s>(
                 for &obj_id in &state.exile {
                     if let Some(obj) = state.objects.get(&obj_id) {
                         // CR 108.2 + CR 109.1: only cards in exile contribute
-                        // characteristics; the CR 722.3c retained copy is not one.
+                        // characteristics; the CR 723.3c retained copy is not one.
                         let owner_matches = obj.is_card_population_member()
                             && count_scope_owner_matches(
                                 state,
@@ -5145,7 +5145,7 @@ pub(crate) fn filter_names_cards(filter: &TargetFilter) -> bool {
 }
 
 /// The objects a zone-ranged query over `filter` starts from: the cards in the
-/// zone when the filter names cards (the CR 722.3c retained prepare copy in
+/// zone when the filter names cards (the CR 723.3c retained prepare copy in
 /// exile is a copy of a card, not a card — CR 108.2 + CR 109.1), else every
 /// object there.
 fn zone_population_ids(state: &GameState, zone: Zone, filter: &TargetFilter) -> Vec<ObjectId> {
@@ -5310,7 +5310,7 @@ fn bound_tracked_set_id(
     }
 }
 
-/// CR 730.3: the raw members of a tracked set: the population of every count,
+/// CR 731.3: the raw members of a tracked set: the population of every count,
 /// aggregate and per-permanent reader. A merged permanent that left the
 /// battlefield is one permanent, so its components are not counted. Object
 /// finders read [`tracked_set_found_object_ids`].
@@ -5323,7 +5323,7 @@ pub(crate) fn tracked_set_object_ids(
         .unwrap_or_default()
 }
 
-/// CR 730.3c: the objects a finder over a tracked set finds: the members, then
+/// CR 731.3c: the objects a finder over a tracked set finds: the members, then
 /// the components of a merged member that `reader` may find
 /// (`merge::tracked_set_found_objects`, under its D7 gate). Never a count.
 pub(crate) fn tracked_set_found_object_ids(
@@ -5650,19 +5650,45 @@ fn filtered_tracked_set_size(
     destination: Option<Zone>,
     filter_ctx: &FilterContext<'_>,
 ) -> i32 {
+    usize_to_i32_saturating(
+        filtered_tracked_set_members(
+            state,
+            set_id,
+            ids,
+            filter,
+            caused_by,
+            destination,
+            filter_ctx,
+        )
+        .len(),
+    )
+}
+
+/// CR 608.2c: The members a `FilteredTrackedSetSize` counts, in publication
+/// order. The count and a "for each [object] this way" loop's per-object
+/// binding share this population.
+pub(crate) fn filtered_tracked_set_members(
+    state: &GameState,
+    set_id: crate::types::identifiers::TrackedSetId,
+    ids: &[ObjectId],
+    filter: &TargetFilter,
+    caused_by: Option<ThisWayCause>,
+    destination: Option<Zone>,
+    filter_ctx: &FilterContext<'_>,
+) -> Vec<ObjectId> {
     // MED1: `QuantityRef` deserialization is derived, so this peer
     // of the `TrackedSet` member filter has no decode gate — the
     // parser builds only selected-free shapes, and this fail-closed
     // skip covers hand-built in-memory values. Its zero must never
     // count as support.
     if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
-        return 0;
+        return Vec::new();
     }
     let counts_cards = filter_names_cards(filter);
-    let count = ids
-        .iter()
-        .filter(|&&oid| {
-            // CR 730.2 + CR 730.3: a merged permanent is one permanent, so
+    ids.iter()
+        .copied()
+        .filter(|&oid| {
+            // CR 731.2 + CR 731.3: a merged permanent is one permanent, so
             // permanent/object-noun counts collapse its absorbed components
             // (they carry `split_from_merge_survivor`) and count the survivor
             // once. Card-noun counts ("for each card exiled this way") can
@@ -5754,8 +5780,7 @@ fn filtered_tracked_set_size(
                 .is_none_or(|zone| state.objects.get(&oid).is_some_and(|obj| obj.zone == zone));
             cause_ok && matches_filter && destination_ok
         })
-        .count();
-    usize_to_i32_saturating(count)
+        .collect()
 }
 
 /// CR 608.2c: count from the preceding mill's publication when the delayed
@@ -6761,7 +6786,7 @@ fn resolve_ref_exact(
                             )
                         }
                         // CR 108.2 + CR 109.1: cards the player owns in exile;
-                        // the CR 722.3c retained prepare copy is not a card.
+                        // the CR 723.3c retained prepare copy is not a card.
                         ZoneRef::Exile => usize_to_i32_saturating(
                             zone_ids_excluding_announced_spells(state, &state.exile)
                                 .filter(|id| {
@@ -10778,7 +10803,7 @@ fn spell_cast_mana_value_for_event(state: &GameState, event: &GameEvent) -> Opti
 /// subject incarnation, when the current trigger event carries one.
 ///
 /// `SagaChapterAbilityResolved` carries the subject's recorded mana value.
-/// CR 714.4 can sacrifice the Saga after the final chapter ability leaves the
+/// CR 715.4 can sacrifice the Saga after the final chapter ability leaves the
 /// stack, and a re-entered Saga can occupy the same storage id before an
 /// observer resolves.
 fn event_source_mana_value_override(
@@ -32508,9 +32533,9 @@ mod graveyard_zone_card_population_tests {
     }
 }
 
-/// CR 108.2 + CR 109.1 + CR 722.3c: quantities over the CARDS in exile exclude
+/// CR 108.2 + CR 109.1 + CR 723.3c: quantities over the CARDS in exile exclude
 /// non-card objects there. Building-block rows: each quantity arm is read
-/// against one real Sorcery card, one non-card copy of a card (the CR 722.3c
+/// against one real Sorcery card, one non-card copy of a card (the CR 723.3c
 /// retained prepare copy's shape: `is_copy`, not a token, an Instant owned by
 /// P0) and one Artifact token, all in P0's exile, then paired with a second
 /// real card that must raise the count by exactly one.

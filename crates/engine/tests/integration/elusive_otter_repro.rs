@@ -128,7 +128,7 @@ fn elusive_otter_adventure_face_cast_does_not_panic() {
         .act(GameAction::ChooseX { value: 1 })
         .expect("X=1 commit should succeed");
 
-    // CR 715.3a: finalized on the stack with the Adventure variant so it
+    // CR 716.3a: finalized on the stack with the Adventure variant so it
     // resolves to exile (not graveyard) and remembers the alternative-cast
     // permission for later creature-face casts from exile.
     let entry = runner

@@ -644,7 +644,7 @@ fn roiling_terrain_counts_the_land_controllers_graveyard_after_destruction() {
     assert_eq!(runner.state().players[1].life, 18);
 }
 
-// CR 404.1 + CR 714.2b: Chapter III counts each opponent’s own creature cards.
+// CR 404.1 + CR 715.2b: Chapter III counts each opponent’s own creature cards.
 #[test]
 fn one_ring_chapter_three_counts_each_opponents_own_graveyard() {
     let mut scenario = GameScenario::new_n_player(3, 42);
