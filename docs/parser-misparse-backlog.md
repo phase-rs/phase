@@ -365,7 +365,6 @@ per-player target announcement.
 - Harness the Storm
 - Harvester Druid
 - Haunting Echoes
-- Haunting Voyage
 - Hazoret's Undying Fury
 - Heat Stroke
 - Hedron Blade
