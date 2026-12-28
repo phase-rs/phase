@@ -588,6 +588,8 @@ face = [
   { key = "faunsbane troll", class = "target_wrong", clauses = ["{1}, Sacrifice an Aura attached to this creature: This creature fights target creature you don't control."] },
   { key = "fear of impostors", class = "wrong_player", clauses = ["Its controller manifests dread."] },
   { key = "feint", class = "dropped_qualifier", clauses = ["Tap all creatures blocking target attacking creature.", "Prevent all combat damage that would be dealt this turn by that creature and each creature blocking it."] },
+  # Manual: the caster is prompted to target a creature they control.
+  { key = "fell beast's shriek", class = "wrong_player", clauses = ["Each opponent chooses a creature they control."] },
   { key = "fell shepherd", class = "wrong_zone", clauses = ["Whenever this creature deals combat damage to a player, you may return to your hand all creature cards that were put into your graveyard from the battlefield this turn."] },
   { key = "feral contest", class = "wrong_object", clauses = ["Another target creature blocks it this turn if able."] },
   { key = "feral encounter", class = "wrong_count", clauses = ["You may exile a creature card from among them.", "Put the rest on the bottom of your library in a random order.", "At the beginning of the next combat phase this turn, target creature you control deals damage equal to its power to up to one target creature you don't control."] },
@@ -1493,7 +1495,6 @@ face = [
   { key = "reweave", class = "wrong_object", clauses = ["If the player does, they reveal cards from the top of their library until they reveal a permanent card that shares a card type with the sacrificed permanent, put that card onto the battlefield", "then shuffle."] },
   { key = "rhystic circle", class = "wrong_duration", clauses = ["{1}: Any player may pay {1}.", "If no one does, the next time a source of your choice would deal damage to you this turn, prevent that damage."] },
   { key = "rhythmic water vortex", class = "extra_effect", clauses = ["Search your library and/or graveyard for a card named Mu Yanling, reveal it, and put it into your hand.", "If you search your library this way, shuffle."] },
-  { key = "riches", class = "wrong_player", clauses = ["Each opponent chooses a creature they control.", "You gain control of those creatures."] },
   { key = "rickety gazebo", class = "wrong_count", clauses = ["then return up to two permanent cards from among them to your hand."] },
   { key = "rift elemental", class = "cost_wrong", clauses = ["{1}{R}, Remove a time counter from a permanent you control or suspended card you own:"] },
   { key = "rigo, streetwise mentor", class = "dropped_qualifier", clauses = ["Whenever you attack a player or planeswalker with one or more creatures with power 1 or less, draw a card."] },
