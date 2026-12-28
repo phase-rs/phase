@@ -6,7 +6,7 @@ import {
   stackNameTagPillHeightPx, stackNameTagPillOffsetPx, STACK_CORNER_BADGE_RIGHT_REACH_PX,
   STACK_NAME_TAG_CARD_WIDTH_SHARE,
 } from "../components/stack/stackLayout.ts";
-import { cardImageDecoded } from "../components/card/DecodedCardImage.tsx";
+import { cardImageDecoded } from "../components/card/cardImageDecode.ts";
 
 export const PENDING_CAST_HOLD_STYLE = { left: "clamp(16px, 5vw, 96px)", top: "38vh", width: 80, height: 112 } as const;
 /** Smallest readable fitted card width before the copy falls back to the side pose. */
