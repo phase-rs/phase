@@ -154,7 +154,7 @@ use super::oracle_static::{
     is_speed_unlock_sentence, lower_static_ir, parse_alternative_keyword_cost,
     parse_cast_spells_alternative_cost_multi, parse_collect_evidence_alt_cost,
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
-    parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
+    parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
     try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
     GrantedCastKeywordKind,
@@ -767,7 +767,7 @@ pub fn oracle_text_allows_commander(oracle_text: &str, card_name: &str) -> bool 
 /// may perform that action" is a property of the whole printed ability, and the
 /// shell stamps it unconditionally after lowering. Routing it through clause 0
 /// instead would subject it to `assemble_effect_chain`'s conditional clause→root
-/// mapping (four suppressions plus a `SearchOutsideGame` arm that forces
+/// mapping (four suppressions plus an up-to `SearchOutsideGame` arm that forces
 /// `optional = false`) and would additionally assume clause 0 becomes the
 /// emitted root, which `ClauseDisposition` does not guarantee. See
 /// `AbilityShellIr::optional`.
@@ -1385,6 +1385,30 @@ fn try_parse_graveyard_keyword_static_with_continuation(line: &str) -> Option<St
         def = def.condition(condition);
     }
     Some(def)
+}
+
+/// CR 601.2f: whether a self-spell cost modifier printed after an additional
+/// cost reads that cost: it counts what was done "this way", or its gate names
+/// the cost.
+fn reduction_reads_additional_cost(def: &StaticDefinition) -> bool {
+    fn names_additional_cost(condition: &StaticCondition) -> bool {
+        match condition {
+            StaticCondition::AdditionalCostPaid => true,
+            StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
+                conditions.iter().any(names_additional_cost)
+            }
+            _ => false,
+        }
+    }
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(
+                QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. }
+            ),
+            ..
+        }
+    ) || def.condition.as_ref().is_some_and(names_additional_cost)
 }
 
 /// Returns every `StaticDefinition` produced by `line`, with the
@@ -2501,7 +2525,8 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => filter
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|filter| target_filter_uses_filter_prop(filter, pred)),
         // CR 120.4: damage history has independent source and recipient filters;
@@ -2592,7 +2617,6 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::PlayerChosenNumber { .. }
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -4722,6 +4746,92 @@ fn is_spell_resolution_instruction_line(
     .value;
     ctx.diagnostics.truncate(snapshot);
     !has_unimplemented(&parsed)
+}
+
+/// CR 702.169b: what the static ability printed behind a Case's "Solved — "
+/// lowers to, already gated on the solved designation.
+enum SolvedStaticBody {
+    Statics(Vec<StaticDefinition>),
+    Replacements(Vec<ReplacementIr>),
+    /// Neither the static nor the replacement authority reads the body.
+    Unread,
+}
+
+/// CR 702.169a + CR 702.169b: read the body of a Solved line that is neither an
+/// activated nor a triggered ability. Such a body is a static ability, so
+/// "Solved — [Ability text]" means "As long as this Case is solved, [ability
+/// text]": every definition it yields is gated on `SourceIsSolved`.
+///
+/// The body is read by the authorities that own an unlabelled permanent line,
+/// in the router's order for one (Priority 7 static, Priority 8 replacement,
+/// then the unconditional static attempt). CR 604.2: a static ability may
+/// create a replacement effect (Case of the Pilfered Proof). The effect parser
+/// is never asked: a one-shot reading of a static ability is wrong by rule.
+fn parse_solved_static_body(
+    line: &str,
+    body: &str,
+    body_lower: &str,
+    card_name: &str,
+) -> SolvedStaticBody {
+    let body_static = normalize_self_refs_for_static(body, card_name);
+    let read_statics = || -> Option<SolvedStaticBody> {
+        let defs = parse_static_line_with_graveyard_keyword_continuation(&body_static, None, None);
+        (!defs.is_empty()).then(|| {
+            SolvedStaticBody::Statics(
+                defs.into_iter()
+                    .map(|mut def| {
+                        // CR 702.169b: conjoin, never replace, a condition the
+                        // ability text already states.
+                        def.condition = Some(match def.condition.take() {
+                            Some(existing) => StaticCondition::And {
+                                conditions: vec![StaticCondition::SourceIsSolved, existing],
+                            },
+                            None => StaticCondition::SourceIsSolved,
+                        });
+                        def.description = Some(line.to_string());
+                        def
+                    })
+                    .collect(),
+            )
+        })
+    };
+
+    let classified_static = is_static_pattern(body_lower);
+    if classified_static {
+        if let Some(statics) = read_statics() {
+            return statics;
+        }
+    }
+    if is_replacement_pattern(body_lower) {
+        let irs = match parse_replacement_sentence_sequence_ir(body, card_name) {
+            Ok(Some(irs)) => irs,
+            Ok(None) => parse_replacement_line_ir(body, card_name)
+                .into_iter()
+                .collect(),
+            // A sentence that fails closed fails the whole line closed.
+            Err(_) => return SolvedStaticBody::Unread,
+        };
+        if !irs.is_empty() {
+            return irs
+                .into_iter()
+                .map(|ir| {
+                    let mut ir = super::oracle_replacement::gate_replacement_on_static_condition(
+                        ir,
+                        StaticCondition::SourceIsSolved,
+                    )?;
+                    ir.definition.description = Some(line.to_string());
+                    Some(ir)
+                })
+                .collect::<Option<Vec<_>>>()
+                .map_or(SolvedStaticBody::Unread, SolvedStaticBody::Replacements);
+        }
+    }
+    if !classified_static {
+        if let Some(statics) = read_statics() {
+            return statics;
+        }
+    }
+    SolvedStaticBody::Unread
 }
 
 /// Map a known ability word name to a typed `StaticCondition`.
@@ -7582,43 +7692,52 @@ fn parse_normalized_oracle_ir(
                 additional_cost_line.get_or_insert(item_line);
             }
             if let Some(reduction_text) = trailing_reduction {
-                if let Some(mut def) = parse_static_line(reduction_text) {
-                    // CR 601.2f + CR 608.2c: a reduction linked to this spell's additional cost
-                    // counts what that cost did "this way". `PreviousEffectAmount` is the
-                    // look-back at the preceding instruction of a resolving ability; while the
-                    // spell is being cast no instruction has been followed, so it cannot be the
-                    // count of counters removed to pay the cost (Hierophant Bio-Titan). Surface
-                    // the reduction instead of lowering a static that reads the wrong authority.
-                    if matches!(
-                        &def.mode,
-                        StaticMode::ModifyCost {
-                            dynamic_count: Some(QuantityRef::PreviousEffectAmount { .. }),
-                            ..
-                        }
-                    ) {
-                        emitter.unsupported_ir_at(
-                            item_line,
-                            UnsupportedAbilityIr::new(
-                                UnsupportedAbilityCategory::StaticStructure,
-                                reduction_text,
-                                reduction_text,
-                            ),
-                            min_x_value,
-                        );
-                    } else {
-                        // CR 702.166a analogue: reduction only applies when the optional
-                        // additional cost is declared, not when the player declines it.
-                        def.condition = Some(match def.condition {
-                            // CR 701.59c + CR 702.166a: the reduction's own gate already names
-                            // the linked optional additional cost ("if evidence was collected");
-                            // wrapping it again would only duplicate the same conjunct.
-                            None | Some(StaticCondition::AdditionalCostPaid) => {
-                                StaticCondition::AdditionalCostPaid
+                let defs = parse_static_line_multi(reduction_text);
+                // CR 601.2f + CR 608.2c: a reduction linked to this spell's additional cost
+                // counts what that cost did "this way". `PreviousEffectAmount` is the
+                // look-back at the preceding instruction of a resolving ability; while the
+                // spell is being cast no instruction has been followed, so it cannot be the
+                // count of counters removed to pay the cost (Hierophant Bio-Titan). Surface
+                // the reduction instead of lowering a static that reads the wrong authority.
+                if defs.is_empty()
+                    || defs.iter().any(|def| {
+                        matches!(
+                            &def.mode,
+                            StaticMode::ModifyCost {
+                                dynamic_count: Some(QuantityRef::PreviousEffectAmount { .. }),
+                                ..
                             }
-                            Some(existing) => StaticCondition::And {
-                                conditions: vec![existing, StaticCondition::AdditionalCostPaid],
-                            },
-                        });
+                        )
+                    })
+                {
+                    emitter.unsupported_ir_at(
+                        item_line,
+                        UnsupportedAbilityIr::new(
+                            UnsupportedAbilityCategory::StaticStructure,
+                            reduction_text,
+                            reduction_text,
+                        ),
+                        min_x_value,
+                    );
+                } else {
+                    for mut def in defs {
+                        // CR 601.2b + CR 601.2f: a reduction that reads the optional
+                        // additional cost applies only when that cost is declared. One that
+                        // doesn't (Dargo's "sacrificed this turn" half) applies either way.
+                        if reduction_reads_additional_cost(&def) {
+                            def.condition = Some(match def.condition {
+                                // CR 701.59c + CR 702.166a: the reduction's own gate already
+                                // names the linked optional additional cost ("if evidence was
+                                // collected"); wrapping it again would only duplicate the
+                                // same conjunct.
+                                None | Some(StaticCondition::AdditionalCostPaid) => {
+                                    StaticCondition::AdditionalCostPaid
+                                }
+                                Some(existing) => StaticCondition::And {
+                                    conditions: vec![existing, StaticCondition::AdditionalCostPaid],
+                                },
+                            });
+                        }
                         emitter.static_ir_at(
                             item_line,
                             StaticIr::from_definition(reduction_text, def),
@@ -7965,7 +8084,7 @@ fn parse_normalized_oracle_ir(
             }
         }
 
-        // Priority 3b: Case "To solve — {condition}" line (CR 719.1)
+        // Priority 3b: Case "To solve — {condition}" line (CR 719.3a)
         if let Some(((), rest_original)) = nom_on_lower(&line, &lower, |i| {
             value((), alt((tag("to solve \u{2014} "), tag("to solve -- ")))).parse(i)
         }) {
@@ -7976,7 +8095,8 @@ fn parse_normalized_oracle_ir(
             continue;
         }
 
-        // CR 719.3c: Case "Solved — {cost}: {effect}" activated ability.
+        // CR 702.169 + CR 719.3c: Case "Solved — [ability text]". The activated
+        // form (CR 702.169d) and the static form (CR 702.169b) are settled here.
         if let Some(((), rest)) = nom_on_lower(&line, &lower, |i| {
             value((), alt((tag("solved \u{2014} "), tag("solved -- ")))).parse(i)
         }) {
@@ -8003,7 +8123,7 @@ fn parse_normalized_oracle_ir(
                 // so this order is preserved rather than normalized against the
                 // Power-up recognizer below, which is deliberately the reverse.
                 //
-                // CR 719.3c: Solved abilities only activate while Case is solved.
+                // CR 702.169d: "Activate only if this Case is solved."
                 let mut activation_restrictions = vec![ActivationRestriction::IsSolved];
                 // CR 602.5d: `constraints.restrictions` already contains
                 // `AsSorcery` when the source text said "Activate only as a
@@ -8011,6 +8131,39 @@ fn parse_normalized_oracle_ir(
                 activation_restrictions.extend(constraints.restrictions);
                 ir.shell.activation_restrictions = activation_restrictions;
                 emitter.ability_ir_at_route(item_line, ir, OuterRoute::Activated);
+                i += 1;
+                continue;
+            }
+            // CR 702.169a + CR 702.169b: a body that is neither an activated
+            // ability (above) nor a triggered one (CR 603.1 templating; those
+            // lines are claimed below, unchanged) is a static ability, which
+            // applies only as long as this Case is solved. The line is settled
+            // here, before any route that reads past a label.
+            let body_lower = rest.to_lowercase();
+            if !has_trigger_prefix(&body_lower) {
+                match parse_solved_static_body(&line, rest, &body_lower, card_name) {
+                    SolvedStaticBody::Statics(defs) => {
+                        for def in defs {
+                            emitter.static_ir_at(item_line, StaticIr::from_definition(&line, def));
+                        }
+                    }
+                    SolvedStaticBody::Replacements(irs) => {
+                        for ir in irs {
+                            emitter.replacement_ir_at(item_line, ir);
+                        }
+                    }
+                    // Fail closed: an ungated or one-shot reading would be a
+                    // different card (CR 702.169b).
+                    SolvedStaticBody::Unread => emitter.unsupported_ir_at(
+                        item_line,
+                        UnsupportedAbilityIr::new(
+                            UnsupportedAbilityCategory::StaticStructure,
+                            line.clone(),
+                            line.clone(),
+                        ),
+                        min_x_value,
+                    ),
+                }
                 i += 1;
                 continue;
             }
@@ -9185,6 +9338,7 @@ fn parse_normalized_oracle_ir(
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: Some(TargetFilter::Typed(source_filter)),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             ))
             .description(line.to_string());
@@ -9240,7 +9394,10 @@ fn parse_normalized_oracle_ir(
             // is a pure `&AbilityIr -> AbilityDefinition`, so lowering here and
             // again in `ability_ir_at` repeats one computation rather than
             // performing two different ones.
-            let ir = parse_spell_line_ir(&line, &mut ctx, card_spell_root);
+            //
+            // CR 207.2c: an ability word has no rules meaning, so the body is
+            // read without it; its printed "if" is then read as the condition.
+            let ir = parse_spell_line_ir(&prevention_effect_text, &mut ctx, card_spell_root);
             let lowered = lower_ability_ir(&ir);
             // A prevention with a target role or a dynamic quantity this route
             // cannot bind faithfully stays here as its gap: falling through would
@@ -11596,7 +11753,9 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
             }
         }
         // CR 114.1: an emblem's granted statics and triggers are definitions too.
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for static_def in statics {
                 resolve_guards_in_static(static_def);
             }
@@ -11979,6 +12138,9 @@ fn resolve_guards_in_continuous_mod(modification: &mut ContinuousModification) {
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -12695,7 +12857,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
                 demote_lifetimes_in_static(static_def);
             }
         }
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem { statics, triggers, .. } => {
             for static_def in statics.iter_mut() {
                 demote_lifetimes_in_static(static_def);
             }
@@ -13017,6 +13179,9 @@ fn demote_lifetimes_in_modification(modification: &mut ContinuousModification) {
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -13466,7 +13631,9 @@ fn render_effect_descriptions(effect: &mut Effect, card_name: &str) {
                 render_static_descriptions(st, card_name);
             }
         }
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for st in statics.iter_mut() {
                 render_static_descriptions(st, card_name);
             }
@@ -13643,6 +13810,9 @@ pub fn render_modification_descriptions(
         | ContinuousModification::AddKeywordWithDerivedCost { .. }
         | ContinuousModification::RemoveKeyword { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }

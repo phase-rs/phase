@@ -225,7 +225,7 @@ test("Cancel returns focus to a Confirm Attackers opener its activation never fo
   await expect(confirm).toBeFocused();
 });
 
-test("an attack the engine refuses keeps the chosen targets", async ({ page }) => {
+test("an attack the engine refuses keeps the chosen targets", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   // Each creature may attack, but Silent Arbiter lets only one of them, so the engine refuses all three (CR 508.1c).
   const state = attackState(4, 0);

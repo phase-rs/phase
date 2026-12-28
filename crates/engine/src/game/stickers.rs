@@ -1,4 +1,3 @@
-use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -220,17 +219,18 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
 /// setter writes over — its prototype values for a prototyped spell, else its
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
-    let (power, toughness) = obj.prototype_form.as_ref().map_or(
-        (
-            obj.copiable_base_power(Reader::Bookkeeping),
-            obj.copiable_base_toughness(Reader::Bookkeeping),
-        ),
-        |form| (Some(form.power), Some(form.toughness)),
-    );
-    obj.set_power(power);
-    obj.set_toughness(toughness);
-    obj.set_layer_base_power(power);
-    obj.set_layer_base_toughness(toughness);
+    // CR 208.4b: a perpetual bonus is in the live values, not in the base.
+    obj.reset_pt_to_base();
+    if let Some((power, toughness)) = obj
+        .prototype_form
+        .as_ref()
+        .map(|form| (form.power, form.toughness))
+    {
+        obj.set_power_with_perpetual_bonus(power);
+        obj.set_toughness_with_perpetual_bonus(toughness);
+        obj.set_layer_base_power(Some(power));
+        obj.set_layer_base_toughness(Some(toughness));
+    }
 }
 
 /// The inverse of [`insert_name_sticker_words`] (CR 123.6b + CR 123.6c): the
@@ -763,7 +763,11 @@ fn insert_name_sticker_words(words: &mut Vec<String>, text: &str, position: u8) 
     }
 }
 
-fn apply_ability_stickers(obj: &mut GameObject) {
+/// CR 123.5 + CR 123.7: apply every ability sticker the object retains,
+/// granting its keywords, abilities, triggers, replacements and static
+/// definitions. Shared by the public-zone rebuild and the Layer-6 remote
+/// baseline reset so retained stickers outlive a pass that touches the object.
+pub(crate) fn apply_ability_stickers(obj: &mut GameObject) {
     let texts: Vec<String> = obj
         .stickers
         .iter()

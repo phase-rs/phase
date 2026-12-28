@@ -25,11 +25,10 @@ use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariant, CollectEvidenceResume, CompanionDeclaration,
-    ConvokeMode, CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
-    CounterRemovalResponse, DamageRow, DistributionScope, GameState, MulliganDecisionPhase,
-    PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot,
-    WaitingFor,
+    CastOfferKind, CastPaymentMode, CollectEvidenceResume, CompanionDeclaration, ConvokeMode,
+    CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse,
+    DamageRow, DistributionScope, GameState, MulliganDecisionPhase, PayCostKind,
+    PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -1706,19 +1705,55 @@ pub fn candidate_actions_broad_with_probe(
             choices,
             count,
             up_to,
+            constraint,
             ..
         } => {
-            // CR 400.11 + CR 406.3: Expand each offered choice into one
-            // selection per available copy (sideboard copies multiply, face-up
-            // exile is always count=1 — a unique in-game object).
+            // CR 400.11 + CR 406.3 + CR 201.2b: Expand each offered choice into
+            // one selection per available copy. When the constraint forbids
+            // sharing a name (`DoesNotShare` containing `SharedQuality::Name`),
+            // expand at most one copy per unique name so a 4-of sideboard card
+            // does not consume the combinatorial pool cap.
+            use crate::types::ability::{
+                SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+            };
             use crate::types::game_state::OutsideGameChoiceSource;
+            let distinct_names = matches!(
+                constraint,
+                SearchSelectionConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                } if qualities.contains(&SharedQuality::Name)
+            );
+            let mut seen_name_sets: std::collections::HashSet<Vec<String>> =
+                std::collections::HashSet::new();
             let mut pool: Vec<OutsideGameSelection> = Vec::new();
             for choice in choices.iter() {
+                if distinct_names {
+                    let Some(names) =
+                        crate::game::effects::search_outside_game::entry_name_values(state, choice)
+                    else {
+                        continue;
+                    };
+                    // CR 201.2b: Nameless objects cannot satisfy different names.
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let mut key: Vec<String> = names.into_iter().collect();
+                    key.sort();
+                    if !seen_name_sets.insert(key) {
+                        continue;
+                    }
+                }
                 match &choice.source {
                     OutsideGameChoiceSource::Sideboard {
                         sideboard_index, ..
                     } => {
-                        for _ in 0..choice.count {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
                             pool.push(OutsideGameSelection::Sideboard {
                                 sideboard_index: *sideboard_index,
                             });
@@ -1739,6 +1774,19 @@ pub fn candidate_actions_broad_with_probe(
                     OutsideGameChoiceSource::Companion { .. } => {
                         pool.push(OutsideGameSelection::Companion);
                     }
+                    // MTR 7.2 + CR 305.6: basic land from Limited supply.
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
+                            pool.push(OutsideGameSelection::LimitedBasicLand {
+                                land_type: *land_type,
+                            });
+                        }
+                    }
                 }
             }
             let sizes = if *up_to {
@@ -1748,6 +1796,11 @@ pub fn candidate_actions_broad_with_probe(
             };
             bounded_combinations_generic(&pool, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP)
                 .into_iter()
+                .filter(|selections| {
+                    crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                        state, choices, selections, constraint,
+                    )
+                })
                 .map(|selections| {
                     candidate(
                         GameAction::ChooseOutsideGameCards { selections },
@@ -4161,7 +4214,6 @@ pub fn candidate_actions_broad_with_probe(
         // (Scored by `phase_ai::policies::loop_shortcut::LoopShortcutPolicy`.)
         WaitingFor::LoopShortcut {
             proposer,
-            predicted_winner,
             schema,
             declaration,
             certificate,
@@ -4170,10 +4222,10 @@ pub fn candidate_actions_broad_with_probe(
         } => {
             let unprovable =
                 crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period);
-            // Emit only the quantity choices the offer can actually take. A bounded offer gets
-            // `Fixed` at the published capacity below when its pin set permits a
-            // `template: None` declaration; where neither applies, `DeclineShortcut` really is
-            // the only legal answer at the node, and representing that honestly is the point.
+            // Emit only the quantity choices the offer can actually take. An offer gets `Fixed`
+            // at the count below when its pin set permits a `template: None` declaration; where
+            // neither applies, `DeclineShortcut` really is the only legal answer at the node,
+            // and representing that honestly is the point.
             let mut v = Vec::new();
             // CR 732.2a: an offer to repeat without end is declared as one.
             let unbounded = match schema.iteration_count {
@@ -4192,10 +4244,8 @@ pub fn candidate_actions_broad_with_probe(
                     Some(*proposer),
                 ));
             }
-            // CR 732.2a: an offer whose `Fixed` suggestion is a take of its own states a legal
-            // repetition count. `loop_check::offered_fixed_count` is the engine's single
-            // authority for that; do NOT re-spell it as a comparison against
-            // `MAX_SHORTCUT_CYCLES`.
+            // CR 732.2a: every offer with a `Fixed` suggestion is shown at one count, the one
+            // `ai_support::proposer_count` reads; the AI never constructs a count.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
             // (nothing to pin, so `template: None` is the complete answer), a published set
@@ -4215,23 +4265,10 @@ pub fn candidate_actions_broad_with_probe(
             // candidate carries (and which `template: None` would resolve to anyway). A
             // candidate at the capacity opens the CR 732.2b window and is then refused by the
             // consumption seam's drivability gate, committing zero cycles — the engine refusing
-            // its own candidate. Reading `iteration_count` rather than re-deriving anything keeps
-            // one authority for that count, the producer's.
-            //
-            // WILDCARD-FREE over `IterationCount`: a `WithoutEnd` suggestion has no count to name
-            // and emits nothing rather than guessing one.
-            let suggested = match schema.iteration_count {
-                crate::analysis::decision_template::IterationCount::Fixed(n) => Some(n),
-                crate::analysis::decision_template::IterationCount::WithoutEnd => None,
-            };
-            if let Some(n) = suggested.filter(|_| {
+            // its own candidate. `proposer_count` reads `iteration_count` and only lowers it, so
+            // no count shown exceeds the producer's; a `WithoutEnd` suggestion names none.
+            if let Some(n) = super::proposer_count(state).filter(|_| {
                 !unprovable
-                    && crate::analysis::loop_check::offered_fixed_count(
-                        schema,
-                        *predicted_winner,
-                        certificate,
-                    )
-                    .is_some()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -4884,18 +4921,10 @@ fn priority_actions_with_probe_inner(
     // team's turns. Under shared team turns the allowance is per-player, so a
     // teammate who has not played their land is still offered theirs after the
     // representative plays theirs. Mirrors `land_play_allowance_refusal`.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        p.lands_played_this_turn
-    } else {
-        state.lands_played_this_turn
-    };
     if is_main_phase
         && stack_empty
         && is_active
-        && lands_played
-            < state.max_lands_per_turn.saturating_add(
-                crate::game::static_abilities::additional_land_drops(state, player),
-            )
+        && !crate::game::static_abilities::land_allowance_reached(state, player)
         // CR 305.2: Don't offer PlayLand candidates while the player is under a
         // CantPlayLand prohibition — mirrors the runtime guard in handle_play_land.
         && !crate::game::static_abilities::player_has_static_other(state, player, "CantPlayLand")
@@ -5374,17 +5403,10 @@ fn priority_actions_with_probe_inner(
             .battlefield
             .iter()
             .copied()
-            .filter(|&cid| {
-                state.objects.get(&cid).is_some_and(|c| {
-                    c.controller == player
-                        && !c.tapped
-                        && c.card_types.core_types.contains(&CoreType::Creature)
-                })
-                // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
-                // creature, so a "can't become tapped" creature is never eligible
-                // (attacking, CR 508.1f, is the only exemption and is not a cost).
-                && !crate::game::restrictions::object_cant_tap(state, cid)
-            })
+            // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
+            // creature, so a "can't become tapped" creature is never eligible
+            // (attacking, CR 508.1f, is the only exemption and is not a cost).
+            .filter(|&cid| crate::game::engine::is_tappable_creature_for_cost(state, cid, player))
             .collect();
         // CR 702.122a: Crew additionally excludes creatures with a "can't crew"
         // static (card-identity authority `object_has_cant_crew`, which depends
@@ -6752,12 +6774,7 @@ fn mana_payment_actions(
 ) -> Vec<CandidateAction> {
     let mut actions = mana_tap_actions(state, player);
     let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        crate::game::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
+        crate::game::casting::pending_has_delve_payment(state, player, pending)
     });
     // Always include PassPriority to finalize payment
     actions.push(candidate(
@@ -10778,6 +10795,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);
@@ -12766,8 +12784,8 @@ mod tests {
         };
         assert!(
             schema.is_bounded(),
-            "reach-guard: the `Fixed` candidate is gated on `is_bounded()` too, so an unbounded \
-             offer would withhold it for the wrong reason"
+            "reach-guard: the offer is bounded at a `Fixed` suggestion, so the declare \
+             candidate's count is that suggestion and only the pin-state conjunct withholds it"
         );
         assert!(
             !schema.points.is_empty(),
@@ -12903,6 +12921,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);

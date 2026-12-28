@@ -11,7 +11,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameLogEntry, GameState, PersistedGameState } from "../../adapter/types";
+import type { GameEvent, GameLogEntry, GameState, PersistedGameState } from "../../adapter/types";
 import { persistedGameStateView } from "../../adapter/types";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
@@ -78,10 +78,10 @@ async function startGame(earlierPlays: GameLogEntry[]) {
 
   return {
     /** The human passes priority, an undoable action, so the store checkpoints it. */
-    async humanPasses(lines: GameLogEntry[]): Promise<void> {
+    async humanPasses(lines: GameLogEntry[], events: GameEvent[] = []): Promise<void> {
       adapter.submitAction.mockImplementationOnce(async () => {
         live = AI_TO_ACT;
-        return { events: [], log_entries: lines };
+        return { events, log_entries: lines };
       });
       await dispatchAction({ type: "PassPriority" });
       await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
@@ -148,6 +148,28 @@ describe("undo rewinds the game log", () => {
     await undoLastAction();
 
     expect(loggedLines()).toEqual(["Player 1 casts Steel Seraph"]);
+  });
+
+  it("clears an emblem announcement on local undo and delivers it once on replay", async () => {
+    const emblem: GameEvent = { type: "EmblemCreated", data: { player_id: HUMAN, object_id: 101 } };
+    const row = logEntry(9, "Player 1 gets an emblem");
+    const game = await startGame([]);
+
+    await game.humanPasses([row], [emblem]);
+    expect(useGameStore.getState().events).toEqual([emblem]);
+    expect(loggedLines()).toEqual(["Player 1 gets an emblem"]);
+
+    await undoLastAction();
+
+    const restored = useGameStore.getState();
+    expect(restored.gameState).toEqual(HUMAN_TO_ACT);
+    expect(restored.events).toEqual([]);
+    expect(restored.announcedEvents).toBeNull();
+    expect(loggedLines()).toEqual([]);
+
+    await game.humanPasses([row], [emblem]);
+    expect(useGameStore.getState().events).toEqual([emblem]);
+    expect(loggedLines()).toEqual(["Player 1 gets an emblem"]);
   });
 
   it("never gives a later entry the seq of an undone one", async () => {

@@ -154,6 +154,64 @@ pub(crate) fn parse_zero_loyalty_exemption(
     )
 }
 
+/// CR 704.5a + CR 704.5b + CR 402.2: Parse "you|players [have no maximum hand
+/// size and] don't lose the game for <reason>" into an optional
+/// `NoMaximumHandSize` static followed by the one loss exemption the reason
+/// names: "having 0 or less life" (Phyrexian Unlife class) or "drawing from an
+/// empty library" (Mine, Mine, Mine!).
+///
+/// The clause switches off one state-based action, so it never lowers to
+/// `CantLoseTheGame`. Anchored on the whole line: an unknown subject or reason
+/// returns `None` instead of a broader protection.
+pub(crate) fn parse_loss_exemption_statics(
+    text: &str,
+    lower: &str,
+) -> Option<Vec<StaticDefinition>> {
+    fn parse_line(
+        input: &str,
+    ) -> OracleResult<'_, (TargetFilter, Option<()>, RuleModExemptionAction)> {
+        all_consuming(terminated(
+            (
+                alt((
+                    value(
+                        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                        tag("you "),
+                    ),
+                    value(TargetFilter::Player, tag("players ")),
+                )),
+                opt(value((), tag("have no maximum hand size and "))),
+                preceded(
+                    (
+                        tag("don"),
+                        nom_condition::parse_apostrophe,
+                        tag("t lose the game for "),
+                    ),
+                    alt((
+                        value(
+                            RuleModExemptionAction::ZeroLife,
+                            tag("having 0 or less life"),
+                        ),
+                        value(
+                            RuleModExemptionAction::EmptyLibraryDraw,
+                            tag("drawing from an empty library"),
+                        ),
+                    )),
+                ),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(input)
+    }
+
+    let (_, (affected, hand_size, action)) = parse_line(lower.trim_end()).ok()?;
+    let exemption = StaticDefinition::new(StaticMode::RuleModExemption { action })
+        .affected(affected.clone())
+        .description(text.to_string());
+    let hand_size = hand_size
+        .map(|()| lower_rule_static(RuleStaticPredicate::NoMaximumHandSize, None, affected, text));
+    Some(hand_size.into_iter().chain([exemption]).collect())
+}
+
 /// CR 704.5j: Resolve the `<scope>` noun phrase of a legend-rule exemption
 /// ("permanents you control", "creatures you control", "tokens you control",
 /// "commanders you control", "Slivers you control", ...) into a
@@ -1506,7 +1564,7 @@ fn parse_relative_count_prohibition_frame(
 /// spell-type move together and are the SAME `TypeFilter` in each emitted static
 /// (the caller enforces `count_type == spell_type`). Mirrors the
 /// one-static-per-listed-item pattern of `parse_keyword_grant_from_exiled_object_static`
-/// (Rayami) and `parse_color_conditional_keyword_grants` (Scion of Draco).
+/// (Rayami) and `parse_recipient_qualified_grant_static` (Scion of Draco).
 pub(crate) fn parse_relative_count_typed_cast_prohibitions(
     text: &str,
 ) -> Option<Vec<StaticDefinition>> {
@@ -1648,13 +1706,25 @@ pub(crate) fn parse_cant_cast_type_spells(
         return attach_parsed_static_gate(def, gate_condition_text);
     }
 
-    // --- "spells with the same name as ..." ---
-    // CR 101.2: "can't cast spells with the same name as [reference]" — approximate as
-    // blanket prohibition; the name-matching filter is too dynamic for static representation.
-    if nom_tag_lower(trimmed, trimmed, "spells with the same name as ").is_some() {
-        let def =
-            StaticDefinition::new(StaticMode::CantBeCast { who }).description(text.to_string());
-        return attach_parsed_static_gate(def, gate_condition_text);
+    // --- "spells with the same name as the exiled card / a card exiled with ~" ---
+    // CR 101.2 + CR 601.3 + CR 607.2a: only spells sharing a name with a card
+    // linked as exiled with the source are prohibited. The referent grammar is
+    // the shared `parse_same_name_suffix`; any other referent is declined here,
+    // never widened to a prohibition on every spell.
+    if let Some(rest) = nom_tag_lower(trimmed, trimmed, "spells") {
+        if let Ok((tail, prop @ FilterProp::SameNameAsExiledBySource)) =
+            crate::parser::oracle_target::parse_same_name_suffix(rest)
+        {
+            if tail.trim().is_empty() {
+                let def = StaticDefinition::new(StaticMode::CantBeCast { who })
+                    .affected(TargetFilter::Typed(TypedFilter {
+                        properties: vec![prop],
+                        ..TypedFilter::default()
+                    }))
+                    .description(text.to_string());
+                return attach_parsed_static_gate(def, gate_condition_text);
+            }
+        }
     }
 
     // --- "spells with even mana values" / "spells with odd mana values" ---

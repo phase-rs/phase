@@ -1475,11 +1475,11 @@ pub enum ResolvedLoopDecisionCounter {
 }
 
 /// The key of one per-turn tally, as its `GameState` map keys it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTurnTally {
+    #[serde(deserialize_with = "deserialize_ability_resolved")]
     AbilityResolved {
-        source: ObjectId,
-        ability_index: usize,
+        key: super::game_state::AbilityResolutionKey,
     },
     /// CR 400.7: the exact incarnation that became tapped.
     ObjectTapped {
@@ -1496,6 +1496,33 @@ pub enum ResolvedTurnTally {
     CardsDiscarded {
         player: PlayerId,
     },
+}
+
+/// The current `{ key }` shape, or the `{ source, ability_index }` shape earlier writers journaled, which names a slot.
+fn deserialize_ability_resolved<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<super::game_state::AbilityResolutionKey, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Current {
+            key: super::game_state::AbilityResolutionKey,
+        },
+        Legacy {
+            source: ObjectId,
+            ability_index: usize,
+        },
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Current { key } => key,
+        Wire::Legacy {
+            source,
+            ability_index,
+        } => super::game_state::AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        },
+    })
 }
 
 /// The direction of one `ResolvedLedgerEdit::TurnTally` change.
@@ -7425,7 +7452,7 @@ mod tests {
             object: ObjectIncarnationRef::of(ObjectId(3), 2),
         };
         let increase = ResolvedLedgerEdit::TurnTally {
-            tally,
+            tally: tally.clone(),
             expected_old: 0,
             by: 1,
             change: ResolvedTallyChange::Increase,

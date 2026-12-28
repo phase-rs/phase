@@ -22,11 +22,12 @@
 
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode, Comparator,
-    CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
-    PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost,
-    SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat, TapCreaturesRequirement,
-    TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode,
+    ChosenCardsToLibraryCost, Comparator, CostObjectCount, CounterCostSelection, DiscardSelfScope,
+    FilterProp, NinjutsuVariant, PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef,
+    SacrificeCost, SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat,
+    TapCreaturesRequirement, TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
+    EXILE_COST_X,
 };
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -185,19 +186,23 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
     }
 }
 
-/// Relaxation counterpart of [`player_filter_has_x_mana_value_constraint`]:
+/// Rewriting counterpart of [`player_filter_has_x_mana_value_constraint`]:
 /// rebuilds the nested populations with their `X` mana-value constraints
-/// stripped, leaving every other axis untouched.
-fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
+/// rewritten as [`rewrite_x_mana_value_constraint`] says, leaving every other
+/// axis untouched.
+fn rewrite_x_mana_value_constraint_player(
+    player: &PlayerFilter,
+    announced_x: Option<u32>,
+) -> PlayerFilter {
     match player {
         PlayerFilter::AllExcept { exclude, relation } => PlayerFilter::AllExcept {
-            exclude: Box::new(relax_x_mana_value_constraint_player(exclude)),
+            exclude: Box::new(rewrite_x_mana_value_constraint_player(exclude, announced_x)),
             relation: *relation,
         },
         PlayerFilter::AnyOf { filters } => PlayerFilter::AnyOf {
             filters: filters
                 .iter()
-                .map(relax_x_mana_value_constraint_player)
+                .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))
                 .collect(),
         },
         PlayerFilter::OpponentDealtDamage {
@@ -210,7 +215,7 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             window: *window,
             source: source
                 .as_deref()
-                .map(|s| Box::new(relax_x_mana_value_constraint(s))),
+                .map(|s| Box::new(rewrite_x_mana_value_constraint(s, announced_x))),
             kind: *kind,
             min_sources: *min_sources,
             relation: *relation,
@@ -221,7 +226,7 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             relation,
             comparator,
         } => PlayerFilter::ControlsCount {
-            filter: relax_x_mana_value_constraint(filter),
+            filter: rewrite_x_mana_value_constraint(filter, announced_x),
             count: count.clone(),
             relation: *relation,
             comparator: *comparator,
@@ -232,36 +237,61 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
             possession,
             caused_by,
         } => PlayerFilter::TrackedSetPossessor {
-            filter: relax_x_mana_value_constraint(filter),
+            filter: rewrite_x_mana_value_constraint(filter, announced_x),
             relation: *relation,
             possession: *possession,
             caused_by: *caused_by,
         },
-        // No nested object population to relax.
+        // No nested object population to rewrite.
         other => other.clone(),
     }
 }
 
+/// Drops every `X` mana-value equality from a cost filter.
 pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilter {
+    rewrite_x_mana_value_constraint(filter, None)
+}
+
+/// CR 107.3a + CR 601.2b: once X is announced, every `X` mana-value equality in
+/// a cost filter asks for exactly that mana value.
+pub(crate) fn bind_x_mana_value_constraint(filter: &TargetFilter, x: u32) -> TargetFilter {
+    rewrite_x_mana_value_constraint(filter, Some(x))
+}
+
+/// Rebuilds a cost filter with each `X` mana-value equality dropped (`None`: X
+/// is not announced yet) or fixed at the announced value (`Some`).
+fn rewrite_x_mana_value_constraint(
+    filter: &TargetFilter,
+    announced_x: Option<u32>,
+) -> TargetFilter {
     match filter {
         TargetFilter::Typed(tf) => TargetFilter::Typed(TypedFilter {
             properties: tf
                 .properties
                 .iter()
-                .filter(|p| !is_x_mana_value_constraint(p))
-                .cloned()
+                .filter_map(|p| {
+                    if !is_x_mana_value_constraint(p) {
+                        return Some(p.clone());
+                    }
+                    announced_x.map(|x| FilterProp::Cmc {
+                        comparator: Comparator::EQ,
+                        value: QuantityExpr::Fixed {
+                            value: i32::try_from(x).unwrap_or(i32::MAX),
+                        },
+                    })
+                })
                 .collect(),
             ..tf.clone()
         }),
         TargetFilter::ExiledCardByIndex { .. } => filter.clone(),
         TargetFilter::Or { filters } => TargetFilter::Or {
-            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+            filters: filters.iter().map(|f| rewrite_x_mana_value_constraint(f, announced_x)).collect(),
         },
         TargetFilter::And { filters } => TargetFilter::And {
-            filters: filters.iter().map(relax_x_mana_value_constraint).collect(),
+            filters: filters.iter().map(|f| rewrite_x_mana_value_constraint(f, announced_x)).collect(),
         },
         TargetFilter::Not { filter } => TargetFilter::Not {
-            filter: Box::new(relax_x_mana_value_constraint(filter)),
+            filter: Box::new(rewrite_x_mana_value_constraint(filter, announced_x)),
         },
         TargetFilter::TrackedSetFiltered {
             id,
@@ -269,13 +299,13 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
             caused_by,
         } => TargetFilter::TrackedSetFiltered {
             id: *id,
-            filter: Box::new(relax_x_mana_value_constraint(filter)),
+            filter: Box::new(rewrite_x_mana_value_constraint(filter, announced_x)),
             caused_by: *caused_by,
         },
-        // Relax the nested populations too, or an `X` constraint
+        // Rewrite the nested populations too, or an `X` constraint
         // inside "a player who controls ..." survives cost pre-announcement.
         TargetFilter::PlayerMatching { player } => TargetFilter::PlayerMatching {
-            player: Box::new(relax_x_mana_value_constraint_player(player)),
+            player: Box::new(rewrite_x_mana_value_constraint_player(player, announced_x)),
         },
         TargetFilter::None
         | TargetFilter::Any
@@ -317,7 +347,7 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner
         // CR 108.3 + CR 508.1d: per-member owner anchor — no X constraint to
-        // relax, identity like the neighboring anchors.
+        // rewrite, identity like the neighboring anchors.
         | TargetFilter::AffectedObjectOwner
         | TargetFilter::SourceChosenPlayer
         | TargetFilter::OriginalController
@@ -332,9 +362,9 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
         | TargetFilter::Owner
-        // CR 201.5a: no pitch-bound X constraint to relax.
+        // CR 201.5a: no pitch-bound X constraint to rewrite.
         | TargetFilter::GrantingObject { .. }
-        // CR 608.2c: source-relative object ref — nothing to relax.
+        // CR 608.2c: source-relative object ref — nothing to rewrite.
         | TargetFilter::OriginalSource
         | TargetFilter::AllPlayers => filter.clone(),
     }
@@ -619,6 +649,7 @@ enum ObjectLegKind<'a> {
         zone: Option<Zone>,
         filter: Option<&'a TargetFilter>,
     },
+    PutIntoLibrary(ChosenCardsToLibraryCost<'a>),
     ReturnToHand {
         count: u32,
         filter: Option<&'a TargetFilter>,
@@ -701,6 +732,12 @@ fn object_cost_node(cost: &AbilityCost) -> ObjectCostNode<'_> {
         AbilityCost::NinjutsuFamily { variant, .. } => {
             ObjectCostNode::ObjectLeg(ObjectLegKind::Ninjutsu { variant })
         }
+        // CR 118.3 + CR 400.7: a card put into the library is used up; every
+        // other effect performed as a cost uses no chosen object up.
+        AbilityCost::EffectCost { .. } => match cost.chosen_cards_to_library_cost() {
+            Some(leg) => ObjectCostNode::ObjectLeg(ObjectLegKind::PutIntoLibrary(leg)),
+            None => ObjectCostNode::NoObjectLeg,
+        },
         AbilityCost::Mana { .. }
         | AbilityCost::ManaDynamic { .. }
         | AbilityCost::SayPhrase { .. }
@@ -720,7 +757,6 @@ fn object_cost_node(cost: &AbilityCost) -> ObjectCostNode<'_> {
         | AbilityCost::Reveal { .. }
         | AbilityCost::Behold { .. }
         | AbilityCost::Waterbend { .. }
-        | AbilityCost::EffectCost { .. }
         | AbilityCost::PerCounter { .. }
         | AbilityCost::KeywordCostOfCastSpell { .. }
         | AbilityCost::GetPlayerCounters { .. }
@@ -891,6 +927,18 @@ fn object_leg_demand_and_candidates(
             };
             (demand, candidates)
         }
+        ObjectLegKind::PutIntoLibrary(leg) => (
+            ObjectLegDemand::Exactly(leg.count as usize),
+            super::casting::find_eligible_exile_for_cost_targets(
+                state,
+                player,
+                source,
+                super::casting::ExileCostSource::Ability,
+                granting_object,
+                leg.zone,
+                Some(leg.filter),
+            ),
+        ),
         ObjectLegKind::ReturnToHand { count, filter } => (
             ObjectLegDemand::Exactly(*count as usize),
             super::casting::find_eligible_return_to_hand_targets(
@@ -1497,6 +1545,7 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         PayCostKind::Sacrifice => |c| super::casting::find_non_self_sacrifice_cost(c).is_some(),
         PayCostKind::Discard => |c| super::casting::find_non_self_discard(c).is_some(),
         PayCostKind::ExileFromZone { .. } => |c| super::casting::find_non_self_exile(c).is_some(),
+        PayCostKind::PutIntoLibrary { .. } => |c| c.chosen_cards_to_library_cost().is_some(),
         PayCostKind::ExilePermanent { .. } => {
             |c| super::casting::find_battlefield_exile_cost(c).is_some()
         }
@@ -2491,23 +2540,40 @@ impl AbilityCostLegPayability for AbilityCost {
             // CR 601.2g mana ability may remove; see
             // `casting_costs::spell_alternative_cost_is_payable`). A life-gain
             // effect-cost the recipient view does not recognize has no payer, so
-            // it is never offered (CR 601.2h: unpayable costs can't be paid).
-            AbilityCost::EffectCost { effect } => match self.player_recipient_cost() {
-                Some(PlayerRecipientCost::GainLife {
-                    recipient,
-                    selection,
-                    ..
-                }) => !matches!(
-                    super::life_costs::life_gain_cost_recipients(
-                        state, player, source, recipient, selection,
+            // it is never offered (CR 601.2h: unpayable costs can't be paid). A
+            // cost that puts chosen cards into the library needs that many
+            // eligible cards.
+            AbilityCost::EffectCost { effect } => {
+                if let Some(leg) = self.chosen_cards_to_library_cost() {
+                    return super::casting::find_eligible_exile_for_cost_targets(
+                        state,
+                        player,
+                        source,
+                        super::casting::ExileCostSource::Ability,
+                        granting_object,
+                        leg.zone,
+                        Some(leg.filter),
+                    )
+                    .len()
+                        >= leg.count as usize;
+                }
+                match self.player_recipient_cost() {
+                    Some(PlayerRecipientCost::GainLife {
+                        recipient,
+                        selection,
+                        ..
+                    }) => !matches!(
+                        super::life_costs::life_gain_cost_recipients(
+                            state, player, source, recipient, selection,
+                        ),
+                        super::life_costs::LifeGainCostRecipients::Unpayable
                     ),
-                    super::life_costs::LifeGainCostRecipients::Unpayable
-                ),
-                None => !matches!(
-                    effect.as_ref(),
-                    crate::types::ability::Effect::GainLife { .. }
-                ),
-            },
+                    None => !matches!(
+                        effect.as_ref(),
+                        crate::types::ability::Effect::GainLife { .. }
+                    ),
+                }
+            }
             // CR 601.2b: Unimplemented costs are conservatively treated as payable
             // so the existing `Unimplemented` fallback paths are not further gated.
             AbilityCost::Unimplemented { .. } => true,
@@ -3438,6 +3504,42 @@ mod tests {
             no_x,
             "a predicate with no X constraint must round-trip unchanged"
         );
+
+        // Binding walks the same tree: every `Cmc == X` becomes `Cmc == 3`, and
+        // no other property moves.
+        let typed = |value| {
+            TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Graveyard,
+                },
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value,
+                },
+            ]))
+        };
+        let x = typed(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        });
+        let three = typed(QuantityExpr::Fixed { value: 3 });
+        let shapes: [fn(TargetFilter) -> TargetFilter; 3] = [
+            |leaf| leaf,
+            |leaf| TargetFilter::Or {
+                filters: vec![TargetFilter::Typed(TypedFilter::default()), leaf],
+            },
+            |leaf| TargetFilter::Not {
+                filter: Box::new(leaf),
+            },
+        ];
+        for shape in shapes {
+            assert_eq!(
+                bind_x_mana_value_constraint(&shape(x.clone()), 3),
+                shape(three.clone())
+            );
+        }
+        assert_eq!(bind_x_mana_value_constraint(&no_x, 3), no_x);
     }
 
     fn new_state() -> GameState {
@@ -3694,6 +3796,35 @@ mod tests {
         assert!(!discard_legs_jointly_payable(
             &state, P0, source, None, &legs
         ));
+    }
+
+    /// CR 118.3 + CR 601.2h: a card discarded for one part of a cost can't also be
+    /// put into the library for another. No printed card has both parts; the
+    /// nearest is Leashling ("Put a card from your hand on top of your library").
+    #[test]
+    fn a_card_cannot_pay_a_discard_and_a_put_into_library_leg() {
+        let cost = AbilityCost::Composite {
+            costs: vec![
+                chosen_hand_discard(None),
+                AbilityCost::EffectCost {
+                    effect: Box::new(crate::types::ability::Effect::PutAtLibraryPosition {
+                        target: TypedFilter::new(TypeFilter::Card)
+                            .controller(ControllerRef::You)
+                            .properties(vec![FilterProp::InZone { zone: Zone::Hand }])
+                            .into(),
+                        count: QuantityExpr::Fixed { value: 1 },
+                        position: crate::types::ability::LibraryPosition::Top,
+                        arranger: None,
+                    }),
+                },
+            ],
+        };
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Source", 1, 1).id();
+        scenario.add_card_to_hand(P0, "First Card");
+        assert!(!cost.is_payable_for_activation(&scenario.state, P0, source, None));
+        scenario.add_card_to_hand(P0, "Second Card");
+        assert!(cost.is_payable_for_activation(&scenario.state, P0, source, None));
     }
 
     /// Payment is in printed order with free choice, so a less-restrictive leg
