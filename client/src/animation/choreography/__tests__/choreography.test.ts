@@ -1706,9 +1706,9 @@ describe("commit-owned spell landing", () => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
-    // CR 712.14a: Ojer Axonil, Deepest Might // Temple of Power is a printed transforming
-    // double-faced card returning from the graveyard already on its back face.
-    const ORACLE = "ojer-axonil-oracle";
+    // CR 712.11a (2026-11-06): Ojer Axonil, Deepest Might // Temple of Power is a
+    // transforming double-faced card returning from the graveyard on its back face.
+    const ORACLE = "d3b7b541-6f05-46c1-8031-c848c4bd4635";
     const frontName = "Ojer Axonil, Deepest Might";
     const backName = "Temple of Power";
     const front = gameObjectFactory.withId(X).named(frontName).legendary().creature(4, 4).colored("Red").params({

@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 import { visibleHandCardPoint } from "./handCardClick.ts";
 
@@ -149,12 +149,16 @@ async function load(page: Page, backend: Backend, scenario: Scenario = "hand") {
   await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) =>
     route.fulfill({ json: { object: "list", total_cards: 0, data: [], has_more: false } }));
-  const marks = LANDMARKS.map(({ x, y, rgb }) =>
-    `<rect x="${(x - MARK_HALF) * ART_WIDTH}" y="${(y - MARK_HALF) * ART_HEIGHT}" width="${2 * MARK_HALF * ART_WIDTH}" height="${2 * MARK_HALF * ART_HEIGHT}" fill="rgb(${rgb.join(",")})"/>`,
-  ).join("");
-  const art = `<rect width="${ART_WIDTH}" height="${ART_HEIGHT}" fill="#283040"/>${marks}`;
+  const arrivalPictures = new Set(Object.values(arrival.face));
   await page.route("https://cards.scryfall.io/**", (route) => {
-    const crop = new URL(route.request().url()).pathname.startsWith("/art_crop/");
+    const requestUrl = route.request().url();
+    const crop = new URL(requestUrl).pathname.startsWith("/art_crop/");
+    // Only the entrant has the expected landmarks. The Plains on top of the
+    // graveyard has the same image dimensions with a different picture.
+    const marks = arrivalPictures.has(requestUrl) ? LANDMARKS.map(({ x, y, rgb }) =>
+      `<rect x="${(x - MARK_HALF) * ART_WIDTH}" y="${(y - MARK_HALF) * ART_HEIGHT}" width="${2 * MARK_HALF * ART_WIDTH}" height="${2 * MARK_HALF * ART_HEIGHT}" fill="rgb(${rgb.join(",")})"/>`,
+    ).join("") : "";
+    const art = `<rect width="${ART_WIDTH}" height="${ART_HEIGHT}" fill="#283040"/>${marks}`;
     const pictureWidth = crop ? ART_WIDTH : 488, pictureHeight = crop ? ART_HEIGHT : 680;
     const picture = crop ? art
       : `<rect width="488" height="680" fill="#18355a"/><g transform="translate(39 78)">${art}</g>`;
@@ -208,7 +212,7 @@ async function load(page: Page, backend: Backend, scenario: Scenario = "hand") {
 
 type Box = { x: number; y: number; w: number; h: number };
 type Sample = { flight: Box; art: Box; cropped: boolean; aspect: number };
-type Probe = { sample?: Sample; released: boolean };
+type Probe = { sample?: Sample; mounted: boolean; released: boolean };
 type ProbeWindow = Window & {
   arrivalProbe?: () => Probe;
   arrivalImages?: HTMLImageElement[];
@@ -265,8 +269,8 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
     };
     observedWindow.arrivalProbe = () => {
       const tile = document.querySelector(`[data-permanent-card="${objectId}"]`);
-      if (!tile) return { released: false };
-      if (getComputedStyle(tile).visibility === "visible") return { released: true };
+      if (!tile) return { mounted: false, released: false };
+      if (getComputedStyle(tile).visibility === "visible") return { mounted: true, released: true };
       const artNode = tile.querySelector("img[data-permanent-art]");
       const art = artNode?.getBoundingClientRect() ?? new DOMRect();
       const target = { x: art.x, y: art.y, w: art.width, h: art.height };
@@ -277,7 +281,7 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
         const mesh = flight.card;
         const origin = canvas.getBoundingClientRect();
         const w = mesh.scale.x, h = mesh.scale.y;
-        return { released: false, sample: { art: target,
+        return { mounted: true, released: false, sample: { art: target,
           flight: bounds(origin.left + mesh.position.x, origin.top - mesh.position.y, w, h, mesh.rotation.z),
           aspect: w / h,
           cropped: mesh.material.uniforms.uFrontCenter.value.y !== 0.5,
@@ -295,12 +299,12 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
           const offset = matrix.transformPoint({ x: (l - r) / 2, y: (top - b) / 2, w: 0 });
           const w = (parseFloat(node.style.width) - l - r) * Math.hypot(matrix.a, matrix.b);
           const h = (parseFloat(node.style.height) - top - b) * Math.hypot(matrix.c, matrix.d);
-          return { released: false, sample: { art: target, aspect: w / h, cropped: clip !== undefined,
+          return { mounted: true, released: false, sample: { art: target, aspect: w / h, cropped: clip !== undefined,
             flight: bounds(rect.x + rect.width / 2 + offset.x, rect.y + rect.height / 2 + offset.y,
               w, h, Math.atan2(matrix.b, matrix.a)) } };
         }
       }
-      return { released: false };
+      return { mounted: true, released: false };
     };
   }, { backend, objectId });
 }
@@ -316,6 +320,17 @@ function alignsWithArt(sample: Sample) {
   // even at a 2x faster pace that's 4% * 16/40 = 1.6% residual squash.
   return centeredOnArt(sample) && (["w", "h"] as const).every((size) =>
     Math.abs(flight[size] - art[size]) < 1 + 0.02 * art[size]);
+}
+
+async function captureFlightArt(cdp: CDPSession, { flight }: Sample): Promise<string> {
+  const { x, y, w, h } = flight;
+  const left = Math.ceil(x), top = Math.ceil(y);
+  // Capture the compositor directly while the animation clock is paused.
+  const { data } = await cdp.send("Page.captureScreenshot", {
+    format: "png", captureBeyondViewport: false,
+    clip: { x: left, y: top, width: Math.floor(x + w) - left, height: Math.floor(y + h) - top, scale: 1 },
+  });
+  return data;
 }
 
 async function expectArtPixels(page: Page, png: string, art: Box) {
@@ -382,14 +397,7 @@ for (const backend of ["classic", "webgl"] as const) {
       if (!sample) return false;
       let png: string | undefined;
       if (sample.cropped && alignsWithArt(sample)) {
-        // Clip to the flight's art box, not the tile's: the press scales it.
-        const { x, y, w, h } = sample.flight;
-        const left = Math.ceil(x), top = Math.ceil(y);
-        // Capture the compositor directly; Playwright's screenshot preparation can wait for rAF.
-        ({ data: png } = await cdp.send("Page.captureScreenshot", {
-          format: "png", captureBeyondViewport: false,
-          clip: { x: left, y: top, width: Math.floor(x + w) - left, height: Math.floor(y + h) - top, scale: 1 },
-        }));
+        png = await captureFlightArt(cdp, sample);
         expect((await probe()).released, "the tile must stay veiled during capture").toBe(false);
       }
       captured.last = sample;
@@ -421,6 +429,7 @@ for (const backend of ["classic", "webgl"] as const) {
       await expect(pile).toBeVisible();
       if (zone === "Graveyard") await expect(pile.getByRole("img", { name: "Plains" })).toBeVisible();
       await observe(page, backend, ARRIVAL);
+      const cdp = zone === "Graveyard" ? await page.context().newCDPSession(page) : undefined;
       let proceed = resolve;
       if (zone === "Library") {
         await resolve.click();
@@ -450,8 +459,13 @@ for (const backend of ["classic", "webgl"] as const) {
         // Let the input clock catch up without stepping the flight clock or dispatching an event.
         await expect.poll(() => page.evaluate(() => new PointerEvent("pointerdown").timeStamp >= performance.now()),
           { message: "a real press must not predate the displayed Resolve offer" }).toBe(true);
-        const box = (await resolve.boundingBox())!;
-        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        const point = await resolve.evaluate((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          const center = { x: x + width / 2, y: y + height / 2 };
+          return button.contains(document.elementFromPoint(center.x, center.y)) ? center : null;
+        });
+        expect(point, "the pointer must hit the displayed Resolve button").not.toBeNull();
+        await page.mouse.click(point!.x, point!.y);
       } else {
         await proceed.click({ force: true });
       }
@@ -459,18 +473,27 @@ for (const backend of ["classic", "webgl"] as const) {
       let first: Sample | undefined;
       let last: Sample | undefined;
       let peakAspect = 0;
+      let arrivalMounted = false;
+      let captured: { png: string; art: Box } | undefined;
       try {
         await expect.poll(async () => {
           await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
           await page.clock.runFor(FRAME_MS);
-          const { sample, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
+          const { sample, mounted, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
+          arrivalMounted ||= mounted;
           if (sample) {
             first ??= sample;
             last = sample;
             if (sample.cropped && centeredOnArt(sample)) peakAspect = Math.max(peakAspect, sample.aspect);
+            if (cdp && !captured && sample.cropped && alignsWithArt(sample)) {
+              captured = { png: await captureFlightArt(cdp, sample), art: sample.art };
+              const afterCapture = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
+              expect(afterCapture.released, "the flight picture must come from a veiled frame").toBe(false);
+            }
           }
-          return released;
-        }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
+          return { arrivalMounted, released };
+        }, { intervals: [20], message: "the action must commit the arrival and the flight must release its tile" })
+          .toEqual({ arrivalMounted: true, released: true });
       } catch (failure) {
         // Keep the assertions and timing intact; only extra evidence on timeout.
         const diagnosis = await page.evaluate((objectId) => {
@@ -515,7 +538,8 @@ for (const backend of ["classic", "webgl"] as const) {
         const probe = await page.evaluate(() => (window as ProbeWindow).arrivalProbe?.());
         const pollError = failure instanceof Error ? failure.message : String(failure);
         throw new Error(
-          `${backend} ${scenario}: landing tile was not released; poll=${pollError} probe=${JSON.stringify(probe)} ` +
+          `${backend} ${scenario}: ${arrivalMounted ? "landing tile was not released" : "the action never committed the arrival"}; ` +
+          `poll=${pollError} probe=${JSON.stringify(probe)} ` +
           `samples=${JSON.stringify({ first: first ?? null, last: last ?? null })} dom=${JSON.stringify(diagnosis)}`,
         );
       }
@@ -526,6 +550,10 @@ for (const backend of ["classic", "webgl"] as const) {
       expect(last?.cropped, "the last veiled frame must show cropped art").toBe(true);
       expect(alignsWithArt(last!), `last flight and tile art boxes: ${JSON.stringify(last)}`).toBe(true);
       expect(peakAspect, "the crop must press at touchdown then relax before release").toBeGreaterThan(last!.aspect * 1.01);
+      if (cdp) {
+        expect(captured, "the veiled graveyard flight must paint Llanowar Elves artwork").toBeDefined();
+        await expectArtPixels(page, captured!.png, captured!.art);
+      }
       const tile = page.locator(`[data-permanent-card="${ARRIVAL}"]`);
       await expect(tile.locator("img[data-permanent-art]")).toBeVisible();
     });
