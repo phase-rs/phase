@@ -623,6 +623,7 @@ mod will_of_the_abzan_target_opponents_each;
 mod willie_lumpkin_cant_attack;
 mod windfall_greatest_discard_aggregate;
 mod winding_way_reveal_partition_2931;
+mod winds_of_abandon_overload;
 mod winnowing;
 mod wise_mothman_milled_trigger;
 mod wise_mothman_target_distinctness;
