@@ -5,10 +5,10 @@
 //! pairings it had immediately before it left (its last known information) once
 //! it has left, for candidates still in that combat role.
 //!
-//! Every printed card is built from its verbatim Oracle text (a synthetic one
-//! says so where it is declared), and every step runs through the public
-//! pipeline: real `DeclareAttackers` / `DeclareBlockers` / `PassPriority` /
-//! `CastSpell` / `ActivateAbility` actions.
+//! Every printed card is built from its verbatim Oracle text, sometimes without
+//! its reminder text (a synthetic one says so where it is declared), and every
+//! step runs through the public pipeline: real `DeclareAttackers` /
+//! `DeclareBlockers` / `PassPriority` / `CastSpell` / `ActivateAbility` actions.
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
