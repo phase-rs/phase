@@ -1054,6 +1054,7 @@ async function runAction(
           // ordinary arrival.
           skipPileArrivals: result.delivery !== undefined
             && !skipsDrawMotion() && usePreferencesStore.getState().vfxQuality !== "minimal",
+          delivery: result.delivery,
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
     const steps = normalized ?? [];

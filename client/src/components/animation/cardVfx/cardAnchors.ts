@@ -479,6 +479,12 @@ export function onScreen(el: HTMLElement): boolean {
   return rectOnScreen(el.getBoundingClientRect());
 }
 
+/** Whether any part of `el` shows through its scrollports and the window: a
+ *  drawer copy can be laid out inside the window but wholly clipped away. */
+export function showsThroughScrollport(el: HTMLElement): boolean {
+  return visibleCardFraction(el.getBoundingClientRect(), scrollportClip(el)) > 0;
+}
+
 export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;

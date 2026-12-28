@@ -1,5 +1,5 @@
 import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
-import type { GameEvent, GameState, ObjectId, ReportedLife } from "../adapter/types";
+import type { GameEvent, GameState, ObjectId, ReportedLife, SubmitResult } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, PositionSnapshot, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
@@ -154,6 +154,9 @@ interface NormalizeEventsOptions {
   /** A reply whose `delivery` moved the board on takes the ordinary arrival
    *  presentation instead of a commit-landed pile flight. */
   skipPileArrivals?: boolean;
+  /** The reply's delivery disposition, carried on each pile-arrival marker so
+   *  only an explicitly advanced arrival may omit its presented receipt. */
+  delivery?: SubmitResult["delivery"];
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
@@ -1605,7 +1608,10 @@ export function normalizeEvents(
         && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after, options.positions);
         if (pose) {
-          effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };
+          effect.pileArrival = {
+            from: pose, index: pileArrivals.length, size: 0,
+            ...(options?.delivery && { delivery: options.delivery }),
+          };
           pileArrivals.push(effect.pileArrival);
           effect.boardFlightPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
           effect.duration = 0;

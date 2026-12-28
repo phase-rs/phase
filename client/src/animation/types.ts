@@ -1,4 +1,4 @@
-import type { GameEvent, GameState, Zone } from "../adapter/types";
+import type { GameEvent, GameState, SubmitResult, Zone } from "../adapter/types";
 import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
 import type { QuietRemovalTiming } from "./quietRemoval.ts";
@@ -89,8 +89,10 @@ export interface StepEffect {
   quietRemovalPacing?: number;
   /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
   boardFlightPacing?: number;
-  /** Pre-commit pile pose and this arrival's slot across the update. */
-  pileArrival?: { from: CardPose; index: number; size: number };
+  /** Pre-commit pile pose and this arrival's slot across the update.
+   *  `delivery` is the reply's delivery fact, carried so only an explicitly
+   *  advanced arrival may omit its presented receipt. */
+  pileArrival?: { from: CardPose; index: number; size: number; delivery?: SubmitResult["delivery"] };
   /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
   targetsIllegalPacing?: number;
   /** Presentation-only pace of an activated permanent's copy to the stack. */

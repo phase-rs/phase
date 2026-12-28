@@ -1,6 +1,6 @@
 import {
   battlefieldSummary, boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow,
-  sourceElement, viewportCardPose, type CardPose,
+  showsThroughScrollport, sourceElement, viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { arrivalArtAim } from "../arrivalArt.ts";
@@ -110,8 +110,24 @@ export const presentBoardFlight = (
     const object = game?.objects[objectId];
     return object?.zone === route.to && (incarnation == null || (object.incarnation ?? 0) === incarnation);
   };
+  const arrived = post?.objects[objectId];
+  const newTravel = context.cardVfx.available && !still;
+  const pileFlight = newTravel && pileArrival !== undefined;
+  const viewer = pileFlight ? getPlayerId() : undefined;
+  const perspective = pileFlight ? getPerspectivePlayerId() : undefined;
+  // One validity guard for a timely or delayed New pile flight: a later
+  // same-incarnation commit that withdraws the face or visibility cancels it.
+  const sameArrival: BoardArcRequest["stillThere"] = (game) => {
+    const object = game?.objects[objectId];
+    return !!arrived && !!object && stillThere(game) && getPlayerId() === viewer && getPerspectivePlayerId() === perspective
+      && object.controller === arrived.controller && object.display_visible_to_viewer === arrived.display_visible_to_viewer
+      && object.face_down === arrived.face_down && object.flipped === arrived.flipped && object.transformed === arrived.transformed
+      && object.name === arrived.name && object.printed_ref?.oracle_id === arrived.printed_ref?.oracle_id
+      && object.printed_ref?.face_name === arrived.printed_ref?.face_name;
+  };
+  const arrivalGuard: BoardArcRequest["stillThere"] = pileFlight ? sameArrival : stillThere;
   const accepts: BoardArcRequest["accepts"] = (game, presentedEvents) =>
-    game === post && !!presentedEvents?.has(event) && stillThere(game);
+    game === post && !!presentedEvents?.has(event) && arrivalGuard(game);
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
@@ -130,7 +146,7 @@ export const presentBoardFlight = (
       launchPlacement: placementAtLaunch,
       ...(waitForAim && { waitForAim }),
       accepts,
-      stillThere,
+      stillThere: arrivalGuard,
       ...admission,
       onSettled: () => {
         // A host that refuses the flight (hidden tab, motion off, speed 0,
@@ -143,14 +159,15 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
-    // A still arrival paints only the committed card's ring. An advanced reply
-    // may not carry this event in presentedEvents, so the post-event snapshot
-    // and stamped incarnation authorize the ring; it never travels or shows a face.
+    // A still arrival paints only the committed card's ring. Only an explicitly
+    // advanced still pile arrival may omit its presented receipt; every other
+    // landing requires the original event (and stamped incarnation) to authorize
+    // the ring; it never travels or shows a face.
+    const advancedArrival = pileArrival?.delivery === "advanced";
     const acceptedAtCommit: BoardArcRequest["accepts"] = (game, presentedEvents) =>
-      still ? game === post && stillThere(game) : accepts(game, presentedEvents);
+      still && advancedArrival ? game === post && arrivalGuard(game) : accepts(game, presentedEvents);
     // New flies onto a joined pile's or folded row's own card tile; a summary
     // button or a drawer surface keeps Classic's burst.
-    const newTravel = context.cardVfx.available && !still;
     const drawerSelector = '[data-battlefield-drawer], [role="dialog"]';
     const isFoldedSurface = (surface: HTMLElement) =>
       surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
@@ -170,11 +187,16 @@ export const presentBoardFlight = (
       const inline = incarnation == null ? null : findTurnTile({ id: objectId, incarnation });
       return inline && inline.offsetWidth > 0 && !inline.closest(drawerSelector) ? inline : null;
     };
-    // The drawer portal covers its inline copy without unmounting it.
-    const visibleArrivalSurface = (): HTMLElement | null =>
-      drawerPermanentSurface(objectId) ?? inlineArrivalSurface() ?? battlefieldSummary(objectId);
+    // The drawer portal covers its inline copy without unmounting it. A drawer
+    // copy wholly clipped by its scrollport is not an eligible cue surface and
+    // must not fall back to the inline copy behind the portal.
+    const visibleArrivalSurface = (): HTMLElement | null => {
+      const drawer = drawerPermanentSurface(objectId);
+      if (drawer) return showsThroughScrollport(drawer) ? drawer : null;
+      return inlineArrivalSurface() ?? battlefieldSummary(objectId);
+    };
     const arrive = (surface: HTMLElement, commit = useGameStore.getState(), admission?: BoardArcAdmission): boolean => {
-      const pose = viewportCardPose(surface);
+      const pose = surface.closest(drawerSelector) && !showsThroughScrollport(surface) ? null : viewportCardPose(surface);
       const { gameState, presentedEvents } = commit;
       if (!pose || context.presentationLifetime?.aborted || !acceptedAtCommit(gameState, presentedEvents)) {
         releaseVeil?.();
@@ -216,7 +238,7 @@ export const presentBoardFlight = (
       let artStillAimed = artAim !== undefined;
       let cued = false;
       return launch(() => {
-        if (context.presentationLifetime?.aborted || !(admission?.stillThere ?? stillThere)(useGameStore.getState().gameState)) {
+        if (context.presentationLifetime?.aborted || !(admission?.stillThere ?? arrivalGuard)(useGameStore.getState().gameState)) {
           artStillAimed = false;
           return null;
         }
@@ -226,7 +248,7 @@ export const presentBoardFlight = (
         // The close is tied to the original art tile. Do not restart it after
         // re-aiming, even if the original tile is still attached.
         artStillAimed &&= pose !== null && live === surface && hasOwnArtSurface(surface);
-        if (fallback && !cued && onScreen(live)) {
+        if (fallback && !cued && showsThroughScrollport(live)) {
           cued = true;
           flashCardArrival(live, spec.pace, snapshotSeq, context.presentationLifetime);
         }
@@ -243,17 +265,6 @@ export const presentBoardFlight = (
       if (!context.presentationLifetime?.aborted && acceptedAtCommit(commit.gameState, commit.presentedEvents)
         && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
-    const viewer = newTravel && pileArrival ? getPlayerId() : undefined;
-    const perspective = newTravel && pileArrival ? getPerspectivePlayerId() : undefined;
-    const arrived = post?.objects[objectId];
-    const sameArrival: BoardArcRequest["stillThere"] = (game) => {
-      const object = game?.objects[objectId];
-      return !!arrived && !!object && stillThere(game) && getPlayerId() === viewer && getPerspectivePlayerId() === perspective
-        && object.controller === arrived.controller && object.display_visible_to_viewer === arrived.display_visible_to_viewer
-        && object.face_down === arrived.face_down && object.flipped === arrived.flipped && object.transformed === arrived.transformed
-        && object.name === arrived.name && object.printed_ref?.oracle_id === arrived.printed_ref?.oracle_id
-        && object.printed_ref?.face_name === arrived.printed_ref?.face_name;
-    };
     // A covered card may never mount its own node. The original commit receipt
     // still authorizes its event; a newer committed board can only admit and aim
     // the flight if it still shows that occurrence to the same viewer.
@@ -274,6 +285,8 @@ export const presentBoardFlight = (
         if (surface && !usesClassicFallback(surface)
           && (admission || surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface))
           && arrive(surface, commit, admission)) return;
+        const drawer = drawerPermanentSurface(objectId);
+        if (drawer && !showsThroughScrollport(drawer)) return;
       }
       refused(commit);
     } : undefined;
@@ -287,7 +300,9 @@ export const presentBoardFlight = (
         return;
       }
       if (refused && usesClassicFallback(destination)) {
-        refused();
+        // A New pile flight does not fall back to a concealed inline/Classic
+        // burst when the drawer's own copy is clipped out of its scrollport.
+        if (!newTravel || showsThroughScrollport(destination)) refused();
         return;
       }
       arrive(destination);
