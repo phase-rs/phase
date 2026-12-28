@@ -1335,7 +1335,7 @@ fn bind_transient_effect(
             }
         }
         // TriggeringSource is handled via early short-circuit to avoid target propagation bugs.
-        // CR 730.3c: the parent's chain set as its finder reads it: the members,
+        // CR 731.3c: the parent's chain set as its finder reads it: the members,
         // then the components this reader finds (D2, D7).
         Some(TargetFilter::ParentTarget) if ability.targets.is_empty() => {
             let tracked = state

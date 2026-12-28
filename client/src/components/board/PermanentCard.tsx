@@ -35,6 +35,7 @@ import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedH
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
 import { useFacePhasing } from "../../animation/phasingCues.ts";
+import { useControlGlow } from "../../animation/controlGlow.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -404,6 +405,9 @@ export const PermanentCard = memo(function PermanentCard({
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const packed = (coveredIds?.length ?? 0) > 1 ||
+    (countBadge !== "fan" && (countBadge?.kind === "pile" || countBadge?.kind === "row-total"));
+  const controlGlow = useControlGlow(packed ? undefined : objectId);
   const sleeve = useObjectBack(objectId);
   const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
@@ -1533,7 +1537,7 @@ export const PermanentCard = memo(function PermanentCard({
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
-              // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+              // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
               // counter unboundedly — render ∞ instead of the (still-finite) real count.
               const unbounded = isUnbounded(row);
               return (
@@ -1745,7 +1749,7 @@ export const PermanentCard = memo(function PermanentCard({
           <span aria-hidden>⧉</span>
         </button>
       )}
-
+      {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
     </motion.div>
   );
   if (!countBadge || countBadge === "fan") return face;

@@ -1,5 +1,5 @@
 //! Fall from Favor: the untap restriction names the enchanted creature's
-//! current controller, and CR 725.5 makes it inactive while no one is monarch.
+//! current controller, and CR 726.5 makes it inactive while no one is monarch.
 
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;

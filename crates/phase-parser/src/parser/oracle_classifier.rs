@@ -54,7 +54,7 @@ pub(crate) fn is_one_time_boon_grant_line(lower: &str) -> bool {
 }
 
 /// CR 603.1: `When`/`Whenever`/`At` are the printed templating for triggered
-/// abilities. CR 701.27e adds one more head that is a triggered ability without
+/// abilities. CR 701.27f adds one more head that is a triggered ability without
 /// using those words — `As ⟨this permanent⟩ transforms into ⟨name⟩, …` — and
 /// `parse_as_transforms_into_keyword` is narrow enough (it peeks the whole
 /// event head) that no CR 614.1c `As … enters …` replacement, `As long as …`
@@ -613,7 +613,7 @@ const STATIC_PREFIX_PATTERNS: &[&str] = &[
     "enchanted ",
     "equipped ",
     "you control enchanted ",
-    // CR 613.1b + CR 725.5: Fealty to the Realm — "The monarch controls
+    // CR 613.1b + CR 726.5: Fealty to the Realm — "The monarch controls
     // enchanted creature." Routes the designation-anchored control static to
     // `parse_static_line` (sibling of the Control Magic prefix above).
     "the monarch controls enchanted ",

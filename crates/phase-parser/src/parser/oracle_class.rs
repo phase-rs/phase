@@ -56,7 +56,7 @@ pub(crate) fn parse_class_level_line(line: &str) -> Option<(u8, String)> {
     Some((n as u8, cost_text.to_string()))
 }
 
-/// CR 716: Parse Class enchantment Oracle text into level-gated abilities.
+/// CR 717: Parse Class enchantment Oracle text into level-gated abilities.
 ///
 /// Splits the Oracle text into level sections by detecting "{cost}: Level N" lines,
 /// then parses each section's ability lines through existing machinery and wraps
@@ -152,12 +152,12 @@ pub(crate) fn parse_class_oracle_text(
                     // CR 602.1a: the activation cost, everything before the colon.
                     cost: Some(parse_activation_cost(cost_text)),
                     description: Some(description.clone()),
-                    // CR 602.1b + CR 716.2a: "[Cost]: Level N" means "Activate
+                    // CR 602.1b + CR 717.2a: "[Cost]: Level N" means "Activate
                     // only if this Class is level N-1 and only as a sorcery"
                     // (CR 602.5d supplies the sorcery-speed timing). The vec is
                     // applied verbatim, so it is built in the order the
                     // hand-built site pushed them — which is the REVERSE of the
-                    // order CR 716.2a states them in. That order is a
+                    // order CR 717.2a states them in. That order is a
                     // pre-existing property of this site, preserved here rather
                     // than quietly changed inside a byte-identical conversion.
                     activation_restrictions: vec![
@@ -232,7 +232,7 @@ pub(crate) fn parse_class_oracle_text(
                     Some(PrintedTriggerIndex::placeholder()),
                     &mut ParseContext::default(),
                 );
-                // CR 716.2a: Gate continuous triggers at levels > 1.
+                // CR 717.2a: Gate continuous triggers at levels > 1.
                 if section.level > 1 {
                     for trigger in &mut triggers {
                         wrap_trigger_with_class_level(trigger, section.level);
@@ -297,7 +297,7 @@ pub(crate) fn parse_class_oracle_text(
             // Replacement patterns
             if is_replacement_pattern(&lower) {
                 if let Some(mut rep_def) = parse_replacement_line(line, card_name) {
-                    // CR 716.2a: Gate Level > 1 replacement effects on the
+                    // CR 717.2a: Gate Level > 1 replacement effects on the
                     // source Class being at that level. Mirrors the static
                     // wrapping above (line 184). Without this, level-3
                     // replacements (Innkeeper's Talent "put twice that many
@@ -315,7 +315,7 @@ pub(crate) fn parse_class_oracle_text(
                 // NOTE: the CR 611.2a resolution-install lift the two general
                 // line dispatchers apply here (`oracle.rs`, `oracle_dispatch.rs`)
                 // is deliberately absent. A Class section's replacement is
-                // level-gated by `wrap_replacement_with_class_level` (CR 716.2a),
+                // level-gated by `wrap_replacement_with_class_level` (CR 717.2a),
                 // and an install `Effect` has nowhere to carry that gate — a lift
                 // here would silently drop it. No Class card prints a windowed
                 // replacement clause, so the gap costs no coverage.
@@ -509,7 +509,7 @@ fn parse_class_level_trigger(
     })
 }
 
-/// CR 716.2a: Gate a Class-level trigger's intervening-if on the source Class
+/// CR 717.2a: Gate a Class-level trigger's intervening-if on the source Class
 /// being at `level` or higher. If the trigger already carries a condition
 /// (e.g. a printed intervening-if like "if a modified creature died under
 /// your control this turn"), compose both predicates with And instead of
@@ -542,7 +542,7 @@ fn wrap_static_with_class_level(mut static_def: StaticDefinition, level: u8) -> 
     static_def
 }
 
-/// CR 716.2a: Gate a Class-level replacement on the source Class being at
+/// CR 717.2a: Gate a Class-level replacement on the source Class being at
 /// `level` or higher. If the replacement already carries a condition, compose
 /// both predicates so neither the printed restriction nor the Class level gate
 /// is lost.
@@ -567,7 +567,7 @@ mod tests {
     use crate::types::phase::Phase;
     use crate::types::triggers::TriggerMode;
 
-    /// CR 716.2a: A level-3+ trigger that already carries a printed
+    /// CR 717.2a: A level-3+ trigger that already carries a printed
     /// intervening-if ("if a modified creature died under your control this
     /// turn") must keep BOTH the printed condition and the level gate. Before
     /// this fix, `parse_class_oracle_text` unconditionally overwrote
@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    /// CR 707.9a + CR 716.2a: A Class-level trigger body using "becomes a copy
+    /// CR 707.9a + CR 717.2a: A Class-level trigger body using "becomes a copy
     /// of <X>, except <pronoun> has this ability" must resolve
     /// `RetainPrintedTriggerFromSource { source_trigger_index: <N> }` to `<N>` =
     /// the trigger's index in the card's full printed-trigger list.

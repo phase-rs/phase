@@ -414,7 +414,7 @@ fn a_released_save_loads_without_the_exile_clause_of_the_departed_permanent() {
     murder_after_loading(NIGHT_SAVE, "Lord of the Ulvenwald");
 }
 
-/// CR 611.2b + CR 712.18. P1's Spider-Woman, Secret Agent ("Flash. When Spider-Woman enters, tap
+/// CR 611.2b + CR 712.15. P1's Spider-Woman, Secret Agent ("Flash. When Spider-Woman enters, tap
 /// target creature an opponent controls. That creature can't become untapped for as long as you
 /// control Spider-Woman.") locks P0's Delver of Secrets ("At the beginning of your upkeep, look
 /// at the top card of your library. You may reveal that card. If an instant or sorcery card is

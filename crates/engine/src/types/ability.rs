@@ -2761,7 +2761,7 @@ pub struct SpellContext {
     /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
     /// also clears the copies stamped on the chain's branches) to record
     /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
-    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 734.1: an
     /// announcement that is undone records and narrates nothing). A copy of a spell is created
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
@@ -2840,7 +2840,7 @@ pub struct SpellContext {
     /// into runtime resolution for keyword-specific events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_tag: Option<AbilityTag>,
-    /// CR 701.27f: The source permanent's transformation generation captured
+    /// CR 701.27g: The source permanent's transformation generation captured
     /// when an activated or triggered ability was put onto the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_transformation_count: Option<u32>,
@@ -6596,7 +6596,7 @@ impl ResolvedAbility {
         self.set_trigger_source_recursive(context);
     }
 
-    /// CR 701.27f: Propagate the source's captured transformation generation
+    /// CR 701.27g: Propagate the source's captured transformation generation
     /// through every branch of an activated or triggered ability.
     pub fn set_source_transformation_count_recursive(&mut self, count: Option<u32>) {
         self.context.source_transformation_count = count;

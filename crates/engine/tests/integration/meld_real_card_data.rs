@@ -1,4 +1,4 @@
-//! CR 701.42a + CR 712.4: meld resolves against the real card-data export.
+//! CR 701.42a + CR 713.1: meld resolves against the real card-data export.
 //!
 //! MTGJSON publishes a meld pair as three single-face groups; the loader
 //! regroups each front with its combined back so the export carries the
@@ -138,7 +138,7 @@ fn gisela_and_bruna_meld_into_brisela_with_real_card_data() {
         "neither card is left behind in exile"
     );
 
-    // CR 712.4b: the melded permanent presents the combined card's own printed
+    // CR 713.1b: the melded permanent presents the combined card's own printed
     // identity — not a front's copy of it — which is what its image resolves from.
     let combined_oracle = db
         .get_face_by_name(BRISELA)

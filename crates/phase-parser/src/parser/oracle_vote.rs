@@ -21,7 +21,7 @@
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use crate::parser::oracle_nom::primitives::{
-    parse_number, parse_period_sentence, scan_preceded, scan_split_at_phrase,
+    parse_number, parse_period_sentence, parse_verb, scan_preceded, scan_split_at_phrase,
 };
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_while1};
@@ -29,9 +29,10 @@ use nom::combinator::{map, opt, success, value};
 use nom::Parser;
 
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChoiceType, ContinuousModification, ControllerRef, Duration,
-    Effect, PlayerFilter, QuantityExpr, QuantityRef, StaticDefinition, SubAbilityLink,
-    TargetFilter, TieResolution, VoteSubject, VoteTally, VoteVisibility, VoterScope,
+    effect_bound_filter_matches, AbilityDefinition, AbilityKind, CardTypeSetSource, ChoiceType,
+    ContinuousModification, ControllerRef, Duration, Effect, PlayerFilter, QuantityExpr,
+    QuantityRef, StaticDefinition, SubAbilityLink, TargetFilter, TieResolution,
+    TrackedAnaphorSource, VoteSubject, VoteTally, VoteVisibility, VoterScope,
 };
 use crate::types::keywords::Keyword;
 use crate::types::zones::{EtbTapState, Zone};
@@ -175,6 +176,12 @@ pub(crate) fn parse_vote_block_ir(
         // Once every choice has its body, the remaining text is parsed as the post-vote continuation.
         if slots.iter().all(Option::is_some) {
             break;
+        }
+        let after_then = skip_sequence_word(walk);
+        if after_then.len() != walk.len()
+            && starts_vote_outcome(read_sentence(after_then).0, &choices)
+        {
+            walk = after_then;
         }
         // CR 701.38 (Council's dilemma) + CR 608.2c: conjoined dual-suffix
         // clause — "Each [subject] [verb-A] for each <a> vote and [verb-B] for
@@ -664,7 +671,8 @@ type VoteChoiceSlot = (usize, Lowered<AbilityDefinition>);
 /// are joined by `and`, so the single-suffix / random-setup path (Truth or
 /// Consequences) is left to `parse_vote_for_each_suffix_clause`.
 ///
-/// The shared subject text ("Each opponent ") is prepended to every conjunct so
+/// With no shared subject, require controller imperatives of unit magnitude.
+/// Otherwise the shared subject ("Each opponent ") is prepended to every conjunct so
 /// `parse_effect_chain_with_context` derives a uniform `player_scope` (mirroring
 /// the single-clause path). Each conjunct's count slot is bound to
 /// `QuantityRef::VoteCount { choice_index }` scaled by its per-unit magnitude.
@@ -676,13 +684,13 @@ fn parse_conjoined_suffix_clauses<'a>(
     choices: &[String],
     kind: AbilityKind,
 ) -> Option<(&'a str, Vec<VoteChoiceSlot>)> {
-    let (sentence, rest) = read_sentence(input);
+    let (sentence, mut rest) = read_sentence(input);
     // Peel the shared subject prefix.
-    let subj_res: nom::IResult<&str, &str, OracleError<'_>> = alt((
+    let subj_res: OracleResult<'_, Option<&str>> = opt(alt((
         tag_no_case("each opponent "),
         tag_no_case("each other player "),
         tag_no_case("each player "),
-    ))
+    )))
     .parse(sentence);
     let (after_subject, subject) = subj_res.ok()?;
 
@@ -697,34 +705,299 @@ fn parse_conjoined_suffix_clauses<'a>(
         if head.is_empty() {
             return None;
         }
-        // Rebuild the conjunct with the shared subject so the chain parser
-        // derives `player_scope` uniformly, then bind the scaled vote count.
-        let conjunct_text = format!("{subject}{head}");
-        let mut parsed = parse_effect_chain_with_context_and_provenance(
-            &conjunct_text,
-            kind,
-            &mut ParseContext::default(),
-        );
+        let tail = tail.trim_start();
+        let next = if tail.is_empty() {
+            if pairs.is_empty() {
+                return None;
+            }
+            None
+        } else {
+            Some(
+                tag_no_case::<_, _, OracleError<'_>>("and ")
+                    .parse(tail)
+                    .ok()?
+                    .0
+                    .trim_start(),
+            )
+        };
+        if subject.is_none() {
+            let lower = head.to_lowercase();
+            let (_, verb) = parse_verb(&lower).ok()?;
+            if super::oracle_effect::normalize_verb_token(verb) != verb {
+                return None;
+            }
+        }
+        let conjunct_text = format!("{}{head}", subject.unwrap_or_default());
+        let mut parsed = if tail.is_empty() && subject.is_none() {
+            let (after, parsed) = parse_suffix_body(&conjunct_text, "", rest, choices, kind)?;
+            rest = after;
+            parsed
+        } else {
+            parse_effect_chain_with_context_and_provenance(
+                &conjunct_text,
+                kind,
+                &mut ParseContext::default(),
+            )
+        };
+        if subject.is_none()
+            && (parsed.value.player_scope.is_some()
+                || super::oracle::has_unimplemented(&parsed.value)
+                || !matches!(
+                    parsed.value.effect.count_expr(),
+                    Some(QuantityExpr::Fixed { value: 1 })
+                ))
+        {
+            return None;
+        }
         bind_vote_count_aggregate(&mut parsed.value, idx)?;
         pairs.push((idx, parsed));
-
-        let tail = tail.trim_start();
-        if tail.is_empty() {
-            break;
-        }
-        // Require an " and " connector between conjuncts.
-        let conn: nom::IResult<&str, (), OracleError<'_>> =
-            value((), tag_no_case("and ")).parse(tail);
-        let (after_and, ()) = conn.ok()?;
-        remaining = after_and.trim_start();
-    }
-
-    // Conjoined shape requires ≥2 suffixes; one suffix is the single-suffix
-    // path's job.
-    if pairs.len() < 2 {
-        return None;
+        let Some(after_and) = next else { break };
+        remaining = after_and;
     }
     Some((rest, pairs))
+}
+
+/// CR 608.2c + CR 701.17c: a suffix owns instructions that read its
+/// affected objects. A source-linked exile read additionally needs an exile
+/// producer. An event amount alone cannot identify a set of cards.
+fn reads_suffix_result(producer: &Effect, reader: &Effect) -> bool {
+    let exile = super::oracle_effect::chain_clause_is_exile_producer(producer);
+    let tracked = super::oracle_effect::publishes_tracked_set_from_resolution(producer)
+        || matches!(producer, Effect::Mill { .. });
+    if (tracked && effect_bound_filter_matches(reader, TargetFilter::references_tracked_set))
+        || (exile && effect_bound_filter_matches(reader, TargetFilter::references_exiled_by_source))
+    {
+        return true;
+    }
+    let mut reads = false;
+    reader.for_each_quantity_expr(&mut |expr| {
+        reads |= expr.any_ref(&mut |qty| match qty {
+            QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. } => tracked,
+            QuantityRef::CardsExiledBySource { .. } => exile,
+            QuantityRef::ObjectCount { filter } => {
+                (tracked && filter.references_tracked_set())
+                    || (exile && filter.references_exiled_by_source())
+            }
+            QuantityRef::PropertyAggregate(aggregate) => match aggregate.source() {
+                CardTypeSetSource::TrackedSet {
+                    set: TrackedAnaphorSource::ChainSet,
+                    ..
+                } => tracked,
+                CardTypeSetSource::ExiledBySource => exile,
+                CardTypeSetSource::TrackedSet {
+                    set: TrackedAnaphorSource::TriggeringBatch,
+                    ..
+                }
+                | CardTypeSetSource::Zone { .. }
+                | CardTypeSetSource::Objects { .. }
+                | CardTypeSetSource::TurnJournal { .. }
+                | CardTypeSetSource::TargetedObjects { .. }
+                | CardTypeSetSource::AnyOf { .. } => false,
+            },
+            QuantityRef::InstructionResultAmount { .. }
+            | QuantityRef::HandSize { .. }
+            | QuantityRef::LifeTotal { .. }
+            | QuantityRef::GraveyardSize { .. }
+            | QuantityRef::LifeAboveStarting
+            | QuantityRef::StartingLifeTotal { .. }
+            | QuantityRef::StartingDeckSize { .. }
+            | QuantityRef::TriggeringDiscoverValue
+            | QuantityRef::TriggeringScryLookCount
+            | QuantityRef::TriggeringScryBottomCount
+            | QuantityRef::ObjectCountDistinct { .. }
+            | QuantityRef::ObjectCountBySharedQuality { .. }
+            | QuantityRef::PlayerCount { .. }
+            | QuantityRef::CountersOn { .. }
+            | QuantityRef::CountersOnObjects { .. }
+            | QuantityRef::PlayerCounter { .. }
+            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::Variable { .. }
+            | QuantityRef::Power { .. }
+            | QuantityRef::BasePower { .. }
+            | QuantityRef::Intensity { .. }
+            | QuantityRef::Toughness { .. }
+            | QuantityRef::ObjectManaValue { .. }
+            | QuantityRef::TargetObjectManaValue { .. }
+            | QuantityRef::ObjectColorCount { .. }
+            | QuantityRef::ObjectNameWordCount { .. }
+            | QuantityRef::NameStickerLetterCount { .. }
+            | QuantityRef::ObjectTypelineComponentCount { .. }
+            | QuantityRef::ManaSymbolsInManaCost { .. }
+            | QuantityRef::SelfManaValue
+            | QuantityRef::ControlledByEachPlayer { .. }
+            | QuantityRef::TargetZoneCardCount { .. }
+            | QuantityRef::Devotion { .. }
+            | QuantityRef::DistinctCardTypes { .. }
+            | QuantityRef::SharedCardTypes { .. }
+            | QuantityRef::DistinctSubtypes { .. }
+            | QuantityRef::DeployedBossCount
+            | QuantityRef::ExiledCardPower { .. }
+            | QuantityRef::ZoneCardCount { .. }
+            | QuantityRef::BasicLandTypeCount { .. }
+            | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::PreviousEffectAmount { .. }
+            | QuantityRef::PreviousEffectCount
+            | QuantityRef::LifeLost { .. }
+            | QuantityRef::PartySize { .. }
+            | QuantityRef::UnspentMana { .. }
+            | QuantityRef::Speed { .. }
+            | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { .. }
+            | QuantityRef::EventContextPlayerCount { .. }
+            | QuantityRef::AttachmentsOnLeavingObject { .. }
+            | QuantityRef::EventContextSourceCostX
+            | QuantityRef::EventContextSourceModesChosen
+            | QuantityRef::SpellsCast { .. }
+            | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
+            | QuantityRef::EnteredThisTurn { .. }
+            | QuantityRef::SacrificedThisTurn { .. }
+            | QuantityRef::CrimesCommittedThisTurn
+            | QuantityRef::RingTemptCount
+            | QuantityRef::EnergyPaidOrLostThisTurn
+            | QuantityRef::BendTypesThisTurn
+            | QuantityRef::LifeGained { .. }
+            | QuantityRef::CardsDrawnThisTurn { .. }
+            | QuantityRef::CardsDrawnLastTurn { .. }
+            | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
+            | QuantityRef::BattlefieldEntriesThisTurn { .. }
+            | QuantityRef::LandsPlayedThisTurn { .. }
+            | QuantityRef::TurnsTaken
+            | QuantityRef::ZoneChangeCountThisTurn { .. }
+            | QuantityRef::ZoneChangeAggregateThisTurn { .. }
+            | QuantityRef::DamageDealtThisTurn { .. }
+            | QuantityRef::NotedNumber
+            | QuantityRef::ChosenNumber
+            | QuantityRef::PlayerChosenNumber { .. }
+            | QuantityRef::AttackedThisTurn { .. }
+            | QuantityRef::DescendedThisTurn
+            | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
+            | QuantityRef::SpellsCastThisGame { .. }
+            | QuantityRef::CardsCycled { .. }
+            | QuantityRef::CounterAddedThisTurn { .. }
+            | QuantityRef::CardsDiscardedThisTurn { .. }
+            | QuantityRef::TokensCreatedThisTurn { .. }
+            | QuantityRef::PlayerActionsThisTurn { .. }
+            | QuantityRef::DungeonsCompleted
+            | QuantityRef::CostXPaid
+            | QuantityRef::KickerCount
+            | QuantityRef::AdditionalCostPaymentCount
+            | QuantityRef::AdditionalCostPaymentCountFor { .. }
+            | QuantityRef::CrewHistoryCount { .. }
+            | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::TimesCostPaidThisResolution
+            | QuantityRef::ManaSpentToCast { .. }
+            | QuantityRef::ColorsInCommandersColorIdentity
+            | QuantityRef::CommanderCastFromCommandZoneCount
+            | QuantityRef::CommanderManaValue { .. }
+            | QuantityRef::DistinctColorsAmong { .. }
+            | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::VoteCount { .. }
+            | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. } => false,
+        });
+    });
+    reads
+}
+
+fn starts_vote_outcome(sentence: &str, choices: &[String]) -> bool {
+    let sentence = skip_sequence_word(sentence);
+    parse_for_each_vote_clause(sentence, choices).is_some()
+        || parse_each_class_clause(sentence, choices).is_some()
+        || parse_aggregate_tally_clause(sentence, choices).is_some()
+        || scan_preceded(sentence, |i| parse_for_each_vote_suffix(i, choices)).is_some()
+}
+
+fn skip_sequence_word(input: &str) -> &str {
+    tag_no_case::<_, _, OracleError<'_>>("then ")
+        .parse(input)
+        .map_or(input, |(rest, _)| rest)
+}
+
+/// CR 701.38b + CR 608.2c: remove just the tally binder. Reparse the
+/// complete candidate so anaphors and history are lowered with their producer.
+/// Never swallow an independent sibling just because an earlier link reads
+/// the result.
+fn parse_suffix_body<'a>(
+    head: &str,
+    tail: &str,
+    mut rest: &'a str,
+    choices: &[String],
+    kind: AbilityKind,
+) -> Option<(&'a str, Lowered<AbilityDefinition>)> {
+    let mut body = head.to_owned();
+    if !tail.is_empty() {
+        let (following, _) = alt((
+            tag_no_case::<_, _, OracleError<'_>>(", then "),
+            tag_no_case(" then "),
+            tag_no_case(", and then "),
+        ))
+        .parse(tail)
+        .ok()?;
+        if following.trim().is_empty() || starts_vote_outcome(following, choices) {
+            return None;
+        }
+        body.push_str(", then ");
+        body.push_str(following);
+    }
+    let parse = |text: &str| {
+        parse_effect_chain_with_context_and_provenance(text, kind, &mut ParseContext::default())
+    };
+    let mut parsed = parse(&body);
+    if !tail.is_empty() && !owns_suffix_chain(&parsed.value) {
+        return None;
+    }
+    while !rest.is_empty() {
+        let (sentence, after) = read_sentence(rest);
+        if starts_vote_outcome(sentence, choices) {
+            break;
+        }
+        body.push_str(". ");
+        body.push_str(sentence);
+        let candidate = parse(&body);
+        let previous = suffix_followers(&parsed.value).count();
+        // A per-result loop (e.g. "For each card drawn this way") cannot
+        // become an unconditional post-vote instruction. Nor may a failed
+        // count binding push a dependent instruction outside the ballot.
+        let dependent = suffix_followers(&candidate.value)
+            .skip(previous)
+            .any(|node| {
+                node.repeat_for.is_some()
+                    || reads_suffix_result(&candidate.value.effect, &node.effect)
+            });
+        if !dependent {
+            if tag_no_case::<_, _, OracleError<'_>>("for each ")
+                .parse(skip_sequence_word(sentence))
+                .is_ok()
+            {
+                return None;
+            }
+            break;
+        }
+        if !owns_suffix_chain(&candidate.value) {
+            return None;
+        }
+        parsed = candidate;
+        rest = after;
+    }
+    Some((rest, parsed))
+}
+
+fn suffix_followers(root: &AbilityDefinition) -> impl Iterator<Item = &AbilityDefinition> {
+    std::iter::successors(root.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    })
+}
+
+fn owns_suffix_chain(root: &AbilityDefinition) -> bool {
+    matches!(
+        root.effect.count_expr(),
+        Some(QuantityExpr::Fixed { value: 1 })
+    ) && root.player_scope.is_none()
+        && root.sub_ability.is_some()
+        && !super::oracle::has_unimplemented(root)
+        && suffix_followers(root).all(|node| {
+            node.repeat_for.is_none() && reads_suffix_result(&root.effect, &node.effect)
+        })
 }
 
 /// CR 120.1 + CR 701.38: Match a trailing "for each <choice> vote[s]" suffix,
@@ -1349,27 +1622,17 @@ fn parse_vote_for_each_suffix_clause<'a>(
     .parse(input);
     let (after_setup, setup) = setup_res.ok()?;
 
-    // 2. Read the effect sentence and locate the trailing "for each <choice>
-    //    vote" tally at a word boundary; it must be the sentence suffix.
+    // 2. Read the producer and its dependent continuations before binding.
     let (sentence, rest) = read_sentence(after_setup);
     let (head, idx, tail) = scan_preceded(sentence, |i| parse_for_each_vote_suffix(i, choices))?;
-    if !tail.trim().is_empty() {
-        return None;
-    }
     let head = head.trim_end();
     if head.is_empty() {
         return None;
     }
-
-    // 3. Parse the effect head and bind the scaled vote count into its magnitude.
-    //    CR 608.2c: an effect exposing no bindable count slot is a strict-failure
-    //    (fall through via `?`) rather than a silent mis-parse — mirrors the
-    //    prefix aggregate clause.
-    let mut parsed =
-        parse_effect_chain_with_context_and_provenance(head, kind, &mut ParseContext::default());
+    let (rest, mut parsed) = parse_suffix_body(head, tail, rest, choices, kind)?;
     bind_vote_count_aggregate(&mut parsed.value, idx)?;
 
-    // 4. When a random "choose <player>" setup was hoisted to wrap the Vote, the
+    // 3. When a random "choose <player>" setup was hoisted to wrap the Vote, the
     //    "that player" anaphor (lowered to TriggeringPlayer) refers to the
     //    persisted chosen player; retarget it so the damage resolves against that
     //    choice (CR 608.2c + CR 120.1).
@@ -1515,9 +1778,272 @@ fn split_choices(input: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
+pub(super) const FATEFUL_TEMPEST: &str =
+    "Council's dilemma — Starting with you, each player votes for past or present. \
+     You mill a card for each past vote, then Fateful Tempest deals damage to each opponent \
+     equal to the total mana value of cards milled this way. Exile the top card of your library \
+     for each present vote. Until the end of your next turn, you may play the exiled cards.";
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::ability::{TargetFilter, TypedFilter};
+
+    fn votes(choice_index: u32) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::VoteCount { choice_index },
+        }
+    }
+
+    fn assert_aggregate_slots<'a>(
+        def: &'a AbilityDefinition,
+        labels: [&str; 2],
+    ) -> &'a [Box<AbilityDefinition>] {
+        let Effect::Vote {
+            choices,
+            starting_with: ControllerRef::You,
+            voter_scope: VoterScope::AllPlayers,
+            tally_mode: VoteTally::PerVote,
+            visibility: VoteVisibility::Open,
+            subject: VoteSubject::Named,
+            per_choice_effect,
+        } = &*def.effect
+        else {
+            panic!("expected an open vote starting with you: {def:?}")
+        };
+        assert_eq!(choices.as_slice(), labels);
+        assert!(def.player_scope.is_none() && def.sub_ability.is_none());
+        assert_eq!(per_choice_effect.len(), 2);
+        for (i, slot) in per_choice_effect.iter().enumerate() {
+            assert!(slot.player_scope.is_none() && slot.repeat_for.is_none());
+            assert_eq!(slot.effect.count_expr(), Some(&votes(i as u32)));
+        }
+        per_choice_effect
+    }
+
+    // SHAPE: CR 608.2c + CR 701.17c: the sum reads the whole mill result.
+    #[test]
+    fn fateful_tempest_keeps_each_result_reader_in_its_slot() {
+        use crate::types::ability::{AggregateFunction, CardPlayMode, ObjectProperty, PlayerScope};
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            FATEFUL_TEMPEST,
+            "Fateful Tempest",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [def] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability: {:?}", parsed.abilities)
+        };
+        let slots = assert_aggregate_slots(def, ["past", "present"]);
+        assert!(matches!(
+            *slots[0].effect,
+            Effect::Mill {
+                target: TargetFilter::Controller,
+                destination: Zone::Graveyard,
+                ..
+            }
+        ));
+        let damage = slots[0].sub_ability.as_deref().expect("past damage");
+        assert!(matches!(&*damage.effect, Effect::DamageEachPlayer {
+            player_filter: PlayerFilter::Opponent, damage_source: None,
+            amount: QuantityExpr::Ref { qty: QuantityRef::PropertyAggregate(sum) }
+        } if sum.function() == AggregateFunction::Sum && sum.property() == ObjectProperty::ManaValue && matches!(sum.source(),CardTypeSetSource::TrackedSet { set: TrackedAnaphorSource::ChainSet, .. })));
+        assert!(matches!(
+            *slots[1].effect,
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                ..
+            }
+        ));
+        let permission = slots[1].sub_ability.as_deref().expect("present permission");
+        assert!(matches!(
+            *permission.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ExiledBySource,
+                mode: CardPlayMode::Play,
+                without_paying_mana_cost: false,
+                duration: Some(Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller
+                }),
+                ..
+            }
+        ));
+        for follower in [damage, permission] {
+            assert!(
+                follower.sub_ability.is_none()
+                    && follower.repeat_for.is_none()
+                    && follower.player_scope.is_none()
+            );
+        }
+    }
+
+    // SHAPE: CR 701.38a: the trigger owns the ballot, not a player distribution.
+    #[test]
+    fn lieutenants_etb_keeps_two_controller_imperatives() {
+        use crate::types::{ability::PtValue, counter::CounterType, mana::ManaColor};
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Council's dilemma — When this creature enters, starting with you, each player votes for strength or numbers. Put a +1/+1 counter on this creature for each strength vote and create a 1/1 white Soldier creature token for each numbers vote.",
+            "Lieutenants of the Guard", &[], &["Creature".into()], &["Human".into(),"Soldier".into()]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("expected one ETB trigger")
+        };
+        assert_eq!(
+            trigger.mode,
+            crate::types::triggers::TriggerMode::ChangesZone
+        );
+        assert_eq!(trigger.destination, Some(Zone::Battlefield));
+        let slots = assert_aggregate_slots(
+            trigger.execute.as_deref().expect("ETB body"),
+            ["strength", "numbers"],
+        );
+        assert!(slots.iter().all(|slot| slot.sub_ability.is_none()));
+        assert!(matches!(
+            *slots[0].effect,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&*slots[1].effect, Effect::Token { name, types, power: PtValue::Fixed(1), toughness: PtValue::Fixed(1), colors, owner: TargetFilter::Controller, .. }
+            if name == "Soldier" && types.as_slice() == ["Creature","Soldier"] && colors.as_slice() == [ManaColor::White])
+        );
+    }
+
+    #[test]
+    fn suffix_requires_a_dependent_tail_and_unit_imperatives() {
+        // Fateful Tempest prints only ", then " and a suffix-counted exile.
+        // Vary the connector and use a prefix-counted draw to check where the
+        // dependent damage stops and the next outcome begins.
+        let opener = "Starting with you, each player votes for past or present.";
+        for connector in [", then ", " then ", ", and then "] {
+            let text = format!("{opener} You mill a card for each past vote{connector}~ deals damage to each opponent equal to the total mana value of cards milled this way. Then for each present vote, draw a card.");
+            let def =
+                parse_vote_block(&text, AbilityKind::Spell).expect("sequence and next outcome");
+            assert_eq!(chain(&per_choice(&def)[0]).len(), 2);
+            assert!(matches!(*per_choice(&def)[1].effect, Effect::Draw { .. }));
+        }
+        // Deliberately invalid variants of Fateful Tempest and Lieutenants
+        // of the Guard isolate unrelated tails, repeated labels, nonunit
+        // counts and explicit subjects that the printed lines never supply.
+        for body in [
+            "You mill a card for each past vote, then draw a card. Draw a card for each present vote.",
+            "You mill a card for each past vote. Draw a card. Draw a card for each present vote.",
+            "You mill two cards for each past vote, then ~ deals damage to each opponent equal to the total mana value of cards milled this way. Draw a card for each present vote.",
+            "Draw a card for each past vote and draw a card for each past vote.",
+            "Draw two cards for each past vote and draw a card for each present vote.",
+            "You draw a card for each past vote and draw a card for each present vote.",
+            "Draw a card for each past vote and each opponent draws a card for each present vote.",
+        ] {
+            assert!(parse_vote_block(&format!("{opener} {body}"),AbilityKind::Spell).is_none(),"{body}");
+        }
+    }
+
+    #[test]
+    fn conjoined_exile_owns_permission_but_not_unconditional_draw() {
+        // Fateful Tempest is the only printed top-card exile per vote. It has
+        // separate sentences and ends at the permission. Combine its exile
+        // with a Lieutenants of the Guard-style conjunction and append an
+        // independent draw to probe both boundaries of the permission.
+        let def = parse_vote_block("Starting with you, each player votes for past or present. Draw a card for each past vote and exile the top card of your library for each present vote. Until the end of your next turn, you may play the exiled cards. Draw a card.", AbilityKind::Spell).unwrap();
+        let slots = per_choice(&def);
+        assert!(matches!(*slots[0].effect, Effect::Draw { .. }));
+        assert!(slots[0].sub_ability.is_none());
+        assert!(matches!(*slots[1].effect, Effect::ExileTop { .. }));
+        let permission = slots[1].sub_ability.as_deref().unwrap();
+        assert!(matches!(
+            *permission.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ExiledBySource,
+                ..
+            }
+        ));
+        assert!(permission.sub_ability.is_none());
+        assert!(matches!(
+            *def.sub_ability.unwrap().effect,
+            Effect::Draw { .. }
+        ));
+    }
+
+    #[test]
+    fn messenger_jays_and_selvalas_stampede_stay_unsupported() {
+        let jays = "starting with you, each player votes for feather or quill. Put a +1/+1 counter on ~ for each feather vote and draw a card for each quill vote.";
+        let head = parse_vote_block(jays, AbilityKind::Spell).expect("both imperatives");
+        assert_aggregate_slots(&head, ["feather", "quill"]);
+        assert!(parse_vote_block(
+            &format!("{jays} For each card drawn this way, discard a card."),
+            AbilityKind::Spell
+        )
+        .is_none());
+        let stampede = "Starting with you, each player votes for wild or free. Reveal cards from the top of your library until you reveal a creature card for each wild vote. Put those creature cards onto the battlefield, then shuffle the rest into your library. You may put a permanent card from your hand onto the battlefield for each free vote.";
+        assert!(parse_vote_block(stampede, AbilityKind::Spell).is_none());
+    }
+
+    #[test]
+    fn orchard_elemental_preserves_scaled_suffixes() {
+        let def = parse_vote_block("starting with you, each player votes for sprout or harvest. Put two +1/+1 counters on ~ for each sprout vote. You gain 3 life for each harvest vote.", AbilityKind::Spell).unwrap();
+        assert!(
+            matches!(&*def.effect, Effect::Vote { choices, tally_mode: VoteTally::PerVote, .. } if choices.as_slice() == ["sprout","harvest"])
+        );
+        let slots = per_choice(&def);
+        assert!(matches!(
+            *slots[0].effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                ..
+            }
+        ));
+        assert!(matches!(*slots[1].effect, Effect::GainLife { .. }));
+        assert_eq!(slots[0].effect.count_expr(), Some(&votes(0).scaled_by(2)));
+        assert_eq!(slots[1].effect.count_expr(), Some(&votes(1).scaled_by(3)));
+        assert!(slots
+            .iter()
+            .all(|s| s.sub_ability.is_none() && s.player_scope.is_none()));
+    }
+
+    #[test]
+    fn zndrsplts_judgment_preserves_controller_labels() {
+        let def = parse_vote_block("For each player, choose friend or foe. Each friend creates a token that's a copy of a creature they control. Each foe returns a creature they control to its owner's hand.", AbilityKind::Spell).unwrap();
+        assert!(
+            matches!(&*def.effect, Effect::Vote { choices, voter_scope: VoterScope::ControllerLabels, .. } if choices.as_slice() == ["friend","foe"])
+        );
+        let slots = per_choice(&def);
+        assert!(matches!(*slots[0].effect, Effect::CopyTokenOf { .. }));
+        assert!(matches!(*slots[1].effect, Effect::Bounce { .. }));
+        for (index, slot) in slots.iter().enumerate() {
+            assert_eq!(
+                slot.player_scope,
+                Some(PlayerFilter::VotedFor {
+                    choice_index: index as u32
+                })
+            );
+            assert!(
+                matches!(slot.effect.target_filter(), Some(TargetFilter::Typed(t)) if t.controller == Some(ControllerRef::ScopedPlayer))
+            );
+        }
+    }
+
+    #[test]
+    fn elrond_and_felothar_keep_unsupported_instructions_in_place() {
+        let elrond = parse_vote_block(r#"each player secretly votes for fellowship or aid, then those votes are revealed. For each fellowship vote, the voter chooses a creature they control. You gain control of each creature chosen this way, and they gain "This creature can't attack its owner." Then for each aid vote, put a +1/+1 counter on each creature you control."#,AbilityKind::Spell).unwrap();
+        assert!(matches!(
+            *per_choice(&elrond)[0].effect,
+            Effect::Unimplemented { .. }
+        ));
+        assert!(matches!(
+            *per_choice(&elrond)[1].effect,
+            Effect::PutCounterAll { .. }
+        ));
+        let felothar = parse_vote_block("starting with you, each player votes for war or peace. For each war vote, put a +1/+1 counter on ~. For each peace vote, you draw a card and lose 1 life. ~ attacks a player who voted for war this turn each combat if able.",AbilityKind::Spell).unwrap();
+        assert_eq!(chain(&per_choice(&felothar)[1]).len(), 2);
+        assert!(matches!(
+            *felothar.sub_ability.unwrap().effect,
+            Effect::Unimplemented { .. }
+        ));
+    }
 
     #[test]
     fn parses_tivit_vote_block() {
@@ -1546,6 +2072,11 @@ mod tests {
                 // VotedFor scope (they fan out per-vote, not per-voter).
                 assert!(per_choice_effect[0].player_scope.is_none());
                 assert!(per_choice_effect[1].player_scope.is_none());
+                assert!(per_choice_effect.iter().all(|s| s.sub_ability.is_none()));
+                assert_eq!(
+                    per_choice_effect[1].effect.count_expr(),
+                    Some(&QuantityExpr::Fixed { value: 1 })
+                );
             }
             other => panic!("expected Vote, got {:?}", other),
         }
@@ -1573,6 +2104,10 @@ mod tests {
     #[test]
     fn vote_trailing_sentence_after_final_clause_resolves_after_the_ballot() {
         let def = parse_vote_block(EXPROPRIATE_BLOCK, AbilityKind::Spell).expect("vote parses");
+        assert!(matches!(
+            *per_choice(&def)[0].effect,
+            Effect::ExtraTurn { .. }
+        ));
         let money = chain(&per_choice(&def)[1]);
         assert!(
             matches!(*money[0].effect, Effect::ChooseFromZone { .. })
@@ -1747,6 +2282,14 @@ mod tests {
                         label
                     );
                 };
+                assert!(
+                    matches!(&*per_choice_effect[0].effect, Effect::Token { name, .. } if name == "Treasure")
+                );
+                assert!(
+                    matches!(&*per_choice_effect[1].effect, Effect::Token { name, .. } if name == "Citizen")
+                );
+                assert!(matches!(*per_choice_effect[2].effect, Effect::Draw { .. }));
+                assert!(per_choice_effect.iter().all(|slot| chain(slot).len() == 2));
                 assert_distributed(0, "money");
                 assert_distributed(1, "friends");
                 assert_distributed(2, "secrets");
@@ -1890,6 +2433,9 @@ mod tests {
                 assert_eq!(voter_scope, VoterScope::AllPlayers);
                 assert_eq!(per_choice_effect.len(), 2);
 
+                assert!(per_choice_effect
+                    .iter()
+                    .all(|slot| slot.player_scope.is_none() && slot.sub_ability.is_none()));
                 // profit → "create Treasure tokens", count = 2 × VoteCount{0}
                 // (the "twice" multiplier scales the profit tally). scaled_by(2)
                 // wraps the dynamic ref in Multiply.
@@ -2680,14 +3226,30 @@ mod tests {
         let def = parse_vote_block(text, AbilityKind::Spell).expect("secret vote parses");
         // The random "choose an opponent" setup wraps the Vote in an
         // Effect::Choose; the Vote itself carries the secret visibility.
-        let vote = match &*def.effect {
-            Effect::Choose { .. } => def
-                .sub_ability
-                .as_ref()
-                .map(|s| s.effect.as_ref())
-                .expect("vote nested under the random Choose setup"),
-            other => other,
-        };
+        assert!(matches!(
+            *def.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Opponent { .. },
+                selection: crate::types::ability::TargetSelectionMode::Random,
+                persist: true,
+                ..
+            }
+        ));
+        let ballot = def
+            .sub_ability
+            .as_deref()
+            .expect("vote under random choice");
+        let slots = per_choice(ballot);
+        assert_eq!(slots[0].effect.count_expr(), Some(&votes(0)));
+        assert_eq!(slots[1].effect.count_expr(), Some(&votes(1).scaled_by(3)));
+        assert!(matches!(
+            *slots[1].effect,
+            Effect::DealDamage {
+                target: TargetFilter::SourceChosenPlayer,
+                ..
+            }
+        ));
+        let vote = &*ballot.effect;
         match vote {
             Effect::Vote {
                 choices,
@@ -2896,6 +3458,13 @@ mod tests {
                     }),
                     "death sacrifice count must be VoteCount{{death}}, not Fixed{{1}}"
                 );
+                assert!(matches!(
+                    *per_choice_effect[1].effect,
+                    Effect::Discard { .. }
+                ));
+                assert!(per_choice_effect
+                    .iter()
+                    .all(|slot| slot.sub_ability.is_none()));
                 // taxes (idx 1): Discard, count VoteCount{1}, scoped to opponents.
                 assert_eq!(
                     per_choice_effect[1].player_scope,

@@ -753,6 +753,26 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
+.control-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 0 2px currentColor, 0 0 14px 5px currentColor;
+  animation: control-glow ease-out;
+}
+@keyframes control-glow {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Copies can carry even frozen inline paint from the live mark. */
+:is([data-card-swing-surface], [data-combat-strike], .card-turn-copy) .control-glow {
+  display: none !important;
+}
+
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. Live marks,
    such as a target outline, are seen above the copy. */

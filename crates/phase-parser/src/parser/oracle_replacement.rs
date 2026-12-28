@@ -244,7 +244,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- "~ enters prepared." ---
-    // CR 722.3a: "enters prepared" gives the entering permanent the prepared
+    // CR 723.3a: "enters prepared" gives the entering permanent the prepared
     // designation as part of the entry event, not through a triggered ability.
     if let Some(def) = parse_enters_prepared(&norm_lower, &text) {
         return Some(def);
@@ -8194,7 +8194,7 @@ fn replacement_condition_from_static(
             GatePolarity::OnlyIf => Some(ReplacementCondition::HasMaxSpeed),
             GatePolarity::Unless => None,
         },
-        // CR 725.1 + CR 301.5a + CR 719.3b: read live by the static-condition authority.
+        // CR 726.1 + CR 301.5a + CR 720.3b: read live by the static-condition authority.
         condition @ (StaticCondition::IsMonarch { .. }
         | StaticCondition::SourceIsEquipped
         | StaticCondition::SourceIsSolved) => match polarity {

@@ -2973,7 +2973,7 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
     );
 }
 
-/// CR 730.3c: a recovered payment is a second executable state. Its pinned
+/// CR 731.3c: a recovered payment is a second executable state. Its pinned
 /// boundary cannot supply a merge departure that its live proposal does not own.
 #[test]
 fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
