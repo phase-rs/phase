@@ -138,59 +138,75 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
+    // A still arrival paints only the committed card's ring. An advanced reply
+    // may not carry this event in presentedEvents, so the post-event snapshot
+    // and stamped incarnation authorize the ring; it never travels or shows a face.
+    const acceptedAtCommit: BoardArcRequest["accepts"] = (game, presentedEvents) =>
+      still ? game === post && stillThere(game) : accepts(game, presentedEvents);
     const refused = pileArrival ? (commit = useGameStore.getState()) => {
-      if (!context.presentationLifetime?.aborted && accepts(commit.gameState, commit.presentedEvents)
+      if (!context.presentationLifetime?.aborted && acceptedAtCommit(commit.gameState, commit.presentedEvents)
         && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
-    const arrive = (surface: HTMLElement) => {
-      const pose = viewportCardPose(surface);
-      const { gameState, presentedEvents } = useGameStore.getState();
-      if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
-        releaseVeil?.();
-        return;
-      }
-      if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
-      else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
-      else {
-        let alone = true;
-        for (const other of presentedEvents ?? []) {
-          if (((other.type === "ZoneChanged" && other.data.to === "Battlefield") || other.type === "TokenCreated")
-            && other.data.object_id !== objectId) {
-            alone = false;
-            break;
-          }
-        }
-        const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
-          && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
-        // A joined pile or a sibling's tile is not this card's own slot: it does not borrow its art.
-        const sharedSurface = pileArrival && (surface.dataset.permanentCard !== String(objectId)
-          || surface.hasAttribute("data-grouped-ids"));
-        const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
-          ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
-        launch(() => viewportCardPose(surface), artAim);
-      }
-    };
     // New flies onto a joined pile's or folded row's own card tile; a summary
     // button or a drawer surface keeps Classic's burst.
     const newTravel = context.cardVfx.available && !still;
+    // A claimed surface and an unclaimed representative must agree on where
+    // Classic keeps its burst: a drawer copy, summary tile or folded/grouped row.
+    const usesClassicFallback = (surface: HTMLElement): boolean => {
+      const drawer = surface.closest('[data-battlefield-drawer], [role="dialog"]') !== null
+        || drawerPermanentSurface(objectId) !== null;
+      const folded = surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
+      return newTravel
+        ? drawer || surface.dataset.permanentCard === undefined
+        : drawer || folded || surface.dataset.groupedIds?.trim().includes(" ") === true;
+    };
+    const arrive = (surface: HTMLElement): boolean => {
+      const pose = viewportCardPose(surface);
+      const { gameState, presentedEvents } = useGameStore.getState();
+      if (!pose || context.presentationLifetime?.aborted || !acceptedAtCommit(gameState, presentedEvents)) {
+        releaseVeil?.();
+        return false;
+      }
+      if (still) {
+        flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
+        return true;
+      }
+      if (spec.arrivalOnly || !from) {
+        playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
+        return true;
+      }
+      let alone = true;
+      for (const other of presentedEvents ?? []) {
+        if (((other.type === "ZoneChanged" && other.data.to === "Battlefield") || other.type === "TokenCreated")
+          && other.data.object_id !== objectId) {
+          alone = false;
+          break;
+        }
+      }
+      const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
+        && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
+      // A joined pile or a sibling's tile is not this card's own slot: it does not borrow its art.
+      const sharedSurface = pileArrival && (surface.dataset.permanentCard !== String(objectId)
+        || surface.hasAttribute("data-grouped-ids"));
+      const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
+        ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
+      return launch(() => viewportCardPose(surface), artAim);
+    };
     // A grouped or folded card may never mount its own node: New still flies it
-    // to the tile standing in for it, where Classic keeps its burst.
+    // to the tile standing in for it, where Classic keeps its burst. If the
+    // representative cannot take the flight (a later commit superseded the
+    // captured one), fall through to the captured commit's validated Classic cue.
     const unclaimed = refused ? (commit: GameStore) => {
       const surface = permanentSurface(objectId);
-      if (newTravel && surface && viewportCardPose(surface)
-        && !surface.closest('[data-battlefield-drawer], [role="dialog"]')
+      const represented = surface !== null
         && (surface.hasAttribute("data-grouped-ids")
-          || surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null)) return arrive(surface);
+          || surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null);
+      if (newTravel && surface && represented && viewportCardPose(surface)
+        && !usesClassicFallback(surface) && arrive(surface)) return;
       refused(commit);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      if (refused) {
-        const drawer = surface.closest("[data-battlefield-drawer]") !== null || drawerPermanentSurface(objectId) !== null;
-        const folded = surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
-        if (newTravel
-          ? drawer || surface.dataset.permanentCard === undefined
-          : drawer || folded || surface.dataset.groupedIds?.trim().includes(" ") === true) return refused();
-      }
+      if (refused && usesClassicFallback(surface)) return refused();
       arrive(surface);
     }, releaseVeil, unclaimed);
     if (!registered) releaseVeil?.();
