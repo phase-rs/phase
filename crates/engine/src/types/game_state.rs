@@ -644,7 +644,15 @@ mod ability_usage_key_map {
             parts.next(),
         )
         else {
-            return Err(format!("invalid ability usage key: {raw}"));
+            // Versions before the current encoding wrote exactly `objectId_index`.
+            let is_index_key = raw.split_once('_').is_some_and(|(object_id, index)| {
+                object_id.parse::<u64>().is_ok() && index.parse::<usize>().is_ok()
+            });
+            return Err(if is_index_key {
+                format!("RESTORE_INCOMPATIBLE_ABILITY_USAGE_KEY: this saved game is from an older version that counted ability uses by position: invalid ability usage key: {raw}")
+            } else {
+                format!("invalid ability usage key: {raw}")
+            });
         };
         let source = source
             .parse::<u64>()
@@ -71790,7 +71798,8 @@ mod tests {
             let error = serde_json::from_value::<PersistedGameState>(persisted)
                 .expect_err("persisted restore must reject legacy usage keys");
             assert!(
-                error.to_string().contains("invalid ability usage key"),
+                error.to_string().contains("invalid ability usage key")
+                    && is_incompatible_save_refusal(&error.to_string()),
                 "expected legacy-key rejection, got {error}"
             );
         }
