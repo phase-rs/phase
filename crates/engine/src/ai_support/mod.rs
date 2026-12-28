@@ -9,6 +9,7 @@ mod copy;
 mod evoke;
 pub mod filter;
 mod land_development;
+mod land_return;
 mod payment_continuation;
 mod payment_surplus;
 mod prospective_mana;
@@ -84,6 +85,7 @@ pub use land_development::analyze_land_plays_with_work;
 pub use land_development::{
     analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
 };
+pub use land_return::{mandatory_land_return_prompt, LandReturnOption, LandReturnPrompt};
 pub use payment_continuation::{
     classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
     witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,

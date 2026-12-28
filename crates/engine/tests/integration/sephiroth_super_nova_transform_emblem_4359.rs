@@ -170,7 +170,10 @@ fn sephiroth_fourth_resolution_transform_grants_functioning_super_nova_emblem() 
         runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seph, 1))
+            .get(&engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: seph,
+                ability_index: 1,
+            })
             .copied(),
         Some(3),
         "reach guard: ledger must read 3 after three resolutions"
@@ -286,7 +289,10 @@ fn sephiroth_super_nova_emblem_goes_to_the_controller_not_the_owner() {
         runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seph, 1))
+            .get(&engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: seph,
+                ability_index: 1,
+            })
             .copied(),
         Some(3),
         "reach guard: ledger must read 3 before the control change"
