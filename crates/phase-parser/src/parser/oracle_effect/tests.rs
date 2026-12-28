@@ -124969,6 +124969,8 @@ fn token_attack_requirement_shape() {
         ("Rotted Ones, Lay Siege", "Scheme", "When you set this scheme in motion, for each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
     ] {
         let face = parse_named_face(text, name, &[ty]);
+        // "If able" is the requirement itself, not a dropped condition.
+        assert!(face.parse_warnings.is_empty(), "{name}: {:?}", face.parse_warnings);
         let def = face
             .abilities
             .iter()

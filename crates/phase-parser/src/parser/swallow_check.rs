@@ -5675,6 +5675,10 @@ fn detect_condition_if(
                 | Effect::RollDie { .. }
                 | Effect::ForceBlock { .. }
                 | Effect::ForceAttack { .. }
+                | Effect::Token {
+                    attack_requirement: Some(_),
+                    ..
+                }
         )
     }) {
         return;
