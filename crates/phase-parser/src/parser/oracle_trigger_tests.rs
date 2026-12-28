@@ -15,7 +15,7 @@ use crate::types::ability::{
     ActivationRestriction, AggregateFunction, AttackSubject, BounceSelection, CardSelectionMode,
     CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoAttackerScope, CoinFlipRun,
     CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
-    CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
+    CopyRetargetPermission, CopyTargetReferent, CountScope, CounterTransferMode, DamageAmountScope,
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
     DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
     EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
@@ -28623,6 +28623,69 @@ fn trigger_zada_targets_only_self() {
         }
     } else {
         panic!("expected Or filter, got {valid_card:?}");
+    }
+}
+
+// CR 115.9c + CR 603.5 + CR 707.10e: One distinct creature, then a resolution choice.
+#[test]
+fn ivy_specified_copy_shape() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever a player casts a spell that targets only a single creature other than Ivy, you may copy that spell. The copy targets Ivy. (A copy of an Aura spell becomes a token.)",
+        "Ivy, Gleeful Spellthief",
+        &["Flying".into()],
+        &["Creature".into()],
+        &["Faerie".into(), "Rogue".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger")
+    };
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    assert!(trigger.optional && trigger.valid_target.is_none());
+    let mut other = TypedFilter::creature();
+    other.properties.push(FilterProp::Another);
+    let mut card = TypedFilter::new(TypeFilter::Card);
+    card.properties = vec![
+        FilterProp::TargetsOnly {
+            filter: Box::new(TargetFilter::Typed(other)),
+        },
+        FilterProp::HasSingleTarget,
+    ];
+    assert_eq!(trigger.valid_card, Some(TargetFilter::Typed(card)));
+    let execute = trigger.execute.as_deref().unwrap();
+    assert_eq!(execute.kind, AbilityKind::Spell);
+    assert!(execute.optional && execute.repeat_for.is_none() && execute.sub_ability.is_none());
+    assert_eq!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: None,
+            retarget: CopyRetargetPermission::Specified {
+                referent: CopyTargetReferent::SourcePermanent
+            },
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+}
+
+// Frontline Heroism reaches the new recognizer with a destination it must refuse;
+// the other rows pin parses that stop before it.
+#[test]
+fn ivy_neighbours_keep_their_unsupported_destinations() {
+    for (name, text, types, subtypes, keywords, gaps) in [
+        ("Frontline Heroism", "When this enchantment enters, create a 1/1 red Soldier creature token with haste.\nWhenever you cast a spell that targets only a single creature you control, create a 1/1 red Soldier creature token with haste, then copy that spell. The copy targets that token.", &["Enchantment"][..], &[][..], &[][..], 1),
+        ("Beamsplitter Mage", "Whenever you cast an instant or sorcery spell that targets only this creature, if you control one or more other creatures that spell could target, choose one of those creatures. Copy that spell. The copy targets the chosen creature.", &["Creature"][..], &["Vedalken", "Wizard"][..], &[][..], 1),
+        ("Exterminator Magmarch", "Whenever you cast an instant or sorcery spell that targets only a single nonland permanent an opponent controls, if another opponent controls one or more nonland permanents that spell could target, choose one of those permanents. Copy that spell. The copy targets the chosen permanent.\n{1}{B}: Regenerate this creature.", &["Artifact", "Creature"][..], &["Phyrexian", "Construct"][..], &["Regenerate"][..], 1),
+        ("Feather, Radiant Arbiter", "Flying, lifelink\nWhenever you cast a noncreature spell that targets only Feather, you may choose any number of other creatures that spell could target and pay {2} for each of those creatures. If you do, for each of those creatures, copy that spell. The copy targets that creature. (Copies of permanent spells become tokens.)", &["Creature"][..], &["Angel"][..], &["Flying", "Lifelink"][..], 2),
+        ("Zevlor, Elturel Exile", "Haste\n{2}, {T}: When you next cast an instant or sorcery spell that targets only a single opponent or a single permanent an opponent controls this turn, for each other opponent, choose that player or a permanent they control, copy that spell, and the copy targets the chosen player or permanent.", &["Creature"][..], &["Tiefling", "Warrior"][..], &["Haste"][..], 1),
+        ("Blue Ribbon", "When this Equipment enters, ask a person outside the game which creature you control is most deserving of a blue ribbon. Attach this Equipment to that creature.\nEquipped creature has best in show. (Whenever another creature becomes the target of a spell or ability you control, you may copy that spell or ability. If you do, the copy targets this creature.)\nEquip {3}", &["Artifact"][..], &["Equipment"][..], &["Equip"][..], 2),
+    ] {
+        let parsed = parse_oracle_text(
+            text, name, &owned_strings(keywords), &owned_strings(types), &owned_strings(subtypes),
+        );
+        let wire = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(wire.matches("\"Unimplemented\"").count(), gaps, "{name}");
+        assert!(!wire.contains("SourcePermanent"), "{name}");
     }
 }
 
