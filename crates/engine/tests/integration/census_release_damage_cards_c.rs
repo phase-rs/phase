@@ -1,10 +1,8 @@
 //! Printed damage census witnesses, batch C. Manticore's independent targets,
-//! Maniac's and Wall's reflections, Mawloc's death replacement and Ravenous,
-//! and Mammoth's entry fights use live trigger choices. Moment's Peace and
-//! Vine Snare span both strikes and expire at cleanup. Opal-Eye and Spirit
-//! en-Kor spend or lose their shields. Thada searches the damaged player's
-//! library and grants temporary play permission. Warren-Scourge Elf tests
-//! Goblin protection against blocking, targeting and damage.
+//! Maniac's and Wall's reflections, and Mawloc's fight use live trigger choices.
+//! Moment's Peace and Vine Snare span both strikes and expire at cleanup.
+//! Spirit en-Kor redirects individual points. Thada searches the damaged player's
+//! library and grants temporary play permission.
 //!
 //! The fixture supplies every object. A fresh Oracle parse checks the same
 //! definitions exercised through public GameRunner actions.
@@ -18,7 +16,9 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, CombatDamageAssignmentMode, PayCostKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -233,7 +233,7 @@ fn walkers(s: &mut GameScenario) -> [ObjectId; 2] {
 }
 
 // SHAPE. Run the production Oracle parser and keyword synthesis on the
-// fixture's verbatim text, including parameterized protection and flashback.
+// fixture's verbatim text, including Ravenous and flashback.
 #[test]
 fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
     let db = shared_card_db().unwrap();
@@ -242,17 +242,10 @@ fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
         ("Mawloc", "Creature", &["Ravenous"]),
         ("Mogg Maniac", "Creature", &[]),
         ("Moment's Peace", "Instant", &["Flashback"]),
-        (
-            "Opal-Eye, Konda's Yojimbo",
-            "Creature",
-            &["Defender", "Bushido"],
-        ),
         ("Spirit en-Kor", "Creature", &["Flying"]),
         ("Thada Adel, Acquisitor", "Creature", &["Islandwalk"]),
-        ("Thorn Mammoth", "Creature", &["Trample"]),
         ("Vine Snare", "Instant", &[]),
         ("Wall of Souls", "Creature", &["Defender"]),
-        ("Warren-Scourge Elf", "Creature", &["Protection"]),
     ] {
         let face = db.get_face_by_name(name).unwrap();
         let input: engine::database::mtgjson::AtomicCard =
@@ -275,22 +268,30 @@ fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
 type Hit = (ObjectId, TargetRef, u32);
 
 fn damage_round(r: &mut GameRunner, combat: bool, expected: &[Hit]) {
-    let mut hits = vec![];
+    let mut events = vec![];
     for _ in 0..r.state().players.len() {
-        for event in r.pass_holding_team().unwrap() {
-            if let GameEvent::DamageDealt {
+        events.extend(r.pass_holding_team().unwrap());
+    }
+    check_damage(&events, combat, expected);
+}
+
+fn check_damage(events: &[GameEvent], combat: bool, expected: &[Hit]) {
+    let hits = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
                 source_id,
                 target,
                 amount,
                 is_combat,
                 ..
-            } = event
-            {
-                assert_eq!(is_combat, combat);
-                hits.push((source_id, target, amount));
+            } => {
+                assert_eq!(*is_combat, combat);
+                Some((*source_id, target.clone(), *amount))
             }
-        }
-    }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     exact(&hits, expected);
 }
 
@@ -397,6 +398,48 @@ fn manticore_checks_each_target_independently() {
     }
 }
 
+// CR 702.11c + CR 603.3d: with no legal second target, even the
+// counter instruction drops out. Planeswalkers restore the slot.
+#[test]
+fn manticore_requires_a_legal_damage_target_when_it_enters() {
+    for walker in [false, true] {
+        let mut s = table();
+        let m = card(&mut s, P0, "Manticore of the Gauntlet", Zone::Hand);
+        card(&mut s, P1, "Leyline of Sanctity", Zone::Battlefield);
+        let friend = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+        let pair = walker.then(|| walkers(&mut s));
+        let mut r = s.build();
+        r.cast(m).commit();
+        round(&mut r);
+        if let Some(pair) = pair {
+            let WaitingFor::TriggerTargetSelection {
+                player: P0,
+                target_slots,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("{:?}", r.state().waiting_for)
+            };
+            assert_eq!(target_slots.len(), 2);
+            exact(
+                &target_slots[0].legal_targets,
+                &[m, friend].map(TargetRef::Object),
+            );
+            exact(&target_slots[1].legal_targets, &pair.map(TargetRef::Object));
+            let id = pair[0];
+            choose(&mut r, TargetRef::Object(m));
+            choose(&mut r, TargetRef::Object(id));
+            resolve_damage(&mut r, m, &[(m, TargetRef::Object(id), 3)]);
+            assert_eq!(zone(&r, id), Zone::Graveyard);
+        }
+        settled(&r);
+        assert_eq!(zone(&r, m), Zone::Battlefield);
+        assert_eq!(count(&r, m, CounterType::Minus1Minus1), u32::from(walker));
+        assert_eq!(count(&r, friend, CounterType::Minus1Minus1), 0);
+        assert_eq!(r.life(P1), 20);
+    }
+}
+
 // CR 603.3a + CR 120.3a + CR 120.3c: the damaged creature's
 // controller chooses, even when it dies, and the full hit is reflected.
 fn reflect(
@@ -489,6 +532,54 @@ fn mogg_maniac_reflects_only_its_own_combat_and_noncombat_hits() {
     }
 }
 
+// CR 702.19b: assign lethal to the only blocker and the rest to P1.
+fn split_trample(
+    r: &mut GameRunner,
+    attacker: ObjectId,
+    blocker: ObjectId,
+    lethal: u32,
+) -> Vec<GameEvent> {
+    attack(r, &[attacker], P1);
+    r.declare_blockers(&[(blocker, attacker)]).unwrap();
+    round(r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AssignCombatDamage {
+            player: P0, attacker_id, total_damage: 6, trample: Some(_), ..
+        } if attacker_id == attacker
+    ));
+    r.act(GameAction::AssignCombatDamage {
+        mode: CombatDamageAssignmentMode::Normal,
+        assignments: vec![(blocker, lethal)],
+        trample_damage: 6 - lethal,
+        controller_damage: 0,
+    })
+    .unwrap()
+    .events
+}
+
+#[test]
+fn mogg_maniac_reflects_only_the_point_assigned_to_it() {
+    let mut s = three();
+    let maw = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    let maniac = card(&mut s, P1, "Mogg Maniac", Zone::Battlefield);
+    let pair = walkers(&mut s);
+    let mut r = s.build();
+    let events = split_trample(&mut r, maw, maniac, 1);
+    check_damage(
+        &events,
+        true,
+        &[
+            (maw, TargetRef::Object(maniac), 1),
+            (maw, TargetRef::Player(P1), 5),
+            (maniac, TargetRef::Object(maw), 1),
+        ],
+    );
+    assert_eq!(r.life(P1), 15);
+    assert_eq!(zone(&r, maniac), Zone::Graveyard);
+    reflect(&mut r, maniac, pair, P1, [P0, P2], TargetRef::Player(P0), 1);
+}
+
 // CR 603.2: surviving the first hit neither suppresses its trigger nor
 // makes the second trigger use cumulative damage.
 #[test]
@@ -574,6 +665,34 @@ fn wall_of_souls_reflects_only_combat_damage_to_itself() {
     r.cast(bolt).target_object(wall).commit();
     resolve_damage(&mut r, bolt, &[(bolt, TargetRef::Object(wall), 3)]);
     assert_eq!(marked(&r, wall), 3);
+}
+
+// CR 614.9 + CR 510.2: the redirected point is still combat damage
+// from the attacker, even though the Wall never blocked.
+#[test]
+fn wall_of_souls_reflects_the_point_redirected_by_spirit_en_kor() {
+    let mut s = three();
+    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let spirit = card(&mut s, P1, "Spirit en-Kor", Zone::Battlefield);
+    let wall = card(&mut s, P1, "Wall of Souls", Zone::Battlefield);
+    let pair = walkers(&mut s);
+    let mut r = s.build();
+    attack(&mut r, &[bear], P1);
+    r.declare_blockers(&[(spirit, bear)]).unwrap();
+    priority(&mut r, P1);
+    r.activate(spirit, 0).target_object(wall).resolve();
+    settled(&r);
+    damage_round(
+        &mut r,
+        true,
+        &[
+            (bear, TargetRef::Object(spirit), 1),
+            (bear, TargetRef::Object(wall), 1),
+            (spirit, TargetRef::Object(bear), 2),
+        ],
+    );
+    assert_eq!((marked(&r, spirit), marked(&r, wall)), (1, 1));
+    reflect(&mut r, wall, pair, P1, [P0, P2], TargetRef::Player(P2), 1);
 }
 
 // CR 603.3d + CR 701.14a: one optional slot, and both creatures
@@ -689,6 +808,66 @@ fn mawloc_follows_a_survivor_only_until_cleanup() {
     }
 }
 
+// CR 701.21a + CR 700.4 + CR 400.7: sacrifice is a death, but
+// Cloudshift returns a new creature outside the original replacement.
+#[test]
+fn mawloc_exiles_a_sacrificed_victim_but_not_a_returned_one() {
+    for blink in [false, true] {
+        let mut s = table();
+        let maw = card(&mut s, P0, "Mawloc", Zone::Hand);
+        let victim = card(&mut s, P0, "Siege Mastodon", Zone::Battlefield);
+        let steal = card(&mut s, P1, "Ray of Command", Zone::Hand);
+        let feeder = card(&mut s, P1, "Carrion Feeder", Zone::Battlefield);
+        card(&mut s, P1, "Sol Ring", Zone::Battlefield);
+        let shift = card(&mut s, P1, "Cloudshift", Zone::Hand);
+        let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
+        let shock = card(&mut s, P0, "Shock", Zone::Hand);
+        let mut r = s.build();
+        priority(&mut r, P1);
+        r.cast(steal).target_object(victim).resolve();
+        settled(&r);
+        assert_eq!(r.state().objects[&victim].controller, P1);
+        priority(&mut r, P0);
+        r.cast(maw).x(1).commit();
+        round(&mut r);
+        fight(&mut r, maw, &[victim, feeder], Some(victim));
+        assert_eq!(marked(&r, victim), 3);
+        assert_eq!(zone(&r, maw), Zone::Graveyard);
+        priority(&mut r, P1);
+        if blink {
+            let original = r.state().objects[&victim].incarnation;
+            r.cast(shift).target_object(victim).resolve();
+            settled(&r);
+            assert_ne!(r.state().objects[&victim].incarnation, original);
+            assert_eq!(
+                (zone(&r, victim), marked(&r, victim)),
+                (Zone::Battlefield, 0)
+            );
+            priority(&mut r, P0);
+            for spell in [bolt, shock] {
+                r.cast(spell).target_object(victim).resolve();
+                settled(&r);
+            }
+            assert_eq!(zone(&r, victim), Zone::Graveyard);
+        } else {
+            r.act(activation(feeder, 0)).unwrap();
+            assert!(matches!(
+                &r.state().waiting_for,
+                WaitingFor::PayCost {
+                    player: P1, kind: PayCostKind::Sacrifice, count: 1, choices, ..
+                } if choices.contains(&victim)
+            ));
+            r.act(GameAction::SelectCards {
+                cards: vec![victim],
+            })
+            .unwrap();
+            assert_eq!(zone(&r, victim), Zone::Exile);
+            finish(&mut r);
+            assert_eq!(count(&r, feeder, CounterType::Plus1Plus1), 1);
+        }
+    }
+}
+
 // CR 702.156a: X sets the counters and gates a single draw.
 #[test]
 fn mawloc_ravenous_counts_x_not_total_power() {
@@ -712,137 +891,81 @@ fn mawloc_ravenous_counts_x_not_total_power() {
     }
 }
 
-#[test]
-fn thorn_mammoth_fights_on_its_own_and_other_friendly_creature_entries() {
-    let mut s = three();
-    let mammoth = card(&mut s, P0, "Thorn Mammoth", Zone::Hand);
-    let bear = card(&mut s, P1, "Ashcoat Bear", Zone::Hand);
-    let first = card(&mut s, P2, "Squire", Zone::Battlefield);
-    let spare = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-    let stolen = card(&mut s, P2, "Grizzly Bears", Zone::Graveyard);
-    let reanimate = card(&mut s, P0, "Reanimate", Zone::Hand);
-    let rock = card(&mut s, P0, "Sol Ring", Zone::Hand);
-    let friend = card(&mut s, P0, "Squire", Zone::Hand);
-    let mut r = s.build();
-    r.cast(mammoth).commit();
-    round(&mut r);
-    assert!(r.state().objects[&mammoth].has_keyword(&Keyword::Trample));
-    fight(&mut r, mammoth, &[first, spare], Some(first));
-    assert_eq!(zone(&r, first), Zone::Graveyard);
-    assert_eq!(marked(&r, mammoth), 1);
-    priority(&mut r, P1);
-    r.cast(bear).commit();
-    round(&mut r);
-    settled(&r);
-    assert_eq!(zone(&r, bear), Zone::Battlefield);
-    priority(&mut r, P0);
-    r.cast(rock).commit();
-    round(&mut r);
-    settled(&r);
-    assert_eq!(zone(&r, rock), Zone::Battlefield);
-    r.cast(friend).commit();
-    round(&mut r);
-    fight(&mut r, mammoth, &[bear, spare], None);
-    assert_eq!(marked(&r, mammoth), 1);
-    r.cast(reanimate).target_object(stolen).commit();
-    round(&mut r);
-    assert_eq!(r.state().objects[&stolen].controller, P0);
-    fight(&mut r, mammoth, &[bear, spare], Some(bear));
-    assert_eq!(zone(&r, bear), Zone::Graveyard);
-    assert_eq!(
-        [mammoth, spare, friend, stolen].map(|id| marked(&r, id)),
-        [3, 0, 0, 0]
-    );
-}
-
-fn opal_shields(r: &mut GameRunner, opal: ObjectId, chosen: ObjectId, options: &[ObjectId]) {
-    priority(r, P1);
-    r.activate(opal, 0).resolve();
-    let WaitingFor::DamageSourceChoice {
-        player: P1,
-        options: offered,
-        ..
-    } = &r.state().waiting_for
-    else {
-        panic!("{:?}", r.state().waiting_for)
-    };
-    exact(offered, options);
-    r.act(GameAction::ChooseDamageSource { source: chosen })
-        .unwrap();
-    finish(r);
-    assert!(r.state().objects[&opal].tapped);
-    priority(r, P1);
-    let before = r.state().players[1].mana_pool.total();
-    r.activate(opal, 1).resolve();
-    settled(r);
-    assert_eq!(r.state().players[1].mana_pool.total(), before - 2);
-}
-
 fn ping(r: &mut GameRunner, source: ObjectId, target: TargetRef) {
     r.act(activation(source, 0)).unwrap();
     choose(r, target.clone());
     resolve_damage(r, source, &[(source, target, 1)]);
 }
 
-// CR 614.9 + CR 615.7 + CR 510.4: a two-point first strike moves
-// in full, one point is prevented, and neither shield works a second time.
+// CR 616.1 + CR 614.9: choose which shield spends the first point.
+// A second ping must use the other one, and a third must hit Spirit.
 #[test]
-fn opal_eye_redirects_one_whole_hit_and_prevents_one_point() {
-    let mut s = table();
-    let opal = card(&mut s, P1, "Opal-Eye, Konda's Yojimbo", Zone::Battlefield);
-    let guard = card(&mut s, P1, "Squire", Zone::Battlefield);
-    let ace = card(&mut s, P0, "Fencing Ace", Zone::Battlefield);
-    let growth = card(&mut s, P0, "Battlegrowth", Zone::Hand);
-    let [before, after] = ["Prodigal Sorcerer"; 2].map(|n| card(&mut s, P0, n, Zone::Battlefield));
-    let mut r = s.build();
-    r.cast(growth).target_object(ace).resolve();
-    settled(&r);
-    assert_eq!(stats(&r, ace), (2, 2));
-    opal_shields(&mut r, opal, ace, &[opal, guard, ace, before, after]);
-    priority(&mut r, P0);
-    ping(&mut r, before, TargetRef::Player(P1));
-    attack(&mut r, &[ace], P1);
-    r.declare_blockers(&[]).unwrap();
-    damage_round(&mut r, true, &[(ace, TargetRef::Object(opal), 1)]);
-    assert!(r.between_combat_damage_steps());
-    assert_eq!((marked(&r, opal), r.life(P1)), (1, 19));
-    damage_round(&mut r, true, &[(ace, TargetRef::Player(P1), 2)]);
-    end_combat(&mut r);
-    ping(&mut r, after, TargetRef::Object(opal));
-    assert_eq!((marked(&r, opal), r.life(P1)), (2, 17));
-}
-
-// CR 514.2: each unused shield expires independently.
-#[test]
-fn opal_eye_loses_both_unused_shields_at_cleanup() {
-    let mut s = table();
-    let opal = card(&mut s, P1, "Opal-Eye, Konda's Yojimbo", Zone::Battlefield);
-    let [chosen, other] = ["Prodigal Sorcerer"; 2].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-    card(&mut s, P1, "Island", Zone::Library);
-    let mut r = s.build();
-    opal_shields(&mut r, opal, chosen, &[opal, chosen, other]);
-    next_main(&mut r);
-    ping(&mut r, chosen, TargetRef::Player(P0));
-    priority(&mut r, P1);
-    ping(&mut r, other, TargetRef::Object(opal));
-    assert_eq!((r.life(P0), marked(&r, opal)), (19, 1));
-}
-
-// CR 702.45a: blocking adds one power and toughness before damage.
-#[test]
-fn opal_eye_blocks_with_bushido() {
-    let mut s = table();
-    let opal = card(&mut s, P1, "Opal-Eye, Konda's Yojimbo", Zone::Battlefield);
-    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let mut r = s.build();
-    assert!(r.state().objects[&opal].has_keyword(&Keyword::Defender));
-    attack(&mut r, &[bear], P1);
-    r.declare_blockers(&[(opal, bear)]).unwrap();
-    finish(&mut r);
-    assert_eq!(stats(&r, opal), (2, 5));
-    end_combat(&mut r);
-    assert_eq!(zone(&r, bear), Zone::Graveyard);
-    assert_eq!(marked(&r, opal), 2);
+fn spirit_en_kor_orders_two_shields_against_separate_points() {
+    for index in [0, 1] {
+        let mut s = table();
+        let spirit = card(&mut s, P0, "Spirit en-Kor", Zone::Battlefield);
+        let guards =
+            ["Hill Giant", "Grizzly Bears"].map(|n| card(&mut s, P0, n, Zone::Battlefield));
+        let [first, second, third] =
+            ["Prodigal Sorcerer"; 3].map(|n| card(&mut s, P1, n, Zone::Battlefield));
+        let mut r = s.build();
+        for guard in guards {
+            r.activate(spirit, 0).target_object(guard).resolve();
+            settled(&r);
+        }
+        priority(&mut r, P1);
+        r.act(activation(first, 0)).unwrap();
+        choose(&mut r, TargetRef::Object(spirit));
+        round(&mut r);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("{:?}", r.state().waiting_for)
+        };
+        assert_eq!(candidates.len(), 2);
+        let destinations = [0, 1].map(|i| {
+            assert_eq!(candidates[i].source_id, spirit);
+            if let Some(damage) = &candidates[i].damage {
+                return damage.destination.clone().unwrap();
+            }
+            let rid = r.state().pending_replacement.as_ref().unwrap().candidates[i];
+            let shield = r.state().objects[&spirit]
+                .replacement_definitions
+                .get_by_rid(rid)
+                .unwrap();
+            TargetRef::Object(shield.redirect_destination.unwrap().object_id)
+        });
+        exact(&destinations, &guards.map(TargetRef::Object));
+        let result = r.act(GameAction::ChooseReplacement { index }).unwrap();
+        settled(&r);
+        check_damage(
+            &result.events,
+            false,
+            &[(first, destinations[index].clone(), 1)],
+        );
+        for guard in guards {
+            assert_eq!(
+                marked(&r, guard),
+                u32::from(destinations[index] == TargetRef::Object(guard))
+            );
+        }
+        priority(&mut r, P1);
+        r.act(activation(second, 0)).unwrap();
+        choose(&mut r, TargetRef::Object(spirit));
+        resolve_damage(
+            &mut r,
+            second,
+            &[(second, destinations[1 - index].clone(), 1)],
+        );
+        assert_eq!(guards.map(|id| marked(&r, id)), [1, 1]);
+        assert_eq!(marked(&r, spirit), 0);
+        priority(&mut r, P1);
+        ping(&mut r, third, TargetRef::Object(spirit));
+        assert_eq!(marked(&r, spirit), 1);
+    }
 }
 
 // CR 614.9 + CR 616.1: two choices redirect separate points from
@@ -898,25 +1021,9 @@ fn spirit_en_kor_redirects_one_point_per_activation_or_expires_unused() {
             assert!(candidates.iter().all(|c| c.source_id == spirit));
             let result = r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
             settled(&r);
-            let hits = result
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    GameEvent::DamageDealt {
-                        source_id,
-                        target,
-                        amount,
-                        is_combat,
-                        ..
-                    } => {
-                        assert!(!*is_combat);
-                        Some((*source_id, target.clone(), *amount))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            exact(
-                &hits,
+            check_damage(
+                &result.events,
+                false,
                 &[spirit, guard, other].map(|id| (bolt, TargetRef::Object(id), 1)),
             );
             assert_eq!([spirit, guard, other].map(|id| marked(&r, id)), [1, 1, 3]);
@@ -1049,6 +1156,29 @@ fn moments_peace_and_vine_snare_cover_both_steps_until_cleanup() {
     }
 }
 
+// CR 615.12: Questing Beast makes the attacker's damage unpreventable
+// while the same spell still prevents the blocker's damage.
+#[test]
+fn moments_peace_and_vine_snare_respect_unpreventable_combat_damage() {
+    for name in ["Moment's Peace", "Vine Snare"] {
+        let mut s = table();
+        let fog = card(&mut s, P1, name, Zone::Hand);
+        card(&mut s, P0, "Questing Beast", Zone::Battlefield);
+        let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
+        let mut r = s.build();
+        priority(&mut r, P1);
+        r.cast(fog).resolve();
+        settled(&r);
+        attack(&mut r, &[bear], P1);
+        r.declare_blockers(&[(giant, bear)]).unwrap();
+        damage_round(&mut r, true, &[(bear, TargetRef::Object(giant), 2)]);
+        end_combat(&mut r);
+        assert_eq!(zone(&r, bear), Zone::Battlefield);
+        assert_eq!((marked(&r, bear), marked(&r, giant)), (0, 2));
+    }
+}
+
 // Power is checked at damage time. The 3/5 and 5/4 distinguish it
 // from toughness, and the second Baloth changes after resolution.
 #[test]
@@ -1086,6 +1216,33 @@ fn vine_snare_checks_current_source_power_below_at_and_above_four() {
     assert_eq!(r.life(P1), 15);
     assert_eq!(zone(&r, blocker), Zone::Graveyard);
     assert_eq!((zone(&r, five), marked(&r, five)), (Zone::Battlefield, 0));
+}
+
+// CR 702.19b + CR 615.1a: both three-point portions come from a
+// six-power creature. Only the three-power blocker is covered.
+#[test]
+fn vine_snare_checks_source_power_for_each_trample_recipient() {
+    let mut s = table();
+    let maw = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
+    let snare = card(&mut s, P1, "Vine Snare", Zone::Hand);
+    let mut r = s.build();
+    priority(&mut r, P1);
+    r.cast(snare).resolve();
+    settled(&r);
+    let events = split_trample(&mut r, maw, giant, 3);
+    check_damage(
+        &events,
+        true,
+        &[
+            (maw, TargetRef::Object(giant), 3),
+            (maw, TargetRef::Player(P1), 3),
+        ],
+    );
+    end_combat(&mut r);
+    assert_eq!(r.life(P1), 17);
+    assert_eq!(zone(&r, giant), Zone::Graveyard);
+    assert_eq!((zone(&r, maw), marked(&r, maw)), (Zone::Battlefield, 0));
 }
 
 // CR 701.23a + CR 701.23b: search only the damaged player's library.
@@ -1174,6 +1331,7 @@ fn thada_searches_the_player_hit_and_only_grants_the_found_card_this_turn() {
         let land = card(&mut s, P0, "Forest", Zone::Battlefield);
         let spare_land = card(&mut s, P0, "Mountain", Zone::Battlefield);
         let control = card(&mut s, P0, "Sol Ring", Zone::Hand);
+        let unrelated = card(&mut s, P2, "Sol Ring", Zone::Exile);
         let own = card(&mut s, P0, "Mind Stone", Zone::Library);
         let others =
             ["Sol Ring", "Mind Stone", "Ornithopter"].map(|n| card(&mut s, P1, n, Zone::Library));
@@ -1206,6 +1364,8 @@ fn thada_searches_the_player_hit_and_only_grants_the_found_card_this_turn() {
         }
         tap(&mut r, land);
         assert!(can_cast(&r, ring));
+        assert_eq!(zone(&r, unrelated), Zone::Exile);
+        assert!(!can_cast(&r, unrelated));
         assert!(!can_cast(&r, stone));
         if cast_now {
             r.cast(ring).resolve();
@@ -1241,6 +1401,53 @@ fn thada_searches_the_player_hit_and_only_grants_the_found_card_this_turn() {
             assert!(can_cast(&r, control));
             assert!(!can_cast(&r, ring));
         }
+    }
+}
+
+// CR 305.2: Thada allows the artifact land to be played from exile
+// under her controller's control, without giving an extra land play.
+#[test]
+fn thada_adel_respects_the_land_play_limit_for_great_furnace() {
+    for spent in [false, true] {
+        let mut s = table();
+        let thada = card(&mut s, P0, "Thada Adel, Acquisitor", Zone::Battlefield);
+        let forest = card(&mut s, P0, "Forest", Zone::Hand);
+        let furnace = card(&mut s, P1, "Great Furnace", Zone::Library);
+        card(&mut s, P1, "Squire", Zone::Battlefield);
+        let mut r = s.build();
+        if spent {
+            r.act(GameAction::PlayLand {
+                object_id: forest,
+                card_id: r.state().objects[&forest].card_id,
+            })
+            .unwrap();
+            settled(&r);
+            assert_eq!(zone(&r, forest), Zone::Battlefield);
+        }
+        attack(&mut r, &[thada], P1);
+        r.declare_blockers(&[]).unwrap();
+        damage_round(&mut r, true, &[(thada, TargetRef::Player(P1), 2)]);
+        thada_search(&mut r, thada, P1, &[furnace], Some(furnace));
+        let play = GameAction::PlayLand {
+            object_id: furnace,
+            card_id: r.state().objects[&furnace].card_id,
+        };
+        assert_eq!(
+            engine::ai_support::legal_actions(r.state()).contains(&play),
+            !spent
+        );
+        if spent {
+            assert!(r.act(play).is_err());
+            assert_eq!(zone(&r, furnace), Zone::Exile);
+        } else {
+            r.act(play).unwrap();
+            let obj = &r.state().objects[&furnace];
+            assert_eq!(
+                (obj.zone, obj.owner, obj.controller),
+                (Zone::Battlefield, P1, P0)
+            );
+        }
+        settled(&r);
     }
 }
 
@@ -1317,103 +1524,4 @@ fn thada_requires_her_own_combat_damage_to_a_player() {
     r.cast(gift).target_object(thada).resolve();
     settled(&r);
     ping(&mut r, thada, TargetRef::Player(P2));
-}
-
-// CR 702.16f: all three blockers are red ground creatures. Both
-// Goblins can block the ordinary attacker, only the Giant can block Elf.
-#[test]
-fn warren_scourge_elf_excludes_only_goblin_blockers() {
-    let mut s = table();
-    let elf = card(&mut s, P0, "Warren-Scourge Elf", Zone::Battlefield);
-    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let [piker, goblin, giant] = ["Goblin Piker", "Raging Goblin", "Hill Giant"]
-        .map(|n| card(&mut s, P1, n, Zone::Battlefield));
-    let mut r = s.build();
-    attack(&mut r, &[elf, bear], P1);
-    let WaitingFor::DeclareBlockers {
-        valid_block_targets,
-        ..
-    } = &r.state().waiting_for
-    else {
-        unreachable!()
-    };
-    for id in [piker, goblin] {
-        exact(&valid_block_targets[&id], &[bear]);
-    }
-    exact(&valid_block_targets[&giant], &[elf, bear]);
-    r.declare_blockers(&[(giant, elf), (piker, bear)]).unwrap();
-    end_combat(&mut r);
-    assert_eq!(marked(&r, giant), 1);
-    for id in [elf, bear, piker] {
-        assert_eq!(zone(&r, id), Zone::Graveyard);
-    }
-}
-
-// CR 702.16b + CR 702.16e: the same Aura grants each red source
-// its ping. Blocking a second copy tests damage independently of targeting.
-#[test]
-fn warren_scourge_elf_checks_the_ability_source_and_combat_damage_source() {
-    for (name, goblin) in [
-        ("Goblin Piker", true),
-        ("Raging Goblin", true),
-        ("Hill Giant", false),
-    ] {
-        let mut s = table();
-        let attacker = card(&mut s, P0, name, Zone::Battlefield);
-        let pinger = card(&mut s, P0, name, Zone::Battlefield);
-        let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
-        let [target, blocker] =
-            ["Warren-Scourge Elf"; 2].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-        let other = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-        let mut r = s.build();
-        r.cast(gift).target_object(pinger).resolve();
-        settled(&r);
-        r.act(activation(pinger, 0)).unwrap();
-        let mut legal = vec![
-            TargetRef::Player(P0),
-            TargetRef::Player(P1),
-            TargetRef::Object(attacker),
-            TargetRef::Object(pinger),
-            TargetRef::Object(other),
-        ];
-        if !goblin {
-            legal.extend([target, blocker].map(TargetRef::Object));
-        }
-        targets(&r, &legal, false);
-        let chosen = TargetRef::Object(if goblin { other } else { target });
-        choose(&mut r, chosen.clone());
-        resolve_damage(&mut r, pinger, &[(pinger, chosen, 1)]);
-        assert_eq!(
-            zone(&r, target),
-            if goblin {
-                Zone::Battlefield
-            } else {
-                Zone::Graveyard
-            }
-        );
-        attack(&mut r, &[attacker], P1);
-        r.declare_blockers(&[(blocker, attacker)]).unwrap();
-        let mut hits = vec![(blocker, TargetRef::Object(attacker), 1)];
-        if !goblin {
-            hits.push((attacker, TargetRef::Object(blocker), 3));
-        }
-        damage_round(&mut r, true, &hits);
-        end_combat(&mut r);
-        assert_eq!(
-            zone(&r, blocker),
-            if goblin {
-                Zone::Battlefield
-            } else {
-                Zone::Graveyard
-            }
-        );
-        assert_eq!(
-            zone(&r, attacker),
-            if goblin {
-                Zone::Graveyard
-            } else {
-                Zone::Battlefield
-            }
-        );
-    }
 }

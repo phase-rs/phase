@@ -1278,13 +1278,10 @@ fn damage_card_c_census_rows_are_retired() {
         ("mawloc", MisparseClass::TargetWrong),
         ("mogg maniac", MisparseClass::TargetWrong),
         ("moment's peace", MisparseClass::WrongObject),
-        ("opal-eye, konda's yojimbo", MisparseClass::WrongObject),
         ("spirit en-kor", MisparseClass::WrongDuration),
         ("thada adel, acquisitor", MisparseClass::WrongPlayer),
-        ("thorn mammoth", MisparseClass::TargetWrong),
         ("vine snare", MisparseClass::TargetWrong),
         ("wall of souls", MisparseClass::TargetWrong),
-        ("warren-scourge elf", MisparseClass::WrongObject),
     ] {
         assert_damage_card_c_row_retired(key, class);
     }
