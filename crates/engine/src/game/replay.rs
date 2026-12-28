@@ -1218,9 +1218,7 @@ fn reject_pre_stack_exit_exile_recording(
     let Some(hinder_sources) = hinder_sources else {
         return Ok(());
     };
-    let change = if matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
-        && super::replacement::pending_has_stack_exit_exile(state)
-    {
+    let change = if super::replacement::pending_has_stack_exit_exile(state) {
         Some("a stack-exit exile choice is now offered")
     } else {
         events.iter().find_map(|event| match event {

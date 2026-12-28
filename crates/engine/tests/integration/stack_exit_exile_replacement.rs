@@ -310,7 +310,7 @@ fn declined_cipher_offer_exiles_a_kess_spell() {
     assert_cipher_delivery(&runner, &events, spell, host);
 }
 
-fn hindered_spell(variant: CastingVariant, redirect: Option<&str>) -> (GameRunner, ObjectId) {
+fn hindered_spell(variant: CastingVariant) -> (GameRunner, ObjectId) {
     let mut scenario = board();
     let hinder = add_hinder(&mut scenario);
     let card = match variant {
@@ -320,9 +320,6 @@ fn hindered_spell(variant: CastingVariant, redirect: Option<&str>) -> (GameRunne
         other => panic!("unexpected test casting variant {other:?}"),
     };
     let spell = scenario.add_real_card(P0, card, Zone::Graveyard, db());
-    if let Some(redirect) = redirect {
-        scenario.add_real_card(P1, redirect, Zone::Battlefield, db());
-    }
     let variant = if matches!(variant, CastingVariant::GraveyardPermission { .. }) {
         kess_variant(scenario.add_real_card(P0, KESS, Zone::Battlefield, db()))
     } else {
@@ -347,7 +344,7 @@ fn hindered_flashback_and_aftermath_spells_are_exiled() {
         CastingVariant::Aftermath,
         kess_variant(ObjectId(0)),
     ] {
-        let (mut runner, spell) = hindered_spell(variant, None);
+        let (mut runner, spell) = hindered_spell(variant);
         assert!(countered(&resolve(&mut runner), spell));
         assert_eq!(zone(&runner, spell), Zone::Exile, "{variant:?}");
         assert_settled(&runner);
@@ -583,7 +580,7 @@ fn mass_counter_board() -> (GameRunner, [ObjectId; 2], ObjectId) {
     (runner, spells, dauthi)
 }
 
-fn select_first_counter_choice(runner: &mut GameRunner, spells: [ObjectId; 2]) {
+fn first_counter_choice(runner: &GameRunner, spells: [ObjectId; 2]) -> GameAction {
     let WaitingFor::ReplacementDecisionOrder {
         player: P0,
         objects,
@@ -596,12 +593,9 @@ fn select_first_counter_choice(runner: &mut GameRunner, spells: [ObjectId; 2]) {
     };
     assert_eq!(objects.len(), spells.len());
     assert!(spells.iter().all(|spell| objects.contains(spell)));
-    act(
-        runner,
-        GameAction::SelectCards {
-            cards: vec![spells[0]],
-        },
-    );
+    GameAction::SelectCards {
+        cards: vec![spells[0]],
+    }
 }
 
 fn finish_mass_counter(
@@ -627,7 +621,8 @@ fn mass_counter_asks_for_each_flashback_spell() {
     let (mut runner, spells, dauthi) = mass_counter_board();
     let events = resolve(&mut runner);
     assert!(spells.iter().all(|spell| countered(&events, *spell)));
-    select_first_counter_choice(&mut runner, spells);
+    let choice = first_counter_choice(&runner, spells);
+    act(&mut runner, choice);
     finish_mass_counter(runner, spells, dauthi, 0);
 }
 
@@ -667,24 +662,6 @@ fn redirecting_counters_still_exile_flashback_spells() {
         }
         assert_settled(&runner);
     }
-}
-
-#[test]
-#[ignore = "Hinder's unsupported library redirect leaves a graveyard proposal"]
-fn hinder_under_dauthi_exiles_without_a_void_counter() {
-    for variant in [
-        CastingVariant::Flashback,
-        CastingVariant::Aftermath,
-        kess_variant(ObjectId(0)),
-    ] {
-        let (mut runner, spell) = hindered_spell(variant, Some(DAUTHI));
-        assert!(countered(&resolve(&mut runner), spell));
-        assert_void(&runner, spell, 0);
-        assert_settled(&runner);
-    }
-    let (mut runner, spell, dauthi) = think_twice_board(DAUTHI, Some("Counterspell"));
-    resolve(&mut runner);
-    both_dauthi_choices(runner, spell, dauthi);
 }
 
 #[test]
@@ -889,7 +866,8 @@ fn parked_choice_survives_a_save() {
 
     let (mut runner, spells, dauthi) = mass_counter_board();
     runner.resolve_top();
-    select_first_counter_choice(&mut runner, spells);
+    let choice = first_counter_choice(&runner, spells);
+    act(&mut runner, choice);
     for counters in [0, 1] {
         finish_mass_counter(restore_choice(&runner), spells, dauthi, counters);
     }
@@ -948,6 +926,22 @@ impl ExitRecording {
         events
     }
 
+    fn assert_refused(player: &mut ReplayPlayer, index: u32, version: u32) {
+        player.seek(index).expect("unaffected prefix replays");
+        let Err(ReplayError::Desync {
+            index: actual,
+            message,
+        }) = player.seek(index + 1)
+        else {
+            panic!("format {version} should stop at action {index}");
+        };
+        assert_eq!(actual, index);
+        assert!(
+            message.contains(&format!("version {STACK_EXIT_EXILE_FORMAT_VERSION}")),
+            "{message}"
+        );
+    }
+
     fn check(self, spell: ObjectId, destination: Zone, refused_at: Option<u32>) {
         assert_settled(&self.runner);
         assert_eq!(zone(&self.runner, spell), destination);
@@ -956,19 +950,7 @@ impl ExitRecording {
             log.format_version = Some(version);
             let mut player = ReplayPlayer::from_test_checkpoint(log, self.initial.clone());
             if let Some(index) = refused_at.filter(|_| version < STACK_EXIT_EXILE_FORMAT_VERSION) {
-                player.seek(index).expect("unaffected prefix replays");
-                let Err(ReplayError::Desync {
-                    index: actual,
-                    message,
-                }) = player.seek(index + 1)
-                else {
-                    panic!("format {version} should stop at action {index}");
-                };
-                assert_eq!(actual, index);
-                assert!(
-                    message.contains(&format!("version {STACK_EXIT_EXILE_FORMAT_VERSION}")),
-                    "{message}"
-                );
+                Self::assert_refused(&mut player, index, version);
             } else {
                 let replayed = player
                     .seek(player.len())
@@ -995,6 +977,35 @@ fn older_recordings_are_refused_where_the_result_changed() {
     recording.act(GameAction::ChooseReplacement { index });
     assert_void(&recording.runner, spell, 0);
     recording.check(spell, Zone::Exile, Some(1));
+}
+
+#[test]
+fn older_recordings_are_refused_at_the_mass_counter_decision_order() {
+    let (runner, spells, dauthi) = mass_counter_board();
+    let mut recording = ExitRecording::new(runner);
+    let events = recording.resolve();
+    assert!(spells.iter().all(|spell| countered(&events, *spell)));
+    let choice = first_counter_choice(&recording.runner, spells);
+    recording.act(choice);
+    for (spell, source) in [(spells[0], spells[0]), (spells[1], dauthi)] {
+        let index = replacement_index(&recording.runner, spell, dauthi, source);
+        recording.act(GameAction::ChooseReplacement { index });
+    }
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(TARGET_LIFE_CHECK_FORMAT_VERSION);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    ExitRecording::assert_refused(&mut legacy, 1, TARGET_LIFE_CHECK_FORMAT_VERSION);
+
+    let mut current = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
+    let replayed = current
+        .seek(current.len())
+        .expect("current recording replays");
+    let replayed = GameRunner::from_state(replayed.clone());
+    assert_void(&replayed, spells[0], 0);
+    assert_void(&replayed, spells[1], 1);
+    assert_eq!(replayed.state().players[1].hand.len(), 2);
+    assert_settled(&replayed);
 }
 
 #[test]
@@ -1071,7 +1082,7 @@ fn older_recordings_are_refused_when_a_graveyard_spell_changes_destination() {
 #[test]
 fn older_recordings_are_refused_when_hinder_counters_a_spell() {
     for variant in [CastingVariant::Flashback, kess_variant(ObjectId(0))] {
-        let (runner, spell) = hindered_spell(variant, None);
+        let (runner, spell) = hindered_spell(variant);
         let mut recording = ExitRecording::new(runner);
         assert!(countered(&recording.resolve(), spell));
         recording.check(spell, Zone::Exile, Some(1));

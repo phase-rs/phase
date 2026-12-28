@@ -696,8 +696,9 @@ fn mana_entry_counter_grant_is_only_if_marker(stripped: &str, evidence: &UnitEvi
 /// bottom") is deliberately not a carrier, and `Some(Exile)` is pinned out so a future
 /// parser change to that shape fails loudly instead of being silently accepted.
 ///
-/// The exile and battlefield redirects have no Library/Hand slot. A second
-/// unmodeled " instead" clause after a populated redirect still warns.
+/// Declined (the warning stays): Desertion's move onto the battlefield, which has no
+/// Library/Hand slot, and a second unmodeled " instead" clause after a populated
+/// redirect.
 ///
 /// Deliberately NOT part of `effect_is_replacement_carrier`: that matcher also feeds
 /// the skip/enters-with/as-enters detector, where a Counter node proves nothing.
@@ -12136,10 +12137,9 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
     /// CR 701.6a + CR 614.1a + CR 608.2c: the typed countered-spell redirect IS the
     /// "instead" replacement (Memory Lapse, Spell Crumple, Remand) — but only when it is
-    /// the sole " instead" clause. Back for Seconds and additional unmodeled
-    /// " instead" clauses still warn. The exile-it-instead
-    /// and onto-battlefield counter cards are declined by construction (no Library/Hand
-    /// slot), not fixture-tested.
+    /// the sole " instead" clause. Desertion's move onto the battlefield and any
+    /// additional unmodeled " instead" clause still warn. The exile-it-instead counter
+    /// cards are declined by construction (no Library/Hand slot), not fixture-tested.
     #[test]
     fn replacement_instead_accepts_countered_spell_zone_redirect() {
         fn counter_zone(
@@ -12198,18 +12198,20 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             );
         }
 
-        let back_for_seconds = parse_named(
-            "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\n\
-             Return up to two target creature cards from your graveyard to your hand. If this spell was bargained, \
-             you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
-            "Back for Seconds",
-            &["Sorcery"],
+        // Hostile: Desertion's destination has no redirect slot -> still warns.
+        let desertion = parse_named(
+            "Counter target spell. If an artifact or creature spell is countered this way, put \
+             that card onto the battlefield under your control instead of into its owner's \
+             graveyard.",
+            "Desertion",
+            &["Instant"],
         );
-        assert!(no_unimplemented(&back_for_seconds));
-        assert!(has_swallowed_detector(
-            &back_for_seconds,
-            "Replacement_Instead"
-        ));
+        assert!(no_unimplemented(&desertion));
+        assert!(
+            matches!(counter_zone(&desertion), Some(None)),
+            "Desertion: expected Counter with countered_spell_zone == None"
+        );
+        assert!(has_swallowed_detector(&desertion, "Replacement_Instead"));
 
         // Hostile: a second, unmodelled " instead" sentence must keep the warning even
         // though the redirect slot is populated.

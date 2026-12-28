@@ -37936,13 +37936,10 @@ fn resolve_chain_body(
         //
         // No park site, and none is needed. `counter::resolve` returns early on
         // `ZoneMoveResult::NeedsChoice` so a CR 616.1 ordering choice can be
-        // parked centrally. By the rules the exile rider IS a replacement effect
-        // (CR 614.1a, "instead") and would be ordered against Rest in Peace by
-        // the spell's controller under CR 616.1; the ENGINE, though, models it as a
-        // static destination rule — `counter::resolve` enters the zone pipeline
-        // with `dest = Exile` before any replacement is consulted (its own
-        // comment says so) — a pre-existing modelling choice this branch
-        // inherits, not one it makes. MEASURED over the corpus: of 2353 `Moved`
+        // parked centrally. The exile rider is a self-replacement effect
+        // (CR 614.15), which applies before any other replacement (CR 616.1a), so
+        // `counter::resolve` proposes the exile directly. MEASURED over the
+        // corpus: of 2353 `Moved`
         // replacements, none names exile as the replaced destination; 2138 are
         // battlefield-bound, 145 graveyard-bound, and of the 70
         // destination-agnostic ones 65 are unearth-class `SelfRef` grants scoped

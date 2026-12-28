@@ -165,6 +165,8 @@ const GRANTED_DREDGE_INDEX: u64 = u64::MAX - 9;
 /// the latched rider in `GameObject::cast_permission_enter_tapped` until it
 /// leaves the stack.
 const CAST_PERMISSION_ENTER_TAPPED_INDEX: u64 = u64::MAX - 11;
+/// CR 616.1: candidate id for [`super::stack::stack_exit_exile_applies`], keyed on
+/// the spell leaving the stack.
 const STACK_EXIT_EXILE_INDEX: u64 = u64::MAX - 12;
 
 /// CR 109.4 + CR 108.4a: Cards outside the battlefield/stack have no
@@ -368,13 +370,30 @@ fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
 }
 
 pub(super) fn pending_has_stack_exit_exile(state: &GameState) -> bool {
-    state.pending_replacement.as_ref().is_some_and(|pending| {
+    let has_stack_exit_exile = |pending: &PendingReplacement| {
         pending
             .candidates
             .iter()
             .copied()
             .any(is_stack_exit_exile_replacement)
-    })
+    };
+    match state.waiting_for {
+        WaitingFor::ReplacementChoice { .. } => state
+            .pending_replacement
+            .as_ref()
+            .is_some_and(has_stack_exit_exile),
+        WaitingFor::ReplacementDecisionOrder { .. } => state
+            .active_batch_delivery()
+            .and_then(|owner| owner.staged.as_ref())
+            .is_some_and(|staged| {
+                staged
+                    .members
+                    .iter()
+                    .filter_map(|member| member.held_decision.as_deref())
+                    .any(|decision| has_stack_exit_exile(&decision.pending))
+            }),
+        _ => false,
+    }
 }
 
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
