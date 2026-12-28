@@ -285,7 +285,7 @@ pub struct PlayerStatusView {
 /// `player` is computed by [`attribution_player`] (NOT the raw producing
 /// controller): a payload-keyed axis (each one [`payload_seat`] lists) routes to the player
 /// it names (the drain/mill victim, the lifegain/self-mill beneficiary, or the energy
-/// holder), while aggregate axes route to the loop's controller.
+/// or mana holder), while aggregate axes route to the loop's controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundedResourceView {
     pub player: PlayerId,
@@ -381,7 +381,7 @@ pub struct ObjectCounterDisplay {
 /// `Record<ResourceAxisTag, UnboundedFamily>` keys on the tag. No CR governs a display grouping.
 pub fn family_of(axis: ResourceAxis) -> UnboundedFamily {
     match axis {
-        ResourceAxis::Mana(_) => UnboundedFamily::Mana,
+        ResourceAxis::Mana(..) => UnboundedFamily::Mana,
         ResourceAxis::Life(_) => UnboundedFamily::Life,
         ResourceAxis::DamageDealt(_) => UnboundedFamily::Damage,
         ResourceAxis::LibraryDelta(_) => UnboundedFamily::Mill,
@@ -5669,6 +5669,7 @@ fn turn_order_views(
 ///   10-poison loss, so it belongs to the VICTIM.
 /// - CR 107.14: `Energy(p)` — the reserve is `p`'s own, so it badges on its holder `p`, not on
 ///   a victim.
+/// - CR 106.4: `Mana(p, _)` — mana is in `p`'s own pool, whoever controls the loop that adds it.
 ///
 /// Every aggregate axis carries no victim `PlayerId` and therefore no seat.
 pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
@@ -5677,9 +5678,9 @@ pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
         | ResourceAxis::DamageDealt(p)
         | ResourceAxis::LibraryDelta(p)
         | ResourceAxis::Poison(p)
-        | ResourceAxis::Energy(p) => Some(p),
-        ResourceAxis::Mana(_)
-        | ResourceAxis::Counter(_, _)
+        | ResourceAxis::Energy(p)
+        | ResourceAxis::Mana(p, _) => Some(p),
+        ResourceAxis::Counter(_, _)
         | ResourceAxis::Trigger(_)
         | ResourceAxis::TokensCreated
         | ResourceAxis::CardsDrawn
@@ -5690,7 +5691,7 @@ pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
         | ResourceAxis::DeathTriggers
         | ResourceAxis::EtbTriggers
         | ResourceAxis::LtbTriggers
-        // A whole-game quantity: mana in a pool, tokens on a board, triggers on a stack.
+        // A whole-game quantity: tokens on a board, triggers on a stack.
         // Nothing in the payload names a player, so there is no seat to report.
         | ResourceAxis::SacTriggers => None,
     }
@@ -11349,11 +11350,13 @@ mod tests {
         assert_eq!(attribution_player(ResourceAxis::Poison(p1), p0), p1);
         assert_eq!(attribution_player(ResourceAxis::Energy(p1), p0), p1);
 
-        // Aggregate axes (no victim PlayerId) attribute to the controller.
+        // CR 106.4: mana belongs on the HUD of the player whose pool holds it.
         assert_eq!(
-            attribution_player(ResourceAxis::Mana(ManaType::Red), p0),
-            p0
+            attribution_player(ResourceAxis::Mana(p1, ManaType::Red), p0),
+            p1
         );
+
+        // Aggregate axes (no victim PlayerId) attribute to the controller.
         assert_eq!(
             attribution_player(
                 ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
@@ -11527,7 +11530,7 @@ mod tests {
     }
 
     /// M1-c (migrated from `PlayerHud.designations.test.tsx`, where the frontend used to do this
-    /// fold): two distinct `Mana(_)` axes collapse to ONE `mana` badge.
+    /// fold): two distinct `Mana` axes collapse to ONE `mana` badge.
     /// Migrating the test IS the evidence the fold moved into the engine.
     ///
     /// MUTATION: key the accumulator by `axis` instead of `family` ⇒ two mana rows ⇒ RED.
@@ -11540,12 +11543,12 @@ mod tests {
         state.mark_unbounded_loop(
             p0,
             &[
-                ResourceAxis::Mana(ManaType::Green),
-                ResourceAxis::Mana(ManaType::White),
+                ResourceAxis::Mana(P0, ManaType::Green),
+                ResourceAxis::Mana(P0, ManaType::White),
             ],
             &[
-                ResourceAxis::Mana(ManaType::Green),
-                ResourceAxis::Mana(ManaType::White),
+                ResourceAxis::Mana(P0, ManaType::Green),
+                ResourceAxis::Mana(P0, ManaType::White),
             ],
         );
         let views = derive_views(&state, None);
@@ -11586,7 +11589,7 @@ mod tests {
         // One representative per tag. Payloads are arbitrary because `family_of` is
         // payload-independent by construction, exactly as the client's Record keys on the tag.
         const AXIS_REPRESENTATIVES: [ResourceAxis; 18] = [
-            ResourceAxis::Mana(ManaType::Colorless),
+            ResourceAxis::Mana(P0, ManaType::Colorless),
             ResourceAxis::Life(PlayerId(0)),
             ResourceAxis::DamageDealt(PlayerId(0)),
             ResourceAxis::LibraryDelta(PlayerId(0)),
@@ -11747,7 +11750,7 @@ mod tests {
     /// PR-6 tests 4+5 (serde wire shape + round-trip): the `unbounded_resources`
     /// projection serializes through `ClientGameStateRef` → JSON → `ClientGameState`
     /// with the externally-tagged `ResourceAxis` shapes the TS mirror depends on
-    /// (unit → bare string, single-data → `{"Mana":"Red"}`, PlayerId transparent
+    /// (unit → bare string, `Mana` → `{"Mana":[0,"Red"]}`, PlayerId transparent
     /// `{"Life":1}` / `{"Poison":1}`, tuple → `{"Counter":["Energy","Player"]}`), and the empty case
     /// omits the key. Exercises the `Serialize`/`Deserialize` derives added to
     /// `ResourceAxis`/`CounterClass`/`ObjectClass`/`TriggerKind`.
@@ -11761,7 +11764,7 @@ mod tests {
 
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let axes = [
-            ResourceAxis::Mana(ManaType::Red),
+            ResourceAxis::Mana(P0, ManaType::Red),
             ResourceAxis::Life(PlayerId(1)),
             // Victim-keyed poison axis (PlayerId-transparent wire shape).
             ResourceAxis::Poison(PlayerId(1)),
@@ -11779,7 +11782,7 @@ mod tests {
         let json =
             serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
         // The externally-tagged wire shapes the hand-maintained TS union mirrors.
-        assert!(json.contains(r#"{"Mana":"Red"}"#), "single-data axis shape");
+        assert!(json.contains(r#"{"Mana":[0,"Red"]}"#), "`Mana` axis shape");
         assert!(json.contains(r#"{"Life":1}"#), "PlayerId transparent shape");
         assert!(
             json.contains(r#"{"Poison":1}"#),

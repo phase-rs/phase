@@ -1121,11 +1121,11 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(cert.win_kind, Some(WinKind::Advantage));
-        assert!(cert.covers(&[ResourceAxis::Mana(ManaType::Colorless)]));
+        assert!(cert.covers(&[ResourceAxis::Mana(pid(0), ManaType::Colorless)]));
     }
 
     /// An infinite-tokens loop classifies `Advantage`, naming the tokens axis.
@@ -1275,7 +1275,7 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[1] = -1; // net spent 1 blue
+        delta.mana.insert((pid(0), ManaType::Blue), -1); // net spent 1 blue
         delta.tokens_created.insert(pid(0), 1); // ...to make a token
 
         assert!(
@@ -1384,7 +1384,7 @@ mod tests {
         let end = start.clone(); // identical board (the detect_loop equal-board gate)
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle — a confirmed mana loop
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle — a confirmed mana loop
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(
@@ -1678,7 +1678,7 @@ mod tests {
         let end = GameState::new_two_player(7);
         let start = end.clone();
         let delta = ResourceVector {
-            mana: [0, 0, 0, 0, 0, 1],
+            mana: std::collections::BTreeMap::from([((pid(0), ManaType::Colorless), 1)]),
             ..Default::default()
         };
         assert_eq!(live_mandatory_loop_winner(&start, &end, &delta), None);

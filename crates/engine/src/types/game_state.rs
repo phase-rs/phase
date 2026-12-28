@@ -40378,10 +40378,10 @@ declare_game_state! {
     #[serde(default)]
     pub debug_permitted: BTreeSet<PlayerId>,
 
-    /// CR 500.5 debug carve-out: players whose `Mana(_)` axes in `unbounded_resources`
+    /// CR 500.5 debug carve-out: players whose `Mana` axes in `unbounded_resources`
     /// come from the developer `DebugAction::SetInfiniteMana` toggle, NOT a detected/accepted
     /// loop. Their unspent mana is EXEMPT from the CR 500.5 end-of-step empty (a documented
-    /// debug-only departure); a loop-backed `Mana(_)` axis (absent from this set) drains and
+    /// debug-only departure); a loop-backed `Mana` axis (absent from this set) drains and
     /// de-realizes at the boundary. Written ONLY by `SetInfiniteMana` (insert on enable, remove
     /// on disable). INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `unbounded_resources`): debug/annotation state, not
@@ -40393,7 +40393,7 @@ declare_game_state! {
     /// the engine-authoritative source for the `∞` HUD projection (`derive_views`)
     /// and the byte-preserved infinite-mana refill gate. The infinite-mana
     /// debug toggle (`DebugAction::SetInfiniteMana`) is one producer: it records
-    /// the six `ResourceAxis::Mana(_)` axes (`INFINITE_MANA_AXES`) for the player,
+    /// the six `ResourceAxis::Mana` axes of the player's own pool (`infinite_mana_axes`),
     /// which the `mana_payment::refill_infinite_mana` top-up reads. Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
     /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_loop_keeping_mana` (a producer's).
@@ -59527,7 +59527,7 @@ impl GameState {
     /// pumps `axes`. The single write authority for `unbounded_resources` —
     /// every producer routes through here, never mutating the map inline. Idempotent
     /// set-union: storing exactly the axes it is given
-    /// (so a mana toggle stores its six `Mana(_)` axes, a drain certificate stores
+    /// (so a mana toggle stores its six `Mana` axes, a drain certificate stores
     /// its `Life`/`DamageDealt` axes) without clobbering axes a prior producer
     /// already recorded for the same controller.
     /// Records each given axis's direction: an axis in `rising` is stored in `unbounded_rising`,
@@ -59606,13 +59606,13 @@ impl GameState {
     }
 
     /// CR 500.5: the step-end clear for a player whose ∞ mana persists
-    /// (`mana_payment::keeps_infinite_mana`) — every loop display goes, and only the `Mana(_)`
-    /// axes stay, the key dropping once none remain.
+    /// (`mana_payment::keeps_infinite_mana`) — every loop display goes, and only the `Mana` axes
+    /// of their own pool stay, the key dropping once none remain.
     pub fn clear_unbounded_loop_keeping_mana(&mut self, controller: PlayerId) {
         self.unbounded_loop_pile.remove(&controller);
         self.unbounded_counter_targets.remove(&controller);
         if let Some(axes) = self.unbounded_resources.get_mut(&controller) {
-            axes.retain(|a| matches!(a, ResourceAxis::Mana(_)));
+            axes.retain(|a| matches!(a, ResourceAxis::Mana(owner, _) if *owner == controller));
             if axes.is_empty() {
                 self.unbounded_resources.remove(&controller);
             }
@@ -80649,7 +80649,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// PR-6 test 8 (B2 loop-equality guard): `unbounded_resources` is
     /// display/annotation state, NOT rules state for equality. Two states
     /// identical except one has a populated `unbounded_resources` (the
-    /// infinite-mana toggle's six `Mana(_)` axes via `mark_unbounded_loop`) MUST
+    /// infinite-mana toggle's six `Mana` axes via `mark_unbounded_loop`) MUST
     /// compare EQUAL through every loop-detection comparator. Otherwise a populated
     /// live state would stop matching the empty-`unbounded_resources` loop-detection
     /// snapshots and CR 104.4b / CR 732.2a loop detection would yield false
@@ -80662,11 +80662,15 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn unbounded_resources_excluded_from_loop_equality() {
         use crate::analysis::resource::loop_states_equal_modulo_resources;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let a = GameState::new_two_player(7);
         let mut b = a.clone();
-        b.mark_unbounded_loop(PlayerId(0), &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        b.mark_unbounded_loop(
+            PlayerId(0),
+            &infinite_mana_axes(PlayerId(0)),
+            &infinite_mana_axes(PlayerId(0)),
+        );
         let life_p1 = crate::analysis::resource::ResourceAxis::Life(PlayerId(1));
         b.mark_unbounded_loop(PlayerId(0), &[life_p1], &[life_p1]);
         // Sanity: the populated field really does differ between the two states.
@@ -80695,7 +80699,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn unbounded_rising_stays_a_subset_of_the_mark() {
         use crate::analysis::resource::ResourceAxis;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let p0 = PlayerId(0);
         let [l0, l1, l2] = [0, 1, 2].map(|p| ResourceAxis::Life(PlayerId(p)));
@@ -80724,9 +80728,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.mark_unbounded_loop(p0, &[l0], &[l0, l2]);
         assert_eq!(rising(&state), only_p0(&[l0]));
 
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.clear_unbounded_loop_keeping_mana(p0);
-        assert_eq!(rising(&state), only_p0(&INFINITE_MANA_AXES));
+        assert_eq!(rising(&state), only_p0(&infinite_mana_axes(p0)));
 
         state.clear_unbounded_loop(p0);
         assert!(rising(&state).is_empty());
@@ -80841,21 +80845,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 500.5: a producer's step-end clear keeps exactly its `Mana(_)` axes and drops every loop
-    /// display; a mark with no `Mana(_)` axis loses its key.
+    /// CR 500.5: a producer's step-end clear keeps exactly the `Mana` axes of its own pool and
+    /// drops every loop display; a mark with no such axis loses its key.
     #[test]
     fn clear_unbounded_loop_keeping_mana_keeps_only_mana() {
         use crate::analysis::resource::ResourceAxis;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let p0 = PlayerId(0);
         let p1 = PlayerId(1);
         let mut state = GameState::new_two_player(7);
         state.debug_infinite_mana.insert(p0);
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.mark_unbounded_loop(
             p0,
-            &[ResourceAxis::TokensCreated],
+            &[
+                ResourceAxis::TokensCreated,
+                ResourceAxis::Mana(p1, crate::types::mana::ManaType::Blue),
+            ],
             &[ResourceAxis::TokensCreated],
         );
         state.register_unbounded_loop_pile(p0, BTreeSet::from([ObjectId(1)]));
@@ -80870,7 +80877,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.clear_unbounded_loop_keeping_mana(p0);
         state.clear_unbounded_loop_keeping_mana(p1);
 
-        let mana: BTreeSet<ResourceAxis> = INFINITE_MANA_AXES.iter().copied().collect();
+        let mana: BTreeSet<ResourceAxis> = infinite_mana_axes(p0).into_iter().collect();
         assert_eq!(state.unbounded_resources.get(&p0), Some(&mana));
         assert_eq!(state.unbounded_rising.get(&p0), Some(&mana));
         assert!(!state.unbounded_loop_pile.contains_key(&p0));
@@ -83017,7 +83024,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// `detect_loop` certifies whenever the board recurs.
     fn one_colorless_delta() -> crate::analysis::resource::ResourceVector {
         let mut delta = crate::analysis::resource::ResourceVector::default();
-        delta.mana[5] = 1;
+        delta
+            .mana
+            .insert((PlayerId(0), crate::types::mana::ManaType::Colorless), 1);
         delta
     }
 

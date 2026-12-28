@@ -1980,11 +1980,8 @@ pub fn grant_horde_emblem(
         r.post_combat_activation
             == crate::types::format::HordePostCombatActivation::OncePerPermanent
     }) {
-        state.mark_unbounded_loop(
-            horde_seat,
-            &crate::game::mana_payment::INFINITE_MANA_AXES,
-            &crate::game::mana_payment::INFINITE_MANA_AXES,
-        );
+        let axes = crate::game::mana_payment::infinite_mana_axes(horde_seat);
+        state.mark_unbounded_loop(horde_seat, &axes, &axes);
         crate::game::mana_payment::refill_infinite_mana(state);
     }
 }

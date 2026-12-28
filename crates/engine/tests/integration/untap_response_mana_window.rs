@@ -329,7 +329,7 @@ fn one_played_cycle_is_offered_as_a_mana_loop() {
             assert_eq!(*proposer, P0);
             assert_eq!(
                 certificate.unbounded,
-                vec![ResourceAxis::Mana(ManaType::Colorless)]
+                vec![ResourceAxis::Mana(P0, ManaType::Colorless)]
             );
             assert_eq!(certificate.win_kind, Some(WinKind::Advantage));
         }
@@ -358,7 +358,7 @@ fn one_played_cycle_is_offered_as_a_mana_loop() {
         .get(&P0)
         .is_some_and(|axes| axes
             .iter()
-            .any(|axis| matches!(axis, ResourceAxis::Mana(_)))));
+            .any(|axis| matches!(axis, ResourceAxis::Mana(..)))));
 }
 
 /// The route that already worked: Full Control refuses every pass, so the same

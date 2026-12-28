@@ -222,7 +222,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         ),
         (
             "Worldgorger Dragon + Animate Dead",
-            vec![ResourceAxis::Mana(ManaType::Black)],
+            vec![ResourceAxis::Mana(P0, ManaType::Black)],
         ),
         (
             "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
@@ -281,14 +281,9 @@ fn judge_compares_reading_against_expectation() {
         residual_board_delta: residual,
         ..certificate(win_kind, vec![])
     };
-    // One mana of the color at `index` in `[W, U, B, R, G, C]`.
-    let one_mana = |index: usize| {
-        let mut mana = [0; 6];
-        mana[index] = 1;
-        ResourceVector {
-            mana,
-            ..ResourceVector::default()
-        }
+    let one_mana = |mana: ManaType| ResourceVector {
+        mana: std::collections::BTreeMap::from([((P0, mana), 1)]),
+        ..ResourceVector::default()
     };
     let judged = |name: &str, driven: Option<Driven>| {
         let (row, expect) = declared(name);
@@ -434,7 +429,7 @@ fn judge_compares_reading_against_expectation() {
     let other_count = Expect::Deferred(Deferral::OfferedOther {
         count: IterationCount::Fixed(17),
         win_kind: None,
-        delta: Box::new(one_mana(2)),
+        delta: Box::new(one_mana(ManaType::Black)),
         residual: BoardDelta::default(),
     });
     let food = |count, win_kind| {
@@ -443,7 +438,11 @@ fn judge_compares_reading_against_expectation() {
             &other_count,
             Some(offered(
                 count,
-                spanned(win_kind, Some(one_mana(2)), BoardDelta::default()),
+                spanned(
+                    win_kind,
+                    Some(one_mana(ManaType::Black)),
+                    BoardDelta::default(),
+                ),
             )),
         )
     };
@@ -466,15 +465,18 @@ fn judge_compares_reading_against_expectation() {
         )
     };
     assert!(is_deferred(&krenko(
-        Some(one_mana(3)),
+        Some(one_mana(ManaType::Red)),
         one_token_sacrificed()
     )));
     assert!(is_failed(&krenko(
-        Some(one_mana(4)),
+        Some(one_mana(ManaType::Green)),
         one_token_sacrificed()
     )));
     assert!(is_failed(&krenko(None, one_token_sacrificed())));
-    assert!(is_failed(&krenko(Some(one_mana(3)), BoardDelta::default())));
+    assert!(is_failed(&krenko(
+        Some(one_mana(ManaType::Red)),
+        BoardDelta::default()
+    )));
 }
 
 /// A seed card's mechanism, the bucket `data/combo-seeds.json` files it under.
@@ -865,8 +867,8 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
     // POSITIVE CONTROL: a correct (mana + Advantage) certificate Confirms — proving
     // the three Failed assertions above are discriminating, not always-Failed.
     let right = LoopCertificate {
-        unbounded: vec![ResourceAxis::Mana(ManaType::Green)],
-        rising: vec![ResourceAxis::Mana(ManaType::Green)],
+        unbounded: vec![ResourceAxis::Mana(P0, ManaType::Green)],
+        rising: vec![ResourceAxis::Mana(P0, ManaType::Green)],
         win_kind: Some(WinKind::Advantage),
         win_kind_at: None,
         mandatory: false,
@@ -895,7 +897,10 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         period_objects: Default::default(),
     };
     assert!(matches!(
-        corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),
+        corpus::classify_status(
+            row,
+            Some(ends_nothing(ResourceAxis::Mana(P0, ManaType::Green)))
+        ),
         corpus::RowStatus::Confirmed { .. }
     ));
     let drain = named("Hellkite Charger + Bear Umbra");
@@ -1017,7 +1022,7 @@ fn drive_combo_basalt_rings() {
     assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
         cert.unbounded
-            .contains(&ResourceAxis::Mana(ManaType::Colorless)),
+            .contains(&ResourceAxis::Mana(P0, ManaType::Colorless)),
         "the certificate must name colorless mana (got {:?})",
         cert.unbounded
     );
@@ -1037,7 +1042,7 @@ fn drive_combo_basalt_rings() {
         "reach: steady cycle"
     );
     assert_eq!(
-        probe.iteration_delta().mana[5],
+        probe.iteration_delta().mana[&(P0, ManaType::Colorless)],
         1,
         "{{C}}x6 in for {{3}} + {{2}} out nets one colorless mana"
     );
@@ -1075,7 +1080,8 @@ fn drive_combo_basalt_rings_requires_the_copy() {
         "reach: Monolith ends the cycle tapped"
     );
     assert_eq!(
-        delta.mana[5], 0,
+        delta.mana.get(&(P0, ManaType::Colorless)),
+        None,
         "one {{3}} untap for one {{C}}x3 tap nets no colorless mana"
     );
     assert!(
@@ -1108,7 +1114,8 @@ fn drive_combo_61_kitten_firesinger() {
     };
     assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
-        cert.unbounded.contains(&ResourceAxis::Mana(ManaType::Red)),
+        cert.unbounded
+            .contains(&ResourceAxis::Mana(P0, ManaType::Red)),
         "the certificate must name red mana (got {:?})",
         cert.unbounded
     );

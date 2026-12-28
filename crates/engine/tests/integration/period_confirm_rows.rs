@@ -11,6 +11,7 @@ use engine::analysis::resource::{
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::{derive_views, UnboundedFamily};
 use engine::game::effects::attach::{attach_to, attach_to_player};
 use engine::game::engine::{certify_object_growth_frames_for_tests, EngineError};
 use engine::game::functioning_abilities::active_trigger_definitions;
@@ -884,7 +885,7 @@ fn marks_tokens(state: &GameState, seat: PlayerId) -> bool {
 fn marks_mana(state: &GameState) -> bool {
     state.unbounded_resources.get(&P0).is_some_and(|axes| {
         axes.iter()
-            .any(|axis| matches!(axis, ResourceAxis::Mana(_)))
+            .any(|axis| matches!(axis, ResourceAxis::Mana(..)))
     })
 }
 
@@ -8516,7 +8517,7 @@ fn an_added_main_phase_that_pays_too_little_is_carried_and_refused() {
     }
 }
 use crate::loop_period_remade_token_source::differing_fields;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 type HandStep = dyn FnMut(&mut GameRunner) -> Result<(), EngineError>;
 
@@ -14833,26 +14834,46 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
 #[test]
 fn a_recipient_choice_inside_an_isochron_cycle_is_applied() {
     let db = shared_card_db().expect("card db");
-    let mut scenario = GameScenario::new();
+    let runner = chimes_offer(db, 2, &["Sol Ring"], &[P0], 0);
+    let offered = runner.state();
+    let pool = offered.players[0].mana_pool.total();
+    let (state, counted) = take_both_ways(offered, 4);
+    assert_eq!(state.players[0].mana_pool.total(), pool + 4);
+    assert!(counted.applied > 0, "{counted:?}");
+}
+
+/// Isochron Scepter imprinting Dramatic Reversal in a game of `seats` players, beside `rocks` and
+/// one Victory Chimes per seat of `recipients`, that Chimes giving its {C} to the seat, driven for
+/// `cycles` cycles or to the loop's offer. P0 begins with the {2} that casts the Scepter and
+/// `floating` more {C}.
+fn chimes_cycles(
+    db: &CardDatabase,
+    seats: u8,
+    rocks: &[&str],
+    recipients: &[PlayerId],
+    floating: usize,
+    cycles: usize,
+) -> GameRunner {
+    let mut scenario = GameScenario::new_n_player(seats, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
     let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
-    let rings = [
-        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
-        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
-    ];
-    let chimes = scenario
-        .add_artifact_from_oracle(
-            P0,
-            "Victory Chimes",
-            "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
-        )
-        .id();
-    for seat in [P0, P1] {
+    let rocks: Vec<ObjectId> = (rocks.iter())
+        .map(|rock| scenario.add_real_card(P0, rock, Zone::Battlefield, db))
+        .collect();
+    let chimes: Vec<(ObjectId, PlayerId)> = (recipients.iter())
+        .map(|&seat| {
+            let id = scenario.add_real_card(P0, "Victory Chimes", Zone::Battlefield, db);
+            (id, seat)
+        })
+        .collect();
+    for seat in (0..seats).map(PlayerId) {
         for _ in 0..10 {
             scenario.add_real_card(seat, "Forest", Zone::Library, db);
         }
     }
+    let unit = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![unit; 2 + floating]);
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     let score = |action: &GameAction| {
@@ -14861,50 +14882,139 @@ fn a_recipient_choice_inside_an_isochron_cycle_is_applied() {
                 action,
                 GameAction::DecideOptionalEffect { accept: true }
             ))
-            + i32::from(matches!(action, GameAction::ChooseOption { choice } if choice == "0"))
     };
     cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
     settle(&mut runner, &score);
-    let mut recipient_prompts = 0;
-    for _ in 0..8 {
-        for ring in rings {
-            if !runner.state().objects[&ring].tapped && !is_offer(runner.state()) {
-                let index = ability(runner.state(), ring, true);
-                activate(&mut runner, ring, index);
-                settle(&mut runner, &score);
-            }
+    for _ in 0..cycles {
+        for &rock in &rocks {
+            let index = ability(runner.state(), rock, true);
+            activate(&mut runner, rock, index);
         }
-        if !runner.state().objects[&chimes].tapped && !is_offer(runner.state()) {
+        for &(chime, seat) in &chimes {
             let selection = activatable_mana_source_selections(runner.state(), P0)
                 .into_iter()
-                .find(|selection| selection.source.object_id == chimes)
+                .find(|selection| selection.source.object_id == chime)
                 .expect("Victory Chimes is activated directly");
             act(&mut runner, GameAction::ActivateManaSource { selection });
-            if matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }) {
-                recipient_prompts += 1;
-            }
-            settle(&mut runner, &score);
-        }
-        if is_offer(runner.state()) {
-            break;
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+                "reach: the Chimes asked for its recipient"
+            );
+            let choice = seat.0.to_string();
+            act(&mut runner, GameAction::ChooseOption { choice });
         }
         let index = ability(runner.state(), scepter, false);
         activate(&mut runner, scepter, index);
         settle(&mut runner, &score);
         if is_offer(runner.state()) {
-            break;
+            return runner;
         }
     }
+    runner
+}
+
+/// [`chimes_cycles`], asserted to reach the loop's offer.
+fn chimes_offer(
+    db: &CardDatabase,
+    seats: u8,
+    rocks: &[&str],
+    recipients: &[PlayerId],
+    floating: usize,
+) -> GameRunner {
+    let runner = chimes_cycles(db, seats, rocks, recipients, floating, 8);
     let offered = runner.state();
     assert!(is_offer(offered), "{:?}", latest_verdict(offered));
-    assert!(
-        recipient_prompts > 0,
-        "reach: the Chimes asked for its recipient"
-    );
-    let pool = offered.players[0].mana_pool.total();
-    let (state, counted) = take_both_ways(offered, 4);
-    assert_eq!(state.players[0].mana_pool.total(), pool + 4);
-    assert!(counted.applied > 0, "{counted:?}");
+    runner
+}
+
+fn mana_totals(state: &GameState) -> Vec<usize> {
+    (state.players.iter())
+        .map(|player| player.mana_pool.total())
+        .collect()
+}
+
+/// CR 106.4 + CR 732.2a: a take marks ∞ mana for each player whose own pool the loop raises, in the
+/// color it raises, wherever Victory Chimes ("{T}: A player of your choice adds {C}.") sends its
+/// mana beside Sol Ring ("{T}: Add {C}{C}."), Mind Stone ("{T}: Add {C}.") and Mox Jet ("{T}: Add
+/// {B}."); as the step ends each pool empties and each mark goes with it (CR 500.5).
+#[test]
+fn a_take_marks_mana_for_each_player_whose_pool_it_raises() {
+    let db = shared_card_db().expect("card db");
+    let [black, colorless] = [ManaType::Black, ManaType::Colorless];
+    for (seats, rocks, recipients, floating, mana) in [
+        // P0 holds one {C} throughout, which the loop never raises.
+        (2, &["Sol Ring"][..], &[P1][..], 1, &[(P1, colorless)][..]),
+        (2, &["Sol Ring"], &[P0], 0, &[(P0, colorless)]),
+        (3, &["Sol Ring"], &[P2], 0, &[(P2, colorless)]),
+        (
+            2,
+            &["Sol Ring"],
+            &[P0, P1],
+            0,
+            &[(P0, colorless), (P1, colorless)],
+        ),
+        (
+            2,
+            &["Sol Ring", "Mox Jet"],
+            &[P1],
+            0,
+            &[(P0, black), (P1, colorless)],
+        ),
+        // P0's {B} stays only while the spare {C} pays, so the loop is offered once that is gone.
+        (2, &["Mind Stone", "Mox Jet"], &[P1], 4, &[(P1, colorless)]),
+    ] {
+        let leg = format!("{rocks:?} to {recipients:?}");
+        let mut runner = chimes_offer(db, seats, rocks, recipients, floating);
+        let (_, offered) = offer_of(runner.state());
+        assert_eq!(offered, IterationCount::Fixed(1000), "{leg}");
+        let mut expected = mana_totals(runner.state());
+        for (seat, _) in mana {
+            expected[seat.0 as usize] += 1000;
+        }
+        take(&mut runner, 1000);
+        let state = runner.state();
+        assert_eq!(mana_totals(state), expected, "{leg}");
+        let marks: BTreeSet<ResourceAxis> = (mana.iter())
+            .map(|&(seat, color)| ResourceAxis::Mana(seat, color))
+            .chain([ResourceAxis::Casts])
+            .collect();
+        let marks = BTreeMap::from([(P0, marks)]);
+        assert_eq!(state.unbounded_resources, marks, "{leg}");
+        assert_eq!(state.unbounded_rising, marks, "{leg}");
+        let badges: BTreeSet<(PlayerId, UnboundedFamily)> = derive_views(state, Some(P1))
+            .unbounded_families
+            .iter()
+            .map(|badge| (badge.player, badge.family))
+            .collect();
+        let expected: BTreeSet<(PlayerId, UnboundedFamily)> = (mana.iter())
+            .map(|&(seat, _)| (seat, UnboundedFamily::Mana))
+            .chain([(P0, UnboundedFamily::Casts)])
+            .collect();
+        assert_eq!(badges, expected, "{leg}");
+        pass_to_step_end(&mut runner);
+        let state = runner.state();
+        assert_eq!(mana_totals(state), vec![0; seats.into()], "{leg}");
+        assert!(state.unbounded_resources.is_empty(), "{leg}");
+        assert!(state.unbounded_rising.is_empty(), "{leg}");
+    }
+}
+
+/// CR 118.3 + CR 732.2a: Mind Stone's {C} pays half of Isochron Scepter's {2}, so each {C} in P0's
+/// pool pays for one more cycle, and the {C} each of two Victory Chimes gives P1 pays for none.
+#[test]
+fn a_loop_is_offered_for_no_more_cycles_than_its_controllers_pool_pays() {
+    let db = shared_card_db().expect("card db");
+    let runner = chimes_cycles(db, 2, &["Mind Stone"], &[P1, P1], 10, 6);
+    let state = runner.state();
+    let [own, given] = mana_totals(state)[..] else {
+        panic!("two pools");
+    };
+    assert!((1..10).contains(&own), "reach: {own} {{C}} left of ten");
+    assert_eq!(given, 2 * (10 - own), "reach: P1's pool grew each cycle");
+    if is_offer(state) {
+        let offered = fixed(&offer_of(state).1);
+        assert!(offered as usize <= own, "{offered} offered, {own} payable");
+    }
 }
 
 /// CR 601.2h: Isochron Scepter's ("{2}, {T}: You may copy the exiled card. …") first cycle pays
