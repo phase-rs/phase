@@ -313,7 +313,7 @@ pub(in crate::parser) fn replace_added_card_types(
 }
 
 /// CR 205.1b: the inverse of [`replace_added_card_types`], for a retention
-/// stated after the animation. Each set card type becomes an additive grant in
+/// stated after the animation, or an as-enters choice (CR 613.2a). Each set card type becomes an additive grant in
 /// the same position. Only card types are restored: prior creature types are
 /// still dropped.
 pub(in crate::parser) fn restore_added_card_types(modifications: &mut Vec<ContinuousModification>) {
