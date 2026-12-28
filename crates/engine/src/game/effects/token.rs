@@ -1,3 +1,4 @@
+use crate::game::combat::AttackTarget;
 use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -29,9 +30,10 @@ use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    DelayedTrigger, GameState, LiminalEntry, LiminalTokenAbilityInjection, OfferedBatchCustody,
-    PendingCopyTokenResolution, PendingCounterAddition, PendingCounterPostAction,
-    PendingEffectResolutionEvent, PendingEffectResolved, PendingTokenBattlefieldEntry,
+    AttackTargetChoicePurpose, DelayedTrigger, GameState, LiminalEntry,
+    LiminalTokenAbilityInjection, OfferedBatchCustody, PendingCopyTokenResolution,
+    PendingCounterAddition, PendingCounterPostAction, PendingEffectResolutionEvent,
+    PendingEffectResolved, PendingTokenAttackChoice, PendingTokenBattlefieldEntry,
     PendingTokenEventDelivery, PositionedTokenBatch, PositionedTokenIds, TokenEntryEventEmission,
     WaitingFor,
 };
@@ -50,7 +52,7 @@ use crate::types::resolved_commands::{
     ResolvedTokenCreationReplayInvariantError,
 };
 use crate::types::statics::{CastFrequency, RequiredDefender, StaticMode};
-use crate::types::token_spec::{is_aura_subtype, RequiredTokenAttack};
+use crate::types::token_spec::{is_aura_subtype, RequiredTokenAttack, TokenAttackDefender};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 
@@ -862,12 +864,16 @@ pub(crate) fn propose_token_member(
 
 /// CR 508.1d + CR 611.2a: the directing ability fixes the defender
 /// for the stated duration, even if a replacement changed the creator.
+/// The event cursor settles controller choices before installation.
 pub(super) fn install_required_attack(
     state: &mut GameState,
     object_id: ObjectId,
     requirement: Option<&RequiredTokenAttack>,
 ) {
     let Some(req) = requirement else { return };
+    let TokenAttackDefender::Named(player) = req.defender else {
+        unreachable!("the token event owns unresolved defender choices")
+    };
     if state
         .objects
         .get(&object_id)
@@ -882,7 +888,7 @@ pub(super) fn install_required_attack(
         TargetFilter::SpecificObject { id: object_id },
         vec![ContinuousModification::AddStaticMode {
             mode: StaticMode::MustAttackDefender {
-                defender: RequiredDefender::Fixed { player: req.player },
+                defender: RequiredDefender::Fixed { player },
             },
         }],
         None,
@@ -988,7 +994,7 @@ pub(crate) fn propose_token_instruction(
                 unreachable!("a token member proposes creation")
             };
             spec.required_attack = Some(RequiredTokenAttack {
-                player,
+                defender: TokenAttackDefender::Named(player),
                 duration: requirement.duration.clone(),
                 source_id: ability.source_id,
                 controller: ability.controller,
@@ -1570,8 +1576,8 @@ impl CreateTokenDelivery {
 /// anything else the creating effect specifies applies to the original tokens
 /// and the Squirrels alike).
 ///
-/// A non-compound event takes the single-batch path unchanged. A compound one
-/// is driven by [`drive_token_event_delivery`], which can pause on a batch and
+/// A single batch without defender choices takes the direct path. The rest
+/// are driven by [`drive_token_event_delivery`], which can pause on a batch and
 /// resume the rest through `PendingCounterPostAction::ContinueTokenEventDelivery`.
 ///
 /// `pause_completion_event` is what the event's first pause owes: the caller's
@@ -1584,12 +1590,12 @@ pub(crate) fn deliver_create_token_event(
     pause_completion_event: PendingEffectResolutionEvent,
     events: &mut Vec<GameEvent>,
 ) -> CreateTokenDelivery {
-    if !event.has_appended_token_batches() {
-        let ProposedEvent::CreateToken { spec, .. } = &event else {
-            return CreateTokenDelivery::Completed {
-                primary_ids: Vec::new(),
-            };
+    let ProposedEvent::CreateToken { spec, copy, .. } = &event else {
+        return CreateTokenDelivery::Completed {
+            primary_ids: Vec::new(),
         };
+    };
+    if !event.has_appended_token_batches() && !needs_attack_choice(spec, copy.as_deref()) {
         let effect_source = spec.source_id;
         return apply_create_token_batch(
             state,
@@ -1618,12 +1624,32 @@ pub(crate) fn deliver_create_token_event(
     // plain batch had. Batches can remain behind any batch's pause: a CR 616.2
     // copy replacement (Mystic Reflection) can make an appended batch a copy
     // batch too, so a copy batch can pause with another batch still to come.
+    // CR 508.1d: a token that owes its controller a choice of named player enters
+    // without a requirement; the choices are asked in event order, after every batch.
+    let mut attack_choices = Vec::new();
     let (plain, copies): (Vec<_>, Vec<_>) = batches
         .into_iter()
         .zip(0u32..)
-        .map(|(batch, position)| PositionedTokenBatch { position, batch })
+        .map(|(mut batch, position)| {
+            if needs_attack_choice(&batch.spec, batch.copy.as_deref()) {
+                let plain = batch.spec.required_attack.take();
+                let requirement = batch
+                    .copy
+                    .as_mut()
+                    .and_then(|copy| copy.required_attack.take())
+                    .or(plain)
+                    .expect("a defender choice has a requirement");
+                attack_choices.push(PendingTokenAttackChoice {
+                    position,
+                    requirement,
+                    settled: 0,
+                });
+            }
+            PositionedTokenBatch { position, batch }
+        })
         .partition(|positioned| positioned.batch.copy.is_none());
     let cursor = PendingTokenEventDelivery {
+        attack_choices,
         remaining: plain.into_iter().chain(copies).collect(),
         delivered: Vec::new(),
         resumed: None,
@@ -1838,6 +1864,7 @@ fn deliver_token_event_positions(
                     // completion this delivery resumed from still carries it.
                     super::token_copy::CopyTokenApplyCompletion::Paused
                         if cursor.remaining.is_empty()
+                            && cursor.attack_choices.is_empty()
                             && matches!(pause_event, PendingEffectResolutionEvent::Suppress) =>
                     {
                         let primary_ids = primary_token_ids(&cursor.delivered);
@@ -1880,14 +1907,113 @@ fn deliver_token_event_positions(
 
     let ordered = event_ordered_token_ids(&cursor.delivered);
     let primary_ids = primary_token_ids(&cursor.delivered);
-    // CR 603.7 + CR 608.2c: publish the whole event's referent once.
+    // CR 608.2c: every post-entry choice sees the whole event's referent.
     state.last_created_token_ids = cursor
         .prefix
         .iter()
         .copied()
         .chain(ordered.iter().copied())
         .collect();
+    if offer_required_attack(state, &mut cursor) {
+        // Every batch has landed, so the ids are handed over now and the resume,
+        // which has no copy batch left, detaches no owner to hand them to again.
+        debug_assert!(cursor.resumed.is_none());
+        super::counters::stash_pending_counter_additions(
+            state,
+            Vec::new(),
+            token_event_cursor_completion(cursor, pause_event),
+        );
+        return (CreateTokenDelivery::Paused { primary_ids }, ordered);
+    }
     (CreateTokenDelivery::Completed { primary_ids }, ordered)
+}
+
+fn needs_attack_choice(spec: &TokenSpec, copy: Option<&CopyTokenSpec>) -> bool {
+    matches!(
+        replacement::batch_required_attack(spec, copy).map(|req| &req.defender),
+        Some(TokenAttackDefender::ControllerChooses { .. })
+    )
+}
+
+/// The next token, in event order, whose controller has yet to choose.
+fn next_attack_choice(
+    cursor: &mut PendingTokenEventDelivery,
+) -> Option<(ObjectId, &mut PendingTokenAttackChoice)> {
+    cursor.attack_choices.iter_mut().find_map(|choice| {
+        let batch = cursor
+            .delivered
+            .iter()
+            .find(|batch| batch.position == choice.position)?;
+        Some((*batch.ids.get(choice.settled)?, choice))
+    })
+}
+
+/// CR 508.1d + CR 608.2d + CR 800.4a: ask for the next token's player among the
+/// named ones still in the game; a sole one is forced. True when a prompt is open.
+fn offer_required_attack(state: &mut GameState, cursor: &mut PendingTokenEventDelivery) -> bool {
+    while let Some((object_id, choice)) = next_attack_choice(cursor) {
+        let Some(token) = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.zone == Zone::Battlefield)
+        else {
+            choice.settled += 1;
+            continue;
+        };
+        let TokenAttackDefender::ControllerChooses { players } = &choice.requirement.defender
+        else {
+            unreachable!("only controller choices are parked")
+        };
+        let live: Vec<_> = players
+            .iter()
+            .copied()
+            .filter(|&id| crate::game::players::is_alive(state, id))
+            .collect();
+        match live.as_slice() {
+            [] => choice.settled += 1,
+            [player] => {
+                let requirement = settle_attack_choice(choice, *player);
+                install_required_attack(state, object_id, Some(&requirement));
+            }
+            [_, _, ..] => {
+                state.set_waiting_for(WaitingFor::EntryAttackTargetChoice {
+                    player: token.controller,
+                    object_id,
+                    valid_targets: live.into_iter().map(AttackTarget::Player).collect(),
+                    purpose: AttackTargetChoicePurpose::MustAttack,
+                });
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Counts the token as settled and returns its requirement naming `player`.
+fn settle_attack_choice(
+    choice: &mut PendingTokenAttackChoice,
+    player: PlayerId,
+) -> RequiredTokenAttack {
+    choice.settled += 1;
+    RequiredTokenAttack {
+        defender: TokenAttackDefender::Named(player),
+        ..choice.requirement.clone()
+    }
+}
+
+/// CR 508.1d: the answer binds only this token, even for a doubled batch.
+pub(crate) fn answer_required_attack(state: &mut GameState, object_id: ObjectId, player: PlayerId) {
+    let Some(PendingCounterPostAction::ContinueTokenEventDelivery { delivery }) = state
+        .active_counter_additions_mut()
+        .and_then(|queue| queue.completion.as_mut())
+        .and_then(|completion| completion.post_actions.first_mut())
+    else {
+        unreachable!("a required defender choice parks its token event")
+    };
+    let (id, choice) = next_attack_choice(delivery).expect("the prompt owns an unsettled token");
+    assert_eq!(id, object_id);
+    let requirement = settle_attack_choice(choice, player);
+    install_required_attack(state, id, Some(&requirement));
 }
 
 /// CR 608.2c: detach the active CopyToken owner while a token event that carries
@@ -9981,6 +10107,7 @@ mod tests {
             };
             let spec = copy_probe_spec_for(voice, PlayerId(0), None, &copy.values);
             let delivery = PendingTokenEventDelivery {
+                attack_choices: Vec::new(),
                 remaining: vec![PositionedTokenBatch {
                     position: 0,
                     batch: TokenBatch {

@@ -1248,7 +1248,7 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     let WaitingFor::EntryAttackTargetChoice {
         player,
         object_id,
-        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        purpose,
         ..
     } = state.waiting_for
     else {
@@ -1256,6 +1256,26 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     };
     if !super::players::is_alive(state, player) {
         return Ok(DepartureSettlement::NotSettled);
+    }
+
+    match purpose {
+        crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
+            return Ok(DepartureSettlement::NotSettled)
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+            // CR 800.4a + CR 608.2d: the token event offers its named players
+            // again, without the one who left; a sole one left is forced.
+            set_priority(state, player);
+            resume_instructions_after_departure(state, events)?;
+            return Ok(match state.waiting_for {
+                WaitingFor::EntryAttackTargetChoice {
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
+                    ..
+                } => DepartureSettlement::NotSettled,
+                _ => DepartureSettlement::Settled,
+            });
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
     }
 
     let controller = state
@@ -4561,6 +4581,15 @@ pub(super) fn handle_resolution_choice(
             }
             state.set_waiting_for(WaitingFor::Priority { player });
             let reprompted = match purpose {
+                crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+                    let crate::game::combat::AttackTarget::Player(defender) = target else {
+                        return Err(EngineError::InvalidAction(
+                            "expected a named player".to_string(),
+                        ));
+                    };
+                    effects::token::answer_required_attack(state, object_id, defender);
+                    false
+                }
                 crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {
                     if let Some(defending_player) =
                         crate::game::combat::entry_attack_target_defender(state, player, target)

@@ -7759,7 +7759,7 @@ fn create_token_applier(
     apply_create_token_replacement(event, rid, state, None)
 }
 
-fn batch_required_attack<'a>(
+pub(super) fn batch_required_attack<'a>(
     spec: &'a TokenSpec,
     copy: Option<&'a CopyTokenSpec>,
 ) -> Option<&'a RequiredTokenAttack> {
@@ -19983,20 +19983,17 @@ fn apply_replacement_to_token_batches(
             }
         } else {
             // CR 614.6: a fixed addition belongs to the entire modified event.
-            // With several different opponents no rule or ruling names the
-            // opponent for the added token, so that combination isn't modelled.
-            let unanimous = admitted_blocking
-                .first()
-                .and_then(|(index, _)| view_required_attack(&views[*index]))
-                .filter(|req| {
-                    admitted_blocking
-                        .iter()
-                        .all(|(index, _)| view_required_attack(&views[*index]) == Some(*req))
-                });
+            // Its batches can name several players and no rule says which one the
+            // added token gets, so its controller chooses among them.
+            let inherited = RequiredTokenAttack::for_added_token(
+                admitted_blocking
+                    .iter()
+                    .filter_map(|(index, _)| view_required_attack(&views[*index])),
+            );
             let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
             for (index, admitted) in admits.iter().enumerate() {
                 if *admitted {
-                    append_attack[index] = unanimous.cloned();
+                    append_attack[index] = inherited.clone();
                     append_blocking[index] = Some(whole);
                 }
             }

@@ -15,7 +15,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    GameRng, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
+    AttackTargetChoicePurpose, GameRng, PersistedGameState, PersistedRestoreFinalization,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -30,6 +31,7 @@ const P3: PlayerId = PlayerId(3);
 const FLOCKING: &str = "Furygale Flocking";
 const CITY: &str = "City of the Daleks";
 const GIFT: &str = "For Each of You, a Gift";
+const ALLENAL: &str = "Queen Allenal of Ruadach";
 const LIVES: &str = "Parallel Lives";
 const HALF: &str = "Halving Season";
 const CHATTERFANG: &str = "Chatterfang, Squirrel General";
@@ -363,6 +365,210 @@ fn assert_ledger(r: &GameRunner, ids: &[ObjectId]) {
     let mut ledger = r.state().last_created_token_ids.clone();
     ledger.sort();
     assert_eq!(ledger, ids);
+}
+
+fn required_defender_prompt(r: &GameRunner, players: &[PlayerId]) -> ObjectId {
+    let WaitingFor::EntryAttackTargetChoice {
+        player: P0,
+        object_id,
+        valid_targets,
+        purpose: AttackTargetChoicePurpose::MustAttack,
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected a required defender choice: {:?}",
+            r.state().waiting_for
+        );
+    };
+    assert_eq!(
+        valid_targets,
+        &players
+            .iter()
+            .copied()
+            .map(AttackTarget::Player)
+            .collect::<Vec<_>>()
+    );
+    let token = &r.state().objects[object_id];
+    assert_eq!(token.controller, P0);
+    assert!(!token.has_keyword(&Keyword::Haste));
+    no_requirement(r, *object_id);
+    *object_id
+}
+
+fn choose_defender(player: PlayerId) -> GameAction {
+    GameAction::ChooseEntryAttackTarget {
+        target: AttackTarget::Player(player),
+    }
+}
+
+#[test]
+fn allenals_soldier_must_attack_the_chosen_opponent() {
+    let (mut s, spell) = flocking_board();
+    card(&mut s, P0, ALLENAL, Zone::Battlefield);
+    let mut r = s.build();
+    let mut events = cast_flocking(&mut r, spell);
+    assert_eq!(creations_finished(&events, spell), 0);
+    let soldier = required_defender_prompt(&r, &[P1, P2]);
+    assert_eq!(tokens(&r, "Soldier"), [soldier]);
+    let elements = tokens(&r, "Elemental");
+    assert_eq!(elements.len(), 4);
+    assert!(r.act(choose_defender(P0)).is_err());
+    reload(&mut r);
+    assert_eq!(required_defender_prompt(&r, &[P1, P2]), soldier);
+    events.extend(r.act(choose_defender(P2)).unwrap().events);
+    settled(&r);
+    assert_eq!(creations_finished(&events, spell), 1);
+    let resolved: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let GameEvent::EffectResolved {
+                kind, source_id, ..
+            } = event
+            else {
+                return None;
+            };
+            (*source_id == spell).then_some(*kind)
+        })
+        .collect();
+    assert_eq!(resolved, [EffectKind::Token, EffectKind::GenericEffect]);
+    assert_eq!(assignments(&r, &[soldier], spell), [P2]);
+    assert_eq!(assignments(&r, &elements, spell), [P1, P1, P2, P2]);
+    let mut attacks: Vec<_> = elements
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                AttackTarget::Player(assigned(&r, id, spell, Duration::UntilEndOfTurn)),
+            )
+        })
+        .collect();
+    r.advance_to_combat();
+    // CR 508.1d: all five requirements can be obeyed together.
+    assert!(r.declare_attackers(&attacks).is_err());
+    attacks.push((soldier, AttackTarget::Player(P2)));
+    for (index, &(_, target)) in attacks.iter().enumerate() {
+        let mut wrong = attacks.clone();
+        wrong[index].1 = AttackTarget::Player(if target == AttackTarget::Player(P1) {
+            P2
+        } else {
+            P1
+        });
+        assert!(r.declare_attackers(&wrong).is_err());
+    }
+    r.declare_attackers(&attacks).unwrap();
+}
+
+#[test]
+fn doubled_soldiers_choose_independently() {
+    let (mut s, spell) = flocking_board();
+    for name in [ALLENAL, LIVES] {
+        card(&mut s, P0, name, Zone::Battlefield);
+    }
+    let mut r = s.build();
+    cast_flocking(&mut r, spell);
+    order(&mut r, ALLENAL, LIVES);
+    let first = required_defender_prompt(&r, &[P1, P2]);
+    r.act(choose_defender(P2)).unwrap();
+    let second = required_defender_prompt(&r, &[P1, P2]);
+    assert_eq!(tokens(&r, "Soldier"), [first, second]);
+    assert_eq!(assigned(&r, first, spell, Duration::UntilEndOfTurn), P2);
+    reload(&mut r);
+    assert_eq!(required_defender_prompt(&r, &[P1, P2]), second);
+    r.act(choose_defender(P1)).unwrap();
+    settled(&r);
+    assert_eq!(assignments(&r, &[first], spell), [P2]);
+    assert_eq!(assignments(&r, &[second], spell), [P1]);
+    assert_eq!(
+        assignments(&r, &tokens(&r, "Elemental"), spell),
+        [P1, P1, P1, P1, P2, P2, P2, P2]
+    );
+}
+
+#[test]
+fn a_departure_narrows_or_forces_the_soldiers_choice() {
+    for players in [3, 4] {
+        let mut s = GameScenario::new_n_player(players, 42);
+        s.at_phase(Phase::PreCombatMain);
+        libraries(&mut s, players);
+        let spell = card(&mut s, P0, FLOCKING, Zone::Hand);
+        card(&mut s, P0, ALLENAL, Zone::Battlefield);
+        let mut r = s.build();
+        cast_flocking(&mut r, spell);
+        let opponents = (1..players).map(PlayerId).collect::<Vec<_>>();
+        let soldier = required_defender_prompt(&r, &opponents);
+        apply(r.state_mut(), P1, GameAction::Concede { player_id: P1 }).unwrap();
+        assert!(r.state().players[1].is_eliminated);
+        if players == 4 {
+            assert_eq!(required_defender_prompt(&r, &[P2, P3]), soldier);
+            assert!(r.act(choose_defender(P1)).is_err());
+            r.act(choose_defender(P2)).unwrap();
+        }
+        settled(&r);
+        assert_eq!(assignments(&r, &[soldier], spell), [P2]);
+        assert!(r.state().resolution_stack.is_empty());
+    }
+}
+
+#[test]
+fn conceding_at_the_soldiers_choice_retires_the_event() {
+    let (mut s, spell) = flocking_board();
+    card(&mut s, P0, ALLENAL, Zone::Battlefield);
+    let mut r = s.build();
+    cast_flocking(&mut r, spell);
+    required_defender_prompt(&r, &[P1, P2]);
+    r.act(GameAction::Concede { player_id: P0 }).unwrap();
+    r.advance_until_stack_empty();
+    settled(&r);
+    assert!(r.state().resolution_stack.is_empty());
+    assert!(r.state().unsettled_entry_batch_events.is_empty());
+    assert!(tokens(&r, "Soldier").is_empty());
+    assert!(tokens(&r, "Elemental").is_empty());
+}
+
+#[test]
+fn the_added_copy_chooses_after_all_five_entries() {
+    let (mut s, spell) = flocking_board();
+    let donor = card(&mut s, P0, "Triskelion", Zone::Battlefield);
+    let shield = card(&mut s, P0, "Mystic Reflection", Zone::Hand);
+    for name in [
+        ALLENAL,
+        "Altar of the Brood",
+        "Hardened Scales",
+        "Branching Evolution",
+    ] {
+        card(&mut s, P0, name, Zone::Battlefield);
+    }
+    let mut r = s.build();
+    mana(&mut r, ManaType::Blue, 2);
+    r.cast(shield).target_object(donor).resolve();
+    settled(&r);
+    let before = r.state().players[1].library.len();
+    cast_flocking(&mut r, spell);
+    for _ in 0..5 {
+        order(&mut r, "Hardened Scales", "Branching Evolution");
+    }
+    let added = required_defender_prompt(&r, &[P1, P2]);
+    let ids = tokens(&r, "Triskelion");
+    assert_eq!(ids.len(), 5);
+    assert!(ids.contains(&added));
+    assert_ledger(&r, &ids);
+    for id in &ids {
+        assert_eq!(
+            r.state().objects[id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&8)
+        );
+    }
+    r.act(choose_defender(P2)).unwrap();
+    assert_ledger(&r, &ids);
+    assert_eq!(assignments(&r, &[added], spell), [P2]);
+    assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2, P2]);
+    r.advance_until_stack_empty();
+    settled(&r);
+    // CR 603.2c + CR 603.6a: each entry triggers the Altar once.
+    assert_eq!(r.state().players[1].library.len(), before - 5);
+    assert_eq!(r.state().players[2].library.len(), before - 5);
 }
 
 #[test]

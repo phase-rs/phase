@@ -45,7 +45,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{DelayedTrigger, GameState};
 use crate::types::keywords::Keyword;
 use crate::types::phase::Phase;
-use crate::types::token_spec::RequiredTokenAttack;
+use crate::types::token_spec::{RequiredTokenAttack, TokenAttackDefender};
 
 /// CR 702.141a: Resolve a card's Encore ability — for each opponent of the
 /// activating player, create a haste-bearing token copy of the exiled source
@@ -90,7 +90,7 @@ pub fn resolve(
         // to the freshly-created token(s) for the rest of the turn.
         // CR 611.2: snapshot the specific opponent at resolution.
         let requirement = RequiredTokenAttack {
-            player: opponent,
+            defender: TokenAttackDefender::Named(opponent),
             duration: Duration::UntilEndOfTurn,
             source_id: ability.source_id,
             controller: ability.controller,
