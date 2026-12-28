@@ -320,6 +320,7 @@ mod frameless_discard_pause_records_discard;
 mod frantic_inventory_graveyard_count;
 mod freeform_deck_rules;
 mod frodo_ringbearer_must_be_blocked_gate;
+mod frontline_heroism;
 mod fumiko_the_lowblood_5952;
 mod furious_spinesplitter_any_damage;
 mod fury_sliver_double_strike_grant;
