@@ -548,14 +548,14 @@ describe("BattlefieldZoneOverflow", () => {
         const pre = buildGameState({
           players: buildPlayers([0]),
           objects: buildObjectMap(...objects.map((object) => object.id === 14
-            ? { ...object, zone: "Graveyard", incarnation: 1 } : object)),
+            ? { ...object, zone: "Graveyard" as const, incarnation: 1 } : object)),
           battlefield: allIds.filter((id) => id !== 14),
           waiting_for: buildPriorityWaitingFor(),
         });
         const post = buildGameState({
           players: buildPlayers([0]),
           objects: buildObjectMap(...objects.map((object) => object.id === 14
-            ? { ...object, zone: "Battlefield", incarnation: 2 } : object)),
+            ? { ...object, zone: "Battlefield" as const, incarnation: 2 } : object)),
           battlefield: allIds,
           waiting_for: buildPriorityWaitingFor(),
         });
