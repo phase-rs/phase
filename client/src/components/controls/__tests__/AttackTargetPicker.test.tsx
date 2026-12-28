@@ -4,6 +4,7 @@ import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import german from "../../../i18n/locales/de/game.json";
 import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -213,6 +214,30 @@ describe("AttackTargetPicker", () => {
       [102, P1],
       [103, P1],
     ]);
+  });
+
+  it("renders the target name in the German singular Attack All label", async () => {
+    const oldLanguage = i18n.language;
+    i18n.addResourceBundle("de", "game", german, true, true);
+    try {
+      await i18n.changeLanguage("de");
+      useMultiplayerStore.setState({ playerNames: new Map([[1, "Marlene"]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={[ATTACKERS[0]]}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", {
+        name: "Marlene (Spieler — 20 Leben) mit 1 Kreatur angreifen",
+      })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(oldLanguage);
+    }
   });
 
   it.each(["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"])(
