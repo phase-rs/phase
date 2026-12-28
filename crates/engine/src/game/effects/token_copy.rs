@@ -1070,11 +1070,11 @@ pub(crate) fn copied_double_faces(
 fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // CR 712.1 + CR 111.10i: only a double-faced card or double-faced token has an
     // other face. `stored_double_face` refuses a face-down stash (CR 708.2), a
-    // merged permanent (CR 730.2i), a Room and every single-faced alternative.
+    // merged permanent (CR 731.2i), a Room and every single-faced alternative.
     let stored = crate::game::transform::stored_double_face(obj)?;
-    // Meld is refused. CR 712.4b: a meld card's back face determines
-    // characteristics only as half of a melded permanent; CR 712.4c: meld cards
-    // can't transform. `Mutate | Augment` were already refused above (CR 730.2i).
+    // Meld is refused. CR 713.1b: a meld card's back face determines
+    // characteristics only as half of a melded permanent; CR 713.1c: meld cards
+    // can't transform. `Mutate | Augment` were already refused above (CR 731.2i).
     match obj.merge_kind {
         Some(MergeKind::Meld) => return None,
         Some(MergeKind::Mutate | MergeKind::Augment) | None => {}
@@ -1084,9 +1084,9 @@ fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
 
 fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
     let stored = stored_copyable_other_face(obj)?;
-    // CR 712.8d/e/f: the token is up on the face its source showed.
+    // CR 712.6c/d/e: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
-    let hidden = if obj.layer1_copy_effect.is_some() {
+    let (hidden, hidden_perpetual_base_pt) = if obj.layer1_copy_effect.is_some() {
         // CR 707.8a + CR 613.2: each face is the copied object's face "as modified
         // by any other copy effects that apply to that object", so under a Layer-1
         // copy effect the other face takes the copied values, as the face up does.
@@ -1095,13 +1095,14 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
         let mut face = crate::game::printed_cards::snapshot_object_base_face(&scratch);
         face.layout_kind = stored.layout_kind;
         face.is_swap_snapshot = stored.is_swap_snapshot;
-        face
+        (face, values.perpetual_base_pt)
     } else {
         // CR 707.2: the stored face is that face's copiable values.
-        stored.clone()
+        (stored.clone(), obj.stored_perpetual_base())
     };
     Some(CopiedDoubleFaces {
         hidden: Box::new(hidden),
+        hidden_perpetual_base_pt,
         up,
     })
 }
@@ -1119,19 +1120,22 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
 /// override (CR 707.9d), `extra_keywords` are granted (CR 707.9a) and `stamped`
 /// are stamped through the one copy-exception folder (CR 707.9b). Every one of
 /// them writes the face's base, so the exceptions survive the token's own
-/// transforms. Returns the face unchanged when all three are empty.
+/// transforms. Returns the face unchanged when all three are empty. `perpetual_base`,
+/// the face's power and toughness without a perpetual bonus (CR 208.4b), goes with it.
 pub(crate) fn fold_copy_exceptions_into_face(
     face: &BackFaceData,
+    perpetual_base: Option<(i32, i32)>,
     cda_overriding: &[ContinuousModification],
     extra_keywords: &[Keyword],
     stamped: &[ContinuousModification],
     all_creature_types: &[String],
-) -> BackFaceData {
+) -> (BackFaceData, Option<(i32, i32)>) {
     if cda_overriding.is_empty() && extra_keywords.is_empty() && stamped.is_empty() {
-        return face.clone();
+        return (face.clone(), perpetual_base);
     }
     let mut scratch = scratch_face_object();
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
+    scratch.set_shown_perpetual_base(perpetual_base);
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
         &mut scratch.base_keywords,
@@ -1147,7 +1151,7 @@ pub(crate) fn fold_copy_exceptions_into_face(
     let mut folded = crate::game::printed_cards::snapshot_object_base_face(&scratch);
     folded.layout_kind = face.layout_kind;
     folded.is_swap_snapshot = face.is_swap_snapshot;
-    folded
+    (folded, scratch.shown_perpetual_base())
 }
 
 /// A detached object a stored face is installed on to be read back as a face. It
@@ -2098,7 +2102,7 @@ fn apply_copy_token_batch_on_board(
             });
             // CR 707.9b/9c: this seam only runs when every exception is
             // stampable onto copiable values before entry, so the body is
-            // complete here and the CR 733 record can replay it exactly.
+            // complete here and the CR 734 record can replay it exactly.
             let body_modifications = if additional_modifications.is_empty() {
                 ResolvedCopyBodyModifications::NoExceptions
             } else {
@@ -2264,13 +2268,16 @@ fn apply_copy_token_batch_on_board(
             // path's pause points.
             if copy_spec.double_faced.is_some() && !copy_spec.additional_modifications.is_empty() {
                 if let Some(face) = token.back_face.take() {
-                    token.back_face = Some(fold_copy_exceptions_into_face(
+                    let (face, perpetual_base) = fold_copy_exceptions_into_face(
                         &face,
+                        token.stored_perpetual_base(),
                         &[],
                         &[],
                         &copy_spec.additional_modifications,
                         &all_creature_types,
-                    ));
+                    );
+                    token.back_face = Some(face);
+                    token.set_stored_perpetual_base(perpetual_base);
                 }
             }
             ObjectIncarnationRef::from_object(token)
@@ -2420,7 +2427,7 @@ fn apply_copy_token_batch_on_board(
 
         // CR 614.12a + CR 707.2: a copied as-enters life payment (Saw in Half
         // copying Minion of the Wastes / Nameless Race) is a choice that
-        // precedes the entry it modifies, so surface it BEFORE the CR 733
+        // precedes the entry it modifies, so surface it BEFORE the CR 734
         // birth is journaled — the birth record carries the answered amount
         // (`entry_choices`). `None` (non-payer, or determined-0 already
         // latched inline) continues untouched; `Some` means the funnel parked
@@ -2450,7 +2457,7 @@ fn apply_copy_token_batch_on_board(
             };
         }
 
-        // CR 303.4f + CR 303.4g: decide the entering Aura's host BEFORE the CR 733
+        // CR 303.4f + CR 303.4g: decide the entering Aura's host BEFORE the CR 734
         // birth is journaled (append-only, no retraction) and BEFORE the attach is
         // applied, so the CR 303.4g "if the Aura is a token, it isn't created" arm
         // can withhold the birth and the attach can never take a lower journal
@@ -2483,7 +2490,7 @@ fn apply_copy_token_batch_on_board(
             continue;
         }
 
-        // CR 733: journal the settled copy birth, after the body borrow ends and
+        // CR 734: journal the settled copy birth, after the body borrow ends and
         // after CR 303.4g has settled that there IS a birth to journal.
         if let Some(object) = created_reference {
             let cause = state.current_or_begin_rules_execution_node();
@@ -2707,7 +2714,7 @@ impl CopyBatchIdSink<'_> {
 }
 
 /// CR 707.2 + CR 614.1c + CR 400.7: finish ONE non-liminal copy-token entry whose
-/// body is already materialized and whose CR 733 birth is already journaled.
+/// body is already materialized and whose CR 734 birth is already journaled.
 ///
 /// Applies the copy exceptions (CR 707.9), the entry counters (CR 306.5b copied
 /// loyalty + CR 614.1c self-replacements + the creating effect's own), the
@@ -2992,7 +2999,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             // here is identical.
             super::token::uncreate_unentered_aura_token(state, token_id, tail.owner);
         } else {
-            // CR 733: journal the birth with the answered amount. Timestamp
+            // CR 734: journal the birth with the answered amount. Timestamp
             // and turn are read off the entrant itself (written at
             // materialize, so they match the token exactly); the high-water
             // mark reads the live allocator (nothing allocates between the
@@ -3823,6 +3830,7 @@ fn add_copy_subtype(
                 | GrantTrigger { .. }
                 | GrantReplacement { .. }
                 | RemoveAllAbilities
+                | RemoveSourceAbility { .. }
                 | RemoveType { .. }
                 | AddSubtype { .. }
                 | RemoveSubtype { .. }
@@ -8377,7 +8385,7 @@ mod tests {
         copied_double_faces(&state, &source)
     }
 
-    /// CR 707.8a + CR 712.8d/e/f: the capture's up face follows the donor's
+    /// CR 707.8a + CR 712.6c/d/e: the capture's up face follows the donor's
     /// flags, and its hidden face is the donor's stored face, whether that face
     /// has a printed layout (Kessig Prowler) or none (an Incubator token's Phyrexian face, CR 111.10i).
     #[test]
@@ -8441,7 +8449,7 @@ mod tests {
         );
     }
 
-    /// CR 712.4b: a melded permanent. Nearest printed board: Cackling Counterpart copying Brisela, Voice of Nightmares (Bruna, the Fading Light melded with Gisela, the Broken Blade).
+    /// CR 713.1b: a melded permanent. Nearest printed board: Cackling Counterpart copying Brisela, Voice of Nightmares (Bruna, the Fading Light melded with Gisela, the Broken Blade).
     #[test]
     fn copied_double_faces_refuses_a_melded_permanent() {
         let faces = capture_after(Some(LayoutKind::Transform), |obj, _| {
@@ -8450,7 +8458,7 @@ mod tests {
         assert!(faces.is_none());
     }
 
-    /// CR 712.4b: a meld card's stored back face. Nearest printed board: Cackling Counterpart copying Bruna, the Fading Light ("(Melds with Gisela, the Broken Blade.)").
+    /// CR 713.1b: a meld card's stored back face. Nearest printed board: Cackling Counterpart copying Bruna, the Fading Light ("(Melds with Gisela, the Broken Blade.)").
     #[test]
     fn copied_double_faces_refuses_a_meld_back_face() {
         assert!(capture_after(Some(LayoutKind::Meld), |_, _| {}).is_none());
@@ -8474,9 +8482,9 @@ mod tests {
         assert_eq!(faces.hidden.name, "Sinuous Predator");
     }
 
-    /// CR 722.2b: values copied from a preparation creature. Nearest printed board: Mirrorweave targeting Encouraging Aviator ("Whenever this creature attacks, it becomes prepared. …") makes Kessig Prowler a copy of it, and Cackling Counterpart copies the Prowler.
+    /// CR 723.2b: values copied from a preparation creature. Nearest printed board: Mirrorweave targeting Encouraging Aviator ("Whenever this creature attacks, it becomes prepared. …") makes Kessig Prowler a copy of it, and Cackling Counterpart copies the Prowler.
     /// The token keeps both faces, and stores the prepare spell beside them
-    /// (`GameObject::double_faced_token_alternative`, CR 707.8a + CR 722.2b).
+    /// (`GameObject::double_faced_token_alternative`, CR 707.8a + CR 723.2b).
     #[test]
     fn copied_double_faces_keeps_both_faces_beside_preparation_values() {
         let faces = capture_after(Some(LayoutKind::Transform), |_, source| {
@@ -8486,7 +8494,7 @@ mod tests {
         assert_eq!(faces.hidden.name, "Sinuous Predator");
     }
 
-    /// CR 712.8d + CR 707.8a: both back-face flags set shows the front face
+    /// CR 712.6c + CR 707.8a: both back-face flags set shows the front face
     /// (nearest printed board: Valentin, Dean of the Vein cast as Lisette, Dean
     /// of the Root, then Moonmist), so the copy is front face up with the
     /// donor's stored face hidden.
@@ -8502,9 +8510,9 @@ mod tests {
     }
 
     /// CR 708.2: a face-down donor's `back_face` is its face-down stash, which
-    /// `transform::stored_double_face` refuses. A double-faced card can be face down: CR 712.15
+    /// `transform::stored_double_face` refuses. A double-faced card can be face down: CR 712.12
     /// covers one that enters the battlefield face down, as Soul Summons ("Manifest the top card
-    /// of your library.") can manifest Kessig Prowler; CR 712.16 stops only turning a double-faced
+    /// of your library.") can manifest Kessig Prowler; CR 712.13 stops only turning a double-faced
     /// permanent face down. This stub is synthetic: it marks a Transform-layout face as the stash
     /// where that printed board stores the manifested card's own face. Nearest printed board:
     /// Cackling Counterpart copying a Kessig Prowler manifested by Soul Summons.
@@ -8557,8 +8565,9 @@ mod tests {
             set_power.clone(),
         ];
 
-        let folded = fold_copy_exceptions_into_face(
+        let (folded, _) = fold_copy_exceptions_into_face(
             &face,
+            None,
             std::slice::from_ref(&set_power),
             &[Keyword::Haste],
             &stamped,
@@ -8575,10 +8584,14 @@ mod tests {
         assert!(!folded.is_swap_snapshot);
 
         assert_eq!(
-            fold_copy_exceptions_into_face(&face, &[], &[], &[], &[]),
-            face,
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[], &[], &[]),
+            (face.clone(), Some((2, 2))),
             "no exceptions leave the face as it is"
         );
+        // Helm of the Host: "That token gains haste."
+        let (_, base) =
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[Keyword::Haste], &[], &[]);
+        assert_eq!(base, Some((2, 2)), "haste leaves the base as it is");
     }
 
     /// CR 608.2c + CR 614.6: declined replacements preserve each batch's tokens

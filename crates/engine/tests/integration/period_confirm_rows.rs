@@ -1,4 +1,4 @@
-//! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
+//! CR 733.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
 use engine::analysis::decision_template::{
     ChoicePoint, DecisionPointKind, IterationCount, PinnedDecision, ReplayMode,
@@ -42,9 +42,9 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoMayChoice, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, ManaChoice,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoMayChoice, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    ManaChoice, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -285,7 +285,7 @@ fn handed_to(state: &GameState) -> Option<PlayerId> {
     }
 }
 
-/// CR 732.2a + CR 800.4a: a shortcut that is not taken (declined, its declaration rejected, or its
+/// CR 733.2a + CR 800.4a: a shortcut that is not taken (declined, its declaration rejected, or its
 /// accepted proposal refused because its proposer conceded, CR 104.3a) hands priority back to the
 /// proposer, or to the next player in turn order still in the game; an accepted take ends where
 /// the active player receives priority (CR 117.3b). P1 holds priority on P0's turn with
@@ -405,7 +405,7 @@ fn a_shortcut_not_taken_hands_priority_back_to_its_proposer() {
 
 /// CR 702.8a + CR 702.10c: Kiki-Jiki copying Deceiver Exarch ("Flash … When this creature enters,
 /// choose one — • Untap target permanent you control. …") confirms, its copies' flash and haste
-/// and their delayed "sacrifice it" each grown. CR 702.9b + CR 732.2a: Pestermite's copies ("Flash
+/// and their delayed "sacrifice it" each grown. CR 702.9b + CR 733.2a: Pestermite's copies ("Flash
 /// Flying When this creature enters, you may tap or untap target permanent.") carry flying, which
 /// only restricts blocks; the period declares no block and nothing reads the copies' abilities,
 /// so it confirms, is offered at the engine's cap (nothing the cards spend bounds it) and taken.
@@ -463,7 +463,7 @@ fn kiki_jiki_confirms_with_deceiver_exarch_and_with_pestermite() {
     }
 }
 
-/// CR 602.2 + CR 732.2a: Phyrexian Altar recurring Gravecrawler beside Samwise Gamgee ("Whenever
+/// CR 602.2 + CR 733.2a: Phyrexian Altar recurring Gravecrawler beside Samwise Gamgee ("Whenever
 /// another nontoken creature you control enters, create a Food token.") grows Foods whose "{2},
 /// {T}, Sacrifice this token: You gain 3 life." the period never activates, so it is offered.
 #[test]
@@ -482,7 +482,7 @@ fn an_altar_loop_growing_foods_is_offered() {
     assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
 }
 
-/// CR 121.1 + CR 732.2a: Phyrexian Altar ("Sacrifice a creature: Add one mana of any color.")
+/// CR 121.1 + CR 733.2a: Phyrexian Altar ("Sacrifice a creature: Add one mana of any color.")
 /// recurring Gravecrawler beside Samwise Gamgee ("Whenever another nontoken creature you control
 /// enters, create a Food token.") and Moldervine Reclamation ("Whenever a creature you control
 /// dies, you gain 1 life and draw a card.") grows a Food and draws P0 a card each cycle; the cover
@@ -631,7 +631,7 @@ fn a_delayed_trigger_is_stripped_only_while_it_acts_on_grown_objects_alone() {
     }
 }
 
-/// CR 705.1 + CR 732.2a: Food Chain recasting Eternal Scourge beside Mirror March ("Whenever a
+/// CR 705.1 + CR 733.2a: Food Chain recasting Eternal Scourge beside Mirror March ("Whenever a
 /// nontoken creature you control enters, flip a coin until you lose a flip. …") draws a random
 /// outcome inside the period, so the replay refuses it.
 #[test]
@@ -800,7 +800,7 @@ fn basalt_cycles(pyromancy: bool, cycles: usize) -> Option<GameRunner> {
     Some(rig.runner)
 }
 
-/// CR 701.9b + CR 732.2a: a period that activates Pyromancy discards a card at random as its
+/// CR 701.9b + CR 733.2a: a period that activates Pyromancy discards a card at random as its
 /// cost, so the replay refuses it at that draw, before any cover; the same Basalt Monolith period
 /// without it is offered.
 #[test]
@@ -888,9 +888,9 @@ fn marks_mana(state: &GameState) -> bool {
     })
 }
 
-/// CR 106.6 + CR 732.2c: Food Chain's mana may be spent only to cast creature spells, so a take of
+/// CR 106.6 + CR 733.2c: Food Chain's mana may be spent only to cast creature spells, so a take of
 /// the Food Chain + Eternal Scourge period performs its cycles and leaves that restricted mana; it
-/// shows the ∞ badge as Basalt Monolith's unrestricted period does (CR 732.2a).
+/// shows the ∞ badge as Basalt Monolith's unrestricted period does (CR 733.2a).
 #[test]
 fn a_take_whose_period_adds_restricted_mana_performs_it() {
     let Some(mut board) = board_c_offered(BoardCMember::C1EternalScourge) else {
@@ -961,7 +961,7 @@ fn incarnations(state: &GameState, ids: &[ObjectId]) -> u64 {
     ids.iter().map(|id| state.objects[id].incarnation).sum()
 }
 
-/// CR 732.2a + CR 732.2c: each Board C member is offered on the recorded road, and a take of it
+/// CR 733.2a + CR 733.2c: each Board C member is offered on the recorded road, and a take of it
 /// moves the creature through exile and back once per cycle (CR 400.7).
 #[test]
 fn board_c_members_are_offered_on_the_recorded_road_and_taken() {
@@ -1054,7 +1054,7 @@ fn pass_to_next_turn(runner: &mut GameRunner) {
     panic!("the turn did not end");
 }
 
-/// CR 732.2a + CR 732.2c: Kiki-Jiki's first span refuses at its target prompt; the window after the
+/// CR 733.2a + CR 733.2c: Kiki-Jiki's first span refuses at its target prompt; the window after the
 /// second activation offers the period on the recorded road, and the take makes what its cycles
 /// would: each copy untapped with haste under its own "Sacrifice it at the beginning of the next
 /// end step", its enters trigger already resolved, and none left after that step.
@@ -1114,7 +1114,7 @@ fn kiki_jiki_is_refused_at_its_first_span_then_offered_and_taken() {
     );
 }
 
-/// CR 732.2a: a delivered take of Sprout Swarm's period shows its Tokens axis as ∞.
+/// CR 733.2a: a delivered take of Sprout Swarm's period shows its Tokens axis as ∞.
 #[test]
 fn a_take_of_a_period_growing_bare_tokens_stands_on_the_mark() {
     let Some((mut runner, sprout, _, _)) = sprout_swarm_board() else {
@@ -1133,7 +1133,7 @@ fn a_take_of_a_period_growing_bare_tokens_stands_on_the_mark() {
     );
 }
 
-/// CR 732.2c + CR 111.2: Forbidden Orchard ("Whenever you tap this land for mana, target opponent
+/// CR 733.2c + CR 111.2: Forbidden Orchard ("Whenever you tap this land for mana, target opponent
 /// creates a 1/1 colorless Spirit creature token.") untapped by Voyaging Satyr ("{T}: Untap target
 /// land.") under Freed from the Real ("{U}: Untap enchanted creature.") grows Spirits its opponent
 /// controls, so the take performs the period: the opponent gets each Spirit, and nothing is marked
@@ -1201,7 +1201,7 @@ fn a_take_of_a_period_growing_an_opponents_tokens_gives_them_to_that_opponent() 
     assert_eq!(tokens(state, P0), Vec::<ObjectId>::new());
 }
 
-/// CR 732.2c + CR 111.2: Dragonlair Spider ("Whenever an opponent casts a spell, create a 1/1 green
+/// CR 733.2c + CR 111.2: Dragonlair Spider ("Whenever an opponent casts a spell, create a 1/1 green
 /// Insect creature token.") makes its controller an Insect each time the Altar + Gravecrawler
 /// period recasts, so the take performs the period and the Spider's controller gets each Insect.
 #[test]
@@ -1282,7 +1282,7 @@ fn altar_payoffs_offered_after(
     Some(runner)
 }
 
-/// CR 732.2c: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
+/// CR 733.2c: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
 /// you've cast this turn.") observes the Altar + Gravecrawler + Genesis Chamber period's casts, so
 /// its take performs the cycles where it is accepted: each Gravecrawler cast makes its Myr and
 /// gains its life then.
@@ -1317,7 +1317,7 @@ fn a_take_whose_collapse_would_replay_performs_its_cycles_at_the_take() {
     assert_eq!(tokens(state, P0).len(), myr + 3);
 }
 
-/// CR 732.2a: P1's Kiki-Jiki period on P0's turn is offered to P1, at P1's own priority, and never
+/// CR 733.2a: P1's Kiki-Jiki period on P0's turn is offered to P1, at P1's own priority, and never
 /// to P0, who makes none of its plays; P1's decline returns to priority, and P1's take makes P1's
 /// copies and marks nothing for P0. P0's Soul Warden triggering inside the period changes none of
 /// it.
@@ -1440,7 +1440,7 @@ fn grand_architect_pili_pala_is_offered_only_once_pili_pala_is_blue() {
     );
 }
 
-/// CR 732.1b: on Food Chain + Eternal Scourge + Misthollow Griffin, the first window's span begins
+/// CR 733.1b: on Food Chain + Eternal Scourge + Misthollow Griffin, the first window's span begins
 /// at Food Chain's activation inside the Griffin's payment, which a replay from the priority frame
 /// never makes, so the step ends first; the next cycle's window offers on the recorded road, and
 /// the take moves the creatures through exile.
@@ -1494,7 +1494,7 @@ fn griffin_board_is_refused_at_its_first_window_and_offered_at_the_next() {
     );
 }
 
-/// CR 732.1b: Phyrexian Altar recurring Gravecrawler with no payoff moves nothing toward anyone,
+/// CR 733.1b: Phyrexian Altar recurring Gravecrawler with no payoff moves nothing toward anyone,
 /// so the period has no axis.
 #[test]
 fn an_altar_gravecrawler_period_without_a_payoff_has_no_axis() {
@@ -1534,7 +1534,7 @@ fn altar_cycle(runner: &mut GameRunner, altar: ObjectId, gravecrawler: ObjectId)
     }
 }
 
-/// CR 121.4 + CR 701.17b + CR 732.2a: beside Altar of the Brood ("Whenever another permanent you
+/// CR 121.4 + CR 701.17b + CR 733.2a: beside Altar of the Brood ("Whenever another permanent you
 /// control enters, each opponent mills a card."), Moldervine Reclamation ("Whenever a creature you
 /// control dies, you gain 1 life and draw a card.") draws P0 a card a cycle while P1 mills one.
 /// P0's draws count the period; P1's shorter library caps nothing, since milling loses no game.
@@ -1570,7 +1570,7 @@ fn a_moldervine_altar_of_the_brood_period_is_counted_to_the_casters_library() {
     assert!(after.game_end.is_none() && eliminated(&after).is_empty());
 }
 
-/// CR 121.1 + CR 704.5b + CR 732.2a: the same period with one card left in P0's library at the
+/// CR 121.1 + CR 704.5b + CR 733.2a: the same period with one card left in P0's library at the
 /// offer draws it once, so one repetition is offered, and taking it leaves P0 in the game.
 #[test]
 fn a_moldervine_altar_of_the_brood_period_with_one_card_left_is_offered_one_repetition() {
@@ -1606,7 +1606,7 @@ fn a_moldervine_altar_of_the_brood_period_with_one_card_left_is_offered_one_repe
     assert!(after.game_end.is_none() && eliminated(&after).is_empty());
 }
 
-/// CR 732.1b: once both rotations of the Altar + Gravecrawler period are named, each later cycle
+/// CR 733.1b: once both rotations of the Altar + Gravecrawler period are named, each later cycle
 /// asks and drives the same number of spans, every span a window names being confirmed afresh.
 #[test]
 fn an_altar_gravecrawler_meter_is_flat_once_both_rotations_are_named() {
@@ -1637,7 +1637,7 @@ fn an_altar_gravecrawler_meter_is_flat_once_both_rotations_are_named() {
     assert_eq!(per_cycle[2..], [(1, 1); 4], "{per_cycle:?}");
 }
 
-/// CR 732.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
+/// CR 733.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
 /// you've cast this turn.") against two Eidolon of the Great Revel ("Whenever a player casts a
 /// spell with mana value 3 or less, Eidolon of the Great Revel deals 2 damage to that player.")
 /// costs the Altar + Gravecrawler period life until the turn's fifth cast, so the period refused
@@ -1728,7 +1728,7 @@ fn drive_altar_offers(
     panic!("no standing offer in {cycles} cycles; declined {offers:?}; latest verdict {verdict:?}");
 }
 
-/// CR 701.17b + CR 732.2a: Altar of the Brood ("Whenever another permanent you control enters,
+/// CR 701.17b + CR 733.2a: Altar of the Brood ("Whenever another permanent you control enters,
 /// each opponent mills a card.") makes the Altar + Gravecrawler period mill P1 a card a cycle; it
 /// is offered as an advantage on P1's library, and a take performs its cycles.
 #[test]
@@ -1777,7 +1777,7 @@ fn soul_warden_mill_board(db: &CardDatabase) -> (GameRunner, ObjectId, ObjectId)
     (runner, altar, gravecrawler)
 }
 
-/// CR 701.17b + CR 732.2a: the Soul Warden board's period is offered while Altar of the Brood
+/// CR 701.17b + CR 733.2a: the Soul Warden board's period is offered while Altar of the Brood
 /// still has P1's cards to mill, and once each offer is declined and the library is empty, Soul
 /// Warden's life alone makes it worth repeating, so the same plays are offered again.
 #[test]
@@ -1810,9 +1810,9 @@ fn an_altar_gravecrawler_period_is_offered_once_the_milled_library_is_empty() {
     ));
 }
 
-/// CR 701.17b + CR 732.2c: on the Soul Warden board, a take of the offer made at P1's last card
+/// CR 701.17b + CR 733.2c: on the Soul Warden board, a take of the offer made at P1's last card
 /// performs its cycles, milling that card and gaining P0 its life, and shows P0's life as ∞
-/// (CR 732.2a).
+/// (CR 733.2a).
 #[test]
 fn a_take_whose_period_mills_the_last_card_performs_it() {
     let Some(db) = shared_card_db() else { return };
@@ -1850,7 +1850,7 @@ fn a_take_whose_period_mills_the_last_card_performs_it() {
 /// artifact is untapped, that creature's controller creates a 1/1 colorless Myr artifact creature
 /// token.") beside Altar of the Brood, each Gravecrawler entry and each Myr entry mills P1 a card,
 /// so a take of the offer made at P1's last two cards performs its cycle and shows the Tokens badge
-/// (CR 732.2a).
+/// (CR 733.2a).
 #[test]
 fn a_take_whose_minting_period_mills_the_last_cards_performs_them() {
     let Some(db) = shared_card_db() else { return };
@@ -1882,7 +1882,7 @@ fn a_take_whose_minting_period_mills_the_last_cards_performs_them() {
     assert!(marks_tokens(state, P0));
 }
 
-/// CR 732.3: two seats each tapping and untapping their own Basalt Monolith under Power Artifact
+/// CR 733.3: two seats each tapping and untapping their own Basalt Monolith under Power Artifact
 /// ("Enchanted artifact's activated abilities cost {2} less to activate. …") name a span holding
 /// both seats' plays, which is refused before any replay; nothing is offered.
 #[test]
@@ -2002,7 +2002,7 @@ fn gond_cycle(
     play_trace_counters().since(before).confirm_asks
 }
 
-/// CR 732.2a + CR 117.3c: the Gond board's first span, Llanowar Elves' tap and Mobilize ("Untap
+/// CR 733.2a + CR 117.3c: the Gond board's first span, Llanowar Elves' tap and Mobilize ("Untap
 /// all creatures you control."), is refused, and the retry offers the Bears' span at the same
 /// window after two asks; without Mobilize the first span offers and nothing is retried.
 #[test]
@@ -2119,7 +2119,7 @@ fn saprolings(state: &GameState) -> usize {
         .count()
 }
 
-/// CR 732.2a + CR 702.51a: three Sprout Swarm casts spend the Forests and leave three Saprolings,
+/// CR 733.2a + CR 702.51a: three Sprout Swarm casts spend the Forests and leave three Saprolings,
 /// and the window after the third offers the recast: its replay pays by convoke what the recorded
 /// cast paid with Forests.
 #[test]
@@ -2143,7 +2143,7 @@ fn a_sprout_swarm_ramp_up_is_offered_once_its_forests_are_spent() {
     );
 }
 
-/// CR 732.3: the same board with Murder cast in response to the third Sprout Swarm: the span
+/// CR 733.3: the same board with Murder cast in response to the third Sprout Swarm: the span
 /// holds both seats' plays and is refused before any replay.
 #[test]
 fn an_opponents_response_fragments_the_sprout_swarm_span() {
@@ -2194,7 +2194,7 @@ fn an_opponents_response_fragments_the_sprout_swarm_span() {
     );
 }
 
-/// CR 732.2a: Food Chain ("Add X mana of any one color ... Spend this mana only to cast creature
+/// CR 733.2a: Food Chain ("Add X mana of any one color ... Spend this mana only to cast creature
 /// spells.") making green cannot recast Squee, the Immortal ({1}{R}{R}) once the red in the pool
 /// is spent, so the replay refuses; the same plays with red chosen are offered.
 #[test]
@@ -2384,7 +2384,7 @@ fn taken(state: &GameState, count: u32) -> GameState {
     runner.state().clone()
 }
 
-/// CR 732.2a: a count past the last predicted crossing is refused at its declaration, before any
+/// CR 733.2a: a count past the last predicted crossing is refused at its declaration, before any
 /// seat is asked or any cycle performed.
 fn assert_declaration_refused(state: &GameState, count: u32) {
     let mut runner = GameRunner::from_state(state.clone());
@@ -2401,7 +2401,7 @@ fn assert_declaration_refused(state: &GameState, count: u32) {
     assert!(eliminated(after).is_empty());
 }
 
-/// CR 704.5a + CR 732.2a + CR 800.4a: Phyrexian Altar ("Sacrifice a creature: Add one mana of any
+/// CR 704.5a + CR 733.2a + CR 800.4a: Phyrexian Altar ("Sacrifice a creature: Add one mana of any
 /// color.") recurring Gravecrawler beside Zulaport Cutthroat ("Whenever this creature or another
 /// creature you control dies, each opponent loses 1 life and you gain 1 life.") or Blood Artist
 /// ("Whenever this creature or another creature dies, target player loses 1 life and you gain 1
@@ -2859,7 +2859,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
     }
 }
 
-/// CR 732.2a + CR 800.4a: on four seats, P0 sacrifices Gravecrawler to Phyrexian Altar and recasts
+/// CR 733.2a + CR 800.4a: on four seats, P0 sacrifices Gravecrawler to Phyrexian Altar and recasts
 /// it beside Blood Artist ("Whenever this creature or another creature dies, target player loses 1
 /// life and you gain 1 life.") and Spiteful Prankster ("Whenever another creature dies, this
 /// creature deals 1 damage to target player or planeswalker."), every trigger aimed at P1, whose
@@ -2884,7 +2884,7 @@ fn a_defender_run_resumed_at_its_stop_reaches_what_its_run_from_the_frame_reache
     assert_eq!(stated_until(runner.state()), Some(1));
 }
 
-/// CR 732.2a: on the Blood Artist, Spiteful Prankster and Palisade Giant board, the defender walk
+/// CR 733.2a: on the Blood Artist, Spiteful Prankster and Palisade Giant board, the defender walk
 /// keeps where its candidates' repetitions started, and taking the offer, which nothing resumes
 /// from, keeps none.
 #[test]
@@ -3200,7 +3200,7 @@ fn opportunity_candidates(
     }
 }
 
-/// CR 616.1 + CR 732.2a: Spiteful Prankster's damage at P2 while P1 lives meets Fiendish Duo's "If a
+/// CR 616.1 + CR 733.2a: Spiteful Prankster's damage at P2 while P1 lives meets Fiendish Duo's "If a
 /// source would deal damage to an opponent, it deals double that damage to that player instead."
 /// and both of P2's Palisade Giants' "All damage that would be dealt to you and other permanents you
 /// control is dealt to this creature instead.", an order the record never made. The offer publishes
@@ -3328,7 +3328,7 @@ fn a_replacement_order_the_record_never_made_is_declared_through_the_ingress() {
     assert_eq!(lives(taken), [60, 0, 0, 0]);
 }
 
-/// CR 616.1 + CR 800.4a + CR 732.2a: the declaration names P2's order as the confirmer met it while
+/// CR 616.1 + CR 800.4a + CR 733.2a: the declaration names P2's order as the confirmer met it while
 /// P1 lived, both of P2's Palisade Giants and then Fiendish Duo. Once P1 leaves with the Duo, each
 /// Spiteful Prankster hit at P2 meets the two Giants alone and is answered from the first two
 /// places, so the take wins at 37. Re-aimed at P3, Prankster's damage meets P3's Giant and the Duo,
@@ -3432,7 +3432,7 @@ fn a_second_seats_order_the_offer_does_not_name_is_never_answered_from_the_first
     assert_eq!(lives(performed.state()), [24, 14, 20, 20]);
 }
 
-/// CR 732.2b: P2, whose order Spiteful Prankster's damage meets (Fiendish Duo's "If a source would
+/// CR 733.2b: P2, whose order Spiteful Prankster's damage meets (Fiendish Duo's "If a source would
 /// deal damage to an opponent, it deals double that damage to that player instead." and both of its
 /// Palisade Giants' "All damage that would be dealt to you and other permanents you control is dealt
 /// to this creature instead."), needs the order the proposal names for it to shorten where it would
@@ -3682,7 +3682,10 @@ fn an_altar_period_taken_to_lethal_in_a_best_of_three_reaches_sideboarding() {
         let state = runner.state();
         assert_eq!(
             state.game_end,
-            Some(GameEnd { winner: Some(P0) }),
+            Some(GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::Rules,
+            }),
             "{payoff}"
         );
         assert_eq!(eliminated(state), [P1], "{payoff}");
@@ -3710,7 +3713,7 @@ fn an_altar_period_taken_to_lethal_in_a_best_of_three_reaches_sideboarding() {
     }
 }
 
-/// CR 104.2a + CR 732.2a: a period whose second repetition ends a best-of-three game is counted to
+/// CR 104.2a + CR 733.2a: a period whose second repetition ends a best-of-three game is counted to
 /// that ending with P0 its winner, as in a single game; with one more life it is counted to three.
 #[test]
 fn a_period_whose_replay_ends_a_best_of_three_game_is_counted_to_its_ending() {
@@ -3836,7 +3839,7 @@ fn proposed(state: GameState, count: u32) -> GameState {
     runner.state().clone()
 }
 
-/// CR 732.2a + CR 732.2c: a bounded recorded-period offer and the proposal declared against it
+/// CR 733.2a + CR 733.2c: a bounded recorded-period offer and the proposal declared against it
 /// survive a save and reload, and the take after both reloads is the take without them.
 #[test]
 fn a_bounded_recorded_offer_and_its_proposal_survive_a_reload() {
@@ -3904,7 +3907,7 @@ fn reload_with_road(
     [persisted, bare]
 }
 
-/// CR 732.2a: a saved offer or proposal carrying a `road` key decodes as the unspliced one, and
+/// CR 733.2a: a saved offer or proposal carrying a `road` key decodes as the unspliced one, and
 /// the spliced proposal's take is the take of the offer's period.
 #[test]
 fn a_saved_offer_or_proposal_carrying_a_road_loads_and_takes_its_period() {
@@ -3944,7 +3947,7 @@ fn plays_in_trace(state: &GameState, seat: PlayerId) -> bool {
     })
 }
 
-/// CR 732.2a: a proposal refused when it is taken is declined, so the proposer's plays leave the
+/// CR 733.2a: a proposal refused when it is taken is declined, so the proposer's plays leave the
 /// trace. The Altar–Zulaport proposal, its count raised past what a take may drive after the
 /// declaration, is refused once P1 accepts.
 #[test]
@@ -4078,7 +4081,7 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
     assert_declaration_refused(&offered, 8);
 }
 
-/// CR 732.2c + CR 800.4a: a take whose record no longer predicts P1's departure performs the
+/// CR 733.2c + CR 800.4a: a take whose record no longer predicts P1's departure performs the
 /// repetitions before it and stops there, rather than commit a departure it did not predict.
 #[test]
 fn a_replay_take_stops_before_a_departure_its_signature_did_not_predict() {
@@ -4241,7 +4244,7 @@ fn a_grove_marvin_board_without_natures_revolt_has_no_cycle() {
     assert!(!is_offer(runner.state()));
 }
 
-/// CR 732.2a: the Grove period asks Marvin for a mana color twice, once for the Grove's "{T}: Add
+/// CR 733.2a: the Grove period asks Marvin for a mana color twice, once for the Grove's "{T}: Add
 /// {R} or {G}. Each opponent gains 1 life." and once for Pili-Pala's "{2}, {Q}: Add one mana of
 /// any color."; each is published to P0 as its own fixed point, and the response declares both and
 /// is taken, Tainted Remedy turning each of the three gains into a loss of 1.
@@ -4353,7 +4356,7 @@ fn haze_upkeep(haze: bool, db: &CardDatabase) -> GameState {
     runner.state().clone()
 }
 
-/// CR 732.2a: a once-each-turn trigger's limit reads the grown fired-trigger ledger, so the
+/// CR 733.2a: a once-each-turn trigger's limit reads the grown fired-trigger ledger, so the
 /// history cover refuses it beside Chance-Met Elves and admits it beside a vanilla creature.
 #[test]
 fn the_history_cover_refuses_a_grown_once_each_turn_ledger_a_live_trigger_reads() {
@@ -4382,7 +4385,7 @@ fn the_history_cover_refuses_a_grown_once_each_turn_ledger_a_live_trigger_reads(
     assert!(!history_covers_for_tests(&elves, &fired));
 }
 
-/// CR 732.2a: Paradox Haze's first-upkeep limit reads the fire-count ledger its own upkeep firing
+/// CR 733.2a: Paradox Haze's first-upkeep limit reads the fire-count ledger its own upkeep firing
 /// grew, so the history cover refuses that growth and admits it beside Grizzly Bears.
 #[test]
 fn the_history_cover_refuses_a_grown_fire_count_a_live_trigger_reads() {
@@ -4727,7 +4730,30 @@ fn charger_trigger_top(state: &GameState) -> bool {
         && state.stack.len() == 1
 }
 
-/// CR 500.8 + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
+/// CR 733.2a: Attended Healer's "Whenever you gain life for the first time each turn"
+/// never sees an event in this combat loop, so it must not cost the loop its offer.
+#[test]
+fn a_hellkite_charger_period_is_offered_beside_an_idle_attended_healer() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger) = charger_board(
+        7,
+        true,
+        &["Attended Healer"],
+        LoopDetectionMode::Interactive,
+        db,
+    );
+    charger_until(
+        &mut runner,
+        charger,
+        |_| true,
+        |state| is_offer(state) || combats_begun(state) > 6,
+    );
+    let (span, _) = offer_of(runner.state());
+    assert_eq!(span.reach, PeriodReach::Combat);
+    assert_eq!(combats_begun(runner.state()), 2);
+}
+
+/// CR 500.8 + CR 733.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
 /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
 /// additional combat phase.") wearing Bear Umbra, whose granted attack trigger untaps the Mountains
 /// that pay it, is offered its carried combat span at the next combat's trigger, counted to P1's
@@ -4781,7 +4807,7 @@ fn a_hellkite_charger_period_is_offered_at_its_next_combat_and_taken() {
     );
 }
 
-/// CR 506.1 + CR 508.1a + CR 613.4c + CR 704.5a + CR 732.2a: beside Moraug, Fury of Akoum ("Each
+/// CR 506.1 + CR 508.1a + CR 613.4c + CR 704.5a + CR 733.2a: beside Moraug, Fury of Akoum ("Each
 /// creature you control gets +1/+0 for each time it has attacked this turn."), Hellkite Charger
 /// wearing Bear Umbra deals one more damage each combat its period adds, so the period is offered
 /// at the first count whose growing damage reaches P1's life, with P0 the predicted winner, and a
@@ -4914,7 +4940,7 @@ fn a_hellkite_charger_period_beside_moraug_on_three_seats_attacks_the_last_defen
     );
 }
 
-/// CR 508.1b + CR 732.2a: on four seats, once P1 leaves, which of P2 and P3 Hellkite Charger
+/// CR 508.1b + CR 733.2a: on four seats, once P1 leaves, which of P2 and P3 Hellkite Charger
 /// attacks is the proposal's choice, so the offer publishes a defender point and declares each
 /// next defender. From the second combat repetition k deals 8 + k (CR 510.1a + CR 613.4c): P1 at
 /// 192 leaves at 13, P2 at 200 is attacked from the declaration made in repetition 13 and leaves at
@@ -4967,7 +4993,7 @@ fn a_hellkite_charger_period_beside_moraug_on_four_seats_chooses_the_defenders_i
     );
 }
 
-/// CR 732.2a: the defender allocation P0's interaction previews at the offered count is the
+/// CR 733.2a: the defender allocation P0's interaction previews at the offered count is the
 /// declaration a `template: None` declare resolves to, and an empty pin on the defender group
 /// takes it.
 #[test]
@@ -5075,7 +5101,7 @@ fn each_attacker_of_a_charger_period_is_declared_its_next_defender() {
     assert_eq!(lives(runner.state()), [20, 0, -16, -35]);
 }
 
-/// CR 732.2a: P0 submits its own defender allocation, P3 before P2, which no offer record holds;
+/// CR 733.2a: P0 submits its own defender allocation, P3 before P2, which no offer record holds;
 /// the declaration is performed as submitted and its take is bounded by its own performance.
 #[test]
 fn a_submitted_defender_allocation_is_taken_as_declared() {
@@ -5096,7 +5122,7 @@ fn a_submitted_defender_allocation_is_taken_as_declared() {
     assert_eq!(lives(&taken), [20, -3, -31, -4]);
 }
 
-/// CR 508.1h + CR 732.2a: on the Ghostly Prison board a declaration attacking P2 after P1 stops at
+/// CR 508.1h + CR 733.2a: on the Ghostly Prison board a declaration attacking P2 after P1 stops at
 /// P2's tax, a cost the declaration does not contain, so it reaches below the 21 it states: the
 /// ingress refuses it, and a declare of it through the reducer is handed back.
 #[test]
@@ -5258,7 +5284,7 @@ fn a_planeswalker_defenders_run_is_the_one_the_charger_period_keeps() {
     assert!(!runner.state().battlefield.contains(&ajani));
 }
 
-/// CR 120.3a + CR 732.2a: paid with one Ancient Tomb ("{T}: Add {C}{C}. This land deals 2 damage to
+/// CR 120.3a + CR 733.2a: paid with one Ancient Tomb ("{T}: Add {C}{C}. This land deals 2 damage to
 /// you."), the Charger period costs P0 life each combat, so it is counted by performance, and the
 /// counted offer declares each next defender: P1 leaves at 2, P2 at 5, P3 at 8, P0 at 2 winning.
 #[test]
@@ -5307,7 +5333,7 @@ fn a_counted_charger_period_declares_the_defenders_its_count_reaches() {
     assert_eq!(lives(runner.state()), [2, -1, -1, -1]);
 }
 
-/// CR 704.5a + CR 732.2a: with two Ancient Tombs the payment takes P0 to 0 in repetition 4, so the
+/// CR 704.5a + CR 733.2a: with two Ancient Tombs the payment takes P0 to 0 in repetition 4, so the
 /// counted offer is 3, attacking P2 once P1 leaves.
 #[test]
 fn a_counted_charger_period_is_bounded_by_its_proposers_survival() {
@@ -5329,7 +5355,7 @@ fn a_counted_charger_period_is_bounded_by_its_proposers_survival() {
     assert!(!eliminated(runner.state()).contains(&P0));
 }
 
-/// CR 732.2a: on the Ancient Tomb board P0 submits P3 before P2, which the counted offer did not
+/// CR 733.2a: on the Ancient Tomb board P0 submits P3 before P2, which the counted offer did not
 /// publish; it is judged by its own performance and taken, P3 leaving before P2.
 #[test]
 fn a_counted_charger_offer_takes_a_submitted_defender_allocation() {
@@ -5396,6 +5422,90 @@ fn a_counted_charger_period_keeps_the_defender_order_its_proposer_survives_longe
         WaitingFor::GameOver { winner: Some(P0) }
     );
     assert_eq!(lives(runner.state()), [1, 0, 0, 0]);
+}
+
+/// CR 733.2a: a charged defender run resumed at its stop holds the library record its run from
+/// the frame holds.
+#[test]
+fn a_charged_defender_run_resumed_at_its_stop_keeps_its_library_record() {
+    let db = shared_card_db().expect("card db");
+    let checks = engine::game::period_confirm::ResumedRunsChecked::enter();
+    let (runner, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        1,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[(P3, "Underworld Dreams", None)],
+        db,
+    );
+    assert!(
+        checks.checked() > 0,
+        "a charged candidate run resumes at a stop"
+    );
+    assert!(
+        checks.recorded() > 0,
+        "a resumed candidate run holds a library record"
+    );
+    let (count, winner, ..) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (6, Some(P0)));
+}
+
+/// CR 120.3a + CR 704.5a + CR 733.2a: the Charger period published from its defender walk is
+/// declared at the most repetitions its proposer survives, which leave it cards to draw.
+#[test]
+fn a_counted_charger_period_published_by_its_defender_declares_from_its_kept_run() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        2,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[],
+        db,
+    );
+    let state = runner.state();
+    assert_eq!(lives(state), [15, 20, 20, 20]);
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("an offer, got {:?}", state.waiting_for);
+    };
+    let signature = certificate.per_cycle.as_ref().expect("a stated repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-1));
+    assert_eq!(state.library_of(P0).len(), 24);
+    let (count, winner, _, declaration) = defender_offer_parts(state);
+    assert_eq!((count, winner), (3, None));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [(0, player(P1)), (1, player(P2))]
+    );
+    let declare = ai_declare(state);
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(lives(runner.state()), [3, 0, 10, 20]);
+    assert_eq!(runner.state().library_of(P0).len(), 21);
+
+    let (dreams, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        2,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[(P3, "Underworld Dreams", None)],
+        db,
+    );
+    assert_eq!(defender_offer_parts(dreams.state()).0, 2);
+    assert!(matches!(
+        ai_declare(dreams.state()),
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(2),
+            ..
+        }
+    ));
 }
 
 /// CR 800.4a + CR 704.5i: five defenders at the first stop make a tree larger than the walk's
@@ -5608,7 +5718,7 @@ fn sliver_ping_offers(
         .collect()
 }
 
-/// CR 508.1b + CR 603.3d + CR 601.2c + CR 732.2a: Hellkite Charger wearing Bear Umbra attacks
+/// CR 508.1b + CR 603.3d + CR 601.2c + CR 733.2a: Hellkite Charger wearing Bear Umbra attacks
 /// beside Thorncaster Sliver ("Sliver creatures you control have "Whenever this creature attacks,
 /// it deals 1 damage to any target.""), its ping aimed at P1 to the offer. Each repetition deals 9
 /// combat damage to a defender, then 1 from the next ping, and each death overkills by at most 8,
@@ -5627,7 +5737,7 @@ fn a_charger_period_beside_a_seat_aimed_attack_trigger_offers_its_count_for_eith
     );
 }
 
-/// CR 508.1b + CR 603.3d + CR 732.2a: the same board with P2 or P3 at 45: 10N − 1 ≤ 19 + 65 + 24,
+/// CR 508.1b + CR 603.3d + CR 733.2a: the same board with P2 or P3 at 45: 10N − 1 ≤ 19 + 65 + 24,
 /// so 10.
 #[test]
 fn a_charger_period_beside_a_seat_aimed_attack_trigger_offers_ten_for_either_seating_of_45() {
@@ -5642,7 +5752,7 @@ fn a_charger_period_beside_a_seat_aimed_attack_trigger_offers_ten_for_either_sea
     );
 }
 
-/// CR 508.1b + CR 603.3d + CR 601.2c + CR 732.2a: Hellkite Charger wearing Bear Umbra attacks
+/// CR 508.1b + CR 603.3d + CR 601.2c + CR 733.2a: Hellkite Charger wearing Bear Umbra attacks
 /// beside Thorncaster Sliver ("Sliver creatures you control have "Whenever this creature attacks,
 /// it deals 1 damage to any target.""). A declaration that keeps the published defenders and
 /// re-aims the ping pins a defender, so its own performance bounds its take: P1 then P2 each take
@@ -5995,7 +6105,7 @@ fn charger_frames(other: &str, db: &CardDatabase) -> [GameState; 2] {
     frames
 }
 
-/// CR 732.2a: the Charger's second combat grows the attack history Moraug's static reads, so the
+/// CR 733.2a: the Charger's second combat grows the attack history Moraug's static reads, so the
 /// history cover refuses that pair beside Moraug and admits it beside Grizzly Bears.
 #[test]
 fn the_history_cover_refuses_a_grown_attack_history_a_live_static_reads() {
@@ -6012,7 +6122,7 @@ fn the_history_cover_refuses_a_grown_attack_history_a_live_static_reads() {
     }
 }
 
-/// CR 601.3 + CR 702.170d + CR 732.2a: the history cover reads a casting-permission grant by its
+/// CR 601.3 + CR 702.170d + CR 733.2a: the history cover reads a casting-permission grant by its
 /// permission. Ramirez DePietro, Pillager's "You may cast that card for as long as it remains
 /// exiled." reads no history, so the Charger's frames and the Time Warp board's turn frames are
 /// admitted beside it. Kellan Joins Up's "it becomes plotted" (CR 702.170c) reads the turn, which
@@ -6133,7 +6243,7 @@ fn najeela_until(runner: &mut GameRunner, until: impl Fn(&GameState) -> bool) {
     panic!("the Najeela drive did not reach its stop");
 }
 
-/// CR 500.8 + CR 732.2a: Najeela's activation, paid by five Myr that Urtet ("At the beginning of
+/// CR 500.8 + CR 733.2a: Najeela's activation, paid by five Myr that Urtet ("At the beginning of
 /// combat on your turn, untap each Myr you control.") untaps, repeats its combat while Sinister
 /// Monolith drains P1 at each; the next beginning of combat offers the carried span and a take
 /// ends the game.
@@ -6371,7 +6481,7 @@ fn library_term(state: &GameState) -> u32 {
     state.players[0].library.len() as u32
 }
 
-/// CR 500.7 + CR 732.2a: Time Warp on its caster, returned each turn by Archaeomancer through
+/// CR 500.7 + CR 733.2a: Time Warp on its caster, returned each turn by Archaeomancer through
 /// Ghostly Flicker, is offered at the next turn's window for the carried extra-turn span, counted
 /// to its caster's library because each cleanup discard is a published decision (CR 514.1); a
 /// take performs that many extra turns and empties the library.
@@ -6496,7 +6606,7 @@ fn turn_position(state: &GameState) -> TurnPosition {
     )
 }
 
-/// CR 500.7 + CR 732.2a: Carpet of Flowers ("At the beginning of each of your main phases, if you
+/// CR 500.7 + CR 733.2a: Carpet of Flowers ("At the beginning of each of your main phases, if you
 /// haven't added mana with this ability this turn, you may add X mana of any one color, where X is
 /// the number of Islands target opponent controls.") reads "this turn", so every extra turn asks it
 /// at its first main phase alike: the Time Warp period beside it is offered, and a take is that
@@ -6662,7 +6772,7 @@ fn warp_windows(
     panic!("the Time Warp drive did not end");
 }
 
-/// CR 514.1 + CR 704.5b + CR 732.2a: at every window of both libraries' drives an offer suggests
+/// CR 514.1 + CR 704.5b + CR 733.2a: at every window of both libraries' drives an offer suggests
 /// the library term, recorded cleanup discards included: each discard is a published decision, so
 /// only a draw from an empty library ends the replayable span.
 #[test]
@@ -6736,7 +6846,7 @@ fn natural_board(sieve: bool, db: &CardDatabase) -> GameRunner {
     runner
 }
 
-/// CR 500.7 + CR 732.2a: a board whose turns come round naturally is never offered, and a triple
+/// CR 500.7 + CR 733.2a: a board whose turns come round naturally is never offered, and a triple
 /// of P0's precombat-main windows is refused by the cover, since the other player's turn and draw
 /// came between its frames.
 #[test]
@@ -6819,7 +6929,7 @@ fn warp_verdict(frames: &[GameState; 3]) -> ObjectGrowthVerdict {
     certify_object_growth_frames_for_tests([&frames[0], &frames[1], &frames[2]], &casts, P0)
 }
 
-/// CR 500.7 + CR 732.2a: the turn the Time Warp period grows is read by Deathleaper, Terror
+/// CR 500.7 + CR 733.2a: the turn the Time Warp period grows is read by Deathleaper, Terror
 /// Weapon's "Creatures you control that entered this turn have double strike.", so the turn-cycle
 /// cover refuses those frames beside it and admits them without.
 #[test]
@@ -6838,7 +6948,7 @@ fn the_turn_cycle_cover_refuses_a_grown_turn_a_live_static_reads() {
     assert!(!verdict.certifies(), "{verdict:?}");
 }
 
-/// CR 400.7 + CR 732.2a: an object that entered during the first frame's turn and not since stands
+/// CR 400.7 + CR 733.2a: an object that entered during the first frame's turn and not since stands
 /// in a different relation to the next frame's turn, so the turn-cycle cover refuses the frames.
 #[test]
 fn the_turn_cycle_cover_refuses_a_turn_stamp_whose_relation_moved() {
@@ -6860,7 +6970,7 @@ fn the_turn_cycle_cover_refuses_a_turn_stamp_whose_relation_moved() {
     assert!(!verdict.certifies(), "{verdict:?}");
 }
 
-/// CR 702.143a + CR 732.2a: Cosmic Intervention foretold during the first frame's turn becomes
+/// CR 702.143a + CR 733.2a: Cosmic Intervention foretold during the first frame's turn becomes
 /// castable by the next frame's, so the turn-cycle cover refuses the frames; foretold a turn
 /// earlier, it is castable in every frame and the frames are admitted.
 #[test]
@@ -6949,7 +7059,7 @@ fn altar_devil_offered(
 /// CR 702.12b + CR 120.3e: the damage Mayhem Devil marks each cycle on the proposer's own
 /// Darksteel Myr (indestructible) never destroys it, so the period is offered at the budget, and
 /// its take performs the cycles, marking the damage with the Myr tokens it makes, and shows the
-/// Tokens badge (CR 732.2a).
+/// Tokens badge (CR 733.2a).
 #[test]
 fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let db = shared_card_db().expect("card db");
@@ -7000,7 +7110,7 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     assert_eq!(tokens(state, P0).len(), made + 3, "{mode:?}");
 }
 
-/// CR 704.5g + CR 120.6 + CR 732.2a: under the proposer's own Zilortha, Strength Incarnate (7/3,
+/// CR 704.5g + CR 120.6 + CR 733.2a: under the proposer's own Zilortha, Strength Incarnate (7/3,
 /// "Lethal damage dealt to creatures you control is determined by their power rather than their
 /// toughness.") the damage Mayhem Devil marks on Zilortha destroys it at 7, so with 1 marked the
 /// offer is 6 and its take puts Zilortha in the graveyard. The board's other cards: Phyrexian
@@ -7093,7 +7203,7 @@ fn a_hellkite_charger_period_paid_by_remade_treasures_is_offered_and_taken() {
     assert_eq!(combats_begun(state), 5, "{mode:?}");
 }
 
-/// CR 602.2 + CR 732.2a: without Bear Umbra and with Old Gnawbone attacking beside it, each combat
+/// CR 602.2 + CR 733.2a: without Bear Umbra and with Old Gnawbone attacking beside it, each combat
 /// makes more Treasures than it spends. Set apart from the Treasures it makes again, the ones it
 /// nets are never activated in the period and the combat history it grows is read by no live
 /// surface, so the carried combat span is offered.
@@ -7355,7 +7465,7 @@ fn carried_combat_offer(state: &GameState, case: &str) -> u32 {
     fixed(&count)
 }
 
-/// CR 500.8 + CR 120.2a + CR 732.2a: in the combat Aggravated Assault adds, Spined Wurm deals 5
+/// CR 500.8 + CR 120.2a + CR 733.2a: in the combat Aggravated Assault adds, Spined Wurm deals 5
 /// combat damage and Old Gnawbone ("Whenever a creature you control deals combat damage to a
 /// player, create that many Treasure tokens.") makes again the five Treasures ("{T}, Sacrifice this
 /// token: Add one mana of any color.") the activation spent. The carried span is offered once the
@@ -7439,7 +7549,7 @@ fn an_aggravated_assault_period_paid_by_the_treasures_its_combat_makes_is_offere
     }
 }
 
-/// CR 500.8 + CR 701.26b + CR 732.2a: Aggravated Assault paid by a population untapped each
+/// CR 500.8 + CR 701.26b + CR 733.2a: Aggravated Assault paid by a population untapped each
 /// period — five Mountains by Bear Umbra's granted trigger ("Whenever this creature attacks, untap
 /// all lands you control."), or five Birds of Paradise ("{T}: Add one mana of any color.") by
 /// Aggravated Assault itself — is offered at its second combat, counted to P1's lethal crossing
@@ -7661,7 +7771,7 @@ fn assault_take_differs(
     crate::loop_period_remade_token_source::differing_fields(&taken, by_hand.state())
 }
 
-/// CR 732.2a: an Aggravated Assault period beside a card it never uses is offered where, and for
+/// CR 733.2a: an Aggravated Assault period beside a card it never uses is offered where, and for
 /// as many cycles, as the same board without the card, counted to P1's lethal crossing
 /// (CR 704.5a), and an engine-paid take leaves what its cycles driven by hand leave. The cards: a
 /// tapped Mana Confluence or Forgotten Monument; Kain, Traitorous Dragoon, Cecil, Dark Knight and
@@ -7742,7 +7852,7 @@ fn a_period_beside_cards_it_never_uses_is_offered_as_it_is_without_them() {
     }
 }
 
-/// CR 500.8 + CR 732.2a: Hellkite Charger wearing Bear Umbra with seven Mountains, beside World
+/// CR 500.8 + CR 733.2a: Hellkite Charger wearing Bear Umbra with seven Mountains, beside World
 /// at War in the graveyard, an Aggravated Assault never activated, a tapped Mana Confluence or
 /// Time Warp in hand, is offered where, and for as many cycles, as without the card, counted to
 /// P1's lethal crossing (CR 704.5a), and a take leaves what its cycles driven by hand leave.
@@ -7806,7 +7916,7 @@ fn a_hellkite_charger_period_beside_cards_it_never_uses_is_offered_as_it_is_with
     }
 }
 
-/// CR 119.4 + CR 119.3 + CR 732.2a: Aggravated Assault paid by four Mountains and Mana Confluence
+/// CR 119.4 + CR 119.3 + CR 733.2a: Aggravated Assault paid by four Mountains and Mana Confluence
 /// ("{T}, Pay 1 life: Add one mana of any color.") beside Sinister Monolith ("At the beginning of
 /// combat on your turn, each opponent loses 1 life and you gain 1 life."): each cycle P0 pays 1
 /// life and gains 1, and P1 loses the attacker's combat damage and 1 more. The period is offered
@@ -7851,7 +7961,7 @@ fn a_period_paying_life_its_own_trigger_regains_is_offered_and_taken() {
     assert!(differs.is_empty(), "{case}: {differs:?}");
 }
 
-/// CR 505.1a + CR 732.2a: Neheb, the Eternal ("At the beginning of each of your postcombat main
+/// CR 505.1a + CR 733.2a: Neheb, the Eternal ("At the beginning of each of your postcombat main
 /// phases, add {R} for each 1 life your opponents have lost this turn.") attacking beside five
 /// Mountains, with Aggravated Assault first activated in the first postcombat main, is offered at
 /// the second combat's postcombat main, counted to P1's lethal crossing (CR 704.5a), with or
@@ -7919,7 +8029,7 @@ fn mana_ability_outside_library(state: &GameState) -> bool {
     })
 }
 
-/// CR 505.1a + CR 500.8 + CR 732.2a: Aggravated Assault paid by Neheb, the Eternal alone ("At the
+/// CR 505.1a + CR 500.8 + CR 733.2a: Aggravated Assault paid by Neheb, the Eternal alone ("At the
 /// beginning of each of your postcombat main phases, add {R} for each 1 life your opponents have
 /// lost this turn."), the main phase it adds being a postcombat main phase. A Spined Wurm attacks
 /// beside Neheb, or Neheb attacks and one Treasure pays the fifth mana of the first activation;
@@ -8092,7 +8202,7 @@ fn waves_step(runner: &mut GameRunner, attacker: ObjectId, cast_at: &mut Option<
     act(runner, action);
 }
 
-/// CR 505.1a + CR 500.8 + CR 702.81a + CR 732.2a: Waves of Aggression ("Untap all creatures that
+/// CR 505.1a + CR 500.8 + CR 702.81a + CR 733.2a: Waves of Aggression ("Untap all creatures that
 /// attacked this turn. After this main phase, there is an additional combat phase followed by an
 /// additional main phase. Retrace") cast from the graveyard each postcombat main with the mana
 /// Neheb, the Eternal adds there, discarding the land Kirri, Talented Sprout ("At the beginning of
@@ -8365,7 +8475,7 @@ fn a_trigger_an_added_main_phase_does_not_feed_is_not_carried() {
     );
 }
 
-/// CR 505.1a + CR 732.2a: an added main phase whose trigger pays too little is carried and
+/// CR 505.1a + CR 733.2a: an added main phase whose trigger pays too little is carried and
 /// refused by the confirmer's replay, which cannot pay for Aggravated Assault a third time from
 /// ten Treasures, whoever taps them. Belbe, Corrupted Observer ("At the beginning of each
 /// postcombat main phase, the active player adds {C}{C} for each of your opponents who lost life
@@ -8454,7 +8564,7 @@ fn game_over(state: &GameState) -> bool {
     matches!(state.waiting_for, WaitingFor::GameOver { .. })
 }
 
-/// CR 732.2a + CR 118.3: drives `make` in each mode to its first offer and asserts that the offer
+/// CR 733.2a + CR 118.3: drives `make` in each mode to its first offer and asserts that the offer
 /// states `count` repetitions and suggests `suggested`; that it performed nothing, and declining
 /// it leaves what the same actions leave with detection off, on the whole serialized state; that
 /// from the declined frame the hand game makes `count` periods, stopping as `stop` says; that a
@@ -8759,7 +8869,7 @@ const fn on_treasures(
     }
 }
 
-/// CR 732.2a + CR 118.3 + CR 701.21a + CR 701.26a: Aggravated Assault ("{3}{R}{R}: Untap all
+/// CR 733.2a + CR 118.3 + CR 701.21a + CR 701.26a: Aggravated Assault ("{3}{R}{R}: Untap all
 /// creatures you control. After this main phase, there is an additional combat phase followed by
 /// an additional main phase.") paid by Treasures ("{T}, Sacrifice this token: Add one mana of any
 /// color.") or Mountains that nothing replaces in kind. Grim Hireling ("Whenever one or more
@@ -8805,7 +8915,7 @@ fn a_period_spending_its_controllers_treasures_or_lands_is_offered_at_its_hand_c
     }
 }
 
-/// CR 704.5a + CR 732.2a: Bear Umbra and six Treasures with P1 at 22 life, where P1's life binds
+/// CR 704.5a + CR 733.2a: Bear Umbra and six Treasures with P1 at 22 life, where P1's life binds
 /// before the Treasures, and at 43, where the Treasures bind first: the offer is what the hand
 /// game performs in each order, the repetition that ends the game counted.
 #[test]
@@ -8828,7 +8938,7 @@ fn a_spend_and_a_seat_threshold_offer_whichever_binds_first() {
     );
 }
 
-/// CR 118.3 + CR 119.4 + CR 732.2a: a period paying its controller's life is counted by the
+/// CR 118.3 + CR 119.4 + CR 733.2a: a period paying its controller's life is counted by the
 /// repetitions it can pay for. Mana Confluence ("{T}, Pay 1 life: Add one mana of any color.")
 /// pays the fifth mana of Bear Umbra's four Mountains, also with three Treasures beside it, and
 /// with Energy Field ("Prevent all damage that would be dealt to you by sources you don't
@@ -8974,7 +9084,7 @@ fn a_period_paying_its_controllers_life_is_offered_at_its_hand_count() {
     );
 }
 
-/// CR 104.3b + CR 704.5a + CR 732.2a: the Mana Confluence period with P0 at 19 life at the offer
+/// CR 104.3b + CR 704.5a + CR 733.2a: the Mana Confluence period with P0 at 19 life at the offer
 /// frame is offered 19 repetitions, the nineteenth P0's own loss; a take of 19 ends the game where
 /// the hand game ends it, and a declaration of 20 performs nothing.
 #[test]
@@ -8994,7 +9104,7 @@ fn a_take_of_nineteen_at_nineteen_life_ends_the_game_where_the_hand_game_does() 
     }
 }
 
-/// CR 118.3 + CR 122.1 + CR 732.2a: Walking Ballista's "Remove a +1/+1 counter from this
+/// CR 118.3 + CR 122.1 + CR 733.2a: Walking Ballista's "Remove a +1/+1 counter from this
 /// creature: It deals 1 damage to any target." spends counters nothing returns, and Aether Hub's
 /// "{T}, Pay {E}: Add one mana of any color." spends energy; each is offered at the repetitions
 /// its counters or energy pay for, P1's life binding first at 5. P1's own energy takes no part in
@@ -9039,7 +9149,7 @@ fn a_period_spending_its_counters_or_energy_is_offered_at_its_hand_count() {
     }
 }
 
-/// CR 704.5a + CR 732.2a: Walking Ballista's pings take P1 from 5 one life at a time; the take of
+/// CR 704.5a + CR 733.2a: Walking Ballista's pings take P1 from 5 one life at a time; the take of
 /// the four offered ends the game in the counting loop, which the offer names from that last
 /// repetition, and records P1's reason.
 #[test]
@@ -9070,7 +9180,7 @@ fn a_counted_take_ending_the_game_records_its_reason() {
     ));
 }
 
-/// CR 732.2a: a long count is the hand game's. The Mana Confluence period from 40 life: Spined
+/// CR 733.2a: a long count is the hand game's. The Mana Confluence period from 40 life: Spined
 /// Wurm under Bear Umbra deals P1 7 a combat, and the combat that takes P1's life to 0 ends the
 /// game. Walking Ballista with sixty counters against P1 at 200, one already removed before the
 /// offer: a ping a counter.
@@ -9101,7 +9211,7 @@ fn a_long_counted_period_is_offered_at_its_hand_count() {
     );
 }
 
-/// CR 732.2a: a period whose spend changes from cycle to cycle is counted by what the reducer
+/// CR 733.2a: a period whose spend changes from cycle to cycle is counted by what the reducer
 /// performs, never by one period. Mana Confluence beside three Treasures pays life once the
 /// Treasures are gone; Old Gnawbone's Treasures behind Wicker Warcrawler ("Whenever this creature
 /// attacks or blocks, put a -1/-1 counter on it at end of combat.") shrink each combat; behind
@@ -9130,7 +9240,7 @@ fn a_period_whose_spend_changes_each_cycle_is_offered_at_its_hand_count() {
     );
 }
 
-/// CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay {5}{R}{R}. If you
+/// CR 733.2a: Hellkite Charger ("Whenever this creature attacks, you may pay {5}{R}{R}. If you
 /// do, untap all attacking creatures and after this phase, there is an additional combat phase.")
 /// without Bear Umbra pays from fourteen Mountains nothing untaps, so one repetition is left at
 /// its second combat and it is offered at one.
@@ -9165,7 +9275,7 @@ fn with_capacity(offered: &GameState, capacity: u32) -> GameState {
     serde_json::from_value(json).expect("loads")
 }
 
-/// CR 732.2a: a counted take answers to the replay. A declaration the reducer cannot perform in
+/// CR 733.2a: a counted take answers to the replay. A declaration the reducer cannot perform in
 /// full is refused whole, never delivered short, even against an offer whose serialized capacity
 /// was raised: Walking Ballista declared one past its counters, with eight and with sixty.
 #[test]
@@ -9205,7 +9315,7 @@ fn a_counted_declaration_the_replay_cannot_perform_is_refused_whole() {
     }
 }
 
-/// CR 732.2a: an offer follows one performed period, and a declined counted offer is offered again
+/// CR 733.2a: an offer follows one performed period, and a declined counted offer is offered again
 /// after the next one, at the count left: Walking Ballista, Bear Umbra's six Treasures, and
 /// Treasonous Ogre by hand.
 #[test]
@@ -9263,7 +9373,7 @@ fn a_declined_counted_offer_is_offered_again_at_the_count_left() {
     }
 }
 
-/// CR 732.2a: drives `make` in each mode until it leaves P0's turn, asserting it is never offered,
+/// CR 733.2a: drives `make` in each mode until it leaves P0's turn, asserting it is never offered,
 /// that it ends where the same actions end with detection off, and that the confirmer's
 /// refusals on the way are `refusals`, each first seen in that order.
 fn assert_refused(
@@ -9302,7 +9412,7 @@ fn assert_refused(
     assert!(differs.is_empty(), "{case}, {mode:?}: {differs:?}");
 }
 
-/// CR 732.2a: periods the counted road does not take. Ingris Stingerquill's "{4}: Create a 2/2
+/// CR 733.2a: periods the counted road does not take. Ingris Stingerquill's "{4}: Create a 2/2
 /// colorless Wizard Soldier creature token named Cadet. Then creatures you control gain haste
 /// until end of turn." mints a token class, so the reproduced-token arm answers its pairs and
 /// refuses both on the board; Shivan Dragon's "{R}: This creature gets +1/+0 until end of turn."
@@ -9339,7 +9449,7 @@ fn periods_the_counted_road_does_not_take_stay_refused() {
     );
 }
 
-/// CR 732.2a + CR 614.1a: Burning-Tree Shaman ("Whenever a player activates an ability that isn't
+/// CR 733.2a + CR 614.1a: Burning-Tree Shaman ("Whenever a player activates an ability that isn't
 /// a mana ability, this creature deals 1 damage to that player.") costs the Basalt Monolith +
 /// Power Artifact period 1 life a cycle until Angel's Grace ("... Until end of turn, damage that
 /// would reduce your life total to less than 1 reduces it to 1 instead.") holds the total at 1.
@@ -9431,7 +9541,7 @@ fn basalt_board(db: &CardDatabase) -> (GameRunner, ObjectId, usize, usize) {
     (runner, basalt, mana, untap)
 }
 
-/// CR 119.4 + CR 732.2a: Aggravated Assault paid by hand through Treasonous Ogre ("Pay 3 life:
+/// CR 119.4 + CR 733.2a: Aggravated Assault paid by hand through Treasonous Ogre ("Pay 3 life:
 /// Add {R}.") beside Sinister Monolith ("At the beginning of combat on your turn, each opponent
 /// loses 1 life and you gain 1 life."). Each Ogre activation after the first inside a main phase
 /// is a period of its own, offered at the payments P0's life leaves; the carried combat span,
@@ -9577,7 +9687,7 @@ fn take_change(
     }
 }
 
-/// CR 732.2a: the count picker states no magnitude for a counted offer's counts. Predator Ooze ("Whenever this creature attacks, put a +1/+1 counter on it.") deals
+/// CR 733.2a: the count picker states no magnitude for a counted offer's counts. Predator Ooze ("Whenever this creature attacks, put a +1/+1 counter on it.") deals
 /// one more each period and Mana Confluence's last payment ends the game before its combat, so a
 /// count's consequence is no multiple of one period's.
 #[test]
@@ -9665,7 +9775,7 @@ fn hand_offer(make: &dyn Fn(LoopDetectionMode) -> HandBoard, mode: LoopDetection
     panic!("{mode:?}: not offered");
 }
 
-/// CR 104.3b + CR 732.2a: Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1
+/// CR 104.3b + CR 733.2a: Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1
 /// damage to any target.") with eight counters, aiming each ping at P1 at 3 life under Platinum
 /// Angel ("You can't lose the game and your opponents can't win the game."), is declared through
 /// the interaction response at its whole count, and the take is the one the engine performs.
@@ -9728,7 +9838,7 @@ fn a_counted_declaration_aiming_at_a_seat_is_accepted_through_the_response_path(
     assert!(differs.is_empty(), "{mode:?}: differs in {differs:?}");
 }
 
-/// CR 104.2a + CR 732.2a: a counted offer names how the game ends only at the count whose take
+/// CR 104.2a + CR 733.2a: a counted offer names how the game ends only at the count whose take
 /// ends it with its proposer the winner. Twenty Treasures and Treasonous Ogre from 20 run out with
 /// the game on, and Mana Confluence's last payment ends it with P0 the loser, so none names an
 /// outcome; Bear Umbra and six Treasures against P1 at 22 end it at their second repetition, named
@@ -9815,7 +9925,7 @@ fn a_counted_offer_states_no_outcome_its_take_does_not_produce() {
     }
 }
 
-/// CR 104.2a + CR 704.5a + CR 704.5c + CR 732.2a: Kilo, Apogee Mind ("Whenever Kilo becomes
+/// CR 104.2a + CR 704.5a + CR 704.5c + CR 733.2a: Kilo, Apogee Mind ("Whenever Kilo becomes
 /// tapped, proliferate.") tapped by Relic of Legends and untapped by Freed from the Real, with
 /// Scheming Aspirant ("Whenever you proliferate, each opponent loses 2 life and you gain 2
 /// life."): the counted offer names the reason P1 leaves for. Offered at 2 life and 8 poison, life
@@ -9960,7 +10070,7 @@ fn drive_altar_offers_noting_p0(
         .collect()
 }
 
-/// CR 701.17a + CR 701.17b + CR 704.5b + CR 732.2a: Liliana the Repentant ("Whenever another
+/// CR 701.17a + CR 701.17b + CR 704.5b + CR 733.2a: Liliana the Repentant ("Whenever another
 /// creature or planeswalker you control enters, mill two cards.") mills P0 two cards each time
 /// Gravecrawler enters. Milling never loses the game, so the period is offered without end while
 /// the library holds a card, its last two included, and has no axis once it is empty.
@@ -10041,7 +10151,7 @@ fn an_altar_of_the_brood_period_is_offered_at_the_last_card() {
     assert_eq!(latest_verdict(runner.state()), Err(OfferRefusal::NoAxis));
 }
 
-/// CR 701.17b + CR 732.2a: beside Altar of the Brood, Liliana the Repentant's period mills both
+/// CR 701.17b + CR 733.2a: beside Altar of the Brood, Liliana the Repentant's period mills both
 /// libraries; it is offered on both while P0's holds a card, and on P1's once P0's is empty.
 #[test]
 fn a_liliana_beside_altar_of_the_brood_is_offered_before_and_after_the_casters_library_empties() {
@@ -10076,6 +10186,44 @@ fn a_liliana_beside_altar_of_the_brood_is_offered_before_and_after_the_casters_l
 #[test]
 fn a_period_whose_cost_mills_is_counted_to_the_library() {
     let Some(db) = shared_card_db() else { return };
+    let mut runner = millikin_offer(db);
+    let state = runner.state();
+    let library = state.players[0].library.len();
+    let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("an offer: {:?}", latest_verdict(state));
+    };
+    assert!(library > 0, "reach: the offer's library holds cards");
+    assert_eq!(
+        schema.iteration_count,
+        IterationCount::Fixed(library as u32)
+    );
+    assert_eq!(schema.deliverable_capacity, library as u32);
+    assert!(
+        certificate.unbounded.is_empty(),
+        "{:?}",
+        certificate.unbounded
+    );
+    let counted = engine::game::perf_counters::period_batch_counters();
+    take(&mut runner, library as u32);
+    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
+    assert!(counted.applied > 0, "{counted:?}");
+    let state = runner.state();
+    assert_eq!(state.players[0].library.len(), 0);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "{}",
+        state.waiting_for.variant_name()
+    );
+}
+
+/// Millikin, Intruder Alarm, Gravecrawler, Walking Corpse and Phyrexian Altar with eight Swamps in
+/// each library, cycled to its first offer.
+fn millikin_offer(db: &CardDatabase) -> GameRunner {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
@@ -10115,38 +10263,68 @@ fn a_period_whose_cost_mills_is_counted_to_the_library() {
             }
         }
     }
-    let state = runner.state();
-    let library = state.players[0].library.len();
-    let WaitingFor::LoopShortcut {
-        schema,
-        certificate,
-        ..
-    } = &state.waiting_for
-    else {
-        panic!("an offer: {:?}", latest_verdict(state));
+    runner
+}
+
+/// The offer's counted signature, asserted `OneRepetition` with `P0`'s library moving by
+/// `library_delta`, P0 the turn player in its precombat main phase.
+fn assert_counted_draw_offer(state: &GameState, library_delta: i64) {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("an offer, got {:?}", state.waiting_for);
     };
-    assert!(library > 0, "reach: the offer's library holds cards");
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the counted offer states its first repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
     assert_eq!(
-        schema.iteration_count,
-        IterationCount::Fixed(library as u32)
+        signature.period.delta.library_delta.get(&P0),
+        Some(&library_delta)
     );
-    assert_eq!(schema.deliverable_capacity, library as u32);
-    assert!(
-        certificate.unbounded.is_empty(),
-        "{:?}",
-        certificate.unbounded
+    assert_eq!(
+        (state.phase, state.active_player),
+        (Phase::PreCombatMain, P0)
     );
-    let counted = engine::game::perf_counters::period_batch_counters();
-    take(&mut runner, library as u32);
-    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
-    assert!(counted.applied > 0, "{counted:?}");
-    let state = runner.state();
-    assert_eq!(state.players[0].library.len(), 0);
-    assert!(
-        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
-        "{}",
-        state.waiting_for.variant_name()
-    );
+}
+
+/// The AI's answers at the offer, asserted to be one declare beside the decline; that declare.
+fn ai_declare(state: &GameState) -> GameAction {
+    let actions = engine::ai_support::legal_actions(state);
+    let [declare @ GameAction::DeclareShortcut { .. }, GameAction::DeclineShortcut] =
+        actions.as_slice()
+    else {
+        panic!("one declare beside the decline, got {actions:?}");
+    };
+    declare.clone()
+}
+
+/// Dispatches `declare` with every opponent accepting.
+fn take_declared(runner: &mut GameRunner, declare: GameAction) {
+    act_events(runner, declare);
+    accept(runner);
+    assert!(!eliminated(runner.state()).contains(&P0));
+}
+
+/// CR 118.3 + CR 504.1 + CR 704.5b: a period whose cost mills a card is declared at the most
+/// repetitions after which the proposer keeps the card its next draw step takes, read from the
+/// counting replay's record, its closed-form repetitions included.
+#[test]
+fn a_counted_mill_whose_rest_is_applied_declares_the_count_that_keeps_its_next_draw() {
+    let db = shared_card_db().expect("card db");
+    let mut runner = millikin_offer(db);
+    assert_counted_draw_offer(runner.state(), -1);
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(7));
+    assert_eq!(runner.state().library_of(P0).len(), 7);
+    let declare = ai_declare(runner.state());
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(6),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(runner.state().library_of(P0).len(), 1);
 }
 
 /// CR 111.10a + CR 602.2: Temur Sabertooth ("{1}{G}: You may return another creature you control
@@ -10170,7 +10348,7 @@ fn dockside_and_sabertooth_are_offered() {
 }
 
 /// CR 111.10a + CR 608.2d: each Dockside cycle nets two Treasures (six made, four spent), so a
-/// take of n from the offer's six leaves 6 + 2n. CR 601.2h + CR 732.2a: which Treasures a payment
+/// take of n from the offer's six leaves 6 + 2n. CR 601.2h + CR 733.2a: which Treasures a payment
 /// sacrifices is the payer's order on each repetition's frame, so the take batches and reaches
 /// what performing every repetition reaches.
 #[test]
@@ -10302,7 +10480,7 @@ fn magda_cycle(runner: &mut GameRunner, (automaton, clock): (ObjectId, ObjectId)
     settle(runner, &score);
 }
 
-/// CR 602.2 + CR 732.2a: each activation of Clock of Omens taps Universal Automaton, the board's
+/// CR 602.2 + CR 733.2a: each activation of Clock of Omens taps Universal Automaton, the board's
 /// only Dwarf, so Magda makes a Treasure, whose entry untaps Battered Golem; the period never
 /// activates its Treasures, so it is offered.
 #[test]
@@ -10371,7 +10549,7 @@ fn a_magda_period_declining_the_golem_does_not_recur() {
     assert_eq!(latest_verdict(state), Err(OfferRefusal::UnanswerablePrompt));
 }
 
-/// CR 732.2a: Resolve All proposes a shortcut over priority passes, not a game choice, so Altar of
+/// CR 733.2a: Resolve All proposes a shortcut over priority passes, not a game choice, so Altar of
 /// the Brood's period resolved through it is the same period, and is offered alike for either
 /// scope.
 #[test]
@@ -10450,7 +10628,7 @@ fn offered_parts(runner: &GameRunner) -> (IterationCount, u32, LoopCertificate) 
     )
 }
 
-/// CR 104.2a + CR 704.5a + CR 732.2a: with P1 at 2, the Altar–Zulaport period's second replayed
+/// CR 104.2a + CR 704.5a + CR 733.2a: with P1 at 2, the Altar–Zulaport period's second replayed
 /// repetition ends the game with P0 the winner, so the counting replay counts it and the take
 /// ends the game there.
 #[test]
@@ -10492,7 +10670,7 @@ fn a_period_whose_replay_ends_the_game_for_its_holder_is_counted() {
     ));
 }
 
-/// CR 121.1 + CR 704.5b + CR 732.2a: a period that grows a Food and draws P0 a card each
+/// CR 121.1 + CR 704.5b + CR 733.2a: a period that grows a Food and draws P0 a card each
 /// repetition has no CR 704 threshold but its own library, so it is offered at the draws that
 /// library holds; milling two first (Liliana the Repentant) leaves a third of them.
 #[test]
@@ -10566,7 +10744,7 @@ fn a_life_gaining_period_is_offered_within_the_representable_life_total() {
     assert!(uncapped > capacity, "{uncapped}");
 }
 
-/// CR 119.3 + CR 732.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each
+/// CR 119.3 + CR 733.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each
 /// spell you've cast this turn.") beside Phyrexian Altar, Gravecrawler and Genesis Chamber gains P0
 /// one more life each repetition than the last, so an offer near the largest life total the engine
 /// represents is held to the repetitions whose running gain stays representable, and its take
@@ -10734,7 +10912,7 @@ fn assert_gollum_payoff(taken: GameState, stalker: ObjectId, gain: ObjectId) {
     assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
 }
 
-/// CR 702.79a + CR 400.7 + CR 732.2c: Vizier prevents the persist counter.
+/// CR 702.79a + CR 400.7 + CR 733.2c: Vizier prevents the persist counter.
 /// Each returned Redcap deals damage as a new object, including in applied laps.
 #[test]
 fn redcap_take_records_each_returned_damage_source() {
@@ -10791,7 +10969,7 @@ fn redcap_take_records_each_returned_damage_source() {
     assert_gollum_payoff(resumed.state().clone(), stalker, gain);
 }
 
-/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
+/// CR 733.2c + CR 608.2i: the take repeats a noncombat hit. Its first
 /// occurrence already wrote the fact. The earlier combat hit must survive.
 #[test]
 fn ballista_take_preserves_gollums_combat_recipient() {
@@ -10840,7 +11018,7 @@ fn ballista_take_preserves_gollums_combat_recipient() {
     assert_gollum_payoff(taken, stalker, gain);
 }
 
-/// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
+/// CR 118.3 + CR 122.1 + CR 733.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its
 /// certified stretch applied up to the repetition that cannot pay. The Angel's Grace period's
@@ -10881,7 +11059,7 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
         };
         assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
         assert_eq!(offers, performed_offers, "take first: {take_first}");
-        // CR 732.1b: the counting replay closes its certified stretch; only a take applies one.
+        // CR 733.1b: the counting replay closes its certified stretch; only a take applies one.
         assert_eq!(
             batch.applied > 0,
             take_first,
@@ -10969,7 +11147,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
     }
 
-    // CR 732.2a: the delta certified over the first three starts reaches the fourth.
+    // CR 733.2a: the delta certified over the first three starts reaches the fourth.
     let s: Vec<&GameState> = captures.iter().map(|capture| &capture.start).collect();
     let delta =
         engine::analysis::repetition_delta::certify([s[0], s[1], s[2]], GameState::clone, P0)
@@ -10981,6 +11159,21 @@ fn spike_thune_slice_reapplies_its_counter_records() {
         Ok(())
     );
     assert!(repetition_state_diff(&applied, s[3]).is_empty());
+}
+
+/// CR 603.2 + CR 733.2a: the loop's first gain makes Attended Healer's one Cat before the
+/// offer; ten more gains in the same turn make none.
+#[test]
+fn a_spike_feeder_period_with_attended_healer_is_offered_and_keeps_one_cat() {
+    let mut state = spike_feeder_offer(20, &[(P0, "Archangel of Thune"), (P0, "Attended Healer")]);
+    let before = tokens(&state, P0);
+    assert_eq!(before.len(), 1);
+    assert_eq!(state.objects[&before[0]].name, "Cat");
+    let life = state.players[0].life;
+    take_recorded(&mut state, 10);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[0].life, life + 20);
+    assert_eq!(tokens(&state, P0), before);
 }
 
 /// P0's Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") with two
@@ -11073,7 +11266,7 @@ fn take_both_ways(
                 )
             })
             .collect();
-        // CR 732.2c: the game advances with every choice of the proposal taken.
+        // CR 733.2c: the game advances with every choice of the proposal taken.
         assert_eq!(
             delivered,
             [(n, n, n)],
@@ -11461,7 +11654,7 @@ fn window_of(windows: &[GameState], turn: u32) -> &GameState {
         .unwrap_or_else(|| panic!("no window at turn {turn}"))
 }
 
-/// CR 500.7 + CR 514.1 + CR 732.2a: the Sieve's extra-turn period repeats its whole turn, casting
+/// CR 500.7 + CR 514.1 + CR 733.2a: the Sieve's extra-turn period repeats its whole turn, casting
 /// Thopter Assembly and sacrificing its Thopters, and is offered at the next turn's precombat
 /// main, counted to its caster's library because each cleanup discard is a published decision.
 /// The first window holds 23 cards in the library, and each declined window is one draw nearer.
@@ -11512,7 +11705,7 @@ fn first_discard_offer(
     (count, window, first)
 }
 
-/// CR 514.1 + CR 504.1 + CR 704.5b + CR 732.2a: a window whose span records a cleanup discard is
+/// CR 514.1 + CR 504.1 + CR 704.5b + CR 733.2a: a window whose span records a cleanup discard is
 /// offered the cards left to draw, since the take answers each discard; a take of that count
 /// empties the library and one more is refused.
 #[test]
@@ -11537,7 +11730,7 @@ fn a_recorded_cleanup_discard_window_is_offered_its_library_term() {
     }
 }
 
-/// CR 514.1 + CR 701.9a + CR 732.2a: a cleanup discard is answered by what its readers read of the
+/// CR 514.1 + CR 701.9a + CR 733.2a: a cleanup discard is answered by what its readers read of the
 /// discarded card. Mysterio's Mirage ("At the beginning of your end step, if you discarded a card
 /// this turn, create a 3/3 blue Illusion Villain creature token.") reads whether a card was
 /// discarded and Hollow One ("This spell costs {2} less to cast for each card you've cycled or
@@ -11666,7 +11859,7 @@ fn warp_library_terms() -> Vec<Option<u32>> {
     (16..=24).rev().map(Some).collect()
 }
 
-/// CR 514.1 + CR 402.3 + CR 732.2a: a take of Bone Miser's first offer (six, at turn 3) answers its
+/// CR 514.1 + CR 402.3 + CR 733.2a: a take of Bone Miser's first offer (six, at turn 3) answers its
 /// one cleanup discard with the Island P0 held at the offer, never a card drawn since: the take
 /// ends six turns later with that Island alone in P0's graveyard, Time Warp, Ghostly Flicker and
 /// six Islands in hand, P0 at 20 life and holding priority.
@@ -11729,7 +11922,7 @@ fn megrim_under_the_discarding_players_control_leaves_every_window_its_library_t
     assert_eq!(last.players[0].life, 20);
 }
 
-/// CR 514.1 + CR 732.2a: Hobgoblin, Mantled Marauder ("Whenever you discard a card, Hobgoblin gets
+/// CR 514.1 + CR 733.2a: Hobgoblin, Mantled Marauder ("Whenever you discard a card, Hobgoblin gets
 /// +2/+0 until end of turn.") triggers on every discard and reads nothing of the card, so any card
 /// answers the discard and every window beside the Time Warp loop is offered its library term.
 #[test]
@@ -11739,7 +11932,7 @@ fn hobgoblin_beside_the_warp_is_offered_its_library_term_at_every_window() {
     assert_eq!(offers, warp_library_terms());
 }
 
-/// CR 514.1 + CR 120.2b + CR 732.2a: Glint-Horn Buccaneer ("Whenever you discard a card, this
+/// CR 514.1 + CR 120.2b + CR 733.2a: Glint-Horn Buccaneer ("Whenever you discard a card, this
 /// creature deals 1 damage to each opponent.") reads nothing of the discarded card, so beside the
 /// Time Warp loop every window is offered its library term: at turn 7 the first replayed
 /// repetition is the last without a cleanup discard and the second makes the first, and at turn 8
@@ -11796,7 +11989,7 @@ fn familiar_offered(db: &CardDatabase) -> (GameRunner, ObjectId) {
     );
 }
 
-/// CR 732.2c: "If the shortcut was shortened from the original proposal, the player who now has
+/// CR 733.2c: "If the shortcut was shortened from the original proposal, the player who now has
 /// priority must make a different game choice than what was originally proposed for that
 /// player." A Familiar take P1 shortens ends at P1's priority, where P1's bare pass is refused and
 /// activating the Relic is accepted; the same take accepted outright owes its seat nothing.
@@ -11849,7 +12042,7 @@ fn a_shortened_familiar_take_refuses_the_shorteners_bare_pass() {
     assert!(pass.is_ok(), "an accepted take latches nothing: {pass:?}");
 }
 
-/// CR 104.2a + CR 732.2a: with P1 at 1 after one hand-made cycle, the Altar period's next
+/// CR 104.2a + CR 733.2a: with P1 at 1 after one hand-made cycle, the Altar period's next
 /// repetition wins, so P0 is offered that one repetition and the take ends the game.
 #[test]
 fn a_period_its_first_replayed_repetition_wins_is_offered_one_repetition() {
@@ -11888,7 +12081,7 @@ fn a_period_its_first_replayed_repetition_wins_is_offered_one_repetition() {
     assert_eq!(lives(runner.state()), vec![22, 0]);
 }
 
-/// CR 705.1 + CR 732.2a: Goblin Bangchuckers ("{T}: Flip a coin. If you win the flip, this
+/// CR 705.1 + CR 733.2a: Goblin Bangchuckers ("{T}: Flip a coin. If you win the flip, this
 /// creature deals 2 damage to any target. …") untapped by Freed from the Real ("{U}: Untap enchanted
 /// creature.") with P1 at 2: its next repetition wins only on a won flip, so it is refused as
 /// random, though this seed's next flip wins.
@@ -11958,7 +12151,7 @@ fn a_repetition_that_wins_on_a_flip_is_refused_as_random() {
     );
 }
 
-/// CR 800.4a + CR 104.2a + CR 732.2a: the Altar + Gravecrawler + Zulaport Cutthroat period on
+/// CR 800.4a + CR 104.2a + CR 733.2a: the Altar + Gravecrawler + Zulaport Cutthroat period on
 /// three seats, P1 at 1 and P2 at 4 after one hand-made cycle: its next repetition eliminates P1
 /// but wins no game.
 #[test]
@@ -12061,7 +12254,7 @@ fn two_headed_giant_kilo_offer(
     )
 }
 
-/// CR 732.2c + CR 805.5a: on a Two-Headed Giant turn a loop shortcut P2 shortens
+/// CR 733.2c + CR 805.5a: on a Two-Headed Giant turn a loop shortcut P2 shortens
 /// ends at P2's priority, where P2's end-of-turn auto-pass is refused and
 /// published as such. P2's teammate P3 owes nothing and may still arm theirs.
 #[test]
@@ -12202,7 +12395,7 @@ fn a_two_headed_giant_offer_counts_the_opposing_teams_shared_loss() {
     }
 }
 
-/// CR 704.6b + CR 732.2a: the proposer's team holds 12 shared poison plus 1 a repetition and
+/// CR 704.6b + CR 733.2a: the proposer's team holds 12 shared poison plus 1 a repetition and
 /// reaches fifteen at the third, before the opponents' 8 plus 2 does at the fourth, so the most
 /// the offer counts is 2, and a declared 3 is refused. The take of 2 ends nothing, so neither the
 /// offer nor its proposal names a win.
@@ -12392,7 +12585,7 @@ fn a_counted_win_with_two_reasons_is_named_immediate() {
     );
 }
 
-/// CR 704.6b + CR 732.2a: the opposing team's 7 shared poison plus 1 a repetition reaches fifteen
+/// CR 704.6b + CR 733.2a: the opposing team's 7 shared poison plus 1 a repetition reaches fifteen
 /// at the eighth repetition's proliferate, before its drain takes the team's last 2 life; the
 /// threshold offer names the poison win its performance records, at eight.
 #[test]
@@ -12427,7 +12620,7 @@ fn a_threshold_offers_performed_win_is_named_by_its_last_repetition() {
     );
 }
 
-/// CR 704.5c at the host's poison-loss threshold + CR 704.5a + CR 732.2a: P1's 10 life falls 2 a
+/// CR 704.5c at the host's poison-loss threshold + CR 704.5a + CR 733.2a: P1's 10 life falls 2 a
 /// repetition and reaches 0 at the fifth; its 6 poison plus 1 a repetition reaches ten at the
 /// fourth but twelve only at the sixth. The threshold offer counts and names whichever the host's
 /// threshold makes first.
@@ -12482,7 +12675,7 @@ fn life_deltas(slice: &engine::analysis::repetition_delta::RepetitionSlice) -> V
         .collect()
 }
 
-/// CR 732.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
+/// CR 733.2a: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
 /// you've cast this turn.") gains one more life each repetition of the Altar + Gravecrawler +
 /// Genesis Chamber period, which casts one Gravecrawler; the linear leaf predicts that rise from
 /// the gain's quantity, so condition 1 holds with it and fails without it.
@@ -12620,7 +12813,7 @@ fn gain_rises_and_predictions(s: &[GameState]) -> (Vec<i32>, Vec<Option<i128>>) 
     (rises, predictions)
 }
 
-/// CR 732.2a + CR 119.3: two Aetherflux Reservoirs ("Whenever you cast a spell, you gain 1 life
+/// CR 733.2a + CR 119.3: two Aetherflux Reservoirs ("Whenever you cast a spell, you gain 1 life
 /// for each spell you've cast this turn.") each gain one more life each Altar + Gravecrawler +
 /// Genesis Chamber repetition, so P0's life moves by two amounts of one rise, and each Reservoir
 /// trigger predicts one such amount on P0's life: each amount takes one prediction.
@@ -12778,7 +12971,7 @@ fn damage_amounts(slice: &engine::analysis::repetition_delta::RepetitionSlice) -
         .collect()
 }
 
-/// CR 613.4c + CR 732.2a: beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0
+/// CR 613.4c + CR 733.2a: beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0
 /// for each time it has attacked this turn."), Hellkite Charger deals one more damage each
 /// repetition; the growth-read leaf admits the rise its certification of the arm covers. Without
 /// Moraug the damage is constant and the arm covers history only. Each repetition leaves one more
@@ -12930,7 +13123,7 @@ fn blood_frames(db: &CardDatabase) -> Vec<GameState> {
     captured_frames(&mut runner, 4)
 }
 
-/// CR 732.2a: a linear delta predicts each later repetition as performed. Aetherflux Reservoir
+/// CR 733.2a: a linear delta predicts each later repetition as performed. Aetherflux Reservoir
 /// ("Whenever you cast a spell, you gain 1 life for each spell you've cast this turn.") gains one
 /// more life each Altar + Gravecrawler + Genesis Chamber repetition. Beside Moraug, Fury of Akoum
 /// ("Each creature you control gets +1/+0 for each time it has attacked this turn."), Hellkite
@@ -12993,7 +13186,7 @@ fn a_linear_delta_predicts_its_later_repetitions() {
     }
 }
 
-/// CR 120.10 + CR 732.2a: on the Hellkite Charger, Moraug, Fury of Akoum and Exquisite Blood
+/// CR 120.10 + CR 733.2a: on the Hellkite Charger, Moraug, Fury of Akoum and Exquisite Blood
 /// board, P0's gain rises each repetition with the Charger's damage to P1; damage to a player is
 /// never excess, so each predicted repetition records the damage with no excess, as performed.
 #[test]
@@ -13052,7 +13245,7 @@ fn zulaport_phial_frames(life: i32, cycles: usize, db: &CardDatabase) -> Vec<Gam
     frames
 }
 
-/// CR 732.1b: the two-frame query names the measured repetition across which Phial of
+/// CR 733.1b: the two-frame query names the measured repetition across which Phial of
 /// Galadriel's "5 or less life" read changes its answer: P0's lives 3, 5, 7 change it in the
 /// second, 5, 7, 8 in the first, and 1, 3, 5 in neither.
 #[test]
@@ -13168,7 +13361,7 @@ fn breakpoint_from(frames: &[GameState; 3], horizon: u32) -> Option<u32> {
     indexed
 }
 
-/// CR 732.2a: Spike Feeder's gain beside Archangel of Thune and up to three Grizzly Bears leaves
+/// CR 733.2a: Spike Feeder's gain beside Archangel of Thune and up to three Grizzly Bears leaves
 /// Spike Feeder's counters where they were and raises every other creature's toughness and P0's
 /// life, so no breakpoint lies within 100; the dense reading tests more offset pairs to say so.
 #[test]
@@ -13629,7 +13822,7 @@ fn ghostly_flicker_offer() -> GameState {
     runner.state().clone()
 }
 
-/// CR 608.2c + CR 400.7j + CR 732.2a: Ghostly Flicker ("Exile two target artifacts, creatures,
+/// CR 608.2c + CR 400.7j + CR 733.2a: Ghostly Flicker ("Exile two target artifacts, creatures,
 /// and/or lands you control, then return those cards to the battlefield under your control.") on
 /// Archaeomancer ("When this creature enters, return target instant or sorcery card from your
 /// graveyard to your hand.") and Flourishing Hunter ("When this creature enters, you gain life
@@ -14444,7 +14637,7 @@ and/or players, then give each another counter of each kind already there. Then 
     );
 }
 
-/// CR 119.3 + CR 732.2a: on the Genesis Chamber and Rug of Smothering altar board the j-th
+/// CR 119.3 + CR 733.2a: on the Genesis Chamber and Rug of Smothering altar board the j-th
 /// repetition of a take casts P0's (k + j)-th spell this turn, so a take of 4 costs 4k + 10 life
 /// and makes 4 Myr; the batched take carries each repetition's offered payment choices and equals
 /// the performed one.
@@ -14462,7 +14655,7 @@ fn a_take_over_offered_payment_choices_equals_the_performed_take() {
     assert_eq!(tokens(&taken, P0).len(), tokens(&offer, P0).len() + 4);
 }
 
-/// CR 732.2a: no taken offer outlives the slice carrying it, so frames whose prompts offer choices
+/// CR 733.2a: no taken offer outlives the slice carrying it, so frames whose prompts offer choices
 /// do not certify; on the Rug of Smothering board the unedited frames do.
 #[test]
 fn frames_at_an_offering_prompt_are_not_certified() {
@@ -14779,7 +14972,7 @@ fn untapped_treasures(state: &GameState) -> Vec<ObjectId> {
         .collect()
 }
 
-/// CR 601.2h + CR 732.2a: each later Dockside repetition sacrifices the Treasures at the
+/// CR 601.2h + CR 733.2a: each later Dockside repetition sacrifices the Treasures at the
 /// positions of the payer's order the measured one did, so every predicted slice is the performed
 /// one.
 #[test]
@@ -14919,8 +15112,8 @@ fn a_payment_source_before_the_positions_differs_refuses() {
     assert!(!predicts(window, &start));
 }
 
-/// CR 601.2i + CR 707.12: a cast copy's stack entry takes its cast occurrence through a recorded
-/// edit, so each performed Isochron repetition's slice re-applies onto its own start.
+/// CR 601.2i + CR 707.12: a cast copy is created in exile and moves to the stack through recorded
+/// commands, so each performed Isochron repetition's slice re-applies onto its own start.
 #[test]
 fn an_isochron_copy_cast_slice_reapplies() {
     use engine::analysis::repetition_delta::{repetition_state_diff, slice_between};
@@ -14946,16 +15139,21 @@ fn an_isochron_copy_cast_slice_reapplies() {
         );
         assert!(
             slice.entries.iter().any(|entry| matches!(&entry.command,
-                Some(ResolvedRulesCommand::StackEntryEdit(edit))
-                    if edit.resulting.ability().is_some_and(|a| a.cast_occurrence.is_some()))),
-            "reach: the copy's entry takes its occurrence by a recorded edit"
+                Some(ResolvedRulesCommand::CopyCreation(copy)) if copy.body.zone == Zone::Exile)),
+            "reach: the copy is created in exile"
         );
         let differing: BTreeSet<String> = repetition_state_diff(&applied, &capture.end)
             .iter()
             .map(ToString::to_string)
             .collect();
         // Allocator marks are set by the caller that measured their strides.
-        assert_eq!(differing, BTreeSet::from(["next_object_id".to_string()]));
+        assert_eq!(
+            differing,
+            BTreeSet::from([
+                "next_logical_zone_change_group_id".to_string(),
+                "next_object_id".to_string()
+            ])
+        );
     }
 }
 
@@ -14984,7 +15182,7 @@ fn a_token_sweep_ceases_in_zone_order() {
     );
 }
 
-/// CR 601.2h + CR 732.2a: the Basalt Monolith + Power Artifact take pays each untap's {1} from a
+/// CR 601.2h + CR 733.2a: the Basalt Monolith + Power Artifact take pays each untap's {1} from a
 /// pool of colorless units at the rank the measured repetition spent, so it batches and reaches
 /// what performing every repetition reaches.
 #[test]
@@ -15409,7 +15607,7 @@ const SPELLSHOCK: &str =
 /// Verbatim Oracle text (Support Mission).
 const SUPPORT_MISSION: &str = "Whenever a creature you control enters, put a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment has five or more quest counters on it, instead put two +1/+1 counters on that creature.";
 
-/// CR 614.1a + CR 614.15 + CR 732.2a: Phial of Galadriel ("If you would gain life while you
+/// CR 614.1a + CR 614.15 + CR 733.2a: Phial of Galadriel ("If you would gain life while you
 /// have 5 or less life, you gain twice that much life instead.") beside Zulaport Cutthroat
 /// ("Whenever this creature or another creature you control dies, each opponent loses 1 life and
 /// you gain 1 life.") on board B: each repetition P1 loses 1 and P0 gains 2 while at 5 or less,
@@ -15472,7 +15670,7 @@ fn a_life_gain_doubling_that_turns_on_is_offered_at_each_frame() {
     assert_eq!(winner(&after), Some(P0));
 }
 
-/// CR 732.2a: from P0 at 20 Phial's doubling never applies; each offer counts P1's life and the
+/// CR 733.2a: from P0 at 20 Phial's doubling never applies; each offer counts P1's life and the
 /// take gains P0 1 a repetition.
 #[test]
 fn a_life_gain_doubling_that_never_applies_keeps_its_offer() {
@@ -15596,7 +15794,7 @@ fn a_draw_doubling_crossed_before_the_offer_counts_the_library() {
     assert!(eliminated(&after).is_empty());
 }
 
-/// CR 608.2c + CR 614.15 + CR 732.2a: Vengeance Mission on board B with Zulaport, aimed at P1:
+/// CR 608.2c + CR 614.15 + CR 733.2a: Vengeance Mission on board B with Zulaport, aimed at P1:
 /// each repetition P1 loses 1 to Zulaport and 1 to the Mission, 2 once the Mission's own counter
 /// makes seven. From five counters and P1 at 12: 12 → 10 → 7 → 4 → 1 → out, five repetitions.
 /// The record resolves the Mission before Zulaport, so the fifth repetition ends the game before
@@ -15707,7 +15905,7 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
         .contains_key(&CounterType::Plus1Plus1));
 }
 
-/// CR 614.1a + CR 732.2a: the Support Mission board's first offer, at three quest counters, is
+/// CR 614.1a + CR 733.2a: the Support Mission board's first offer, at three quest counters, is
 /// one whose replayed repetitions cross the fifth counter; the take costs P1 its 19 life to
 /// Zulaport and adds a quest counter a repetition. The third offer, past the crossing, is 17.
 #[test]
@@ -15862,7 +16060,7 @@ fn a_trigger_batch_finished_by_its_target_prompt_leaves_no_ordering_marker() {
     assert_eq!(ephemeral(state), 0, "{:?}", state.decision_templates);
 }
 
-/// CR 603.3b + CR 732.2a: on that board from P0 at 7, P1 loses 1 a repetition to Zulaport and
+/// CR 603.3b + CR 733.2a: on that board from P0 at 7, P1 loses 1 a repetition to Zulaport and
 /// Blood Artist's loss and gain cancel on P0, so each offer counts P1's life and the take wins.
 #[test]
 fn an_ordered_and_targeted_trigger_batch_is_offered_and_taken() {
@@ -15884,7 +16082,7 @@ fn an_ordered_and_targeted_trigger_batch_is_offered_and_taken() {
     assert_eq!(winner(&after), Some(P0));
 }
 
-/// CR 732.2a + CR 603.3d: Blood Artist and Phial on four seats from P0 at 1, aimed at P1: the
+/// CR 733.2a + CR 603.3d: Blood Artist and Phial on four seats from P0 at 1, aimed at P1: the
 /// counting run is published only beside a larger threshold reach, so the offer keeps the
 /// opponents' summed life, 59, and the take wins.
 #[test]
@@ -15995,7 +16193,7 @@ fn offered_fixed(state: &GameState) -> u32 {
     fixed(&schema.iteration_count)
 }
 
-/// CR 603.3b + CR 704.5a + CR 732.2a: beside Aetherflux Reservoir ("Whenever you cast a spell, you
+/// CR 603.3b + CR 704.5a + CR 733.2a: beside Aetherflux Reservoir ("Whenever you cast a spell, you
 /// gain 1 life for each spell you've cast this turn.") with P0 at 8, Rug of Smothering's ("Whenever
 /// a player casts a spell, they lose 1 life for each spell they've cast this turn.") loss resolves
 /// before the equal gain, so the eighth spell this turn eliminates P0: the offer stops short of it,
@@ -16040,7 +16238,7 @@ fn a_net_zero_life_series_that_dips_is_offered_only_up_to_the_dip() {
     assert_eq!(counts, vec![6, 5, 4]);
 }
 
-/// CR 101.2 + CR 732.2a: Ward of Bones ("Each opponent who controls more creatures than you can't
+/// CR 101.2 + CR 733.2a: Ward of Bones ("Each opponent who controls more creatures than you can't
 /// cast creature spells.") under P1 forbids Gravecrawler once Genesis Chamber's Myr put P0 past
 /// P1's Grizzly Bears, so each offer stops at the last legal cast and the next cast is refused.
 #[test]
@@ -16086,7 +16284,7 @@ fn the_prohibition_board_without_its_prohibition_keeps_the_budget() {
         ))
     });
     assert_eq!(offers, vec![(1000, 2), (1000, 3), (1000, 4)]);
-    // CR 732.2c: its take of 1000 delivers, a Myr from Genesis Chamber each repetition.
+    // CR 733.2c: its take of 1000 delivers, a Myr from Genesis Chamber each repetition.
     let (mut runner, altar, gravecrawler) = altar_board(None, db);
     place(runner.state_mut(), P0, "Genesis Chamber", db);
     for _ in 0..7 {
@@ -16103,7 +16301,7 @@ fn the_prohibition_board_without_its_prohibition_keeps_the_budget() {
     });
 }
 
-/// CR 111.10b + CR 732.2a: Shimmer Dragon's "As long as you control four or more artifacts, this
+/// CR 111.10b + CR 733.2a: Shimmer Dragon's "As long as you control four or more artifacts, this
 /// creature has hexproof." crosses in the first repetition beside Samwise Gamgee ("Whenever another
 /// nontoken creature you control enters, create a Food token."), and nothing the period does reads
 /// it, so the counting replay passes it and each frame keeps the budget.
@@ -16424,7 +16622,7 @@ const SCUTE_ONLY: &[&str] = &[];
 // The counts below that the cards do not set end where a repetition exceeds the counting replay's
 // 512-beat budget (`CYCLE_BEATS`), which is their authority.
 
-/// CR 732.2a: the Scute Swarm boards cross six lands after the measured pair, and the offer is
+/// CR 733.2a: the Scute Swarm boards cross six lands after the measured pair, and the offer is
 /// the count the counting replay's budget reaches, which the take delivers in full.
 #[test]
 fn f1_a_scute_offer_under_intruder_alarm_is_delivered_in_full() {
@@ -16550,7 +16748,7 @@ fn b11_konrad_and_ruin_crab_alarm_three_forests() {
     kiki_counted_row(KikiBoard::new(Untapper::Alarm, 3, true, KONRAD_CRAB), 1, 7);
 }
 
-/// CR 732.2a: a stall-prone board is counted, never left undecided.
+/// CR 733.2a: a stall-prone board is counted, never left undecided.
 #[test]
 fn b11_konrad_and_ruin_crab_retreat_two_forests_is_counted() {
     kiki_counted_row(
@@ -16572,7 +16770,7 @@ const SUPPORT_AXES: &[ResourceAxis] = &[
     ResourceAxis::TokensCreated,
 ];
 
-/// CR 732.1b: Sporemound ("Landfall — Whenever a land you control enters, create a 1/1 green
+/// CR 733.1b: Sporemound ("Landfall — Whenever a land you control enters, create a 1/1 green
 /// Saproling creature token.") beside Support Mission ("Whenever a creature you control enters, put
 /// a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment
 /// has five or more quest counters on it, instead put two +1/+1 counters on that creature.") stays
@@ -16612,7 +16810,7 @@ const IMAGO_KONRAD_CRAB: &[&str] = &[
     "Ruin Crab",
 ];
 
-/// CR 701.17b + CR 732.2a: beside Sporemound, Genemorph Imago ("Flying / Landfall — Whenever a land
+/// CR 701.17b + CR 733.2a: beside Sporemound, Genemorph Imago ("Flying / Landfall — Whenever a land
 /// you control enters, target creature has base power and toughness 3/3 until end of turn. If you
 /// control six or more lands, that creature has base power and toughness 6/6 until end of turn
 /// instead.") and Konrad + Ruin Crab: P1's library end is the mill's own axis, so the offer keeps
@@ -16801,7 +16999,7 @@ fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
     );
 }
 
-/// CR 603.3d + CR 732.2a: Earthbender Ascension ("When you do, if it has four or more quest
+/// CR 603.3d + CR 733.2a: Earthbender Ascension ("When you do, if it has four or more quest
 /// counters on it, put a +1/+1 counter on target creature you control.") targets on each Dryad
 /// Arbor copy's landfall once it has four quest counters; the record never made that choice, so the
 /// offer publishes it as a point the take answers.
@@ -16857,7 +17055,7 @@ fn beside_b11_scute_and_rosie_cotton_alarm_two_forests() {
     );
 }
 
-/// CR 603.3d + CR 732.2a: without Scute Swarm, Earthbender Ascension's landfall target is still
+/// CR 603.3d + CR 733.2a: without Scute Swarm, Earthbender Ascension's landfall target is still
 /// the choice the record never made; the cards set no count, so the engine cap is offered, and the
 /// take answers the published point and batches its repetitions.
 #[test]
@@ -16914,7 +17112,7 @@ fn a_parallel_lives_rosie_cotton_period_spends_each_recorded_target_at_its_own_t
     assert_eq!(counters(run.runner.state()), (14, 13));
 }
 
-/// CR 603.3d + CR 732.2a: beside Rosie Cotton, whose targets the record answered, Earthbender
+/// CR 603.3d + CR 733.2a: beside Rosie Cotton, whose targets the record answered, Earthbender
 /// Ascension's landfall target is the only choice the record never made, so it alone is selected
 /// and answered while Rosie's counters keep their recorded split.
 #[test]
@@ -17015,7 +17213,7 @@ fn breach_reading(state: &GameState) -> (usize, usize, usize, u32) {
     )
 }
 
-/// CR 702.138a + CR 732.2a: Underworld Breach ("Each nonland card in your graveyard has escape.
+/// CR 702.138a + CR 733.2a: Underworld Breach ("Each nonland card in your graveyard has escape.
 /// The escape cost is equal to the card's mana cost plus exile three other cards from your
 /// graveyard.") lets Cabal Ritual ("Add {B}{B}{B}. / Threshold — Add {B}{B}{B}{B}{B} instead if
 /// there are seven or more cards in your graveyard.") escape while three other cards remain to
@@ -17252,7 +17450,7 @@ fn taken_split(runner: &GameRunner, count: u32) -> (GameState, (u32, usize, u32)
     )
 }
 
-/// CR 701.24a + CR 614.1a + CR 732.1b: Emrakul, the Aeons Torn ("When Emrakul is put into a
+/// CR 701.24a + CR 614.1a + CR 733.1b: Emrakul, the Aeons Torn ("When Emrakul is put into a
 /// graveyard from anywhere, its owner shuffles their graveyard into their library.") ends the
 /// segment of the repetition that mills it, which is performed, and the segment after the shuffle
 /// is measured afresh and applied; Darksteel Colossus ("If Darksteel Colossus would be put into a
@@ -17286,7 +17484,7 @@ fn a_shuffle_back_ends_a_liliana_take_segment_and_the_next_is_measured_afresh() 
     }
 }
 
-/// CR 701.17a + CR 603.3b + CR 732.2a: Slogurk, the Overslime ("Whenever a land card is put into
+/// CR 701.17a + CR 603.3b + CR 733.2a: Slogurk, the Overslime ("Whenever a land card is put into
 /// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P0 grows by one for each
 /// Swamp Liliana mills, so the offer stands; the repetition that mills Emrakul, the Aeons Torn
 /// ("When Emrakul is put into a graveyard from anywhere, its owner shuffles their graveyard into
@@ -17336,7 +17534,7 @@ fn a_counter_writer_beside_a_shuffle_back_stops_the_take_before_it() {
     }
 }
 
-/// CR 701.24a + CR 732.1b: an Emrakul milled in the take's third repetition reorders the library
+/// CR 701.24a + CR 733.1b: an Emrakul milled in the take's third repetition reorders the library
 /// early; the segment after the shuffle still batches.
 #[test]
 fn the_segment_after_an_early_liliana_shuffle_back_batches() {
@@ -17391,7 +17589,7 @@ fn a_gaeas_blessing_or_an_anger_milled_by_liliana_is_performed() {
     assert_eq!(repetition_walks(&runner, 1)[0], (Some(1), 0));
 }
 
-/// CR 401.2 + CR 603.2c + CR 732.2a: Syr Konrad, the Grim ("Whenever another creature dies, or a
+/// CR 401.2 + CR 603.2c + CR 733.2a: Syr Konrad, the Grim ("Whenever another creature dies, or a
 /// creature card is put into a graveyard from anywhere other than the battlefield, or a creature
 /// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 damages P1 2
 /// a repetition, as offered, and 1 more for each creature card milled, which the holder's view
@@ -17678,7 +17876,7 @@ fn only_the_writes_the_departures_cause_are_relieved() {
     );
 }
 
-/// CR 401.2 + CR 732.2a: Vulturous Zombie and The Haunt of Hightower ("Whenever a card is put
+/// CR 401.2 + CR 733.2a: Vulturous Zombie and The Haunt of Hightower ("Whenever a card is put
 /// into an opponent's graveyard from anywhere, put a +1/+1 counter on [it].") under P1 grow by one
 /// when Gravecrawler ("You may cast this card from your graveyard as long as you control a
 /// Zombie.") is sacrificed, which the offer states, and by one for each card Liliana the Repentant
@@ -17706,7 +17904,7 @@ fn a_relieved_writer_that_also_fires_on_a_stated_event_keeps_the_take() {
     }
 }
 
-/// CR 401.2 + CR 732.2a: Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
+/// CR 401.2 + CR 733.2a: Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
 /// creature.") grows once for Blood Artist's ("Whenever this creature or another creature dies,
 /// target player loses 1 life and you gain 1 life.") gain when Gravecrawler dies, which the offer
 /// states, and once for each Lightning Bolt milled by Glowing One's ("Whenever a player mills a
@@ -18024,7 +18222,7 @@ fn a_reader_of_what_a_counter_keyed_effect_grants_a_writer_is_offered_and_taken(
     }
 }
 
-/// CR 732.2a + CR 119.9 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
+/// CR 733.2a + CR 119.9 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
 /// that much life.") beside Glowing One under P0 makes P1 lose 1 for each nonland card milled. The
 /// holder's-view replay mills blank nonland cards, so the offer publishes P1 −2 a repetition, and
 /// a take stops before the first repetition whose real gains are fewer: with Bolts at the first
@@ -18077,7 +18275,7 @@ fn a_life_reader_on_relieved_gains_holds_the_published_drain() {
     );
 }
 
-/// CR 732.2a + CR 122.1 + CR 401.2: Simic Ascendancy ("Whenever one or more +1/+1 counters are put
+/// CR 733.2a + CR 122.1 + CR 401.2: Simic Ascendancy ("Whenever one or more +1/+1 counters are put
 /// on a creature you control, put that many growth counters on this enchantment.") beside Glowing
 /// One and Ajani's Pridemate under P0 grows 2 a repetition in the holder's-view replay, which the
 /// offer publishes, the Pridemate's growth relieved. A take stops before the first repetition whose
@@ -18349,7 +18547,7 @@ fn a_take_marks_no_counter_growth_the_hidden_cards_caused() {
     }
 }
 
-/// CR 732.2a + CR 732.2c + CR 701.17b: the Simic Ascendancy board above with P0's library cut so
+/// CR 733.2a + CR 733.2c + CR 701.17b: the Simic Ascendancy board above with P0's library cut so
 /// eight Bolts remain at the offer and nothing beneath them. Repetitions 1 to 4 each mill two Bolts
 /// and grow Simic 2; repetitions 5 and 6 mill nothing from the empty library ("If instructed to do
 /// so, they mill as many as possible.") and grow 0. Nothing certified the offer, so the statement
@@ -18398,7 +18596,7 @@ fn a_repetition_an_emptied_library_mills_nothing_in_is_held_to_its_replay() {
     }
 }
 
-/// CR 732.2a + CR 732.2c + CR 800.4a + CR 701.17b: each repetition Syr Konrad, the Grim deals each
+/// CR 733.2a + CR 733.2c + CR 800.4a + CR 701.17b: each repetition Syr Konrad, the Grim deals each
 /// opponent 2, and Glowing One and Ajani's Pridemate grow Simic Ascendancy by one for each Bolt
 /// Liliana mills. P0's library cut to its first six cards holds four Bolts at the offer, so
 /// repetitions 1 and 2 grow 2 and the rest, milling nothing, 0; the statement holds the repetitions
@@ -18492,7 +18690,7 @@ fn a_take_holds_the_seats_that_remain_to_the_offered_repetition() {
     }
 }
 
-/// CR 732.2a + CR 104.3a + CR 800.4a + CR 701.17b: the emptied-library board above on three seats;
+/// CR 733.2a + CR 104.3a + CR 800.4a + CR 701.17b: the emptied-library board above on three seats;
 /// P2 owns ten Swamps in its library and nothing the period uses. P2's concession while the offer
 /// stands still changes the board the offer was made on, so the offer is withdrawn: the take
 /// commits nothing and P0 stays at 20. P0 plays the loop once, milling two Lightning Bolts, P0 22
@@ -18576,7 +18774,7 @@ fn a_concession_by_a_seat_the_period_does_not_use_withdraws_the_offer() {
     }
 }
 
-/// CR 732.2a + CR 401.2 + CR 603.2c: Syr Konrad, the Grim ("Whenever another creature dies, or a
+/// CR 733.2a + CR 401.2 + CR 603.2c: Syr Konrad, the Grim ("Whenever another creature dies, or a
 /// creature card is put into a graveyard from anywhere other than the battlefield, or a creature
 /// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 deals P1 2 a
 /// repetition, as offered, and 1 more for each creature card Liliana mills, which the holder's-view
@@ -18637,7 +18835,7 @@ fn a_konrad_take_stops_before_a_hidden_creature_cards_damage() {
     }
 }
 
-/// CR 732.2a + CR 732.2c: on three seats, Syr Konrad, the Grim under P0 deals each opponent 2 a
+/// CR 733.2a + CR 733.2c: on three seats, Syr Konrad, the Grim under P0 deals each opponent 2 a
 /// repetition, as offered, so P1 at 6 is predicted to leave in repetition 3; the Grizzly Bears at
 /// offer depth 4 is milled in that repetition, so it diverges and the take ends at P0's priority
 /// once the Bears is public, Konrad's trigger for it on the stack.
@@ -18703,7 +18901,7 @@ fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_i
     }
 }
 
-/// CR 732.2a + CR 401.2: Syr Konrad, the Grim ("Whenever another creature dies, or a creature card
+/// CR 733.2a + CR 401.2: Syr Konrad, the Grim ("Whenever another creature dies, or a creature card
 /// is put into a graveyard from anywhere other than the battlefield, or a creature card leaves your
 /// graveyard, Syr Konrad deals 1 damage to each opponent.") under P1 deals P0 1 when Gravecrawler
 /// dies and 1 for each creature card Liliana mills, which the counted offer charges at up to 2 a
@@ -18806,7 +19004,7 @@ fn concede_at_offer(runner: &mut GameRunner, seat: PlayerId) {
     assert!(is_offer(runner.state()), "the offer stays open");
 }
 
-/// `seat` concedes while the offer stands (CR 104.3a), so the offer is withdrawn (CR 732.2a): P0's
+/// `seat` concedes while the offer stands (CR 104.3a), so the offer is withdrawn (CR 733.2a): P0's
 /// take of `count` commits nothing and P0 gets priority. The board after the refusal.
 fn withdrawn_by_concession(
     runner: &mut GameRunner,
@@ -18919,7 +19117,7 @@ fn energies(state: &GameState) -> Vec<u32> {
     state.players.iter().map(|player| player.energy).collect()
 }
 
-/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a + CR 104.2a: three seats, P0's Gravecrawler dying
+/// CR 733.2a + CR 733.2c + CR 104.3a + CR 800.4a + CR 104.2a: three seats, P0's Gravecrawler dying
 /// beside Zulaport Cutthroat ("Whenever this creature or another creature you control dies, each
 /// opponent loses 1 life and you gain 1 life.") and Aetherworks Marvel ("Whenever a permanent you
 /// control is put into a graveyard, you get {E} (an energy counter)."), while P2's Solemnity
@@ -19133,7 +19331,7 @@ fn konrad_three_seat_offer(
 const STONECOIL_SERPENT: &str =
     "Reach, trample, protection from multicolored\nThis creature enters with X +1/+1 counters on it.";
 
-/// CR 732.2a + CR 104.3a + CR 800.4a + CR 104.2a: board L on three seats, Syr Konrad dealing P1 and
+/// CR 733.2a + CR 104.3a + CR 800.4a + CR 104.2a: board L on three seats, Syr Konrad dealing P1 and
 /// P2 2 a repetition, offered 9 at [20, 6, 18]. Lumberknot reads "Hexproof (This creature can't be
 /// the target of spells or abilities your opponents control.) Whenever a creature dies, put a +1/+1
 /// counter on this creature." P2's concession while the offer stands removes P2 and what it owns,
@@ -19351,7 +19549,7 @@ fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_agai
     }
 }
 
-/// CR 732.2a + CR 104.3a + CR 800.4a + CR 110.2a + CR 613.7 + CR 104.2a: board L on three seats,
+/// CR 733.2a + CR 104.3a + CR 800.4a + CR 110.2a + CR 613.7 + CR 104.2a: board L on three seats,
 /// Syr Konrad, the Grim ("Whenever another creature dies, or a creature card is put into a
 /// graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard,
 /// Syr Konrad deals 1 damage to each opponent.") dealing P1 and P2 2 a repetition, offered 9.
@@ -19514,7 +19712,7 @@ fn a_concession_withdraws_the_offer_wherever_it_leaves_the_bearer() {
     }
 }
 
-/// CR 732.2a + CR 104.3a + CR 800.4a: three seats. Kiki-Jiki, Mirror Breaker ("{T}: Create a token
+/// CR 733.2a + CR 104.3a + CR 800.4a: three seats. Kiki-Jiki, Mirror Breaker ("{T}: Create a token
 /// that's a copy of target nonlegendary creature you control, except it has haste.") copies Dryad
 /// Arbor, a land creature entering under P0's control: Retreat to Coralhelm ("Landfall — Whenever a
 /// land you control enters, choose one — • You may tap or untap target creature.") untaps
@@ -19666,7 +19864,7 @@ fn a_concession_withdraws_a_mirror_breaker_offer_and_the_loop_is_offered_again()
     );
 }
 
-/// CR 732.2a + CR 701.24a: Slogurk, the Overslime ("Whenever a land card is put into your graveyard
+/// CR 733.2a + CR 701.24a: Slogurk, the Overslime ("Whenever a land card is put into your graveyard
 /// from anywhere, put a +1/+1 counter on Slogurk.") on board L, Liliana milling two a repetition.
 /// A take of 3 mills Swamps in repetitions 1 and 2 and Gaea's Blessing ("When this card is put into
 /// your graveyard from your library, shuffle your graveyard into your library.") with a Lightning
@@ -19726,7 +19924,7 @@ fn the_unbounded_display_marks_only_growth_its_stretches_do_not_relieve() {
     }
 }
 
-/// CR 732.2a: Gravecrawler loops on `AltarLoop` mill boards, Liliana the Repentant ("Whenever
+/// CR 733.2a: Gravecrawler loops on `AltarLoop` mill boards, Liliana the Repentant ("Whenever
 /// another creature or planeswalker you control enters, mill two cards.") milling P0 each
 /// repetition, each take of the offered count from the offer named. (a) Zulaport Cutthroat
 /// ("Whenever this creature or another creature you control dies, each opponent loses 1 life and
@@ -19806,7 +20004,7 @@ fn a_mill_board_take_crossing_its_recorded_index_is_held_to_its_twin() {
     }
 }
 
-/// CR 732.2a + CR 401.2: board L with P1's Syr Konrad and P0's Vengeance Mission on two quest
+/// CR 733.2a + CR 401.2: board L with P1's Syr Konrad and P0's Vengeance Mission on two quest
 /// counters, offered a counted 6. The Mission's seventh counter comes in repetition 4, inside the
 /// count, and the Bears milled in repetition 3 cost P0 1 within that repetition's replayed charge,
 /// so all 6 are delivered: P0 19 to 12 and P1 19 to 10; over all Swamps P0 ends at 13.
@@ -19847,7 +20045,7 @@ fn a_counted_take_crossing_a_quest_threshold_inside_its_count_is_delivered() {
     }
 }
 
-/// CR 732.2a + CR 508.1b + CR 510.1a + CR 613.4c: on four seats, Hellkite Charger ("Whenever this
+/// CR 733.2a + CR 508.1b + CR 510.1a + CR 613.4c: on four seats, Hellkite Charger ("Whenever this
 /// creature attacks, you may pay {5}{R}{R}. If you do, untap all attacking creatures and after this
 /// phase, there is an additional combat phase.") wearing Bear Umbra ("Enchanted creature gets +2/+2
 /// and has "Whenever this creature attacks, untap all lands you control."") beside Moraug, Fury of
@@ -19856,7 +20054,7 @@ fn a_counted_take_crossing_a_quest_threshold_inside_its_count_is_delivered() {
 /// repetition. Repetition k deals 8 + k with the attack already declared, then declares the next
 /// (CR 500.8). A take of 10 declaring P2 from repetition 1 re-answers there, so the twin holds every
 /// repetition: P1 takes 9 and P2 10 through 18, 200 to 74, and the take ends at its proposed point
-/// (CR 732.2c) with P0 to act. Declaring P1 instead, P1 takes all 10, 192 to 57.
+/// (CR 733.2c) with P0 to act. Declaring P1 instead, P1 takes all 10, 192 to 57.
 #[test]
 fn a_first_repetition_defender_the_record_did_not_attack_is_held_to_its_twin() {
     let db = shared_card_db().expect("card db");
@@ -19894,7 +20092,7 @@ fn a_first_repetition_defender_the_record_did_not_attack_is_held_to_its_twin() {
     }
 }
 
-/// CR 732.2a + CR 732.2b + CR 508.1b + CR 510.1a + CR 613.4c: the Hellkite Charger, Moraug and Bear
+/// CR 733.2a + CR 733.2b + CR 508.1b + CR 510.1a + CR 613.4c: the Hellkite Charger, Moraug and Bear
 /// Umbra offer above, declared at 10 attacking P2 once and then P1 nine times. Repetition 1 deals 9
 /// to P1 and declares P2; repetition 2 deals 10 to P2; repetitions 3 to 10 deal 11 through 18 to
 /// P1. Accepted, the take commits all 10. A responder refused at place 1 asks again at a later
@@ -19980,7 +20178,7 @@ fn a_shorten_resumed_after_a_refused_place_is_answered_as_a_fresh_ask() {
     }
 }
 
-/// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,
+/// CR 603.2 + CR 733.2a: Narcomoeba ("When this card is put into your graveyard from your library,
 /// you may put it onto the battlefield.") and Creeping Chill ("When Creeping Chill is put into your
 /// graveyard from your library, you may exile it. ...") ask their controller at resolution
 /// (CR 603.5), which no recorded answer covers, so the take performs the repetition that mills
@@ -20089,7 +20287,7 @@ fn narcomoeba_offered(
     (runner, narcomoebas, available)
 }
 
-/// CR 603.5 + CR 400.7e + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from
+/// CR 603.5 + CR 400.7e + CR 733.2a: Narcomoeba ("When this card is put into your graveyard from
 /// your library, you may put it onto the battlefield.") asks from the graveyard it moved to, where
 /// its controller may remember the answer for the same card. A Liliana the Repentant take answers
 /// a later Narcomoeba's may with a stored decline; a stored accept puts it onto the battlefield,
@@ -20205,7 +20403,7 @@ fn a_dead_pawn_of_ulamogs_trigger_for_another_creature_offers_no_same_card_choic
     }
 }
 
-/// CR 401.2 + CR 603.3a + CR 704.5a + CR 732.2a: Syr Konrad under P1 damages P0, the proposer, 1 a
+/// CR 401.2 + CR 603.3a + CR 704.5a + CR 733.2a: Syr Konrad under P1 damages P0, the proposer, 1 a
 /// repetition for Gravecrawler's death, and the offer assumes both hidden cards each repetition
 /// mills are creature cards: at 19 life, 19 − 3·6 = 1 and a seventh repetition would leave −2.
 #[test]
@@ -20221,6 +20419,29 @@ fn a_syr_konrad_opposing_a_liliana_period_is_offered_what_its_hidden_cards_allow
     assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6));
     take(&mut runner, 6);
     assert_eq!(lives(runner.state()), [13, 20], "the Swamps fire nothing");
+}
+
+/// CR 121.4 + CR 733.2a: every count the offer states leaves the proposer cards to draw, so its
+/// declare is the suggestion, read through the repetitions the counting replay applied.
+#[test]
+fn a_counted_mill_applied_in_its_middle_declares_its_suggestion() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, pair, _) = board_l(db, &[], &["Syr Konrad, the Grim"], &[]);
+    assert!(drive_board_l(&mut runner, pair));
+    assert_counted_draw_offer(runner.state(), -2);
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6));
+    assert_eq!(runner.state().library_of(P0).len(), 38);
+    let declare = ai_declare(runner.state());
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(6),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(lives(runner.state())[0], 13);
+    assert_eq!(runner.state().library_of(P0).len(), 26);
 }
 
 /// Board L with three Zulaport Cutthroat under P0 at 40 life and Syr Konrad, the Grim under P1 at
@@ -20242,7 +20463,7 @@ fn zulaport_konrad_board(
     (runner, pair, placed)
 }
 
-/// CR 401.2 + CR 603.2 + CR 704.5a + CR 732.2a: Zulaport Cutthroat ("Whenever this creature or
+/// CR 401.2 + CR 603.2 + CR 704.5a + CR 733.2a: Zulaport Cutthroat ("Whenever this creature or
 /// another creature you control dies, each opponent loses 1 life and you gain 1 life.") three
 /// times under P0 and Syr Konrad, the Grim ("Whenever another creature dies, or a creature card
 /// is put into a graveyard from anywhere other than the battlefield, or a creature card leaves
@@ -20378,7 +20599,7 @@ fn a_board_that_changes_a_hidden_firings_cost_is_not_offered() {
     assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6), "reach");
 }
 
-/// CR 603.2c + CR 732.2a: Grizzly Bears at offer depths 0, 2 and 4 are milled one in each of the
+/// CR 603.2c + CR 733.2a: Grizzly Bears at offer depths 0, 2 and 4 are milled one in each of the
 /// take's first three repetitions beside Syr Konrad, the Grim ("... or a creature card is put into
 /// a graveyard from anywhere other than the battlefield, ... Syr Konrad deals 1 damage to each
 /// opponent."); the first moves P1's life past the holder's-view replay, so a take of 9 commits
@@ -20402,7 +20623,7 @@ fn a_liliana_window_of_equal_counts_stops_at_its_first_creature_card() {
     ));
 }
 
-/// CR 603.2c + CR 732.2a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths 8 and 9 are
+/// CR 603.2c + CR 733.2a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths 8 and 9 are
 /// milled together in repetition 5, and one at depth 0 in repetition 1. Each repetition costs P1
 /// 2, as offered, and each Bears 1 more, so a take of 9 commits none and performs repetition 1
 /// until its Bears is public, and without the Bears at depth 0 a take of 7 commits the 4
@@ -20443,7 +20664,7 @@ fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
     ));
 }
 
-/// CR 603.2c + CR 732.2a: a Syr Konrad, the Grim under each player; each creature card milled
+/// CR 603.2c + CR 733.2a: a Syr Konrad, the Grim under each player; each creature card milled
 /// fires both. P0 at 19 is offered 6 (a repetition costs P0 1 visibly and 2 for its hidden milled
 /// cards, CR 401.2); a Grizzly Bears at offer depth 0 moves both lives past the holder's-view
 /// replay in repetition 1, so a take of 6 commits none and performs repetition 1 until the Bears is
@@ -20476,7 +20697,7 @@ fn a_syr_konrad_under_each_player_stops_the_take_at_a_milled_creature_card() {
     assert_eq!(lives(&state), [13, 6], "reach");
 }
 
-/// CR 120.3a + CR 732.2a: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent
+/// CR 120.3a + CR 733.2a: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent
 /// loses life, you gain that much life.") gains P0 what each of Konrad's firings costs P1, +2/−2 a
 /// repetition. A Grizzly Bears milled fires Konrad once more than the holder's-view replay, and
 /// Exquisite Blood with it, so a take stops in the first repetition that mills one, once that Bears
@@ -20532,7 +20753,7 @@ fn repetition_walks(runner: &GameRunner, count: u32) -> Vec<(Option<u32>, usize)
         .collect()
 }
 
-/// CR 603.2d + CR 732.2a: Annie Joins Up ("If a triggered ability of a legendary creature you
+/// CR 603.2d + CR 733.2a: Annie Joins Up ("If a triggered ability of a legendary creature you
 /// control triggers, that ability triggers an additional time.") beside Syr Konrad, the Grim
 /// doubles Konrad's and Liliana's triggers, so a repetition mills four cards and each Grizzly
 /// Bears milled costs P1 2 past the holder's-view replay: the Bears at offer depth 0 is milled in
@@ -20581,7 +20802,7 @@ fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
     ));
 }
 
-/// CR 603.2d + CR 732.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
+/// CR 603.2d + CR 733.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
 /// ability of a permanent you control to trigger, that ability triggers an additional time.")
 /// makes Liliana's trigger resolve twice a repetition, four cards milled, while each Grizzly Bears
 /// still triggers Syr Konrad, the Grim once, 1 past the holder's-view replay. Both Bears sets hold
@@ -20620,7 +20841,7 @@ fn two_mills_in_one_repetition_stop_the_take_at_a_creature_card() {
     assert_eq!((delivered, state.players[1].life), (9, 0), "reach");
 }
 
-/// CR 400.7 + CR 732.1b: board L's grouped re-base of a repetition onto the next moves a position
+/// CR 400.7 + CR 733.1b: board L's grouped re-base of a repetition onto the next moves a position
 /// a repetition appends to a zone (the two milled cards' and Gravecrawler's graveyard positions)
 /// by the destination's start-length difference, so each re-based slice equals the performed one.
 #[test]
@@ -20652,7 +20873,7 @@ fn a_grouped_rebase_moves_an_appended_position_by_the_start_length_difference() 
     }
 }
 
-/// CR 732.1 + CR 732.2a + CR 117.4: the Altar + Gravecrawler period's replay submits every seat's
+/// CR 733.1 + CR 733.2a + CR 117.4: the Altar + Gravecrawler period's replay submits every seat's
 /// pass, so a passing mode P1 set before the period answers none of its choices. Under each mode
 /// the take of 10 casts spells 2 through 11 with Aetherflux Reservoir ("Whenever you cast a spell,
 /// you gain 1 life for each spell you've cast this turn."), 65 life for P0 and nothing for P1,
@@ -20987,7 +21208,7 @@ fn a_defender_split_with_no_charge_states_its_partition_only() {
     assert_eq!(lives(&taken), vec![20, 183, 200, 200]);
 }
 
-/// CR 732.2a: the Devil board's suggestion is a one-seat `Constant` on P1 (the recorded
+/// CR 733.2a: the Devil board's suggestion is a one-seat `Constant` on P1 (the recorded
 /// declaration, through `ShortcutDecisionSchema::suggestion`), and no split resolves, so the
 /// default declaration aims Mayhem Devil at P1.
 #[test]
@@ -21160,7 +21381,7 @@ fn frames_certify(frames: &[GameState]) -> bool {
         .certifies()
 }
 
-/// CR 732.2a + CR 111.7: Geist of Saint Traft ("Whenever Geist of Saint Traft attacks, create a
+/// CR 733.2a + CR 111.7: Geist of Saint Traft ("Whenever Geist of Saint Traft attacks, create a
 /// 4/4 white Angel creature token with flying that's tapped and attacking. Exile that token at
 /// end of combat."), Kari Zev, Skyship Raider ("Whenever Kari Zev attacks, create Ragavan, a
 /// legendary 2/1 red Monkey creature token. Ragavan enters tapped and attacking. Exile that token
@@ -21189,7 +21410,7 @@ fn a_charger_period_beside_a_token_made_attacking_each_combat_is_offered_at_its_
     }
 }
 
-/// CR 732.2a + CR 603.7c: Tilonalli's Summoner ("Whenever this creature attacks, you may pay
+/// CR 733.2a + CR 603.7c: Tilonalli's Summoner ("Whenever this creature attacks, you may pay
 /// {X}{R}. If you do, create X 1/1 red Elemental creature tokens that are tapped and attacking.
 /// At the beginning of the next end step, exile those tokens unless you have the city's
 /// blessing.") with its payment declined makes nothing, and the Charger period beside it is
@@ -21298,7 +21519,7 @@ fn a_charger_period_beside_a_token_made_attacking_a_battle_each_combat_is_offere
     assert_eq!(lives(offered), [20, 12]);
 }
 
-/// CR 702.116a + CR 732.2a: Dalek Squadron ("Myriad (Whenever this creature attacks, for each
+/// CR 702.116a + CR 733.2a: Dalek Squadron ("Myriad (Whenever this creature attacks, for each
 /// opponent other than defending player, you may create a token copy that's tapped and attacking
 /// that player or a planeswalker they control. Exile the tokens at end of combat.)") attacking P1
 /// of four seats beside the Umbra-wearing Charger makes a copy attacking each of P2 and P3 every
@@ -21366,4 +21587,67 @@ fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces()
         trigger.one_shot = false;
     }
     assert!(!frames_certify(&lasting));
+}
+
+/// Passes and answers, targeting Basking Broodscale and accepting its "may", until the next
+/// priority after one more Eldrazi Spawn is made.
+fn broodscale_repetition(runner: &mut GameRunner, broodscale: ObjectId) -> GameState {
+    let spawns = |state: &GameState| {
+        tokens(state, P0)
+            .into_iter()
+            .filter(|id| state.objects[id].name != "Food")
+            .count()
+    };
+    let before = spawns(runner.state());
+    for _ in 0..40 {
+        let state = runner.state();
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } if spawns(state) > before => return state.clone(),
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            _ => answer(runner, &|action| {
+                2 * names(&[broodscale])(action)
+                    + i32::from(matches!(
+                        action,
+                        GameAction::DecideOptionalEffect { accept: true }
+                    ))
+            }),
+        }
+    }
+    panic!("no Eldrazi Spawn was made");
+}
+
+/// CR 733.2a: Rosie Cotton of South Lane's "Whenever you create a token, put a +1/+1 counter on
+/// target creature you control other than Rosie Cotton" on Basking Broodscale, whose "Whenever one
+/// or more +1/+1 counters are put on this creature, you may create a 0/1 colorless Eldrazi Spawn
+/// creature token" makes one Spawn a repetition, so its two pairs show the growth constant; pairs
+/// making one Spawn and then two do not, and the grown Spawn's refusal stands.
+#[test]
+fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
+    let Some(db) = shared_card_db() else { return };
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let broodscale = sc.add_real_card(P0, "Basking Broodscale", Zone::Battlefield, db);
+    let rosie = sc.add_real_card(P0, "Rosie Cotton of South Lane", Zone::Hand, db);
+    for _ in 0..3 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    cast(&mut runner, rosie, vec![], CastPaymentMode::Auto);
+    let [s1, s2, s3, s4] = [(); 4].map(|_| broodscale_repetition(&mut runner, broodscale));
+    let constant = certify_object_growth_frames_for_tests([&s1, &s2, &s3], &[], P0);
+    assert_eq!(
+        constant,
+        ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]),
+        "one Spawn a repetition"
+    );
+    let ObjectGrowthVerdict::FodderGrowth([first, _]) =
+        certify_object_growth_frames_for_tests([&s1, &s2, &s4], &[], P0)
+    else {
+        panic!("a fodder verdict");
+    };
+    assert!(
+        first.contains(&FodderCoverRefusal::GrownNotInert),
+        "{first:?}"
+    );
 }

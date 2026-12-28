@@ -1,4 +1,4 @@
-import type { GameState, LegalActionsResult } from "../adapter/types";
+import type { GameEvent, GameState, LegalActionsResult } from "../adapter/types";
 import { audioManager } from "../audio/AudioManager";
 import { useAnimationStore, type AnimationStore } from "../stores/animationStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
@@ -26,6 +26,7 @@ export interface DirectorInput {
   snapshotSeq: number;
   /** Post-action state: supplies `stack.length` for pressure and the overlay's `animationNewState`. */
   state: GameState;
+  events?: readonly GameEvent[];
   legalActionsByObject?: LegalActionsResult["legalActionsByObject"];
 }
 
@@ -465,7 +466,7 @@ async function play(input: DirectorInput): Promise<void> {
 
   // Publish the pace before the first beat is promoted, so its timer arms at it.
   setPace(pace);
-  useAnimationStore.getState().setAnimationNewState(state, input.legalActionsByObject);
+  useAnimationStore.getState().setAnimationNewState(state, input.legalActionsByObject, input.events);
   const runId = ++runSeq;
   useAnimationStore.getState().enqueueSteps(steps, snapshotSeq, runId);
   await waitForRun(runId);

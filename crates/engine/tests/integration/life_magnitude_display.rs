@@ -1,4 +1,4 @@
-//! CR 119.3 + CR 732.2a: `DerivedViews::life_magnitude` — the engine-owned life-readout magnitude.
+//! CR 119.3 + CR 733.2a: `DerivedViews::life_magnitude` — the engine-owned life-readout magnitude.
 //! A seat reads `Unbounded` while an accepted shortcut marks its life as rising, under any
 //! controller; a drained seat keeps its finite total.
 
@@ -145,7 +145,7 @@ fn own_life_growth_reads_unbounded_until_the_step_ends() {
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.phase, Phase::PreCombatMain);
-    // CR 732.2c: Soul Warden gains 1 per entering creature; each of the 3 taken repetitions casts
+    // CR 733.2c: Soul Warden gains 1 per entering creature; each of the 3 taken repetitions casts
     // one Gravecrawler.
     assert_eq!(life(state, P0), offer_life + 3);
     assert_eq!(
@@ -273,7 +273,7 @@ fn warden_gains_read_unbounded(p0_warden: bool, gaining: &[PlayerId]) {
     let marked = BTreeMap::from([(P0, axes.iter().copied().collect::<BTreeSet<_>>())]);
     assert_eq!(state.unbounded_resources, marked);
     assert_eq!(state.unbounded_rising, marked);
-    // CR 732.2c: each of the 3 taken repetitions casts one Gravecrawler.
+    // CR 733.2c: each of the 3 taken repetitions casts one Gravecrawler.
     for (seat, offer_life) in [P0, P1].into_iter().zip(offer_lives) {
         let gained = if gaining.contains(&seat) { 3 } else { 0 };
         assert_eq!(life(state, seat), offer_life + gained, "{seat:?}");
@@ -374,7 +374,7 @@ fn crowned_drains_read_only_the_gaining_seat_as_unbounded() {
     assert!(derive_views(state, None).life_magnitude.is_empty());
 }
 
-/// CR 732.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.
+/// CR 733.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.
 #[test]
 fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
     let state = GameState::new(FormatConfig::free_for_all(), 3, 7);
@@ -425,7 +425,7 @@ fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
     );
 }
 
-/// CR 119.3 + CR 732.2a: a seat reads ∞ iff some controller's mark records its life as rising.
+/// CR 119.3 + CR 733.2a: a seat reads ∞ iff some controller's mark records its life as rising.
 #[test]
 fn a_seat_reads_unbounded_iff_some_mark_records_its_life_rising() {
     let [l0, l1] = [P0, P1].map(ResourceAxis::Life);
@@ -610,7 +610,7 @@ fn blood_artist_loop_counts_the_signed_change_to_the_shared_pool() {
     }
 }
 
-/// CR 732.2a + CR 732.2c + CR 810.9a: actual accepted Warden marks fan out,
+/// CR 733.2a + CR 733.2c + CR 810.9a: actual accepted Warden marks fan out,
 /// survive checked restore, and clear when the step ends.
 #[test]
 fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_the_step_ends() {
@@ -629,7 +629,7 @@ fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_the_step_en
         WaitingFor::RespondToShortcut { .. }
     ));
     accept_every_responder(&mut runner);
-    // CR 732.2c + CR 810.9: the take performs the 3 repetitions, and each Gravecrawler's Soul
+    // CR 733.2c + CR 810.9: the take performs the 3 repetitions, and each Gravecrawler's Soul
     // Warden gain applies to the shared total.
     assert!(matches!(
         runner.state().waiting_for,

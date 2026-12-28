@@ -1148,7 +1148,7 @@ fn ai_session_for(state: &GameState) -> Arc<AiSession> {
 /// Resolve the seat whose live prompt owns the requested AI seat's decision.
 /// The requested seat keeps its own decision first, then a controlled owner
 /// it submits for — else nothing: a seat with no decision must get no
-/// proposal, not another seat's (CR 723.5).
+/// proposal, not another seat's (CR 724.5).
 ///
 /// CR 805.5a: on a shared-team priority window every living teammate is
 /// entitled — the window parks on the representative, but any member may
@@ -3005,7 +3005,7 @@ fn initialize_game_inner(
     // thread-local is still clear here and a host game would otherwise be given
     // local debug permissions.
     initialize_debug_permissions(&mut state, kind.is_host());
-    // CR 732.2a: project the immutable match config (incl. the combo-detector opt-in)
+    // CR 733.2a: project the immutable match config (incl. the combo-detector opt-in)
     // onto the runtime `loop_detection` gate via the single engine authority shared
     // with the server path. The detector is player-count-agnostic, so it carries
     // through for local 3-/4-player tables too.
@@ -4522,6 +4522,37 @@ mod codec_bridge_tests {
                         *prompt
                     );
                 }
+                if matches!(
+                    state.waiting_for,
+                    engine::types::game_state::WaitingFor::OptionalEffectChoice { .. }
+                ) {
+                    for viewer in [None, Some(seat.0), Some(255)] {
+                        let encoded = live_handle(viewer).json_inner();
+                        // The codec carries only filtered state. The viewer
+                        // snapshot above adds the derived presentation.
+                        let projection = match viewer {
+                            Some(id) => filter_state_for_viewer(state, PlayerId(id)),
+                            None => {
+                                engine::game::visibility::filter_state_for_unseated_viewer(state)
+                            }
+                        };
+                        assert_eq!(encoded, serde_json::to_string(&projection).unwrap());
+                        let native = serde_json::to_value(
+                            engine::game::derived_views::ClientGameStateRef::wrap(
+                                state,
+                                viewer.map(PlayerId),
+                            ),
+                        )
+                        .unwrap();
+                        let derived = &native["derived"]["choice_presentation"];
+                        if viewer == Some(seat.0) {
+                            assert_eq!(derived, prompt);
+                        } else {
+                            assert!(derived.is_null());
+                        }
+                        assert!(!encoded.contains("printed_clause"));
+                    }
+                }
                 prompt.clone()
             }
         }
@@ -4675,7 +4706,9 @@ mod codec_bridge_tests {
                     assert!(choices.contains(&bears));
                     submit(controller, GameAction::SelectCards { cards: vec![bears] }).unwrap();
                 }
-            } else if name == "Burst Lightning" {
+            }
+            // A paid casualty is not a kick, so the target is asked before the kicker.
+            if name == "Burst Lightning" {
                 submit(
                     controller,
                     GameAction::SelectTargets {
@@ -6627,6 +6660,64 @@ mod restored_card_db_requirements_tests {
             !has_replay_recording(),
             "the rewound game's replay no longer matches it"
         );
+        clear_game_state();
+    }
+
+    /// CR 702.84a: an unearthed creature that would leave the battlefield is exiled instead.
+    /// Two undos keep that effect on Dregscape Zombie, so Murder exiles it.
+    #[test]
+    fn undo_keeps_the_exile_clause_of_an_unearthed_creature() {
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::zones::Zone;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::clone(&db)));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let zombie = scenario.add_real_card(P0, "Dregscape Zombie", Zone::Graveyard, &db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), db);
+        for _ in 0..4 {
+            let unit = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+            runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+        }
+        runner.activate(zombie, 0).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&zombie].zone, Zone::Battlefield);
+        install_recorded_game(runner.state().clone());
+
+        for _ in 0..2 {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            assert!(matches!(
+                submit_action_inner(P0, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+        }
+
+        let mut undone =
+            GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+        undone.cast(murder).target_object(zombie).resolve();
+        undone.advance_until_stack_empty();
+        assert_eq!(undone.state().objects[&zombie].zone, Zone::Exile);
         clear_game_state();
     }
 
@@ -9241,7 +9332,7 @@ mod restored_card_db_requirements_tests {
     /// Mindslaver targeting P1, and it resolves; P1's next decision before
     /// that turn continues the thread (`msg_2`), so the thread is open when
     /// control starts. The engine then sets `turn_decision_controller` to P2
-    /// itself, at P1's turn (CR 723.1). Both AI seats use one endpoint,
+    /// itself, at P1's turn (CR 724.1). Both AI seats use one endpoint,
     /// account and model, the case in which their requests could otherwise
     /// land in one conversation.
     fn reach_the_turn_mindslaver_controls(log: &mut Vec<engine::types::log::GameLogEntry>) {
@@ -9328,7 +9419,7 @@ mod restored_card_db_requirements_tests {
             &anthropic_reply("msg_2", non_pass_choice(P1)),
         );
 
-        // P1's next turn, which the engine hands to P2 (CR 723.1).
+        // P1's next turn, which the engine hands to P2 (CR 724.1).
         pass_until(log, |state| state.active_player == P1);
         let (controller, waiting_for) =
             with_state(|state| (state.turn_decision_controller, state.waiting_for.clone()))
@@ -9344,7 +9435,7 @@ mod restored_card_db_requirements_tests {
         );
     }
 
-    /// CR 723.1 + CR 723.5, on the printed card. During the turn Mindslaver
+    /// CR 724.1 + CR 724.5, on the printed card. During the turn Mindslaver
     /// hands to P2, P2 makes P1's decisions: the client asks them as P2, the
     /// seat the engine authorizes to submit, and they go out as today's
     /// request, so P2 neither reads nor adds to P1's conversation. That one
@@ -9398,7 +9489,7 @@ mod restored_card_db_requirements_tests {
 
     /// A routing probe, apart from the hand-back sequence: during the turn
     /// Mindslaver hands to P2, P1's decision asked as P1's own seat, which the
-    /// controller never does, is P2's to make (CR 723.5), so P1 is asked
+    /// controller never does, is P2's to make (CR 724.5), so P1 is asked
     /// nothing. The refused build leaves P1's thread as it was.
     #[test]
     fn a_decision_mindslaver_controls_asked_as_its_owners_seat_builds_no_request() {
@@ -9451,7 +9542,7 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
-    /// Issue #10939 under CR 723.1 + CR 723.4 + CR 723.5, on the printed card: during the
+    /// Issue #10939 under CR 724.1 + CR 724.4 + CR 724.5, on the printed card: during the
     /// turn Mindslaver hands to P2, P2 casts P1's Lightning Bolt for P1, and
     /// the target choice is P1's decision, asked as P2. Its options name each
     /// target as P1's board does: P1 is "You" in both, every other seat is
@@ -10812,7 +10903,8 @@ mod combat_prompt_restore_tests {
         let pyrogoyf = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let guide_of_souls = scenario.add_creature(P0, "Guide of Souls", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             player,
             valid_attack_targets,
@@ -10881,6 +10973,57 @@ mod combat_prompt_restore_tests {
         clear_game_state();
     }
 
+    /// CR 805.10b: a WASM save of a reopened declaration reloads with the
+    /// displayed reason intact. The restore rebuilds the prompt from the
+    /// board, and the builder always parks a fresh `None` — without the
+    /// same-declarer carry-over the reloaded prompt would lose the
+    /// explanation the team must rebuild around.
+    #[test]
+    fn reopened_declaration_reload_preserves_its_reason() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::DeclareAttackers);
+        scenario.add_creature(P0, "Pyrogoyf", 2, 3);
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
+        let WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason,
+            ..
+        } = &mut runner.state_mut().waiting_for
+        else {
+            panic!("scenario must enter DeclareAttackers");
+        };
+        assert_eq!(*player, P0);
+        *reopened_reason =
+            Some("Declaration obeys 0 attack requirement(s) but 1 are obtainable".to_string());
+
+        let json =
+            serde_json::to_string(runner.state()).expect("a reopened declaration serializes");
+        restore_game_state_inner(&json).expect("a reopened save restores");
+
+        with_state(|state| match &state.waiting_for {
+            WaitingFor::DeclareAttackers {
+                player,
+                reopened_reason: Some(reason),
+                ..
+            } => {
+                assert_eq!(*player, P0);
+                assert!(
+                    reason.contains("attack requirement(s)"),
+                    "the reload must preserve the displayed reason, got {reason:?}"
+                );
+            }
+            waiting_for => panic!("the reload must keep the reopened prompt, got {waiting_for:?}"),
+        })
+        .expect("restored state remains available");
+        clear_game_state();
+    }
+
     #[test]
     fn restore_refuses_an_exhausted_journal_before_and_after_the_declaration_rebuild() {
         set_multiplayer_mode(false);
@@ -10890,7 +11033,8 @@ mod combat_prompt_restore_tests {
         scenario.at_phase(Phase::DeclareAttackers);
         let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -10955,7 +11099,8 @@ mod combat_prompt_restore_tests {
         let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
         let blocker = scenario.add_creature(P1, "Blocker", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         runner
             .act(GameAction::DeclareAttackers {
                 attacks: vec![(attacker, AttackTarget::Player(P1))],
@@ -11317,7 +11462,7 @@ mod legacy_pending_shortcut_take_restore_tests {
         }};
     }
 
-    /// CR 732.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
+    /// CR 733.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
     /// repetitions and restores the same game saved after they were performed.
     #[test]
     fn released_save_owing_an_accepted_take_is_refused_by_the_wasm_restore() {
@@ -11495,7 +11640,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_eq!(pending(&restored).ability.controller, P0);
     }
 
-    // CR 601.3 + CR 733.1: with Leyline gone, nothing lets a bestowed Nimbus Naiad begin in the
+    // CR 601.3 + CR 734.1: with Leyline gone, nothing lets a bestowed Nimbus Naiad begin in the
     // upkeep, so its open proposal is reversed.
     #[test]
     fn legacy_proposal_without_an_open_route_is_reversed() {
@@ -11529,7 +11674,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_restored_at_target_selection(&restored, CastTimingRoute::Permission);
     }
 
-    // CR 601.2d + CR 733.1: dividing Arc Lightning's damage is still part of its proposal, so
+    // CR 601.2d + CR 734.1: dividing Arc Lightning's damage is still part of its proposal, so
     // with Leyline gone the sorcery's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_division_is_reversed() {
@@ -11537,7 +11682,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_reversed(&restored, object_named(&restored, "Arc Lightning"), 3);
     }
 
-    // CR 601.2b + CR 733.1: announcing Blaze's X is part of its proposal, so with Leyline gone the
+    // CR 601.2b + CR 734.1: announcing Blaze's X is part of its proposal, so with Leyline gone the
     // sorcery's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_x_announcement_is_reversed() {
@@ -11545,7 +11690,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_reversed(&restored, object_named(&restored, "Blaze"), 3);
     }
 
-    // CR 601.2b + CR 733.1: Defiler of Vigor's optional life payment is announced in the
+    // CR 601.2b + CR 734.1: Defiler of Vigor's optional life payment is announced in the
     // proposal, so with Leyline gone the creature spell's cast is reversed.
     #[test]
     fn legacy_proposal_at_its_defiler_payment_is_reversed() {
@@ -11820,7 +11965,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert!(!pending.ability.context.alternative_mana_cost_paid);
     }
 
-    // CR 601.3 + CR 733.1: no cost has been paid at Gnarlid Colony's kicker choice, so with
+    // CR 601.3 + CR 734.1: no cost has been paid at Gnarlid Colony's kicker choice, so with
     // Leyline gone its proposal is reversed.
     #[test]
     fn legacy_proposal_at_its_kicker_choice_is_reversed() {
@@ -13128,7 +13273,7 @@ fn build_llm_decision_request_inner(
         };
         let contract = phase_llm::llm_decision_contract(state, semantic_owner);
         // Only the seat the engine authorizes to submit this decision is asked
-        // it: its owner, or the owner's controller (CR 723.5). The `None`
+        // it: its owner, or the owner's controller (CR 724.5). The `None`
         // short-circuit above already refuses every seat with no binding, so
         // the actor half of this guard is now defense-in-depth; the empty
         // domain half still fires. Refused before the standing pass and the
@@ -14886,16 +15031,13 @@ mod tests {
 
         // Combat bypasses the priority planner. Its deterministic empty-attack
         // fallback remains a real bounded declaration, never a fabricated pass.
+        // Built with the shared builder so the prompt carries the same
+        // engine-computed bounds (including the declarer-scoped list) as production.
         let mut combat = GameState::new_two_player(42);
         combat.phase = Phase::DeclareAttackers;
         combat.active_player = player;
-        combat.waiting_for = WaitingFor::DeclareAttackers {
-            player,
-            valid_attacker_ids: vec![],
-            valid_attack_targets: vec![engine::game::combat::AttackTarget::Player(PlayerId(1))],
-            valid_attack_targets_by_attacker: None,
-            attacker_constraints: Default::default(),
-        };
+        combat.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&combat, player);
         assert!(matches!(
             issue_and_submit_public_proposal(combat, player),
             GameAction::DeclareAttackers { .. }
@@ -18989,7 +19131,7 @@ mod hosted_takeback_tests {
         );
     }
 
-    /// CR 732.2a: the key proposal body mints an AI seat's due key, its submission applies for a
+    /// CR 733.2a: the key proposal body mints an AI seat's due key, its submission applies for a
     /// seat that owns no decision, and nothing is minted once the seat holds its own turns or
     /// while a hosted takeback vote is open.
     #[test]
@@ -19042,7 +19184,7 @@ mod hosted_takeback_tests {
         assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
     }
 
-    /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined
+    /// CR 733.2a: a key is live input, so the host admits it during an open vote; a declined
     /// vote leaves the release standing. Every other action stays frozen.
     #[test]
     fn a_release_during_an_open_vote_is_applied() {
@@ -19104,7 +19246,7 @@ mod hosted_takeback_tests {
         }
     }
 
-    /// CR 732.2a: a P2P host resume releases a guest's persisted key before any action, so a
+    /// CR 733.2a: a P2P host resume releases a guest's persisted key before any action, so a
     /// stale window cannot decide a mandatory loop; Interactive restores carry no key.
     #[test]
     fn a_host_resume_releases_a_guests_loop_recording_key() {
@@ -19704,7 +19846,7 @@ mod teammate_browser_ai_tests {
     /// VM-W1: an explicitly requested P1 is retained on a P0-parked team
     /// window (the reported failure rebound it to P0); a seat with no
     /// decision — an opponent, a controlled subject, a passed member —
-    /// resolves to nothing instead of another seat's proposal (CR 723.5).
+    /// resolves to nothing instead of another seat's proposal (CR 724.5).
     #[test]
     fn ai_semantic_owner_retains_a_teammate_on_a_parked_team_window() {
         use engine::game::turn_control::DecisionBinding;

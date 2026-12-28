@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ChooseFromZoneConstraint gains MatchEachFilter; older clients cannot read the new tag in paused Dig choices"
+}

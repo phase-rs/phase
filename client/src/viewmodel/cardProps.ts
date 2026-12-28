@@ -1,9 +1,15 @@
 import type { ParseKeys } from "i18next";
 import type { AttachTarget, CardType, GameObject, Keyword, ManaColor, ObjectId } from "../adapter/types";
+import type { GameMode } from "../stores/gameStore";
 import { isChangeling } from "./keywordProps";
 
 const ROMAN = ["", "I", "II", "III", "IV", "V"] as const;
 export const FACE_DOWN_CARD_NAME = "Face-down card";
+
+/** A hand card its watcher may not see shows a back, as every other player's does. A seated player's own hand never does. */
+export function isWatchedCardBack(obj: Pick<GameObject, "display_visible_to_viewer">, gameMode: GameMode | null): boolean {
+  return gameMode === "spectate" && obj.display_visible_to_viewer !== true;
+}
 
 /**
  * Whether the engine's viewer-scoped projection requires rendering this card
@@ -60,7 +66,7 @@ export interface PTDisplay {
 }
 
 /**
- * CR 701.42a + CR 712.4a: a melded permanent is one object represented by both
+ * CR 701.42a + CR 713.1a: a melded permanent is one object represented by both
  * cards of a meld pair, whose back faces combine into one oversized card face.
  * Keyed on the engine's `merge_kind`, never inferred from names or components.
  */
@@ -198,7 +204,7 @@ export function formatCounterTooltip(
 ): string {
   const label = formatCounterType(type);
   if (translate) {
-    // CR 732.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
+    // CR 733.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
     // tooltip summary must say "unbounded" rather than interpolate the finite count.
     if (isUnbounded) {
       return translate("counterTooltip.summaryUnbounded", {
@@ -237,7 +243,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 
 /**
  * True when `obj`'s stored `back_face` is a SEPARATELY PRINTED face the UI can
- * present on its own — a CR 712 transform/modal/meld back face, or an
+ * present on its own — a CR 712 transform/modal or CR 713 meld back face, or an
  * Adventure/Omen/Prepare alternative spell.
  *
  * False for CR 710 Kamigawa flip cards. Their alternative half is printed
@@ -252,7 +258,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 export function hasOtherPrintedFace(
   obj: Pick<GameObject, "back_face" | "face_down">,
 ): boolean {
-  // CR 712.16: a double-faced permanent can't be face down — a face-down
+  // CR 712.13: a double-faced permanent can't be turned face down — a face-down
   // permanent's `back_face` is its STORED REAL FACE (morph/manifest), not
   // another printed face, so it must not raise the DFC affordance (#7547).
   return (

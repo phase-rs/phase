@@ -549,7 +549,7 @@ fn jarsyl_intensifies_once_when_the_cast_spell_needs_a_target() {
     assert_eq!(runner.state().objects[&jarsyl].intensity, 2, "exactly once");
 }
 
-/// CR 733.1 + CR 118.12: a picked spell whose cast is cancelled at its target
+/// CR 734.1 + CR 118.12: a picked spell whose cast is cancelled at its target
 /// step was not cast, so "If you do" does not intensify; the same cast
 /// completed intensifies (above).
 #[test]

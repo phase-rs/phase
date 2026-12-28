@@ -12,7 +12,7 @@ use nom::combinator::{
     all_consuming, consumed, eof, map, map_opt, map_res, not, opt, peek, value, verify,
 };
 use nom::multi::{many0, many1, separated_list1};
-use nom::sequence::{pair, preceded, terminated};
+use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::condition::{parse_apostrophe, parse_apostrophe_s};
@@ -47,10 +47,10 @@ use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
-    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
-    TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
+    DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
+    ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
+    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -909,22 +909,28 @@ fn parse_number_of_cards_discarded_this_turn(input: &str) -> OracleResult<'_, Qu
     Ok((rest, QuantityRef::CardsDiscardedThisTurn { player }))
 }
 
-/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" — the
-/// drawing seat's own discards from the ability's earlier instruction (Your
-/// Plans Mean Nothing's "cards equal to the number of cards that player
-/// discarded minus one"). Unlike the "discarded this turn" sibling, the bare
-/// past tense is ability-scoped per the card's ruling ("Players who didn't
-/// discard cards this way won't draw any cards"): the count reads the
-/// resolution's tracked set filtered to members the SEAT owns
-/// (`Owned{ScopedPlayer}` — each player discards their own hand) and stamped
-/// with the discard cause, so other seats' discards never count. Cards
+/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" / "card[s]
+/// they discarded this way" — the live seat's own discards from the ability's
+/// earlier instruction. The first is Your Plans Mean Nothing's drawing seat
+/// ("cards equal to the number of cards that player discarded minus one"), the
+/// second Mind Bomb's damaged player ("damage to each player equal to 3 minus
+/// the number of cards they discarded this way"). Unlike the "discarded this
+/// turn" sibling, the bare past tense is ability-scoped per Your Plans Mean
+/// Nothing's ruling ("Players who didn't discard cards this way won't draw any
+/// cards"): the count reads the resolution's tracked set filtered to members the
+/// SEAT owns (`Owned{ScopedPlayer}` — each player discards their own hand) and
+/// stamped with the discard cause, so other seats' discards never count. Cards
 /// discarded through madness still count even though they are exiled
-/// (CR 702.35a). "that player" binds the live per-recipient seat, mirroring
-/// "that player has drawn this turn".
+/// (CR 702.35a). "that player" / "they" bind the live per-recipient seat,
+/// mirroring "that player has drawn this turn".
 fn parse_number_of_cards_that_player_discarded(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = tag("card").parse(input)?;
     let (rest, _) = opt(tag("s")).parse(rest)?;
-    let (rest, _) = tag(" that player discarded").parse(rest)?;
+    let (rest, _) = alt((
+        tag(" that player discarded"),
+        tag(" they discarded this way"),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         QuantityRef::FilteredTrackedSetSize {
@@ -3729,6 +3735,8 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::NotHistoric
         | FilterProp::HasSupertype { .. }
         | FilterProp::NotSupertype { .. }
+        // CR 105.2: the number of colors is a characteristic a card has in any zone.
+        | FilterProp::ColorCount { .. }
         | FilterProp::Cmc {
             value: QuantityExpr::Fixed { .. },
             ..
@@ -3740,6 +3748,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -3783,7 +3792,6 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
-        | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::IsChosenCreatureType { .. }
@@ -4024,10 +4032,14 @@ fn parse_zone_card_population<'a>(
         let admissible = if matches!(context, ZoneCardPopulationContext::WhereX(_)) {
             quantity_filter_has_meaningful_content(&filter)
         } else {
+            // CR 105.2c + CR 109.2a: "a colorless creature card in your graveyard"
+            // describes a card in that zone by its number of colors.
             matches!(&filter, TargetFilter::Typed(TypedFilter { properties, .. })
                 if is_admissible_zone_card_count_filter(&filter)
                     && properties.iter().any(|property| matches!(property,
-                        FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. })))
+                        FilterProp::HasSupertype { .. }
+                            | FilterProp::NotSupertype { .. }
+                            | FilterProp::ColorCount { .. })))
         };
         if !remainder.trim().is_empty() || !admissible {
             return Err(oracle_err(input));
@@ -4118,7 +4130,7 @@ fn parse_zone_card_population<'a>(
         }
     }
     let (rest, (zone, scope)) = parse_scoped_zone_ref(rest)?;
-    // CR 715.2: Hearth Elemental counts cards that are instants, sorceries,
+    // CR 716.2: Hearth Elemental counts cards that are instants, sorceries,
     // and/or have an Adventure. Adventure cards have their permanent face's
     // types in the graveyard, so type filters alone undercount this set.
     let (rest, includes_adventure) = opt(nom::bytes::complete::tag_no_case(
@@ -6820,23 +6832,35 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
 /// CR 706.4: "for each even result" / "for each odd result" — the instruction
 /// that rolled the dice says how to use their results (Luck Bobblehead, Clown
 /// Car, Attempted Murder). Counts the individual results of the most recent
-/// completed roll in this resolution with that parity. The word-boundary guard
-/// rejects "results" and other longer words.
+/// completed roll in this resolution with that parity. "For each different
+/// result" (Circuits Act) counts every result, equal results once. The
+/// word-boundary guard rejects "results" and other longer words.
 fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
     map(
         terminated(
             alt((
-                value(Parity::Even, tag("even")),
-                value(Parity::Odd, tag("odd")),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Even)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("even"),
+                ),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Odd)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("odd"),
+                ),
+                value((None, DieResultTally::DifferentResults), tag("different")),
             )),
             terminated(
                 tag(" result"),
                 peek(alt((eof, tag(" "), tag(","), tag(".")))),
             ),
         ),
-        |parity| QuantityRef::DieResultCount {
-            filter: DieResultFilter::Parity(parity),
-        },
+        |(filter, tally)| QuantityRef::DieResultCount { filter, tally },
     )
     .parse(input)
 }
@@ -7067,7 +7091,7 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
     ))
 }
 
-/// CR 108.3 + CR 400.1 + CR 715.2a: "card[s] you own in <zone> [and in
+/// CR 108.3 + CR 400.1 + CR 716.2a: "card[s] you own in <zone> [and in
 /// <zone>]* [that's <card description list>]" — one population of owned cards
 /// spread over coordinated zones, optionally restricted by a disjunctive card
 /// description shared by every zone (Sailors' Bane: "card you own in exile and
@@ -7127,7 +7151,7 @@ fn parse_owned_zone_phrase(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// CR 205.2a + CR 715.2a: One item of a card description list — "an instant
+/// CR 205.2a + CR 716.2a: One item of a card description list — "an instant
 /// card" or "a card <relative clause>" ("a card that has an Adventure"). The
 /// relative clause reads through the shared `parse_that_clause_suffix`
 /// property authority.
@@ -7142,7 +7166,7 @@ fn parse_card_description(input: &str) -> OracleResult<'_, TargetFilter> {
     .parse(rest)
 }
 
-/// CR 715.2a: "card <relative clause>" ("card that has an Adventure").
+/// CR 716.2a: "card <relative clause>" ("card that has an Adventure").
 fn parse_card_with_relative_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (after_card, _) = tag("card").parse(input)?;
     // The shared property authority reads lowercase text; an ASCII fold keeps
@@ -8135,14 +8159,14 @@ fn parse_number_of_object_name_words_tail(input: &str) -> OracleResult<'_, Quant
     Ok((rest, QuantityRef::ObjectNameWordCount { scope }))
 }
 
+/// CR 105.2 + CR 608.2c: "the number of colors of <object>" / "the number of
+/// colors <object> is" (Mana Cannons "that spell is", Jared Carthalion "it is").
+/// Present tense only: Bound's "that creature was" names a sacrificed object,
+/// which the color resolver does not read yet.
 fn parse_number_of_object_colors_tail(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, scope) = alt((
-        value(ObjectScope::EventSource, tag("colors that spell is")),
-        |i| {
-            let (rest, _) = tag("colors of ").parse(i)?;
-            let (rest, scope) = parse_object_prepositional_scope(rest)?;
-            Ok((rest, scope))
-        },
+        preceded(tag("colors of "), parse_object_prepositional_scope),
+        delimited(tag("colors "), parse_object_prepositional_scope, tag(" is")),
     ))
     .parse(input)?;
     Ok((rest, QuantityRef::ObjectColorCount { scope }))
@@ -8271,7 +8295,7 @@ fn parse_object_possessive_scope(input: &str) -> OracleResult<'_, ObjectScope> {
         value(ObjectScope::Target, tag("target creature's")),
         value(ObjectScope::Target, tag("target permanent's")),
         value(ObjectScope::EventSource, tag("that spell's")),
-        // CR 608.2k + CR 714.2e: "that Saga's mana value" (Narci, Fable Singer).
+        // CR 608.2k + CR 715.2e: "that Saga's mana value" (Narci, Fable Singer).
         // Same shape as the "that spell's" arm above and bound the same way: an
         // untargeted back-reference to the object the TRIGGER CONDITION named,
         // not a threaded target. The "that <core type>'s" arms below bind to
@@ -13030,6 +13054,18 @@ mod tests {
             }
         );
         assert_eq!(rest, "");
+
+        let (rest, q) = parse_quantity_ref("the number of colors it is").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::ObjectColorCount {
+                scope: crate::types::ability::ObjectScope::Recipient
+            }
+        );
+        assert_eq!(rest, "");
+
+        // Past tense (Bound) is not read.
+        assert!(parse_number_of_object_colors_tail("colors that creature was").is_err());
     }
 
     #[test]
@@ -13975,6 +14011,41 @@ mod tests {
         assert_eq!(rest, " and");
     }
 
+    /// CR 105.2 + CR 109.2a: a card in a zone can be described by its number of
+    /// colors. A battlefield status ("tapped") stays rejected.
+    #[test]
+    fn zone_card_count_reads_color_count_qualifiers() {
+        for (phrase, comparator, count) in [
+            (
+                "colorless creature card in your graveyard",
+                Comparator::EQ,
+                0,
+            ),
+            (
+                "multicolored creature cards in your graveyard",
+                Comparator::GE,
+                2,
+            ),
+        ] {
+            let (rest, quantity) = parse_zone_card_count(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            assert_eq!(
+                quantity,
+                QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types: Vec::new(),
+                    scope: CountScope::Controller,
+                    filter: Some(TargetFilter::Typed(
+                        TypedFilter::creature()
+                            .properties(vec![FilterProp::ColorCount { comparator, count }]),
+                    )),
+                },
+                "{phrase}"
+            );
+        }
+        assert!(parse_zone_card_count("tapped creature cards in your graveyard").is_err());
+    }
+
     #[test]
     fn relative_zone_card_count_cannot_declare_a_player_target() {
         for phrase in [
@@ -14143,7 +14214,7 @@ mod tests {
         assert_eq!(rest, "");
     }
 
-    /// CR 715.2: Hearth Elemental includes Adventure cards whose front face is
+    /// CR 716.2: Hearth Elemental includes Adventure cards whose front face is
     /// a permanent, in addition to instant and sorcery cards.
     #[test]
     fn test_parse_quantity_ref_instant_sorcery_or_adventure_in_graveyard() {
@@ -14686,7 +14757,8 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Even)
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, "");
@@ -14694,14 +14766,32 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Odd)
+                filter: Some(DieResultFilter::Parity(Parity::Odd)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, ", create a token");
-        // Negatives: no parity, plural, and a longer word never bind.
+        // "for each different result" counts every result, equal results once.
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let (rest, q) = parse_for_each_clause_ref("different result").unwrap();
+        assert_eq!((rest, &q), ("", &different));
+        let (rest, q) = parse_for_each_clause_ref("different result, create a token").unwrap();
+        assert_eq!((rest, &q), (", create a token", &different));
+        // Negatives: no qualifier, plural, and a longer word never bind.
         assert!(parse_for_each_die_result("result").is_err());
         assert!(parse_for_each_die_result("even results").is_err());
         assert!(parse_for_each_die_result("even resultx").is_err());
+        assert!(parse_for_each_die_result("different results").is_err());
+        assert!(parse_for_each_die_result("different resultx").is_err());
+        // Golden Ratio's "for each different power among creatures you control"
+        // still reaches its own arm.
+        let (rest, q) =
+            parse_for_each_clause_ref("different power among creatures you control").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(distinct_qualities(&q), vec![SharedQuality::Power]);
     }
 
     #[test]
@@ -17990,6 +18080,37 @@ mod tests {
             matches!(q, QuantityRef::TargetObjectManaValue { .. }),
             "targeted of-form must stay TargetObjectManaValue, got {q:?}"
         );
+    }
+
+    /// CR 608.2c + CR 701.9a: both anaphors for the live seat's own discards
+    /// bind the discard-caused tracked members that seat owns, never the
+    /// table-wide tracked-set size.
+    #[test]
+    fn live_seat_discard_anaphors_count_that_seats_own_cards() {
+        for phrase in [
+            "cards they discarded this way",
+            "card they discarded this way",
+            "cards that player discarded",
+        ] {
+            let (rest, qty) = parse_number_of_cards_that_player_discarded(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            let QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            } = qty
+            else {
+                panic!("{phrase}: expected a discard-caused filtered count, got {qty:?}");
+            };
+            assert_eq!(
+                *filter,
+                TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                }])),
+                "{phrase}"
+            );
+        }
+        assert!(parse_number_of_cards_that_player_discarded("cards they discarded").is_err());
     }
 
     /// V7b — CR 608.2c + CR 608.2i: the widened "greatest number of cards a

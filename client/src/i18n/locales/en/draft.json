@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Mana Curve",
-    "bucketLabel": "Mana value {{bucket}}"
+    "bucketLabel": "Mana value {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} preview)"
   },
   "pickTimer": {
     "label": "Pick Timer",
@@ -118,7 +119,12 @@
     "draftedCardCount_many": "{{count}} cards drafted by {{player}}",
     "draftedCardCount_other": "{{count}} cards drafted by {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "The engine does not fully support this card.",
+    "unknown": "The engine has no rules data for this card."
+  },
   "setSelector": {
+    "supportNotice": "Some cards are not fully supported yet. They are marked with ! in your packs and pool.",
     "botDifficulty": "Bot Difficulty",
     "pickEnhancements": {
       "label": "Use built-in AI with draft pick enhancements",
@@ -267,9 +273,24 @@
   "workspace": {
     "locked": "Pick in progress.",
     "deckBar": "Deck {{count}}",
-    "shell": { "label": "Deck workspace", "show": "Show Deck workspace", "hide": "Hide deck workspace", "title": "Build your deck" },
-    "view": { "label": "Workspace view", "board": "Board", "compact": "Compact" },
-    "preview": { "label": "Card preview", "none": "None", "follow": "Follow", "side": "Side", "shift": "Shift" },
+    "shell": {
+      "label": "Deck workspace",
+      "show": "Show Deck workspace",
+      "hide": "Hide deck workspace",
+      "title": "Build your deck"
+    },
+    "view": {
+      "label": "Workspace view",
+      "board": "Board",
+      "compact": "Compact"
+    },
+    "preview": {
+      "label": "Card preview",
+      "none": "None",
+      "follow": "Follow",
+      "side": "Side",
+      "shift": "Shift"
+    },
     "count": {
       "deck_one": "Deck ({{count}} card)",
       "deck_few": "Deck ({{count}} cards)",
@@ -280,7 +301,9 @@
       "sideboard_many": "Pool ({{count}} cards)",
       "sideboard_other": "Pool ({{count}} cards)"
     },
-    "empty": { "sideboard": "No cards in the pool" },
+    "empty": {
+      "sideboard": "No cards in the pool"
+    },
     "sideboard": {
       "expand_one": "Show pool ({{count}} card)",
       "expand_few": "Show pool ({{count}} cards)",
@@ -315,7 +338,18 @@
     "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
     "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
     "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
-    "picks": { "label": "Your picks", "pending": "Reading your picks…", "unavailable": "Pick statistics are unavailable." },
+    "picks": {
+      "label": "Your picks",
+      "pending": "Reading your picks…",
+      "unavailable": "Pick statistics are unavailable.",
+      "averageManaValue": "Avg MV",
+      "averageManaValueLabel": "Average mana value: {{value}}",
+      "averageManaValuePreview": "Average mana value: {{value}}, {{next}} with preview",
+      "stats": "Stats",
+      "statsLabel": "Pick statistics",
+      "previewHeading": "Preview with {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} preview)"
+    },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",
@@ -334,11 +368,28 @@
       "swap": "Swap grouping and order",
       "name": "Name",
       "none": "None",
-      "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type"
+      "label": "Group by",
+      "group": "Group by",
+      "cmc": "Mana value",
+      "color": "Color",
+      "rarity": "Rarity",
+      "type": "Type"
     },
-    "rows": { "label": "Board rows", "one": "One row", "two": "Two rows" },
-    "rowHeaders": { "creatures": "Creatures", "nonCreatures": "Non-Creatures" },
-    "columns": { "label": "Board columns", "add": "Add column", "removeFinal": "Remove final column", "removeHeader": "Remove column {{column}}" },
+    "rows": {
+      "label": "Board rows",
+      "one": "One row",
+      "two": "Two rows"
+    },
+    "rowHeaders": {
+      "creatures": "Creatures",
+      "nonCreatures": "Non-Creatures"
+    },
+    "columns": {
+      "label": "Board columns",
+      "add": "Add column",
+      "removeFinal": "Remove final column",
+      "removeHeader": "Remove column {{column}}"
+    },
     "headers": {
       "compact": "Headers",
       "show": "Show headers",
@@ -354,8 +405,15 @@
       "inspect": "Inspect {{card}}",
       "moveToZone": "Move {{card}} to {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Pool" },
-    "drop": { "zone": "Drop into this zone", "column": "Drop into this column", "row": "Drop into this row" },
+    "zone": {
+      "deck": "Deck",
+      "sideboard": "Pool"
+    },
+    "drop": {
+      "zone": "Drop into this zone",
+      "column": "Drop into this column",
+      "row": "Drop into this row"
+    },
     "drag": {
       "started": "Dragging {{card}}.",
       "target": "Drop in {{zone}}, column {{column}}.",
@@ -413,6 +471,9 @@
     "lands": "Lands",
     "snowCovered": "Snow-covered",
     "autoLands": "Auto Lands",
+    "pips": "Pips",
+    "inDeck": "In Deck",
+    "done": "Done",
     "visualBuilder": "Visual builder",
     "textBasedBuilder": "Text-based builder",
     "textBuilder": "Text builder",
@@ -420,12 +481,15 @@
     "deckStats": "Deck Stats",
     "manaColor": "Mana Color",
     "countInCost": "Count in Cost",
+    "manaSources": "Sources",
+    "manaSourcesNote": "Sources counts lands by the colors their own cards name, including any color you could choose and colors that need a condition (River of Tears). Not counted: mana from triggered abilities (Crumbling Vestige), and colors a card leaves to other cards, a commander or the game (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Count",
     "percent": "%",
     "basicLand": "Basic Land",
     "total": "Total",
     "suggestDeck": "Suggest Deck",
+    "deckSuggested": "Deck suggested",
     "submitDeck": "Submit Deck",
     "validationTitle": "Deck needs attention",
     "submitFailed": "Unable to submit deck",
@@ -453,8 +517,7 @@
     "statisticsUnavailable": "Deck statistics are unavailable right now — some cards could not be identified.",
     "addCards": "Add Cards",
     "cards": "Cards",
-    "queueReduced": "Fewer copies can be added now, so the queue was reduced. Review it and add again.",
-    "queueRefused": "Some copies could not be added. The rest are still queued.",
+    "addCardRefused": "That copy could not be added.",
     "cardDetailsPending": "Loading card details — snow basics are listed with the others for now.",
     "cardDataUnavailable": "Card details could not be loaded, so deck statistics and Clear are unavailable.",
     "retryCardData": "Retry",
@@ -559,7 +622,8 @@
     "addablesCustomOnly": "Custom only",
     "customAddableCards": "Custom Addable Cards",
     "customAddablePlaceholder": "One card name per line",
-    "startCubeDraft": "Start Cube Draft"
+    "startCubeDraft": "Start Cube Draft",
+    "wholeNumbersRequired": "Seats, packs, pack size, and minimum deck size must be whole numbers."
   },
   "formatPicker": {
     "title": "Your deck is ready",
@@ -827,6 +891,13 @@
   "lobby": {
     "title": "Draft Pod Lobby",
     "draftKind": "{{kind}} Draft",
+    "chaosSets": "Chaos ({{sets}})",
+    "packCount_one": "{{count, number}} pack",
+    "packCount_few": "{{count, number}} packs",
+    "packCount_many": "{{count, number}} packs",
+    "packCount_other": "{{count, number}} packs",
+    "pickClockTimed": "Timed picks",
+    "pickClockUntimed": "Untimed picks",
     "botSeat": "Bot",
     "waitingSeat": "Waiting...",
     "seatNumber": "Seat {{number}}",

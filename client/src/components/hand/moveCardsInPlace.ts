@@ -3,7 +3,7 @@ import type { MotionValue } from "framer-motion";
 import { flushSync } from "react-dom";
 
 import { moveLetGoCard } from "../../hooks/useCardGesture.ts";
-import { HAND_REORDER_SELECTOR } from "./handInsertionSlot.ts";
+import { cardsInRow } from "./handInsertionSlot.ts";
 
 /** How the hand's cards make room for a held card, and close up once it is dropped. */
 export const HAND_GAP_SPRING = { type: "spring", stiffness: 550, damping: 70 } as const;
@@ -45,7 +45,7 @@ function outsideTilt(face: Element | null, x: number, y: number): { x: number; y
  * close together. `gapClosed`: no newer drag holds one open.
  */
 export function moveCardsInPlace(row: HTMLElement, droppedId: number, commit: () => void, gapClosed: () => boolean): void {
-  const cards = [...row.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR)].map((card) => {
+  const cards = cardsInRow(row).map((card) => {
     return {
       card,
       dropped: card.dataset.objectId === String(droppedId),

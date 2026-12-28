@@ -1792,6 +1792,7 @@ fn a_damage_trigger_reads_the_damaged_player_through_its_scoped_player() {
         source,
         scoped_life_loss(),
         Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -1996,7 +1997,7 @@ fn entropic_battlecruiser_each_opponent_nodes_act_on_nothing() {
     let ship = scenario
         .add_creature_from_oracle(P0, "Entropic Battlecruiser", 3, 10, ENTROPIC_BATTLECRUISER)
         .id();
-    // CR 721.2a: the attack trigger is printed in the 8+ striation.
+    // CR 722.2a: the attack trigger is printed in the 8+ striation.
     scenario.with_counter(ship, CounterType::Generic("charge".to_string()), 8);
     let mut runner = scenario.build();
     runner.pass_both_players();
@@ -3584,6 +3585,7 @@ fn a_node_below_a_choice_published_for_a_scoped_player_acts_on_nothing() {
         let aimed = creature(&mut state, PlayerId(0));
         let source = creature(&mut state, PlayerId(1));
         let event = damaged.then_some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,

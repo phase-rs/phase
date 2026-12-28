@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameEvent::Unattached gains optional old_target_incarnation: Option<u64> (CR 400.7); an older peer would drop it and let \"that permanent\" name a returned former host"
+}

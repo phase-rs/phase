@@ -25,11 +25,10 @@ use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariant, CollectEvidenceResume, CompanionDeclaration,
-    ConvokeMode, CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
-    CounterRemovalResponse, DamageRow, DistributionScope, GameState, MulliganDecisionPhase,
-    PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot,
-    WaitingFor,
+    CastOfferKind, CastPaymentMode, CollectEvidenceResume, CompanionDeclaration, ConvokeMode,
+    CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse,
+    DamageRow, DistributionScope, GameState, MulliganDecisionPhase, PayCostKind,
+    PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -83,7 +82,7 @@ pub struct CandidateAction {
     pub metadata: ActionMetadata,
 }
 
-const SELECTION_POOL_CAP: usize = 12;
+pub(super) const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
 /// With up to 15 name representatives, every legal representative singleton
 /// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger
@@ -1111,7 +1110,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             convoke_mode,
         } => mana_payment_actions(state, *player, *convoke_mode),
-        // CR 605.3a + CR 733.1: activate a mana ability toward the pending one's
+        // CR 605.3a + CR 734.1: activate a mana ability toward the pending one's
         // mana cost, or withdraw the pending activation.
         WaitingFor::ManaAbilityManaPayment {
             player,
@@ -1706,19 +1705,55 @@ pub fn candidate_actions_broad_with_probe(
             choices,
             count,
             up_to,
+            constraint,
             ..
         } => {
-            // CR 400.11 + CR 406.3: Expand each offered choice into one
-            // selection per available copy (sideboard copies multiply, face-up
-            // exile is always count=1 — a unique in-game object).
+            // CR 400.11 + CR 406.3 + CR 201.2b: Expand each offered choice into
+            // one selection per available copy. When the constraint forbids
+            // sharing a name (`DoesNotShare` containing `SharedQuality::Name`),
+            // expand at most one copy per unique name so a 4-of sideboard card
+            // does not consume the combinatorial pool cap.
+            use crate::types::ability::{
+                SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+            };
             use crate::types::game_state::OutsideGameChoiceSource;
+            let distinct_names = matches!(
+                constraint,
+                SearchSelectionConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                } if qualities.contains(&SharedQuality::Name)
+            );
+            let mut seen_name_sets: std::collections::HashSet<Vec<String>> =
+                std::collections::HashSet::new();
             let mut pool: Vec<OutsideGameSelection> = Vec::new();
             for choice in choices.iter() {
+                if distinct_names {
+                    let Some(names) =
+                        crate::game::effects::search_outside_game::entry_name_values(state, choice)
+                    else {
+                        continue;
+                    };
+                    // CR 201.2b: Nameless objects cannot satisfy different names.
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let mut key: Vec<String> = names.into_iter().collect();
+                    key.sort();
+                    if !seen_name_sets.insert(key) {
+                        continue;
+                    }
+                }
                 match &choice.source {
                     OutsideGameChoiceSource::Sideboard {
                         sideboard_index, ..
                     } => {
-                        for _ in 0..choice.count {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
                             pool.push(OutsideGameSelection::Sideboard {
                                 sideboard_index: *sideboard_index,
                             });
@@ -1739,6 +1774,19 @@ pub fn candidate_actions_broad_with_probe(
                     OutsideGameChoiceSource::Companion { .. } => {
                         pool.push(OutsideGameSelection::Companion);
                     }
+                    // MTR 7.2 + CR 305.6: basic land from Limited supply.
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
+                            pool.push(OutsideGameSelection::LimitedBasicLand {
+                                land_type: *land_type,
+                            });
+                        }
+                    }
                 }
             }
             let sizes = if *up_to {
@@ -1748,6 +1796,11 @@ pub fn candidate_actions_broad_with_probe(
             };
             bounded_combinations_generic(&pool, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP)
                 .into_iter()
+                .filter(|selections| {
+                    crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                        state, choices, selections, constraint,
+                    )
+                })
                 .map(|selections| {
                     candidate(
                         GameAction::ChooseOutsideGameCards { selections },
@@ -2978,7 +3031,7 @@ pub fn candidate_actions_broad_with_probe(
             kind: CastOfferKind::Adventure { object_id, .. },
         } => [true, false]
             .into_iter()
-            // CR 715.3a: A cast offer may expose only faces whose own
+            // CR 716.3a: A cast offer may expose only faces whose own
             // characteristics make them castable. This matters for land-front
             // Adventure cards, whose normal face cannot be cast as a spell.
             .filter(|&creature| {
@@ -2992,12 +3045,12 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 712.11b-c / CR 709.3-3a: a face election exposes only faces whose
+        // CR 712.8b-c / CR 709.3-3a: a face election exposes only faces whose
         // own characteristics can be cast. Ordinary MDFC land/spell prompts
         // retain both actions. A resolution-owned prompt, however, exposes
         // only faces the exact temporary permission can still cast — plus,
         // under a Play election, the land face when it can be played now
-        // (CR 701.18b + CR 712.12); the handler independently enforces the
+        // (CR 701.18b + CR 712.9); the handler independently enforces the
         // same policy for forged direct submissions.
         WaitingFor::ModalFaceChoice {
             player,
@@ -3084,7 +3137,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
-        // CR 702.140c + CR 730.2a: Mutate merge — the controller chooses whether
+        // CR 702.140c + CR 731.2a: Mutate merge — the controller chooses whether
         // the mutating spell goes on top of or under the target creature. Both
         // sides are always legal options.
         WaitingFor::MutateMergeChoice { player, .. } => vec![
@@ -4155,13 +4208,12 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2a: proposing a shortcut is optional. Offer both legal actions so the
+        // CR 733.2a: proposing a shortcut is optional. Offer both legal actions so the
         // policy/search layer, rather than the candidate generator, decides whether an AI
         // proposer declares or returns to ordinary priority.
         // (Scored by `phase_ai::policies::loop_shortcut::LoopShortcutPolicy`.)
         WaitingFor::LoopShortcut {
             proposer,
-            predicted_winner,
             schema,
             declaration,
             certificate,
@@ -4170,12 +4222,12 @@ pub fn candidate_actions_broad_with_probe(
         } => {
             let unprovable =
                 crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period);
-            // Emit only the quantity choices the offer can actually take. A bounded offer gets
-            // `Fixed` at the published capacity below when its pin set permits a
-            // `template: None` declaration; where neither applies, `DeclineShortcut` really is
-            // the only legal answer at the node, and representing that honestly is the point.
+            // Emit only the quantity choices the offer can actually take. An offer gets `Fixed`
+            // at the count below when its pin set permits a `template: None` declaration; where
+            // neither applies, `DeclineShortcut` really is the only legal answer at the node,
+            // and representing that honestly is the point.
             let mut v = Vec::new();
-            // CR 732.2a: an offer to repeat without end is declared as one.
+            // CR 733.2a: an offer to repeat without end is declared as one.
             let unbounded = match schema.iteration_count {
                 crate::analysis::decision_template::IterationCount::WithoutEnd => {
                     Some(crate::analysis::decision_template::IterationCount::WithoutEnd)
@@ -4192,10 +4244,8 @@ pub fn candidate_actions_broad_with_probe(
                     Some(*proposer),
                 ));
             }
-            // CR 732.2a: an offer whose `Fixed` suggestion is a take of its own states a legal
-            // repetition count. `loop_check::offered_fixed_count` is the engine's single
-            // authority for that; do NOT re-spell it as a comparison against
-            // `MAX_SHORTCUT_CYCLES`.
+            // CR 733.2a: every offer with a `Fixed` suggestion is shown at one count, the one
+            // `ai_support::proposer_count` reads; the AI never constructs a count.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
             // (nothing to pin, so `template: None` is the complete answer), a published set
@@ -4208,30 +4258,17 @@ pub fn candidate_actions_broad_with_probe(
             // published points and NO declaration (a seat that never answered, or a `Conflicted`
             // latch) still fail-closes: the conjunct below is false, and `DeclineShortcut`
             // remains the only candidate.
-            // CR 732.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
+            // CR 733.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
             // The capacity is the widest count SOME legal declaration may specify; the suggestion
             // is the count the offer's suggested declaration drives (see
             // `ShortcutDecisionSchema::suggested_declaration`), which is the declaration this
             // candidate carries (and which `template: None` would resolve to anyway). A
-            // candidate at the capacity opens the CR 732.2b window and is then refused by the
+            // candidate at the capacity opens the CR 733.2b window and is then refused by the
             // consumption seam's drivability gate, committing zero cycles — the engine refusing
-            // its own candidate. Reading `iteration_count` rather than re-deriving anything keeps
-            // one authority for that count, the producer's.
-            //
-            // WILDCARD-FREE over `IterationCount`: a `WithoutEnd` suggestion has no count to name
-            // and emits nothing rather than guessing one.
-            let suggested = match schema.iteration_count {
-                crate::analysis::decision_template::IterationCount::Fixed(n) => Some(n),
-                crate::analysis::decision_template::IterationCount::WithoutEnd => None,
-            };
-            if let Some(n) = suggested.filter(|_| {
+            // its own candidate. `proposer_count` reads `iteration_count` and only lowers it, so
+            // no count shown exceeds the producer's; a `WithoutEnd` suggestion names none.
+            if let Some(n) = super::proposer_count(state).filter(|_| {
                 !unprovable
-                    && crate::analysis::loop_check::offered_fixed_count(
-                        schema,
-                        *predicted_winner,
-                        certificate,
-                    )
-                    .is_some()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -4250,7 +4287,7 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2b: "Each other player ... may either accept the proposed sequence, or shorten
+        // CR 733.2b: "Each other player ... may either accept the proposed sequence, or shorten
         // it"; the legality filter keeps the answers the proposal admits, and `apply()` still
         // refuses a `Shorten` whose place names no different choice. Place 0, before any
         // repetition, is offered whenever the proposal admits it.
@@ -4304,7 +4341,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*proposer),
             ),
         ],
-        // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
+        // CR 733.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
         // Every issued breakpoint is a candidate here. The filter asks the live
         // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
@@ -4516,7 +4553,7 @@ fn authorize_candidate_actors(state: &GameState, actions: &mut [CandidateAction]
 /// CR 115.7: Submissions `apply_retarget` will accept for a parked
 /// `RetargetChoice`, derived from the prompt's own payload and filtered through
 /// the same per-slot authority the reducer consults. Sound by construction, and
-/// complete for `Single`; the `All` arm bounds its enumeration deliberately —
+/// complete for `Single` and `ForcedTo`; the `All` arm bounds its enumeration deliberately —
 /// see ENUMERATION BOUND below. Not a legality oracle: a submission absent from
 /// this set is not thereby illegal.
 ///
@@ -4625,54 +4662,24 @@ fn retarget_proposals(
         // outer-empty legacy pools. No alternative means no response.
         //
         // KNOWN GAP, carried deliberately. Each proposal is a ONE-element list,
-        // because `apply_retarget`'s `Single` arm hard-requires exactly one
-        // target. When the parked entry's `current_targets` has MORE than one
-        // element, applying such a proposal assigns `ability.targets` that
-        // one-element list and TRUNCATES the remaining slots — contrary to BOTH
-        // subrules that reach this arm (CR 115.7a / CR 115.7b), neither of which
-        // permits an undisturbed slot to be dropped.
-        // `change_targets::forced_retarget_target_position` already implements that slot
-        // preservation on the FORCED path; the interactive path has no
-        // equivalent, and cannot have one while the reducer's arm rejects any
-        // length but 1.
+        // because the reducer's `Single` arm requires exactly one target, and it
+        // changes the first position only. `Single` is the wording "change the
+        // target of", and CR 115.7a ends: "If all the targets aren't changed to
+        // other legal targets, none of them are changed." So a spell with several
+        // targets needs one new target for each of them. Bolt Bend's "with a
+        // single target" never finds such a spell. Torchling's "that targets only
+        // this creature" does when Seeds of Strength targets Torchling three times
+        // (CR 115.9c). An effect that names the new target has no such gap:
+        // `change_targets::resolve` changes every target or none (Muck Drubb), and
+        // "change a target of" (`OneOf`, CR 115.7b, Spellskite) asks with `ForcedTo`,
+        // whose answer has one entry per position.
         //
-        // TWO TEMPLATES, TWO REMEDIES. `try_parse_change_targets`
-        // (parser/oracle_effect/mod.rs) maps two oracle wordings governed by
-        // DIFFERENT subrules onto this one `RetargetScope::Single` variant, so
-        // the deferred fix must DISPATCH ON THE TEMPLATE rather than apply CR
-        // 115.7b's remedy uniformly:
-        //   - "change a target of " → CR 115.7b: "the process described in rule
-        //     115.7a is followed, except that only one of those targets may be
-        //     changed (rather than all of them or none of them)". Remedy: one
-        //     slot changes, every other declared target stays in place.
-        //   - "change the target of " → CR 115.7a, which ends: "If all the
-        //     targets aren't changed to other legal targets, none of them are
-        //     changed." Remedy for a multi-target entry: ALL-OR-NONE, not
-        //     one-changes-rest-stay. This is Bolt Bend's wording. Bolt Bend
-        //     supplies the WORDING only: it reads "with a single target". Of the
-        //     22 printed cards matching `o:"change the target of"`, the six that
-        //     omit that literal phrase (I'm Rubber You're Glue, Muck Drubb,
-        //     Rebound, Ricochet, Silver Wyvern, Torchling) each restrict to one
-        //     target by the equivalent "targets ONLY <x>" / "a single <x>"
-        //     construction instead. So no printed card on this template can
-        //     present a multi-target entry — the gap below is reachable today
-        //     only by synthetic stack entries, which is why its fixture is
-        //     labelled synthetic rather than card-driven.
-        //
-        //   DEFERRED(out-of-run): interactive Single-scope retarget collapses
-        //   multi-target lists (CR 115.7a / CR 115.7b) — upstream cause filter.rs
-        //   FilterProp::HasSingleTarget is permissive with no resolution-time
-        //   validation; fix needs filter.rs + interaction.rs, both outside phase
-        //   1's frozen scope.
-        //
-        // Behavioural delta this phase knowingly takes: at base the AI FROZE on
-        // this class (its sole proposal was rejected, so nothing could discharge
-        // the prompt); now it PROGRESSES and TRUNCATES. Pinned by
+        // The one-element answer on a multi-target entry is pinned by
         // `retarget_prompt_softlock.rs` row 2e and `phase-ai`'s
         // `retarget_fallback_action.rs` row 2f, whose SCOPE notes record the
-        // acceptance as observed behaviour and explicitly not as CR-115.7a /
-        // CR-115.7b legality.
-        RetargetScope::Single => pool_for(0)
+        // acceptance as observed behaviour and explicitly not as CR-115.7a
+        // legality.
+        RetargetScope::Single | RetargetScope::OneOf => pool_for(0)
             .iter()
             .map(|target| vec![Some(target.clone())])
             .collect(),
@@ -4739,13 +4746,17 @@ fn retarget_proposals(
             }
             proposals
         }
-        // A forced retarget is applied by `change_targets::resolve` without a
-        // prompt, so this scope never reaches an interactive `RetargetChoice`;
-        // `apply_retarget` rejects it unconditionally (`engine.rs`, the
-        // `RetargetScope::ForcedTo(_)` arm) and the parser emits only
-        // `Single`/`All` (`parser/oracle_effect/mod.rs`, the retarget-scope
-        // combinator). There is no legal submission to propose.
-        RetargetScope::ForcedTo(_) => Vec::new(),
+        // CR 115.7b: one proposal per target that could change to the named one.
+        // `retarget_actions` keeps those the reducer accepts.
+        RetargetScope::ForcedTo(new_target) => (0..current_targets.len())
+            .map(|position| {
+                crate::game::effects::change_targets::one_new_target(
+                    current_targets.len(),
+                    position,
+                    new_target,
+                )
+            })
+            .collect(),
     }
 }
 
@@ -4798,8 +4809,8 @@ pub fn retarget_actions(
 
 /// CR 115.7d: whether the reducer accepts at least one response to this
 /// prompt, stopping at the first. Exact: `All` always proposes the anchor,
-/// which is always accepted; `Single` proposes every member of its one pool,
-/// which is every possible response.
+/// which is always accepted; `Single` proposes every member of its one pool and
+/// `ForcedTo` every position, which is every possible response.
 pub(crate) fn retarget_response_exists(
     state: &GameState,
     stack_entry_index: usize,
@@ -4871,7 +4882,7 @@ fn priority_actions_with_probe_inner(
     probe: Option<&casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
     let mut actions = Vec::new();
-    // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
+    // CR 733.2c + CR 724.5: the pass is issued only where the reducer's own pass guard admits it.
     if crate::game::priority::pass_priority_legality(state, player).is_ok() {
         actions.push(candidate(
             GameAction::PassPriority,
@@ -4910,25 +4921,17 @@ fn priority_actions_with_probe_inner(
     // team's turns. Under shared team turns the allowance is per-player, so a
     // teammate who has not played their land is still offered theirs after the
     // representative plays theirs. Mirrors `land_play_allowance_refusal`.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        p.lands_played_this_turn
-    } else {
-        state.lands_played_this_turn
-    };
     if is_main_phase
         && stack_empty
         && is_active
-        && lands_played
-            < state.max_lands_per_turn.saturating_add(
-                crate::game::static_abilities::additional_land_drops(state, player),
-            )
+        && !crate::game::static_abilities::land_allowance_reached(state, player)
         // CR 305.2: Don't offer PlayLand candidates while the player is under a
         // CantPlayLand prohibition — mirrors the runtime guard in handle_play_land.
         && !crate::game::static_abilities::player_has_static_other(state, player, "CantPlayLand")
     {
         for &obj_id in &p.hand {
             if let Some(obj) = state.objects.get(&obj_id) {
-                // CR 712.12: Also detect MDFCs where the back face is a land
+                // CR 712.9: Also detect MDFCs where the back face is a land
                 let is_playable_land = obj.card_types.core_types.contains(&CoreType::Land)
                     || obj.back_face.as_ref().is_some_and(|bf| {
                         bf.layout_kind == Some(LayoutKind::Modal)
@@ -5400,17 +5403,10 @@ fn priority_actions_with_probe_inner(
             .battlefield
             .iter()
             .copied()
-            .filter(|&cid| {
-                state.objects.get(&cid).is_some_and(|c| {
-                    c.controller == player
-                        && !c.tapped
-                        && c.card_types.core_types.contains(&CoreType::Creature)
-                })
-                // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
-                // creature, so a "can't become tapped" creature is never eligible
-                // (attacking, CR 508.1f, is the only exemption and is not a cost).
-                && !crate::game::restrictions::object_cant_tap(state, cid)
-            })
+            // CR 701.26a + CR 508.1f: crew/saddle/station all tap the chosen
+            // creature, so a "can't become tapped" creature is never eligible
+            // (attacking, CR 508.1f, is the only exemption and is not a cost).
+            .filter(|&cid| crate::game::engine::is_tappable_creature_for_cost(state, cid, player))
             .collect();
         // CR 702.122a: Crew additionally excludes creatures with a "can't crew"
         // static (card-identity authority `object_has_cant_crew`, which depends
@@ -5892,18 +5888,57 @@ fn attacker_actions(
     // posture it planned, at the root and in rollouts alike. These enumerated
     // proposals carry no such plan, so they complete tax-free: no scorer here is
     // positioned to commit to paying for an arbitrary proposal.
+    // CR 805.10b: a staged flow lists shares, not whole declarations. With
+    // nothing staged the completion output is stageable by construction, so
+    // emit it unchanged (zero added model builds on the common path). With
+    // shares staged, filter through the reducer's own gate — one shared
+    // model for the whole batch, not one sweep per candidate — so the list
+    // never offers a move the submit would refuse.
+    let gate_model = if state.staged_attack_declarations.is_empty() {
+        None
+    } else {
+        Some(crate::game::combat::AttackDeclarationConstraints::build(
+            state,
+        ))
+    };
     for action in crate::game::combat::complete_attacker_proposals(
         state,
         &proposals,
         crate::game::combat::CombatTaxPosture::Refuse,
     ) {
-        if let GameAction::DeclareAttackers { attacks, .. } = &action {
+        if let GameAction::DeclareAttackers { attacks, bands } = &action {
+            if let Some(constraints) = &gate_model {
+                if crate::game::combat::staged_share_stageable_with(
+                    state,
+                    constraints,
+                    player,
+                    attacks,
+                    bands,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+            }
             let mut key = attacks.clone();
             key.sort_unstable();
             if seen.insert(key) {
                 actions.push(candidate(action, TacticalClass::Attack, Some(player)));
             }
         }
+    }
+    if actions.is_empty() && !state.staged_attack_declarations.contains_key(&player) {
+        // No proposal stages (e.g. a cap the combination would break): the
+        // empty share always does while this seat still owes one, so the AI
+        // still has a legal move and combat never stalls for lack of one.
+        actions.push(candidate(
+            GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            TacticalClass::Attack,
+            Some(player),
+        ));
     }
 
     actions
@@ -6739,12 +6774,7 @@ fn mana_payment_actions(
 ) -> Vec<CandidateAction> {
     let mut actions = mana_tap_actions(state, player);
     let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        crate::game::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
+        crate::game::casting::pending_has_delve_payment(state, player, pending)
     });
     // Always include PassPriority to finalize payment
     actions.push(candidate(
@@ -9299,7 +9329,7 @@ mod tests {
         )));
     }
 
-    /// CR 732.2a: an AI-controlled priority holder may decline the offered shortcut.
+    /// CR 733.2a: an AI-controlled priority holder may decline the offered shortcut.
     /// The `legal_actions` assertion reaches the simulation-filtered surface used by AI search;
     /// reverting the DeclineShortcut candidate leaves that surface without it.
     #[test]
@@ -9479,6 +9509,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -9496,6 +9529,155 @@ mod tests {
         owners.sort();
         owners.dedup();
         assert_eq!(owners, vec![Some(PlayerId(0)), Some(PlayerId(1))]);
+    }
+
+    fn staged_share_test_creature(state: &mut GameState, owner: PlayerId, card: u64) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(card),
+            owner,
+            format!("Bear {card}"),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.summoning_sick = false;
+        id
+    }
+
+    /// CR 805.10b: with a teammate's share staged, the contract judges the
+    /// ally's share as a share. The ally's Bears alone miss Juggernaut's
+    /// must-attack requirement, so whole-declaration validation rejects
+    /// them — but the share stages (the merged set satisfies it), and the
+    /// contract must accept what the engine stages.
+    #[test]
+    fn staged_contains_action_accepts_a_share_whole_validation_rejects() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let juggernaut = staged_share_test_creature(&mut state, PlayerId(0), 1);
+        let bears = staged_share_test_creature(&mut state, PlayerId(1), 2);
+        state
+            .objects
+            .get_mut(&juggernaut)
+            .unwrap()
+            .static_definitions
+            .push(
+                crate::types::ability::StaticDefinition::new(
+                    crate::types::statics::StaticMode::MustAttack,
+                )
+                .affected(crate::types::ability::TargetFilter::SelfRef),
+            );
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            &mut state,
+            PlayerId(0),
+            &[(juggernaut, AttackTarget::Player(PlayerId(2)))],
+            &[],
+        )
+        .expect("the must-attack share stages");
+        let contract = crate::ai_support::context::AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            contract.contains_action(
+                &state,
+                &GameAction::DeclareAttackers {
+                    attacks: vec![(bears, AttackTarget::Player(PlayerId(2)))],
+                    bands: vec![],
+                },
+            ),
+            "a stageable share is acceptable even when it alone misses a requirement"
+        );
+    }
+
+    /// CR 805.10b: the contract refuses a share the engine would refuse. The
+    /// ally re-declares the already-staged Bear beside their own: legal as a
+    /// whole declaration alone, but a duplicate against the staged share.
+    #[test]
+    fn staged_contains_action_refuses_a_duplicate_whole_validation_accepts() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let host_bear = staged_share_test_creature(&mut state, PlayerId(0), 1);
+        let ally_bear = staged_share_test_creature(&mut state, PlayerId(1), 2);
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            &mut state,
+            PlayerId(0),
+            &[(host_bear, AttackTarget::Player(PlayerId(2)))],
+            &[],
+        )
+        .expect("the host share stages");
+        let contract = crate::ai_support::context::AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            !contract.contains_action(
+                &state,
+                &GameAction::DeclareAttackers {
+                    attacks: vec![
+                        (host_bear, AttackTarget::Player(PlayerId(2))),
+                        (ally_bear, AttackTarget::Player(PlayerId(2))),
+                    ],
+                    bands: vec![],
+                },
+            ),
+            "re-declaring a staged creature is not an acceptable share"
+        );
+    }
+
+    /// CR 805.10b + CR 508.1c + CR 508.1d: when no proposal stages (the AI
+    /// holds printed Juggernaut, which must attack, over a filled Caverns of
+    /// Despair cap), completion emits Juggernaut and the stageability filter
+    /// rejects it — so the candidate fallback emits the empty share instead of
+    /// leaving the AI with no move.
+    #[test]
+    fn staged_candidates_fall_back_to_the_empty_share() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        let bear_one = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let bear_two = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let juggernaut = sc.add_real_card(PlayerId(1), "Juggernaut", Zone::Battlefield, db);
+        sc.add_real_card(PlayerId(2), "Caverns of Despair", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            state,
+            PlayerId(0),
+            &[
+                (bear_one, AttackTarget::Player(PlayerId(2))),
+                (bear_two, AttackTarget::Player(PlayerId(2))),
+            ],
+            &[],
+        )
+        .expect("the host fills the cap");
+        let declared: Vec<Vec<(ObjectId, AttackTarget)>> = attacker_actions(
+            state,
+            PlayerId(1),
+            &[juggernaut],
+            &[AttackTarget::Player(PlayerId(2))],
+            None,
+        )
+        .into_iter()
+        .filter_map(|candidate| match candidate.action {
+            GameAction::DeclareAttackers { attacks, .. } => Some(attacks),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(
+            declared,
+            vec![Vec::<(ObjectId, AttackTarget)>::new()],
+            "only the empty share stages over a filled cap"
+        );
     }
 
     // CR 702.xxx: Prepare (Strixhaven) — the AI candidate enumerator must
@@ -10198,6 +10380,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -10250,6 +10435,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             // First target deliberately first, to catch a first-target-only generator.
             valid_attack_targets: vec![first, other_a, other_b],
             valid_attack_targets_by_attacker: None,
@@ -10312,6 +10500,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a, b],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -10389,6 +10580,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![directed, goaded],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),
                 AttackTarget::Player(PlayerId(1)),
@@ -10601,6 +10795,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);
@@ -12557,7 +12752,7 @@ mod tests {
     /// **Row D6-n — a bounded offer with published points and NO declaration enumerates only
     /// `DeclineShortcut`.**
     ///
-    /// CR 732.2a. The declare candidate carries the ENGINE's own published declaration, so an
+    /// CR 733.2a. The declare candidate carries the ENGINE's own published declaration, so an
     /// offer that has none (a point with no recorded answer) must
     /// fail closed rather than hand the search layer a fabricated pin set — which
     /// `handle_declare_shortcut` would then refuse, i.e. an action that looks legal and is not.
@@ -12589,8 +12784,8 @@ mod tests {
         };
         assert!(
             schema.is_bounded(),
-            "reach-guard: the `Fixed` candidate is gated on `is_bounded()` too, so an unbounded \
-             offer would withhold it for the wrong reason"
+            "reach-guard: the offer is bounded at a `Fixed` suggestion, so the declare \
+             candidate's count is that suggestion and only the pin-state conjunct withholds it"
         );
         assert!(
             !schema.points.is_empty(),
@@ -12600,7 +12795,7 @@ mod tests {
         assert_eq!(
             crate::ai_support::legal_actions(&bare),
             vec![GameAction::DeclineShortcut],
-            "CR 732.2a: with points published and no declaration to state, declining is the only \
+            "CR 733.2a: with points published and no declaration to state, declining is the only \
              honest candidate"
         );
 
@@ -12726,6 +12921,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);
@@ -12979,7 +13175,7 @@ mod tests {
         }
     }
 
-    /// CR 202.3d + CR 709.3a + CR 715.2b: `constrained_select_card_candidates`
+    /// CR 202.3d + CR 709.3a + CR 716.2b: `constrained_select_card_candidates`
     /// precomputes `resolution_spell_face_mana_values` once per pool card (`O(n)`,
     /// `0` reads for a `0`-only prompt) rather than exponentially (`O(n * 2^n)`),
     /// matching live `selection_satisfies_constraint_with_mv_reading` on every

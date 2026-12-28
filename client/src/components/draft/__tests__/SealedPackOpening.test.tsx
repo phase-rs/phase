@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MotionGlobalConfig } from "framer-motion";
 
 import { SealedPackOpening } from "../SealedPackOpening";
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -24,7 +25,16 @@ vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
 }));
 
-afterEach(cleanup);
+// AnimatePresence mode="wait" mounts the new view only after the old view's exit
+// animation, which outlasts the 1 s default wait on a busy worker; these tests do
+// not test animation, so framer-motion jumps straight to the end state.
+beforeEach(() => {
+  MotionGlobalConfig.skipAnimations = true;
+});
+afterEach(() => {
+  MotionGlobalConfig.skipAnimations = false;
+  cleanup();
+});
 
 const VIEW: DraftPlayerView = {
   status: "Deckbuilding",

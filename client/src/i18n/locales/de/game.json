@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
   "animation": {
-    "hiddenCard": "Verdeckte Karte"
+    "hiddenCard": "Verdeckte Karte",
+    "regenerated": "Regeneriert"
   },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
@@ -1644,6 +1645,8 @@
       "subtitleUpTo_other": "Wähle bis zu {{count}} Karten, um sie {{destination}} zu legen",
       "subtitleManaValueUpTo_one": "Wähle bis zu {{count}} Karte mit einem Gesamtmanawert von {{value}} oder weniger, um sie {{destination}} zu legen",
       "subtitleManaValueUpTo_other": "Wähle bis zu {{count}} Karten mit einem Gesamtmanawert von {{value}} oder weniger, um sie {{destination}} zu legen",
+      "subtitleMatchUpTo_one": "Wähle bis zu {{count}} Karte, eine je genannter Beschreibung",
+      "subtitleMatchUpTo_other": "Wähle bis zu {{count}} Karten, eine je genannter Beschreibung",
       "destinationTop": "oben auf deine Bibliothek",
       "destinationBattlefield": "auf das Schlachtfeld",
       "destinationHand": "auf deine Hand",
@@ -1710,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Aus dem Sideboard wählen",
+      "titleRevealed": "Aus aufgedeckten Karten wählen",
       "subtitleExact": "Wähle {{count}}",
-      "subtitleUpTo": "Wähle bis zu {{count}}"
+      "subtitleUpTo": "Wähle bis zu {{count}}",
+      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen",
+      "subtitleUpToDifferentNames": "Wähle bis zu {{count}} mit unterschiedlichen Namen"
     },
     "chooseFromZone": {
       "title": "Karten wählen",
@@ -2077,8 +2083,8 @@
     },
     "revealUntilBottom": {
       "title": "Die restlichen Karten unter die Bibliothek legen",
-      "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
-      "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
+      "subtitle_one": "{{count}} Karte unter deine Bibliothek legen",
+      "subtitle_other": "Lege {{count}} Karten in beliebiger Reihenfolge unter deine Bibliothek",
       "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
     },
     "libraryArrangement": {
@@ -2306,6 +2312,62 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "choose": "Kosten wählen",
+    "cast": {
+      "mana": "Manakosten verwenden",
+      "decline": "Diese Kosten ablehnen",
+      "base": "Kosten von {{cost}} verwenden",
+      "waive": "Wirken, ohne die Manakosten zu bezahlen",
+      "other": "Alternative Kosten verwenden",
+      "energy": "{{amount}} Energie bezahlen",
+      "evidence": "Beweise sammeln {{amount}}",
+      "life_one": "{{count}} Lebenspunkt bezahlen",
+      "life_few": "{{count}} Lebenspunkte bezahlen",
+      "life_many": "{{count}} Lebenspunkte bezahlen",
+      "life_other": "{{count}} Lebenspunkte bezahlen",
+      "color": {
+        "one": {
+          "White": "weiße",
+          "Blue": "blaue",
+          "Black": "schwarze",
+          "Red": "rote",
+          "Green": "grüne"
+        },
+        "two": {
+          "White": "weiße",
+          "Blue": "blaue",
+          "Black": "schwarze",
+          "Red": "rote",
+          "Green": "grüne"
+        }
+      },
+      "you": {
+        "title": "Wie möchtest du {{spell}} wirken?",
+        "one": "Eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_one": "{{count}} Lebenspunkt bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_few": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_many": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_other": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "two": "Zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_one": "{{count}} Lebenspunkt bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_few": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_many": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken"
+      },
+      "player": {
+        "title": "Wie wird {{player}} {{spell}} wirken?",
+        "one": "Eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_one": "{{count}} Lebenspunkt bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_few": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_many": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_other": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "two": "Zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_one": "{{count}} Lebenspunkt bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_few": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_many": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken"
+      }
+    },
     "offspring": {
       "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
       "pay": "Nachwuchs bezahlen",
@@ -2731,6 +2793,60 @@
     "keep": "Kein Land abwerfen"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "{{cost}} bezahlen, um eine Karte zu ziehen?",
+    "payDrawQuestion_few": "{{cost}} bezahlen, um {{count}} Karten zu ziehen?",
+    "payDrawQuestion_many": "{{cost}} bezahlen, um {{count}} Karten zu ziehen?",
+    "payDrawQuestion_other": "{{cost}} bezahlen, um {{count}} Karten zu ziehen?",
+    "payDrawPlayerQuestion_one": "{{player}} {{cost}} bezahlen lassen, um eine Karte zu ziehen?",
+    "payDrawPlayerQuestion_few": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen?",
+    "payDrawPlayerQuestion_many": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen?",
+    "payDrawPlayerQuestion_other": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen?",
+    "payDraw_one": "{{cost}} bezahlen, um eine Karte zu ziehen",
+    "payDraw_few": "{{cost}} bezahlen, um {{count}} Karten zu ziehen",
+    "payDraw_many": "{{cost}} bezahlen, um {{count}} Karten zu ziehen",
+    "payDraw_other": "{{cost}} bezahlen, um {{count}} Karten zu ziehen",
+    "payDrawPlayer_one": "{{player}} {{cost}} bezahlen lassen, um eine Karte zu ziehen",
+    "payDrawPlayer_few": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen",
+    "payDrawPlayer_many": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen",
+    "payDrawPlayer_other": "{{player}} {{cost}} bezahlen lassen, um {{count}} Karten zu ziehen",
+    "payGainQuestion_one": "{{cost}} bezahlen, um {{count}} Lebenspunkt dazuzuerhalten?",
+    "payGainQuestion_few": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGainQuestion_many": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGainQuestion_other": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGainPlayerQuestion_one": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkt dazuzuerhalten?",
+    "payGainPlayerQuestion_few": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGainPlayerQuestion_many": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGainPlayerQuestion_other": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten?",
+    "payGain_one": "{{cost}} bezahlen, um {{count}} Lebenspunkt dazuzuerhalten",
+    "payGain_few": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payGain_many": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payGain_other": "{{cost}} bezahlen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payGainPlayer_one": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkt dazuzuerhalten",
+    "payGainPlayer_few": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payGainPlayer_many": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payGainPlayer_other": "{{player}} {{cost}} bezahlen lassen, um {{count}} Lebenspunkte dazuzuerhalten",
+    "payUntapQuestion": "{{cost}} bezahlen, um {{source}} zu enttappen?",
+    "payUntapPlayerQuestion": "{{player}} {{cost}} bezahlen lassen, um {{source}} zu enttappen?",
+    "payUntap": "{{cost}} bezahlen, um {{source}} zu enttappen",
+    "payUntapPlayer": "{{player}} {{cost}} bezahlen lassen, um {{source}} zu enttappen",
+    "payTransformQuestion": "{{cost}} bezahlen, um {{source}} zu transformieren?",
+    "payTransformPlayerQuestion": "{{player}} {{cost}} bezahlen lassen, um {{source}} zu transformieren?",
+    "payTransform": "{{cost}} bezahlen, um {{source}} zu transformieren",
+    "payTransformPlayer": "{{player}} {{cost}} bezahlen lassen, um {{source}} zu transformieren",
+    "createTreasure_one": "Einen Schatzspielstein erzeugen",
+    "createTreasure_few": "{{count}} Schatzspielsteine erzeugen",
+    "createTreasure_many": "{{count}} Schatzspielsteine erzeugen",
+    "createTreasure_other": "{{count}} Schatzspielsteine erzeugen",
+    "letCreateTreasure_one": "{{player}} einen Schatzspielstein erzeugen lassen",
+    "letCreateTreasure_few": "{{player}} {{count}} Schatzspielsteine erzeugen lassen",
+    "letCreateTreasure_many": "{{player}} {{count}} Schatzspielsteine erzeugen lassen",
+    "letCreateTreasure_other": "{{player}} {{count}} Schatzspielsteine erzeugen lassen",
+    "payQuestion": "{{cost}} bezahlen?",
+    "payPlayerQuestion": "{{player}} {{cost}} bezahlen lassen?",
+    "pay": "{{cost}} bezahlen",
+    "dontPay": "Nicht bezahlen",
+    "payPlayer": "{{player}} {{cost}} bezahlen lassen",
+    "declinePlayer": "{{player}} ablehnen lassen",
     "step": {
       "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
       "lookAtTop_few": "Die obersten {{count}} Karten ansehen",
@@ -2911,9 +3027,12 @@
     "title": "Ziel ändern",
     "scopeSingle": "Wähle ein neues Ziel für den Zauberspruch",
     "scopeMulti": "Wähle neue Ziele für den Zauberspruch",
+    "scopeNamed": "Wähle ein Ziel, das zu {{target}} geändert wird",
     "subtitle": "{{scope}}. Aktuell: {{current}}",
     "confirm": "Bestätigen",
     "badgeNewTarget": "Neues Ziel",
+    "badgeReplaced": "Wird zu {{target}}",
+    "positionLabel": "Ziel {{index}}",
     "slotLabel": "Ziel {{index}}: {{current}} → {{chosen}}",
     "unselected": "unverändert",
     "keep": "Behalten"
@@ -3026,6 +3145,7 @@
   "outsideGame": {
     "fromExile": "Aus dem Exil",
     "fromCompanion": "Als Gefährte",
+    "fromBasicLandSupply": "Aus dem Standardland-Vorrat",
     "fromSideboard": "Aus dem Sideboard",
     "fromBoosterPack": "Aus einem {{setCode}}-Booster",
     "fromCubeBoosterPack": "Aus einem Cube-Booster"

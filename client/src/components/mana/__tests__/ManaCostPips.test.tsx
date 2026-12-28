@@ -78,7 +78,7 @@ describe("ManaCostPips over card art", () => {
 });
 
 describe("ManaCostPips for a card with two castable spell faces", () => {
-  // CR 709.3 + CR 712.11b: a Room, split card or spell//spell MDFC has two
+  // CR 709.3 + CR 712.8b: a Room, split card or spell//spell MDFC has two
   // payable costs; the engine publishes the other face's live cost and the
   // badge shows both, `front // back`.
   const front: ManaCost = { type: "Cost", shards: ["White", "White"], generic: 2 };

@@ -25,8 +25,8 @@ use engine::types::game_state::{
     LandPlayRecord, LiminalEntrant, LiminalEntry, LinkedExileLki, LinkedExileSnapshot,
     PendingConniveReentry, PersistedGameState, PriorityPassingMode, SpellCastRecord, StackEntry,
     StackEntryKind, StackPaidSnapshot, StackResolutionAutoPassOverlay, StackResolutionBudget,
-    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TokenProjection,
-    TrackedMemberOrigin, WaitingFor,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession,
+    StagedAttackDeclaration, TokenProjection, TrackedMemberOrigin, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use engine::types::keywords::ProtectionTarget;
@@ -107,6 +107,7 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::commander_cast_count", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::commander_cast_owners", map_key_types: &["ObjectId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::auto_pass", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::staged_attack_declarations", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::phase_stops", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::priority_passing_modes", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::GameState::lands_tapped_for_mana", map_key_types: &["PlayerId"], group: RoundTripGroup::DirectGameState, numeric_deserializer: None },
@@ -156,6 +157,7 @@ const NUMERIC_MAP_ROUND_TRIP_OWNERS: &[NumericRoundTripOwner] = &[
     NumericRoundTripOwner { id: "src/game/combat.rs::CombatState::damage_assignments", map_key_types: &["ObjectId"], group: RoundTripGroup::CombatState, numeric_deserializer: None },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::valid_attack_targets_by_attacker", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(OPTION_NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::attacker_constraints", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
+    NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareAttackers::valid_attacker_ids_by_owner", map_key_types: &["PlayerId"], group: RoundTripGroup::DeclareAttackers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::valid_block_targets", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::block_requirements", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
     NumericRoundTripOwner { id: "src/types/game_state.rs::WaitingFor::DeclareBlockers::blocker_constraints", map_key_types: &["ObjectId"], group: RoundTripGroup::DeclareBlockers, numeric_deserializer: Some(NUMERIC_HASH_MAP_DESERIALIZER) },
@@ -343,6 +345,17 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(HASH_MAP),
         );
     }
+    // Boxed since the stack-budget fix: the map rides in every GameState by
+    // value but is populated only mid-declaration.
+    add_spec(
+        &mut specs,
+        game_state,
+        "GameState",
+        None,
+        "staged_attack_declarations",
+        "Box<HashMap>",
+        Classification::Canonical(HASH_MAP),
+    );
     add_spec(
         &mut specs,
         game_state,
@@ -467,10 +480,11 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         Classification::Canonical(HASH_MAP_ENTRIES),
     );
     // CR 602.5c: the activation counters are keyed by the per-acquisition
-    // `AbilityUsageKey`, so they name the dedicated adapter (`tuple_key_map`
-    // stays with the index-keyed resolution tally). The departed-incarnation
-    // twins name their own adapter, which reuses the usage-key encoding under
-    // a leading incarnation segment.
+    // `AbilityUsageKey`, so they name the dedicated adapter. The resolution
+    // tally names its own adapter, which reuses the usage-key encoding for
+    // activated keys and keeps `{source}_{index}` for slot keys. The
+    // departed-incarnation twins name their own adapter, which reuses the
+    // usage-key encoding under a leading incarnation segment.
     for (field, shape, adapter) in [
         (
             "activated_abilities_this_turn",
@@ -495,7 +509,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         (
             "ability_resolutions_this_turn",
             "im::HashMap",
-            "with=\"tuple_key_map\"",
+            "with=\"ability_resolution_key_map\"",
         ),
         // CR 400.7: the tap tally is keyed by object incarnation and names its
         // own `"<id>#<incarnation>"` string-key adapter.
@@ -519,6 +533,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
     for field in [
         "static_gate_truth",
         "remote_type_layer_recipients",
+        "remote_ability_layer_recipients",
         "started_static_effects",
         "card_face_registry",
         "meld_pair_registry",
@@ -526,7 +541,9 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "combat_prevention_tally",
     ] {
         let shape = match field {
-            "remote_type_layer_recipients" | "started_static_effects" => "im::HashSet",
+            "remote_type_layer_recipients"
+            | "remote_ability_layer_recipients"
+            | "started_static_effects" => "im::HashSet",
             "card_face_registry" | "meld_pair_registry" => "Arc<HashMap>",
             "combat_prevention_tally" => "Option<HashMap>",
             "static_gate_truth" => "im::HashMap",
@@ -594,6 +611,13 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "WaitingFor",
             Some("DeclareAttackers"),
             "attacker_constraints",
+            "HashMap",
+            HASH_MAP,
+        ),
+        (
+            "WaitingFor",
+            Some("DeclareAttackers"),
+            "valid_attacker_ids_by_owner",
             "HashMap",
             HASH_MAP,
         ),
@@ -912,6 +936,22 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(OPTION_HASH_SET),
         ),
         (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "valid_attack_targets_by_attacker",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/types/game_state.rs",
+            "CachedAttackTargetSupport",
+            None,
+            "attacker_constraints",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
             "src/game/combat.rs",
             "AttackDeclarationConstraints",
             None,
@@ -990,6 +1030,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "blocked_this_turn",
             "HashSet",
             Classification::Canonical(HASH_SET),
+        ),
+        (
+            "src/game/zone_pipeline.rs",
+            "IndividuallyNamedCards",
+            None,
+            "ids",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
         ),
         (
             "src/game/zone_pipeline.rs",
@@ -1324,22 +1372,27 @@ fn discover_file(discovered: &mut BTreeMap<String, DiscoveredOwner>, file: &str,
                     );
                 }
             }
-            Item::Macro(item)
-                if item
-                    .mac
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|segment| segment.ident == "declare_game_state") =>
-            {
-                let synthetic = format!("struct GameState {{ {} }}", item.mac.tokens);
-                let game_state: syn::ItemStruct = syn::parse_str(&synthetic)
-                    .unwrap_or_else(|error| panic!("parse declare_game_state fields: {error}"));
-                discover_fields(discovered, file, "GameState", None, &game_state.fields);
+            Item::Macro(item) => {
+                if let Some(game_state) = declared_game_state(&item) {
+                    discover_fields(discovered, file, "GameState", None, &game_state.fields);
+                }
             }
             _ => {}
         }
     }
+}
+
+fn declared_game_state(item: &syn::ItemMacro) -> Option<syn::ItemStruct> {
+    item.mac
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "declare_game_state")
+        .then(|| {
+            let synthetic = format!("struct GameState {{ {} }}", item.mac.tokens);
+            syn::parse_str(&synthetic)
+                .unwrap_or_else(|error| panic!("parse declare_game_state fields: {error}"))
+        })
 }
 
 fn discovered_manifest() -> BTreeMap<String, DiscoveredOwner> {
@@ -1520,7 +1573,7 @@ fn serde_hash_owner_census_is_exhaustive_and_every_canonical_owner_names_its_ada
 
     assert_eq!(
         NUMERIC_MAP_ROUND_TRIP_OWNERS.len(),
-        66,
+        68,
         "the reviewed numeric-map owner matrix must remain exact"
     );
     for group in [
@@ -1536,6 +1589,445 @@ fn serde_hash_owner_census_is_exhaustive_and_every_canonical_owner_names_its_ada
             "numeric round-trip group {group:?} has no assigned owner"
         );
     }
+}
+
+/// Kept: the client names it.
+const KEPT_CLIENT_READ: &[&str] = &[
+    "turn_number",
+    "active_player",
+    "phase",
+    "players",
+    "card_back_seats",
+    "priority_player",
+    "turn_decision_controller",
+    "active_library_searches",
+    "active_search_decision_controls",
+    "objects",
+    "next_object_id",
+    "next_pip_id",
+    "ability_onset_record",
+    "battlefield",
+    "stack",
+    "stack_paid_facts",
+    "exile",
+    "command_zone",
+    "rng_seed",
+    "rng",
+    "combat",
+    "waiting_for",
+    "resolve_all_consent_run",
+    "interaction_session_id",
+    "interaction_generation",
+    "has_pending_cast",
+    "allows_cancel_cast",
+    "lands_played_this_turn",
+    "max_lands_per_turn",
+    "priority_pass_count",
+    "pending_replacement",
+    "next_timestamp",
+    "transient_continuous_effects",
+    "next_continuous_effect_id",
+    "next_end_effect_group_id",
+    "attribution",
+    "day_night",
+    "pending_trigger",
+    "exile_links",
+    "commander_cast_count",
+    "extra_turns",
+    "scheduled_turn_controls",
+    "seat_order",
+    "format_config",
+    "eliminated_players",
+    "commander_damage",
+    "priority_passes",
+    "auto_pass",
+    "phase_stops",
+    "priority_passing_modes",
+    "priority_passing_returns",
+    "priority_passing_interrupted",
+    "pass_turn_shortcuts",
+    "lands_tapped_for_mana",
+    "debug_mode",
+    "debug_permitted",
+    "unbounded_resources",
+    "unimplemented_oracle_ids",
+    "pending_trigger_abandons",
+    "loop_detection",
+    "loop_keys_held",
+    "match_config",
+    "match_phase",
+    "match_score",
+    "match_forfeit_result",
+    "game_record",
+    "damage_tally",
+    "game_number",
+    "current_starting_player",
+    "next_game_chooser",
+    "deck_pools",
+    "outside_game_cards_brought_in",
+    "sideboard_submitted",
+    "steps_started_this_turn",
+    "pending_next_spell_modifiers",
+    "revealed_cards",
+    "public_revealed_cards",
+    "pending_player_scope_unless_punishment",
+    "may_trigger_auto_choices",
+    "un_actions",
+    "say_payment",
+    "replacement_auto_choices",
+    "priority_yields",
+    "booster_pack_pool",
+    "private_look_ids",
+    "private_look_player",
+    "monarch",
+    "city_blessing",
+    "enduring_story",
+    "epic_effects",
+    "restrictions",
+    "resolving_stack_entry",
+    "pending_cast",
+    "ring_level",
+    "ring_tempt_count",
+    "ring_bearer",
+    "dungeon_progress",
+    "planar_deck",
+    "planar_controller",
+    "scheme_deck",
+    "scheme_history",
+    "archenemy",
+    "horde_seats",
+    "boss_stage",
+    "initiative",
+];
+
+/// Kept: `filter_state_for_scope` clears it, so a projection serializes it empty.
+const KEPT_CLEARED_BY_PROJECTION: &[&str] = &[
+    "liminal_entries",
+    "pending_activations",
+    "return_result_frames",
+    "activated_abilities_this_turn",
+    "activated_abilities_this_game",
+    "departed_activated_abilities_this_turn",
+    "departed_activated_abilities_this_game",
+    "abilities_activated_this_turn_by_player",
+    "stack_bound_reveals",
+    "product_knowledge_state",
+    "completed_hidden_search_audiences",
+    "unindexed_library_pile_reveals",
+    "control_change_captures",
+    "control_change_observations",
+];
+
+/// Kept: bounded by player count, commander count, type or name.
+const KEPT_BOUNDED_BY_PLAYERS_OR_TYPES: &[&str] = &[
+    "paradigm_primed",
+    "commander_cast_owners",
+    "commander_declined_zone_return",
+    "prepaid_mulligan_bottoms",
+    "debug_infinite_mana",
+    "unbounded_rising",
+    "loyalty_abilities_activated_this_turn",
+    "extra_loyalty_activations_this_turn",
+    "first_card_drawn_this_turn",
+    "spells_cast_this_game",
+    "players_who_searched_library_this_turn",
+    "players_attacked_this_step",
+    "players_attacked_this_turn",
+    "attacking_creatures_this_turn",
+    "attacked_defenders_this_turn",
+    "attacked_players_directly_this_turn",
+    "attacked_defenders_last_turn",
+    "players_who_created_token_this_turn",
+    "players_who_flipped_coins_this_turn",
+    "players_who_discarded_card_this_turn",
+    "cards_discarded_this_turn_by_player",
+    "players_who_sacrificed_artifact_this_turn",
+    "assassin_or_commander_dealt_combat_damage_this_turn",
+    "creature_types_dealt_combat_damage_this_turn",
+    "mana_spent_on_spells_this_turn",
+    "decision_templates",
+    "scoped_reveal_sets",
+    "last_vote_ballots",
+    "last_effect_counts_by_player",
+    "planar_die_actions_this_turn",
+];
+
+/// Kept: live state whose entries leave with their subject, fire, or are recomputed.
+const KEPT_LIVE_STATE: &[&str] = &[
+    "active_interaction_slots",
+    "staged_attack_declarations",
+    "deferred_triggers",
+    "delayed_triggers",
+    "turns_to_skip",
+    "steps_to_skip",
+    "pending_combat_phase_skips",
+    "combat_phase_skip_next_turn",
+    "extra_phases",
+    "extra_phase_resume",
+    "unbounded_loop_pile",
+    "unbounded_counter_targets",
+    "pending_miracle_offers",
+    "pending_spell_cost_reductions",
+    "pending_etb_counters",
+    "resolution_stack",
+    "pending_begin_game_abilities",
+    "all_creature_types",
+    "replacement_continuations",
+    "pending_damage_replacements",
+    "pending_step_end_mana_handlers",
+    "pending_team_draw_step",
+    "pending_draw_step_teams",
+    "pending_untap_declines",
+    "stack_trigger_event_batches",
+    "stack_trigger_firings",
+    "horde_postcombat_activation_queue",
+    "boss_deck",
+    "baxter_set_aside",
+];
+
+/// Kept: cleared within a resolution or priority window.
+const KEPT_RESOLUTION_SCOPED: &[&str] = &[
+    "deferred_entry_events",
+    "unsettled_entry_batch_events",
+    "cancelled_casts",
+    "pending_trigger_event_batch",
+    "consumed_before_priority_trigger_events",
+    "last_added_phase_ids",
+    "last_granted_extra_turn_ids",
+    "pending_attack_trigger_events",
+    "noted_numbers_this_resolution",
+    "arranged_libraries_this_resolution",
+    "last_created_token_ids",
+    "last_revealed_ids",
+    "last_zone_changed_ids",
+    "exile_rider_countered_ids",
+    "die_results_this_resolution",
+    "coin_flips_this_resolution",
+    "player_actions_this_way",
+    "current_trigger_events",
+];
+
+/// Kept: a scalar, an option or an id allocator.
+const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
+    "turn_decision_control_timestamp",
+    "active_full_turn_control",
+    "active_combat_phase_control",
+    "next_delayed_trigger_token",
+    "next_delayed_trigger_instance",
+    "next_resolution_cast_offer_id",
+    "next_damage_delivery_owner_id",
+    "next_attach_operation_id",
+    "next_logical_zone_change_group_id",
+    "next_spell_announcement",
+    "block_declaration_backup",
+    "next_resolve_all_consent_epoch",
+    "viewer_projection",
+    "stack_resolution_session",
+    "next_interaction_serial",
+    "foreign_library_look_snapshot",
+    "pending_simultaneous_token_clause",
+    "pending_combat_lifelink",
+    "pending_liminal_entry_resume",
+    "entering_aura_authority",
+    "replacement_may_cost_paused",
+    "pending_token_battlefield_entry",
+    "spells_cast_this_turn",
+    "most_spells_cast_by_one_previous_active_player",
+    "pending_trigger_firing",
+    "pending_trigger_entry",
+    "pending_trigger_order",
+    "next_tracked_set_id",
+    "chain_tracked_set_id",
+    "active_return_result_occurrence",
+    "next_return_result_occurrence_id",
+    "resolving_modal_instruction",
+    "extra_turn_sequence_anchor",
+    "next_extra_phase_id",
+    "next_extra_turn_id",
+    "current_extra_turn",
+    "turn_direction",
+    "current_combat_attacker_restriction",
+    "current_combat_attacker_restriction_source",
+    "fixed_team_seed_remainder",
+    "pending_permanent_type_slot",
+    "pending_paradigm_remaining_offers",
+    "payment_transaction",
+    "spell_cast_reversal",
+    "activation_reversal",
+    "merged_card_component_route",
+    "leaving_game_departure",
+    "resolution_coin_flip",
+    "repeat_process_requested",
+    "pending_player_scope_sacrifice_choice",
+    "pending_player_scope_choice",
+    "pending_cleanup_discards",
+    "pending_player_scope_unless_payment",
+    "pending_simultaneous_unless",
+    "pending_discard_batch",
+    "pending_hero_event",
+    "pending_horde_reveal",
+    "pending_damage_post_loss",
+    "pending_damage_post_counter",
+    "pending_single_discard",
+    "pending_exile_from_top_until",
+    "pending_mass_library_order_choice",
+    "pending_scoped_library_search",
+    "pending_player_scope_reveal",
+    "pending_library_search_delivery",
+    "pending_search_found_batch",
+    "pending_die_roll_instruction",
+    "replacement_auto_choice_tail",
+    "resolving_begin_game_abilities",
+    "last_named_choice",
+    "chosen_counter_kind_this_resolution",
+    "chosen_color_this_resolution",
+    "named_color_this_resolution",
+    "named_label_this_resolution",
+    "named_card_name_this_resolution",
+    "placed_sticker_this_resolution",
+    "last_chosen_damage_source",
+    "tracked_set_publication_generation",
+    "private_library_piles",
+    "last_put_at_library_position_arrived",
+    "settled_discards_this_way",
+    "last_effect_amount",
+    "last_effect_excess_amount",
+    "die_result_this_resolution",
+    "last_effect_count",
+    "clause_minimum_snapshot",
+    "next_control_change_capture_id",
+    "next_control_change_observation_id",
+    "exiled_from_hand_this_resolution",
+    "pending_phase_transition_progress",
+    "deferred_step_trigger_resume",
+    "step_entry_resume",
+    "current_trigger_event",
+    "current_trigger_match_count",
+    "current_trigger_damage_total",
+    "resolving_trigger_firing",
+    "resolving_spell_final_part",
+    "resolving_stack_outcome",
+    "resolving_stack_object",
+    "resolving_stack_metadata",
+    "pending_resolution_completion",
+    "announced_source_x",
+    "turn_up_paid_cost_source",
+    "resolution_source_relatch",
+    "last_discover_value",
+    "pending_cost_move_resume",
+    "pending_deferred_life_cost_resume",
+    "pending_triggered_mana_resume",
+    "pending_trigger_construction_priority_recipient",
+    "horde_wave_remaining",
+    "horde_wave_nontokens_remaining",
+    "horde_turn_index",
+    "active_horde_index",
+    "loop_decision_tally",
+];
+
+/// Every serialized `GameState` field with its serde metadata, and the member list of the
+/// viewer-projection test in `types/game_state.rs`.
+fn game_state_serialized_fields_and_tested_members() -> (BTreeMap<String, String>, BTreeSet<String>)
+{
+    let syntax = syn::parse_file(include_str!("../../src/types/game_state.rs"))
+        .expect("parse src/types/game_state.rs");
+    let mut serialized = BTreeMap::new();
+    let mut tested = BTreeSet::new();
+    for item in &syntax.items {
+        match item {
+            Item::Macro(item) => {
+                let Some(game_state) = declared_game_state(item) else {
+                    continue;
+                };
+                let Fields::Named(fields) = &game_state.fields else {
+                    panic!("GameState fields are named");
+                };
+                for field in &fields.named {
+                    let serde = serde_metadata(&field.attrs);
+                    let skipped = serde.split(';').any(|attribute| {
+                        attribute
+                            .split(',')
+                            .any(|part| part == "skip" || part == "skip_serializing")
+                    });
+                    if !skipped {
+                        let name = field.ident.as_ref().expect("named field").to_string();
+                        serialized.insert(name, serde);
+                    }
+                }
+            }
+            Item::Mod(module) if module.ident == "client_unread_journal_tests" => {
+                let (_, items) = module.content.as_ref().expect("inline test module");
+                for item in items {
+                    let Item::Const(constant) = item else {
+                        continue;
+                    };
+                    if constant.ident != "MEMBERS" {
+                        continue;
+                    }
+                    let syn::Expr::Reference(reference) = &*constant.expr else {
+                        panic!("MEMBERS is a slice literal");
+                    };
+                    let syn::Expr::Array(array) = &*reference.expr else {
+                        panic!("MEMBERS is an array literal");
+                    };
+                    for element in &array.elems {
+                        let syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(name),
+                            ..
+                        }) = element
+                        else {
+                            panic!("MEMBERS holds string literals");
+                        };
+                        tested.insert(name.value());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (serialized, tested)
+}
+
+#[test]
+fn every_serialized_game_state_field_is_trimmed_from_projections_or_kept_for_a_reason() {
+    let (serialized, tested) = game_state_serialized_fields_and_tested_members();
+    let trimmed: BTreeSet<String> = serialized
+        .iter()
+        .filter(|(_, serde)| serde.contains("skip_serializing_if=\"omit_client_unread"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(trimmed.contains("zone_changes_this_turn") && serialized.contains_key("objects"));
+
+    let mut kept = BTreeSet::new();
+    let mut overlapping = Vec::new();
+    for reason in [
+        KEPT_CLIENT_READ,
+        KEPT_CLEARED_BY_PROJECTION,
+        KEPT_BOUNDED_BY_PLAYERS_OR_TYPES,
+        KEPT_LIVE_STATE,
+        KEPT_RESOLUTION_SCOPED,
+        KEPT_SCALAR_OPTION_OR_ALLOCATOR,
+    ] {
+        for name in reason {
+            if !kept.insert(name.to_string()) || trimmed.contains(*name) {
+                overlapping.push(*name);
+            }
+        }
+    }
+    assert!(overlapping.is_empty(), "classified twice: {overlapping:?}");
+
+    let classified: BTreeSet<String> = trimmed.union(&kept).cloned().collect();
+    let fields: BTreeSet<String> = serialized.keys().cloned().collect();
+    let unclassified: Vec<_> = fields.difference(&classified).collect();
+    let stale: Vec<_> = classified.difference(&fields).collect();
+    assert!(
+        unclassified.is_empty() && stale.is_empty(),
+        "unclassified serialized fields: {unclassified:?}\nstale names: {stale:?}"
+    );
+    assert_eq!(
+        tested, trimmed,
+        "the viewer-projection test's MEMBERS must be the trimmed set"
+    );
 }
 
 fn back_face(name: &str) -> BackFaceData {
@@ -1788,6 +2280,9 @@ fn build_populated_state(reverse: bool) -> GameState {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: if reverse {
@@ -2290,6 +2785,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 targets: vec![ActivationTargetFact::Object {
                     id: ObjectId(2),
                     lki: Box::new(second_lki.clone()),
+                    zone: engine::types::zones::Zone::Battlefield,
                 }],
             }]),
         ),
@@ -2483,6 +2979,25 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         ),
     ]);
     state.planar_die_actions_this_turn = HashMap::from([(PlayerId(0), 1), (PlayerId(1), 2)]);
+    // CR 805.10b: two populated staged shares, one carrying a band — an
+    // empty staged map is not serialized at all, so only populated shares
+    // prove the field round-trips.
+    state.staged_attack_declarations = Box::new(HashMap::from([
+        (
+            PlayerId(0),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(1), AttackTarget::Player(PlayerId(2)))],
+                bands: vec![vec![ObjectId(1), ObjectId(2)]],
+            },
+        ),
+        (
+            PlayerId(1),
+            StagedAttackDeclaration {
+                attacks: vec![(ObjectId(2), AttackTarget::Player(PlayerId(3)))],
+                bands: vec![],
+            },
+        ),
+    ]));
 
     state
 }
@@ -2550,10 +3065,11 @@ fn every_direct_numeric_key_game_state_map_round_trips_populated() {
         "ring_bearer",
         "dungeon_progress",
         "planar_die_actions_this_turn",
+        "staged_attack_declarations",
     ];
     assert_eq!(
         direct_fields.len(),
-        50,
+        51,
         "private stack_trigger_firings and scoped_reveal_sets have their own unit tests"
     );
     for field in direct_fields {
@@ -2760,6 +3276,9 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
     let waiting = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ObjectId(3), ObjectId(2), ObjectId(1)],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: HashMap::from([(PlayerId(0), vec![ObjectId(1)])]),
+        reopened_reason: None,
         valid_attack_targets: vec![
             AttackTarget::Player(PlayerId(1)),
             AttackTarget::Planeswalker(ObjectId(9)),
@@ -2807,6 +3326,10 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         value["data"]["valid_attacker_ids"],
         serde_json::json!([3, 2, 1])
     );
+    assert_eq!(
+        value["data"]["valid_attacker_ids_by_owner"],
+        serde_json::json!({ "0": [1] })
+    );
     let restored: WaitingFor = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(waiting_value(&restored), value);
 
@@ -2814,6 +3337,9 @@ fn declare_attackers_numeric_maps_round_trip_through_value_bare_raw_and_trusted(
         let boundary = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(2), ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: optional,
             attacker_constraints: HashMap::new(),

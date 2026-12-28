@@ -17,7 +17,7 @@ vi.mock("../../services/draftPersistence", () => ({
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPlayerView } from "../draft-adapter";
 import { saveDraftHostSession } from "../../services/draftPersistence";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 
 describe("P2PDraftHost server backup", () => {
   const BACKUP_URL = "https://backup.example";
@@ -65,6 +65,7 @@ describe("P2PDraftHost server backup", () => {
   function wireAdapter(host: P2PDraftHost): void {
     const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
     adapter.draftProcedure = vi.fn(async () => draftProcedureFixture({ pod_size: 2, human_seats: 1 }));
+    adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture());
     adapter.loadCardDatabase = vi.fn(async () => 0);
     adapter.createMultiplayerDraft = vi.fn().mockResolvedValue(undefined);
     adapter.getViewForSeat = vi.fn(async () => draftingView);

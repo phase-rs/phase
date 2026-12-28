@@ -1376,6 +1376,17 @@ impl DraftStatus {
     ];
 }
 
+/// CR 205.4c: the land classification of a resolved card (basic land, nonbasic
+/// land, or nonland), shared across drafted card instances, deck policy, and
+/// deck analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceLandKind {
+    Basic,
+    Nonbasic,
+    Nonland,
+}
+
 /// A single card instance in a draft pack or pool.
 /// Lightweight collation type — NOT engine CardFace.
 /// Enriched with colors/cmc/type_line for bot AI color preference (Medium+),
@@ -1399,6 +1410,12 @@ pub struct DraftCardInstance {
     /// Full type line, e.g. "Creature — Human Wizard". Populated at pack generation from set pool data.
     #[serde(default)]
     pub type_line: String,
+    /// CR 205.4c: engine-owned land classification of the card's off-stack
+    /// card type, carried on the drafted copy so P2P guests and offline
+    /// workspaces classify drafted basic lands (including importable ones such
+    /// as Barry's Land) before loading the card database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_kind: Option<DraftWorkspaceLandKind>,
     /// Draft-time effect parsed from the card's Oracle text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_effect: Option<DraftEffect>,
@@ -2493,6 +2510,46 @@ impl DraftClockPolicy {
             return Err(DraftError::InvalidClockBounds);
         }
         Ok(())
+    }
+}
+
+/// Effective pick-clock classification published on player views and lobby
+/// projections so display layers translate an engine decision instead of
+/// inferring whether picks are timed from transport, distribution, or policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickClockClassification {
+    /// Picks run against a countdown timer (`PickClockPolicy::Fixed` or `SeatStep`).
+    Timed,
+    /// Draft has a pick phase with no pick timer (`PickClockPolicy::Off`).
+    Untimed,
+    /// Procedure opens all boosters at once (`PackDistribution::AllAtOnce`) and
+    /// has no pick phase to time.
+    Inapplicable,
+}
+
+impl PickClockClassification {
+    /// Classify a pick clock from the procedure's pack distribution and the
+    /// effective [`PickClockPolicy`].
+    pub fn from_distribution_and_policy(
+        distribution: PackDistribution,
+        pick: PickClockPolicy,
+    ) -> Self {
+        match distribution {
+            PackDistribution::AllAtOnce => Self::Inapplicable,
+            PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => match pick
+            {
+                PickClockPolicy::Off => Self::Untimed,
+                PickClockPolicy::Fixed { .. } | PickClockPolicy::SeatStep => Self::Timed,
+            },
+        }
+    }
+
+    /// Effective pick-clock classification for a P2P pod, derived from
+    /// [`DraftClockPolicy::p2p`] and the kind's procedure distribution.
+    pub fn for_p2p(kind: DraftKind, pod_policy: PodPolicy) -> Self {
+        let clock = DraftClockPolicy::p2p(pod_policy, 0)
+            .expect("zero review seconds is within clock bounds");
+        Self::from_distribution_and_policy(kind.procedure().distribution, clock.pick)
     }
 }
 

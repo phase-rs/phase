@@ -61,6 +61,7 @@ fn you_may_have_that_player_discard_still_asks_the_controller() {
     process_triggers(
         runner.state_mut(),
         &[GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(RESTRICTED),
             amount: 1,
@@ -349,6 +350,7 @@ fn a_delayed_any_opponent_permission_fans_out_in_apnap_order_at_the_delayed_trig
     process_triggers(
         runner.state_mut(),
         &[GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(RESTRICTED),
             amount: 1,

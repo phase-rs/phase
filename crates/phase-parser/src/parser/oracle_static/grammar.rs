@@ -2,7 +2,7 @@
 
 use super::anthem::PrintedSubject;
 use super::evasion::combine_conditions;
-use super::oracle_trigger::NthEventTimingKind;
+use super::oracle_trigger::{with_card_qualifier, NthEventTimingKind};
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
@@ -28,6 +28,28 @@ pub(crate) fn cant_block_object_mode(object: TargetFilter) -> StaticMode {
             filter: Box::new(object),
         },
     }
+}
+
+/// CR 509.1b + CR 611.2c: "<population> can't block <source>" restricts one
+/// attacker, so it is carried by the source as "can't be blocked by
+/// <population>". Combat matches the population against each blocker as
+/// blocks are declared, which also reaches creatures that enter later
+/// (Sabertooth Alley Cat). `None` for any other mode, and for a subject that
+/// names particular objects ("target creature").
+pub(crate) fn source_cant_be_blocked_by_population(
+    mode: &StaticMode,
+    subject: &TargetFilter,
+) -> Option<StaticMode> {
+    let StaticMode::BlockRestriction {
+        filter: TargetFilter::Not { filter: object },
+    } = mode
+    else {
+        return None;
+    };
+    (matches!(object.as_ref(), TargetFilter::SelfRef) && subject.names_enumerable_population())
+        .then(|| StaticMode::CantBeBlockedBy {
+            filter: subject.clone(),
+        })
 }
 
 /// Lower a parsed rule-static predicate into the runtime static mode.
@@ -324,6 +346,8 @@ pub(crate) fn try_parse_core_type_descriptor(descriptor_lower: &str) -> Option<T
 /// Build a TypedFilter for a subtype, using the correct core type.
 /// Uses `infer_core_type_for_subtype` to map artifact/land/enchantment subtypes
 /// to their parent type instead of defaulting everything to Creature.
+/// "Historic" is a quality (CR 700.6), and creature types named back to back
+/// ("Eldrazi Spawn") are separate requirements (CR 205.3b).
 pub(crate) fn typed_filter_for_subtype(subtype: &str) -> TypedFilter {
     use crate::types::ability::TypeFilter;
     // CR 205.4a + CR 205.3m: a compound "<supertype> <subtype>" descriptor
@@ -346,6 +370,23 @@ pub(crate) fn typed_filter_for_subtype(subtype: &str) -> TypedFilter {
     // instead of fabricating a zero-match `Subtype("Untapped")` (Builder's
     // Blessing / Castle "Untapped creatures you control get +0/+2").
     if let Some(filter) = bare_status_creature_filter(subtype) {
+        return filter;
+    }
+    // CR 700.6: "Historic" names a quality of the object, not a subtype (On the
+    // Shoulders of Giants: "Historic creatures you control").
+    // `parse_type_phrase_folding` reads the word only before a type word, which the
+    // caller has cut off.
+    if all_consuming(tag_no_case::<_, _, OracleError<'_>>("historic"))
+        .parse(subtype)
+        .is_ok()
+    {
+        return TypedFilter::creature().properties(vec![FilterProp::Historic]);
+    }
+    // CR 205.3b + CR 205.3m: creature types named back to back are separate
+    // types (Broodwarden: "Eldrazi Spawn creatures you control").
+    if let Some(types) = adjacent_creature_types(subtype) {
+        let mut filter = TypedFilter::creature();
+        filter.type_filters.extend(types);
         return filter;
     }
     if let Some(core_type) = infer_core_type_for_subtype(subtype) {
@@ -394,6 +435,25 @@ fn split_leading_supertype(descriptor: &str) -> Option<(Supertype, &str)> {
     .ok()?;
     let rest = descriptor[descriptor.len() - rest_lower.len()..].trim();
     (!rest.is_empty()).then_some((supertype, rest))
+}
+
+/// CR 205.3b + CR 205.3m: the creature types a descriptor names back to back
+/// ("Eldrazi Spawn"). `parse_type_phrase_folding` owns that reading and keeps
+/// the two-word "Time Lord" whole. `None` for a single subtype.
+fn adjacent_creature_types(descriptor: &str) -> Option<Vec<TypeFilter>> {
+    let (filter, rest) = parse_type_phrase_folding(descriptor);
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    (rest.trim().is_empty()
+        && typed.controller.is_none()
+        && typed.properties.is_empty()
+        && typed.type_filters.len() > 1
+        && typed
+            .type_filters
+            .iter()
+            .all(|filter| matches!(filter, TypeFilter::Subtype(_))))
+    .then_some(typed.type_filters)
 }
 
 pub(crate) fn is_capitalized_words(s: &str) -> bool {
@@ -1377,9 +1437,12 @@ pub(crate) fn scale_pt_quantity(amount: i32, quantity: &QuantityExpr) -> Quantit
     }
 }
 
-/// A member of a "loses all [other] abilities, card types, creature types, and
-/// land types" enumeration (or the "has/have no abilities" form). Parser-local — maps to one `ContinuousModification`
-/// each.
+/// What a "lose(s) <object>" predicate (or the "has/have no abilities" form)
+/// names. Parser-local — maps to one `ContinuousModification` each.
+///
+/// Two object shapes share the one lose-verb head: the "all [other] abilities,
+/// card types, creature types, and land types" enumeration, and the singular
+/// CR 113.10 self-reference "this ability".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LossMember {
     Abilities,
@@ -1388,37 +1451,65 @@ pub(crate) enum LossMember {
     /// CR 205.3i: land types (Alpine Moon, Lithoform Blight, Ultima, Origin of
     /// Oblivion — "loses all land types and abilities").
     LandTypes,
+    /// CR 113.10 + CR 602.1: the ONE activated ability whose own resolution says
+    /// so — "this creature loses this ability". Produced today by the thirteen
+    /// Licids, where it heads the compound "loses this ability and becomes an
+    /// Aura enchantment with enchant creature" (Flanking Licid's "becomes a
+    /// creature enchantment that reads \"…\" instead of a creature" variant
+    /// included). Great Fang Chroniclers prints the same clause as an
+    /// intra-sentence ", then this creature loses this ability" tail, which
+    /// `split_comma_clause_boundary` does not yet cut, so it reaches this arm
+    /// only through the two-sentence parser tests in
+    /// `oracle_effect/tests.rs`.
+    /// CR 113.10 is the authorizing rule and names this exact predicate: "an
+    /// effect that removes an ability will state that the object 'loses' that
+    /// ability." Singular where `Abilities` is total.
+    ThisAbility,
 }
 
-/// CR 205.1a + CR 205.3i + CR 613.1d/f: Parse a "loses all [other] <list>"
-/// enumeration at the start of `input` (lowercase). The list is a comma-and
-/// enumeration of `abilities` / `card types` / `creature types` / `land types`
-/// in any subset and order, so `separated_list1` over a four-way `alt` covers
-/// every combination — the literal substrings "loses all other card types"
-/// never appear contiguously in the Oxford-comma form, so whole-phrase `tag()`
-/// arms would be dead code. None of the four tags share a prefix, so `alt`
-/// ordering carries no hazard. "has/have no abilities" (Xu-Ifit, Osteoharmonist)
-/// is the "has" form of the same ability removal and yields `LossMember::Abilities`.
+/// CR 205.1a + CR 205.3i + CR 613.1d/f: Parse a "lose(s) <object>" predicate at
+/// the start of `input` (lowercase).
+///
+/// The lose-verb head is factored out of both objects it can take, so the
+/// conjugation axis is matched once:
+///
+/// * "all [other] <list>" — a comma-and enumeration of `abilities` /
+///   `card types` / `creature types` / `land types` in any subset and order, so
+///   `separated_list1` over a four-way `alt` covers every combination. The
+///   literal substrings "loses all other card types" never appear contiguously
+///   in the Oxford-comma form, so whole-phrase `tag()` arms would be dead code.
+///   None of the four tags share a prefix, so `alt` ordering carries no hazard.
+/// * "this ability" — CR 113.10's singular self-reference (the thirteen Licids;
+///   Great Fang Chroniclers once its ", then" tail is chunked). CR 113.10: "An
+///   effect that removes an ability will state that the object 'loses' that
+///   ability." Disjoint from the "all " head, so the two arms cannot shadow
+///   each other.
+///
+/// "has/have no abilities" (Xu-Ifit, Osteoharmonist) is the "has" form of the
+/// same ability removal and yields `LossMember::Abilities`.
 pub(crate) fn parse_loss_enumeration(input: &str) -> OracleResult<'_, Vec<LossMember>> {
     alt((
         preceded(
+            alt((tag("loses "), tag("lose "))),
             alt((
-                tag("loses all other "),
-                tag("lose all other "),
-                tag("loses all "),
-                tag("lose all "),
+                preceded(
+                    alt((tag("all other "), tag("all "))),
+                    separated_list1(
+                        // Oxford-comma tolerant: longest separator first so ", and "
+                        // is not pre-consumed by ", ".
+                        alt((tag(", and "), tag(" and "), tag(", "))),
+                        alt((
+                            value(LossMember::Abilities, tag("abilities")),
+                            value(LossMember::CardTypes, tag("card types")),
+                            value(LossMember::CreatureTypes, tag("creature types")),
+                            value(LossMember::LandTypes, tag("land types")),
+                        )),
+                    ),
+                ),
+                // CR 113.10 + CR 602.1: the singular form names the one printed
+                // activated ability the clause belongs to, not a category.
+                value(vec![LossMember::ThisAbility], tag("this ability")),
             )),
-            separated_list1(
-                // Oxford-comma tolerant: longest separator first so ", and "
-                // is not pre-consumed by ", ".
-                alt((tag(", and "), tag(" and "), tag(", "))),
-                alt((
-                    value(LossMember::Abilities, tag("abilities")),
-                    value(LossMember::CardTypes, tag("card types")),
-                    value(LossMember::CreatureTypes, tag("creature types")),
-                    value(LossMember::LandTypes, tag("land types")),
-                )),
-            ),
         ),
         value(vec![LossMember::Abilities], parse_has_no_abilities),
     ))
@@ -2804,10 +2895,12 @@ pub(crate) fn nth_qualified_spell_condition(
 /// is emitted with `affected = SelfRef` and `active_zones = self_spell_cost_mod_active_zones()`
 /// instead of the default battlefield scope.
 pub(crate) fn parse_self_spell_cost_subject(lower: &str) -> Option<()> {
-    nom_on_lower(lower, lower, |i| {
-        value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(i)
-    })
-    .map(|_| ())
+    nom_on_lower(lower, lower, self_spell_cost_subject).map(|_| ())
+}
+
+/// The subject [`parse_self_spell_cost_subject`] detects, as a combinator.
+pub(crate) fn self_spell_cost_subject(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(input)
 }
 
 pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetFilter> {
@@ -2827,6 +2920,21 @@ pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetF
         return None;
     }
 
+    // CR 109.2 + CR 109.2b: "a creature spell" is a spell on the stack.
+    let target_filter = scope_target_spell_phrase(target_filter, target_text);
+    // CR 109.2: "a creature card" is a card, not a permanent.
+    let names_card = pair(
+        nom_target::parse_type_phrase,
+        tag::<_, _, OracleError<'_>>(" card"),
+    )
+    .parse(target_text)
+    .is_ok();
+    let target_filter = if names_card {
+        with_card_qualifier(target_filter)
+    } else {
+        target_filter
+    };
+
     Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
         FilterProp::Targets {
             filter: Box::new(target_filter),
@@ -2834,44 +2942,91 @@ pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetF
     ])))
 }
 
-pub(crate) fn parse_cost_modifier_target_filter(lower: &str) -> Option<TargetFilter> {
+/// CR 115.9b + CR 601.2f: the "that target[s] <X>" clause in the subject of a
+/// spell cost modifier.
+pub(crate) enum CostModifierTargetClause {
+    /// The subject has no target clause.
+    Absent,
+    /// The spells the clause restricts the modifier to.
+    Restricts(TargetFilter),
+    /// A clause the typed surface cannot carry; the caller fails closed.
+    Unparsed,
+}
+
+/// CR 115.9b + CR 601.2f: read the target clause before the cost verb. A clause
+/// that is not read whole is `Unparsed`: dropping it would change the cost of
+/// every spell in the modifier's scope.
+pub(crate) fn parse_cost_modifier_target_clause(lower: &str) -> CostModifierTargetClause {
+    let Ok((_, subject)) = take_until::<_, _, OracleError<'_>>(" cost").parse(lower) else {
+        return CostModifierTargetClause::Absent;
+    };
+    let Ok((clause, _)) = take_until::<_, _, OracleError<'_>>(" that target").parse(subject) else {
+        return CostModifierTargetClause::Absent;
+    };
+    match parse_cost_modifier_target_property(clause) {
+        Some(property) => CostModifierTargetClause::Restricts(TargetFilter::Typed(
+            TypedFilter::card().properties(vec![property]),
+        )),
+        None => CostModifierTargetClause::Unparsed,
+    }
+}
+
+/// CR 115.9b: the target property of a whole " that target[s] <X>" clause.
+fn parse_cost_modifier_target_property(clause: &str) -> Option<FilterProp> {
+    if let Some(filter) = parse_cost_modifier_targeted_filter(clause) {
+        return Some(FilterProp::Targets {
+            filter: Box::new(filter),
+        });
+    }
+    // The shared relative-clause grammar, accepted only for one target property
+    // that consumes the whole clause.
+    let (properties, consumed) = parse_that_clause_suffix(clause, None)?;
+    if consumed != clause.len() {
+        return None;
+    }
+    let [property] = <[FilterProp; 1]>::try_from(properties).ok()?;
+    let restricts = matches!(
+        &property,
+        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter }
+            if **filter != TargetFilter::Any
+    );
+    restricts.then_some(property)
+}
+
+/// CR 115.9b: the single thing a " that target[s] <X>" clause names.
+fn parse_cost_modifier_targeted_filter(clause: &str) -> Option<TargetFilter> {
     type VE<'a> = OracleError<'a>;
 
-    let (input, _) = take_until::<_, _, VE>(" that target").parse(lower).ok()?;
-    let (input, _) = tag::<_, _, VE>(" that target").parse(input).ok()?;
+    let (input, _) = tag::<_, _, VE>(" that target").parse(clause).ok()?;
     let (input, _) = opt(tag::<_, _, VE>("s")).parse(input).ok()?;
     let (input, _) = tag::<_, _, VE>(" ").parse(input).ok()?;
-    let (input, _) = opt(alt((
+    let (target_text, _) = opt(alt((
         tag::<_, _, VE>("one or more "),
         tag("a "),
         tag("an "),
     )))
     .parse(input)
     .ok()?;
-    let (_, target_text) = take_until::<_, _, VE>(" cost").parse(input).ok()?;
 
     let target_text = target_text.trim();
-    let target_filter = if matches!(
+    if matches!(
         target_text,
         "this creature" | "this permanent" | "this card" | "~" | "itself"
     ) {
-        Some(TargetFilter::SelfRef)
-    } else {
-        parse_commander_subject_filter(target_text).or_else(|| {
+        return Some(TargetFilter::SelfRef);
+    }
+    parse_commander_subject_filter(target_text)
+        .or_else(|| {
             let (filter, remainder) = parse_type_phrase_folding(target_text);
-            if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
-                Some(filter)
-            } else {
-                None
-            }
+            (remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any)).then_some(filter)
         })
-    }?;
-
-    Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
-        FilterProp::Targets {
-            filter: Box::new(target_filter),
-        },
-    ])))
+        .or_else(|| {
+            // CR 303.4b + CR 303.4m: the player the source is attached to.
+            all_consuming(tag::<_, _, VE>("enchanted player"))
+                .parse(target_text)
+                .ok()
+                .map(|_| TargetFilter::AttachedTo)
+        })
 }
 
 pub(crate) fn strip_cost_modifier_target_clause(prefix: &str) -> &str {

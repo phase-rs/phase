@@ -18,7 +18,7 @@ use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::{record_extremum_reads, without_extremum_reads};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{
-    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Repetition,
+    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Library, Repetition,
 };
 use crate::game::play_trace::PeriodReach;
 use crate::game::stack::OccurrenceTally;
@@ -443,7 +443,7 @@ pub(crate) fn apply_slice_settling(
     }
 }
 
-/// CR 732.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
+/// CR 733.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
 /// applying their advanced journal slices, from the frame its last measured repetition ended at,
 /// settling as the delta's [`CertifiedDelta::settles`] says.
 pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<(), BatchRefusal> {
@@ -468,7 +468,7 @@ pub(crate) fn commit(
     }
 }
 
-/// CR 732.1b: whether folding reproduces committing each repetition, over
+/// CR 733.1b: whether folding reproduces committing each repetition, over
 /// [`FOLD_CHECK_REPETITIONS`] repetitions from `start`; run once per commit that may fold.
 pub(crate) fn folds_like_commit(delta: &CertifiedDelta, start: &GameState) -> bool {
     let mut committed = start.clone();
@@ -484,7 +484,7 @@ pub(crate) fn folds_like_commit(delta: &CertifiedDelta, start: &GameState) -> bo
         && repetition_states_equal(&committed, &folded)
 }
 
-/// CR 732.1b: commits `k` repetitions, the first and last applied and committed and the `k - 2`
+/// CR 733.1b: commits `k` repetitions, the first and last applied and committed and the `k - 2`
 /// between folded.
 fn commit_folded(
     state: &mut GameState,
@@ -579,7 +579,7 @@ fn fold_role(command: &ResolvedRulesCommand) -> FoldRole {
     }
 }
 
-/// CR 732.1b: folds the `skipped` repetitions after the one `advancing` last applied, whose
+/// CR 733.1b: folds the `skipped` repetitions after the one `advancing` last applied, whose
 /// retirement kept `kept`: each folded repetition's kept records re-appended, the summed amounts
 /// applied once, and the cursors, marks and advance moved past them.
 fn fold(
@@ -761,7 +761,7 @@ fn apply_summed(
                         .and_then(|sum| u32::try_from(sum).ok())
                         .ok_or(REFUSED)?;
                     let command = Summed::Tally {
-                        tally: *tally,
+                        tally: tally.clone(),
                         by,
                         change: *change,
                         cause: x.cause,
@@ -853,8 +853,8 @@ impl Summed {
                 cause,
             } => ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
                 edit: ResolvedLedgerEdit::TurnTally {
+                    expected_old: super::ledger::turn_tally_count(state, &tally),
                     tally,
-                    expected_old: super::ledger::turn_tally_count(state, tally),
                     by,
                     change,
                 },
@@ -940,7 +940,7 @@ fn apply_each(
     Ok(())
 }
 
-/// CR 732.1b: an applied repetition that recorded from journal position `journal_start` keeps only
+/// CR 733.1b: an applied repetition that recorded from journal position `journal_start` keeps only
 /// the entries read after it, as a take keeps of each repetition it commits.
 pub(crate) fn commit_applied(state: &mut GameState, journal_start: usize) {
     state.retire_repetition_journal(journal_start);
@@ -1045,6 +1045,9 @@ pub(crate) struct Performance {
     pub(crate) repetitions: u32,
     /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
     pub(crate) departures: Vec<PredictedDeparture>,
+    /// The charged seat's library after each repetition from the performance's start,
+    /// while its count recorded every one.
+    pub(crate) libraries: Vec<u32>,
     /// How the last repetition attempted ended; `CameRound` when the count was reached.
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
@@ -1145,11 +1148,11 @@ pub(crate) enum Reached<'s> {
 pub(crate) enum Reads {
     /// Every frame it materializes.
     Frames,
-    /// CR 732.1b: only how far the rest reaches.
+    /// CR 733.1b: only how far the rest reaches.
     Count,
 }
 
-/// CR 732.1b: whether a performance may determine repetitions without performing them.
+/// CR 733.1b: whether a performance may determine repetitions without performing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Schedule {
     /// Each segment is measured, and a certified one applied in closed form.
@@ -1182,7 +1185,7 @@ struct Performing<'p, 'a> {
 impl Performing<'_, '_> {
     /// Performs the next repetition; whether another may follow.
     fn one(&mut self, state: &mut GameState) -> bool {
-        let index = self.count.repetitions;
+        let index = self.count.repetitions();
         if let Some(record) = self.record.as_deref_mut() {
             record.append(&mut self.last_events);
         }
@@ -1271,17 +1274,24 @@ impl Performing<'_, '_> {
     /// [`Performing::one`], noting the repetition it performed in `last` as the next one's
     /// predecessor.
     fn one_after(&mut self, state: &mut GameState, last: &mut Option<Predecessor>) -> bool {
-        let start = Footprint::of(state, self.count.repetitions);
+        let start = Footprint::of(state, self.count.repetitions());
         let more = self.one(state);
         *last = Predecessor::of(start, state);
         more
     }
 
-    /// Counts `k` repetitions applied from `start`, the frame before them, which `orders` trigger
-    /// orders had reached, to `state`.
-    fn applied(&mut self, k: u32, start: Option<GameState>, orders: usize, state: &GameState) {
-        let from = self.count.repetitions;
-        self.count.repetitions += k;
+    /// Counts `k` repetitions `delta` applied from `start`, the frame before them, which `orders`
+    /// trigger orders had reached, to `state`.
+    fn applied(
+        &mut self,
+        k: u32,
+        delta: &CertifiedDelta,
+        start: Option<GameState>,
+        orders: usize,
+        state: &GameState,
+    ) {
+        let from = self.count.repetitions();
+        self.count.advance(k, Library::Law(delta));
         if let Some(start) = start {
             self.show(Reached::Applied {
                 from,
@@ -1329,7 +1339,7 @@ fn charged_horizon(
         .map_or(MAX_SHORTCUT_CYCLES, |j| j - 1)
 }
 
-/// CR 732.1b + CR 732.2c: performs `until` repetitions of `repetition` from `state`, the frame
+/// CR 733.1b + CR 733.2c: performs `until` repetitions of `repetition` from `state`, the frame
 /// after `start` of them, reaching what performing each would reach. Each segment's first two
 /// repetitions are performed and measured; a segment whose first measured window refuses with no
 /// breakpoint slides once, and stays performed repetition by repetition only when the slid window
@@ -1354,7 +1364,7 @@ pub(crate) fn perform(
     )
 }
 
-/// CR 732.1b: [`perform`] on `schedule`, showing `observe` every frame the performance
+/// CR 733.1b: [`perform`] on `schedule`, showing `observe` every frame the performance
 /// materializes and no other; while `observe` reads only the count, a certified rest is counted as
 /// a holder-view performance's is.
 pub(crate) fn perform_observed<'p>(
@@ -1366,7 +1376,7 @@ pub(crate) fn perform_observed<'p>(
     schedule: Schedule,
     observe: Option<Observer<'p>>,
 ) -> Performance {
-    // CR 732.2a: a target pin is the only declared choice that reads the repetition index.
+    // CR 733.2a: a target pin is the only declared choice that reads the repetition index.
     let boundaries = match repetition.declared {
         Some(template)
             if template
@@ -1386,19 +1396,18 @@ pub(crate) fn perform_observed<'p>(
     let left = |count: &Count| {
         until
             .allows(start, &count.departures)
-            .saturating_sub(count.repetitions - start)
+            .saturating_sub(count.repetitions() - start)
     };
     let mut run = Performing {
         repetition,
-        count: Count {
-            repetitions: start,
-            departures: Vec::new(),
-            charge: repetition.charge.map(|(seat, charged)| Charge {
+        count: Count::new(
+            start,
+            repetition.charge.map(|(seat, charged)| Charge {
                 seat,
                 charged,
                 rate: (0, 0),
             }),
-        },
+        ),
         last: CycleEnd::CameRound,
         last_events: Vec::new(),
         charges: [0, 0],
@@ -1416,7 +1425,7 @@ pub(crate) fn perform_observed<'p>(
         revealed: false,
     };
     let mut batching = run.may_batch;
-    // CR 732.2a: the random loop's measured repetitions, grouped by their draws, across segments.
+    // CR 733.2a: the random loop's measured repetitions, grouped by their draws, across segments.
     let mut groups = Groups::default();
     let mut last: Option<Predecessor> = None;
     'segments: loop {
@@ -1426,14 +1435,14 @@ pub(crate) fn perform_observed<'p>(
         }
         if !batching
             || to_go <= 2
-            || near_boundary(run.count.repetitions)
+            || near_boundary(run.count.repetitions())
             || performs_every_repetition()
         {
             let revealed_before = run.revealed;
             if !run.one_after(state, &mut last) {
                 break;
             }
-            // CR 732.1b + CR 401.2: once a repetition shows its holder nothing after one that
+            // CR 733.1b + CR 401.2: once a repetition shows its holder nothing after one that
             // did, the repetitions are again determined without performing them.
             if !batching && run.may_batch && revealed_before && !run.revealed {
                 batching = true;
@@ -1442,7 +1451,7 @@ pub(crate) fn perform_observed<'p>(
         }
         let delta = match groups.resume(state, repetition.orders_applied(), last.as_ref()) {
             GroupAnswer::Certified(delta) => delta,
-            // CR 732.1b: a group whose second member does not certify ends batching.
+            // CR 733.1b: a group whose second member does not certify ends batching.
             GroupAnswer::Refused => {
                 batching = false;
                 continue;
@@ -1476,7 +1485,7 @@ pub(crate) fn perform_observed<'p>(
                     let mut learning = false;
                     if reads == [false, false] {
                         let answer = if draws_between(&s0, state) {
-                            groups.measure([&s0, &s1, state], orders, run.count.repetitions - 2)
+                            groups.measure([&s0, &s1, state], orders, run.count.repetitions() - 2)
                         } else {
                             certify(
                                 [&s0, &s1, state],
@@ -1486,7 +1495,7 @@ pub(crate) fn perform_observed<'p>(
                             .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
                         };
                         match answer {
-                            // CR 732.2a: a multiplying law counts a period only over its offer's own
+                            // CR 733.2a: a multiplying law counts a period only over its offer's own
                             // pair, so one met here is applied only where the count left is within
                             // the object ceiling's count from the pair's first repetition.
                             GroupAnswer::Certified(delta)
@@ -1512,14 +1521,14 @@ pub(crate) fn perform_observed<'p>(
                     {
                         continue 'segments;
                     }
-                    // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so
+                    // CR 733.1b: a refused window may open on a lead-in the loop did not mint, so
                     // the segment slides once to the window one repetition later, where one more
                     // repetition, a stretch and the performed last one still fit before the count
                     // and any boundary. A window still learning its groups slides on, each slide
                     // feeding one more member.
                     if (slid && !learning)
                         || left(&run.count) < 3
-                        || near_boundary(run.count.repetitions - 1)
+                        || near_boundary(run.count.repetitions() - 1)
                     {
                         batching = false;
                         continue 'segments;
@@ -1537,13 +1546,13 @@ pub(crate) fn perform_observed<'p>(
         };
         run.measure_rate();
         let (first, growth) = delta.budget();
-        let next = run.count.repetitions;
+        let next = run.count.repetitions();
         let to_boundary = boundaries.as_ref().map_or(0, |set| {
             set.range(next..)
                 .next()
                 .map_or(u32::MAX, |boundary| boundary - next)
         });
-        // CR 732.1b: a holder-view performance reads only its count and its ending, so the
+        // CR 733.1b: a holder-view performance reads only its count and its ending, so the
         // repetitions left, when no crossing, departure or boundary lies in them and they fit the
         // budget, are counted without performing them; so are they for a consumer reading only
         // the count.
@@ -1553,8 +1562,8 @@ pub(crate) fn perform_observed<'p>(
                 && rest <= repetition_budget(state, first, growth, delta.object_law())
                 && first_breakpoint(&delta, state, rest).is_none()
             {
-                let from = run.count.repetitions;
-                run.count.repetitions += rest;
+                let from = run.count.repetitions();
+                run.count.advance(rest, Library::Law(&delta));
                 run.show(Reached::Counted {
                     from,
                     to: from + rest,
@@ -1573,7 +1582,7 @@ pub(crate) fn perform_observed<'p>(
         let orders = repetition.orders_applied();
         let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
-            // CR 732.2a: a member that cannot be re-based for any reason but its key or a
+            // CR 733.2a: a member that cannot be re-based for any reason but its key or a
             // crossing ends batching once the members before it apply.
             Batched::Ended(k) => {
                 batching = false;
@@ -1585,7 +1594,7 @@ pub(crate) fn perform_observed<'p>(
             }
         };
         if k >= 1 {
-            run.applied(k, start, orders, state);
+            run.applied(k, &delta, start, orders, state);
         }
         // An occurrence the delta has no template for is measured where it lies.
         if opens_window(&delta, state) {
@@ -1607,9 +1616,12 @@ pub(crate) fn perform_observed<'p>(
     if let (Some(record), true) = (record, last.performed()) {
         record.extend(last_events.iter().cloned());
     }
+    let repetitions = count.repetitions() - start;
+    let (departures, libraries) = count.into_record();
     Performance {
-        repetitions: count.repetitions - start,
-        departures: count.departures,
+        repetitions,
+        departures,
+        libraries,
         last,
         last_events,
         started,

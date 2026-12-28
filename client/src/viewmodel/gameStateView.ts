@@ -346,9 +346,9 @@ export function getWaitingForClickTargetRefs(
     }
     case "RetargetChoice":
       // CR 115.7: a single-target retarget (Bolt Bend, Misdirection) is answered by a
-      // board/HUD click. An `All`-scope retarget keeps RetargetChoiceModal, whose
-      // confirm button needs pointer events, and the engine has no `ChooseTarget`
-      // arm for it — so it is not a click prompt at all.
+      // board/HUD click. An `All`- or `ForcedTo`-scope retarget keeps
+      // RetargetChoiceModal, whose confirm button needs pointer events, and the
+      // engine has no `ChooseTarget` arm for it — so it is not a click prompt at all.
       return waitingFor.data.scope.type === "Single"
         ? waitingFor.data.legal_new_targets
         : null;
@@ -383,7 +383,7 @@ export function getWaitingForClickTargetRefs(
  * Pair it with `useCanActForWaitingState()` at the call site: this function says
  * WHICH players are legal, the hook says WHETHER this client may answer. The two
  * resolve different seats on purpose — the hook against the real seat, the
- * membership test against the rendered seat — and under a CR 723 turn-control
+ * membership test against the rendered seat — and under a CR 724 turn-control
  * effect those differ. See `usePerspectivePlayerId`.
  */
 export function getWaitingForPlayerChoiceIds(
@@ -1057,7 +1057,7 @@ export function buildPlayerBattlefieldView(
       (id): id is ObjectId => id != null,
     ),
   );
-  // CR 732.2a: engine-authored ∞-pile membership (accepted object-growth loop).
+  // CR 733.2a: engine-authored ∞-pile membership (accepted object-growth loop).
   // Read exactly like ring_bearer — the adapter attaches `derived` onto gameState.
   const unboundedPileIds = new Set(gameState.derived?.unbounded_pile ?? []);
   // CR 122.1: the engine's complete counter-display projection is part of the group IDENTITY —

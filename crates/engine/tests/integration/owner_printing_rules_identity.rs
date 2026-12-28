@@ -49,7 +49,7 @@
 //! of the measured resolver time. The measured single-token runs produced four events per
 //! member. WASM timing and other admitted event-volume shapes were not measured.
 //!
-//! Casting reversal (CR 733.1 + CR 104.4b): the descriptor keeps a restoration list (the exact
+//! Casting reversal (CR 734.1 + CR 104.4b): the descriptor keeps a restoration list (the exact
 //! inverse, printing included, the only list a cancel applies) and a comparison list (the
 //! inverse of the rules projection), recorded together at every capture point; two states
 //! whose reversals differ only in display-only data are the same state, a descriptor saved
@@ -137,9 +137,8 @@ fn arm_committed_session(state: &mut GameState) {
 }
 
 /// CR 603.2c + CR 119.3: five tokens enter under Bogwater Lumaret, so five identical
-/// "you gain 1 life" triggers resolve as one batch. Each gain is one occurrence of the same
-/// typed event (the reported totals 21..25 are display-only), so the batch must claim them
-/// as ordinals 0..4 and the caller's checkpoint must consume every one.
+/// "you gain 1 life" triggers resolve as one batch. First and Later are distinct,
+/// while the reported totals of the four later gains are display-only.
 #[test]
 fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
     let mut scenario = GameScenario::new();
@@ -219,8 +218,8 @@ fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
             .filter(|claim| matches!(claim.event, GameEvent::LifeChanged { .. }))
             .map(|claim| claim.occurrence)
             .collect::<Vec<_>>(),
-        (0..TOKEN_COUNT).collect::<Vec<_>>(),
-        "the five gains are five occurrences of one event"
+        [0, 0, 1, 2, 3],
+        "the first gain and the four later gains have independent ordinals"
     );
 }
 
@@ -536,7 +535,7 @@ fn face_down_under_tax(players: u8, code: &str) -> (GameRunner, ObjectId, Vec<Ob
     (runner, morph, lands)
 }
 
-/// CR 733.1: a cancelled cast returns the card to hand face up, with its real name and the
+/// CR 734.1: a cancelled cast returns the card to hand face up, with its real name and the
 /// printing it held before the cast, inner values included.
 fn assert_cancelled_with_printing(runner: &GameRunner, morph: ObjectId, code: &str) {
     let object = &runner.state().objects[&morph];
@@ -641,7 +640,7 @@ fn a_rules_difference_in_the_casting_reversal_still_separates_states() {
     );
 }
 
-/// CR 733.1 + CR 104.4b: a second payment folds the prior inverse into both lists, so the
+/// CR 734.1 + CR 104.4b: a second payment folds the prior inverse into both lists, so the
 /// identity stays printing-free and a cancel still restores the printing exactly.
 #[test]
 fn a_later_payment_folds_both_lists_and_cancel_restores_the_printing() {
@@ -703,7 +702,7 @@ fn a_later_payment_folds_both_lists_and_cancel_restores_the_printing() {
     assert_cancelled_with_printing(&b, morph, "SBBB");
 }
 
-/// CR 733.1 + CR 800.4a: a third player's concession is rebased into both lists, and cancelling
+/// CR 734.1 + CR 800.4a: a third player's concession is rebased into both lists, and cancelling
 /// the spell neither restores that player nor loses the printing.
 #[test]
 fn a_concession_rebases_both_lists_and_cancel_keeps_it() {
@@ -818,7 +817,7 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
     );
 }
 
-/// CR 733.1: a cost that moves a printed card (an ordinary move, not a concealment) is
+/// CR 734.1: a cost that moves a printed card (an ordinary move, not a concealment) is
 /// restored exactly: the card returns to hand with its printing, its zone-change record is
 /// gone, and the hand is as it was.
 #[test]
@@ -875,7 +874,7 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
     assert_eq!(
         object.zone,
         Zone::Hand,
-        "CR 733.1: the discarded card is back"
+        "CR 734.1: the discarded card is back"
     );
     assert_eq!(set_code(runner.state(), fodder).as_deref(), Some("STAA"));
     assert_eq!(
@@ -896,7 +895,7 @@ fn cancelling_a_discard_paid_cast_returns_the_printed_card_exactly() {
     ));
 }
 
-/// CR 733.1 + CR 104.4b: a persisted state keeps both lists on the raw and the trusted decode
+/// CR 734.1 + CR 104.4b: a persisted state keeps both lists on the raw and the trusted decode
 /// paths, still compares by the identity, and a reloaded cancel restores the printing.
 #[test]
 fn a_reloaded_reversal_keeps_both_lists_and_compares_the_same() {
@@ -939,7 +938,7 @@ fn a_reloaded_reversal_keeps_both_lists_and_compares_the_same() {
     }
 }
 
-/// CR 733.1: a descriptor saved before the comparison list existed compares by its restoration
+/// CR 734.1: a descriptor saved before the comparison list existed compares by its restoration
 /// list, never equals a new descriptor, gains no comparison list through a payment or a
 /// concession, and still cancels exactly.
 #[test]
@@ -2477,6 +2476,9 @@ fn prompt_identity_canonicalizes_both_combat_maps_and_keeps_requirement_sources(
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: Some(targets.into_iter().collect::<HashMap<_, _>>()),
             attacker_constraints: constraints.into_iter().collect(),

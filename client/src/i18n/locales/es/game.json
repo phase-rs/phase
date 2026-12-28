@@ -6,7 +6,8 @@
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
   "animation": {
-    "hiddenCard": "Carta oculta"
+    "hiddenCard": "Carta oculta",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
@@ -1644,6 +1645,8 @@
       "subtitleUpTo_other": "Selecciona hasta {{count}} cartas para poner {{destination}}",
       "subtitleManaValueUpTo_one": "Selecciona hasta {{count}} carta con un valor de maná total de {{value}} o menos para poner {{destination}}",
       "subtitleManaValueUpTo_other": "Selecciona hasta {{count}} cartas con un valor de maná total de {{value}} o menos para poner {{destination}}",
+      "subtitleMatchUpTo_one": "Elige hasta {{count}} carta, una por cada descripción indicada",
+      "subtitleMatchUpTo_other": "Elige hasta {{count}} cartas, una por cada descripción indicada",
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
@@ -1710,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Elegir del banquillo",
+      "titleRevealed": "Elegir entre cartas reveladas",
       "subtitleExact": "Elige {{count}}",
-      "subtitleUpTo": "Elige hasta {{count}}"
+      "subtitleUpTo": "Elige hasta {{count}}",
+      "subtitleDifferentNames": "Elige {{count}} con nombres diferentes",
+      "subtitleUpToDifferentNames": "Elige hasta {{count}} con nombres diferentes"
     },
     "chooseFromZone": {
       "title": "Elegir cartas",
@@ -2077,8 +2083,8 @@
     },
     "revealUntilBottom": {
       "title": "Pon el resto en el fondo",
-      "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
-      "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
+      "subtitle_one": "Pon {{count}} carta en el fondo de tu biblioteca",
+      "subtitle_other": "Pon {{count}} cartas en el fondo de tu biblioteca en cualquier orden",
       "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
     },
     "libraryArrangement": {
@@ -2306,6 +2312,62 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "choose": "Elige un coste",
+    "cast": {
+      "mana": "Usar el coste de maná",
+      "decline": "Rechazar este coste",
+      "base": "Usar el coste de {{cost}}",
+      "waive": "Lanzar sin pagar su coste de maná",
+      "other": "Usar el coste alternativo",
+      "energy": "Pagar {{amount}} de energía",
+      "evidence": "Reunir pruebas {{amount}}",
+      "life_one": "Pagar {{count}} vida",
+      "life_few": "Pagar {{count}} vidas",
+      "life_many": "Pagar {{count}} vidas",
+      "life_other": "Pagar {{count}} vidas",
+      "color": {
+        "one": {
+          "White": "blanca",
+          "Blue": "azul",
+          "Black": "negra",
+          "Red": "roja",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "blancas",
+          "Blue": "azules",
+          "Black": "negras",
+          "Red": "rojas",
+          "Green": "verdes"
+        }
+      },
+      "you": {
+        "title": "¿Cómo lanzarás {{spell}}?",
+        "one": "Exiliar una carta {{color}} de tu mano",
+        "oneLife_one": "Pagar {{count}} vida y exiliar una carta {{color}} de tu mano",
+        "oneLife_few": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "oneLife_many": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "oneLife_other": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "two": "Exiliar dos cartas {{color}} de tu mano",
+        "twoLife_one": "Pagar {{count}} vida y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_few": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_many": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_other": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano"
+      },
+      "player": {
+        "title": "¿Cómo lanzará {{player}} {{spell}}?",
+        "one": "Exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_one": "Pagar {{count}} vida y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_few": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_many": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_other": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "two": "Exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_one": "Pagar {{count}} vida y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_few": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_many": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_other": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}"
+      }
+    },
     "offspring": {
       "question": "¿Pagar el coste de cría de {{cost}}?",
       "pay": "Pagar cría",
@@ -2731,6 +2793,60 @@
     "keep": "No descartar una tierra"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "¿Pagar {{cost}} para robar una carta?",
+    "payDrawQuestion_few": "¿Pagar {{cost}} para robar {{count}} cartas?",
+    "payDrawQuestion_many": "¿Pagar {{cost}} para robar {{count}} cartas?",
+    "payDrawQuestion_other": "¿Pagar {{cost}} para robar {{count}} cartas?",
+    "payDrawPlayerQuestion_one": "¿Hacer que {{player}} pague {{cost}} para robar una carta?",
+    "payDrawPlayerQuestion_few": "¿Hacer que {{player}} pague {{cost}} para robar {{count}} cartas?",
+    "payDrawPlayerQuestion_many": "¿Hacer que {{player}} pague {{cost}} para robar {{count}} cartas?",
+    "payDrawPlayerQuestion_other": "¿Hacer que {{player}} pague {{cost}} para robar {{count}} cartas?",
+    "payDraw_one": "Pagar {{cost}} para robar una carta",
+    "payDraw_few": "Pagar {{cost}} para robar {{count}} cartas",
+    "payDraw_many": "Pagar {{cost}} para robar {{count}} cartas",
+    "payDraw_other": "Pagar {{cost}} para robar {{count}} cartas",
+    "payDrawPlayer_one": "Hacer que {{player}} pague {{cost}} para robar una carta",
+    "payDrawPlayer_few": "Hacer que {{player}} pague {{cost}} para robar {{count}} cartas",
+    "payDrawPlayer_many": "Hacer que {{player}} pague {{cost}} para robar {{count}} cartas",
+    "payDrawPlayer_other": "Hacer que {{player}} pague {{cost}} para robar {{count}} cartas",
+    "payGainQuestion_one": "¿Pagar {{cost}} para ganar {{count}} vida?",
+    "payGainQuestion_few": "¿Pagar {{cost}} para ganar {{count}} vidas?",
+    "payGainQuestion_many": "¿Pagar {{cost}} para ganar {{count}} vidas?",
+    "payGainQuestion_other": "¿Pagar {{cost}} para ganar {{count}} vidas?",
+    "payGainPlayerQuestion_one": "¿Hacer que {{player}} pague {{cost}} para ganar {{count}} vida?",
+    "payGainPlayerQuestion_few": "¿Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas?",
+    "payGainPlayerQuestion_many": "¿Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas?",
+    "payGainPlayerQuestion_other": "¿Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas?",
+    "payGain_one": "Pagar {{cost}} para ganar {{count}} vida",
+    "payGain_few": "Pagar {{cost}} para ganar {{count}} vidas",
+    "payGain_many": "Pagar {{cost}} para ganar {{count}} vidas",
+    "payGain_other": "Pagar {{cost}} para ganar {{count}} vidas",
+    "payGainPlayer_one": "Hacer que {{player}} pague {{cost}} para ganar {{count}} vida",
+    "payGainPlayer_few": "Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas",
+    "payGainPlayer_many": "Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas",
+    "payGainPlayer_other": "Hacer que {{player}} pague {{cost}} para ganar {{count}} vidas",
+    "payUntapQuestion": "¿Pagar {{cost}} para enderezar {{source}}?",
+    "payUntapPlayerQuestion": "¿Hacer que {{player}} pague {{cost}} para enderezar {{source}}?",
+    "payUntap": "Pagar {{cost}} para enderezar {{source}}",
+    "payUntapPlayer": "Hacer que {{player}} pague {{cost}} para enderezar {{source}}",
+    "payTransformQuestion": "¿Pagar {{cost}} para transformar {{source}}?",
+    "payTransformPlayerQuestion": "¿Hacer que {{player}} pague {{cost}} para transformar {{source}}?",
+    "payTransform": "Pagar {{cost}} para transformar {{source}}",
+    "payTransformPlayer": "Hacer que {{player}} pague {{cost}} para transformar {{source}}",
+    "createTreasure_one": "Crear una ficha de Tesoro",
+    "createTreasure_few": "Crear {{count}} fichas de Tesoro",
+    "createTreasure_many": "Crear {{count}} fichas de Tesoro",
+    "createTreasure_other": "Crear {{count}} fichas de Tesoro",
+    "letCreateTreasure_one": "Dejar que {{player}} cree una ficha de Tesoro",
+    "letCreateTreasure_few": "Dejar que {{player}} cree {{count}} fichas de Tesoro",
+    "letCreateTreasure_many": "Dejar que {{player}} cree {{count}} fichas de Tesoro",
+    "letCreateTreasure_other": "Dejar que {{player}} cree {{count}} fichas de Tesoro",
+    "payQuestion": "¿Pagar {{cost}}?",
+    "payPlayerQuestion": "¿Hacer que {{player}} pague {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "No pagar",
+    "payPlayer": "Hacer que {{player}} pague {{cost}}",
+    "declinePlayer": "Hacer que {{player}} rechace el pago",
     "step": {
       "lookAtTop_one": "Mirar {{count}} carta",
       "lookAtTop_few": "Mirar {{count}} cartas",
@@ -2911,9 +3027,12 @@
     "title": "Cambiar objetivo",
     "scopeSingle": "Elige un nuevo objetivo para el hechizo",
     "scopeMulti": "Elige nuevos objetivos para el hechizo",
+    "scopeNamed": "Elige un objetivo para cambiarlo a {{target}}",
     "subtitle": "{{scope}}. Actual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Nuevo objetivo",
+    "badgeReplaced": "Cambia a {{target}}",
+    "positionLabel": "Objetivo {{index}}",
     "slotLabel": "Objetivo {{index}}: {{current}} → {{chosen}}",
     "unselected": "sin cambios",
     "keep": "Conservar"
@@ -3026,6 +3145,7 @@
   "outsideGame": {
     "fromExile": "Desde el exilio",
     "fromCompanion": "Desde el compañero",
+    "fromBasicLandSupply": "De la reserva de tierras básicas",
     "fromSideboard": "Desde el banquillo",
     "fromBoosterPack": "De un sobre de {{setCode}}",
     "fromCubeBoosterPack": "De un sobre del cube"

@@ -66,7 +66,7 @@ fn checked_name_counts<'a>(
 /// immutable: legal post-board swaps are kept in `current_main`/`current_sideboard`.
 ///
 /// The commander family is untouched: its dedicated companion is an external
-/// slot that never joins a sideboard (CR 903.5e).
+/// slot that never joins a sideboard (CR 903.5f).
 fn restore_revealed_sideboard_companions(state: &mut GameState) {
     match state.format_config.companion_slot() {
         CompanionSlot::CommanderFamily => return,
@@ -359,7 +359,7 @@ pub fn apply_trusted_match_forfeit(
     // manufacturing a game result or running the spell's remaining instructions.
     super::elimination::retire_finished_game_resolution(state);
 
-    // CR 104.1 + CR 723.1: a match forfeit does not go through
+    // CR 104.1 + CR 724.1: a match forfeit does not go through
     // `elimination::end_game`, so it ends player control itself.
     crate::game::turn_control::end_all_player_control(state);
     // A trusted match forfeit changes the delivered rules state outside the action boundary
@@ -435,7 +435,7 @@ pub fn apply_trusted_match_settlement(
     // The settlement is a terminal authority of its own, entered outside any
     // active resolver, as `apply_trusted_match_forfeit` is.
     super::elimination::retire_game_resolution(state);
-    // CR 104.1 + CR 723.1: the match is over, so player control ends with it.
+    // CR 104.1 + CR 724.1: the match is over, so player control ends with it.
     crate::game::turn_control::end_all_player_control(state);
     // Outside the action boundary: advance the clients' staleness key and
     // reconcile the prompts here, as the forfeit does.
@@ -614,7 +614,7 @@ fn restart_between_games_with_starting_player(
     // Same reason for the priority-window counter: a later window must not repeat a value this
     // session already published.
     next_state.priority_windows_opened = state.priority_windows_opened;
-    // CR 732.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
+    // CR 733.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
     // defaults Off), so adopt the match config through the single authority — a raw
     // `next_state.match_config = …` would copy the struct but leave the runtime
     // `loop_detection` flag at the default, silently dropping the opt-in for game 2/3 of
@@ -645,7 +645,7 @@ fn restart_between_games_with_starting_player(
     //
     // No CR annotation: debug capability implements no game rule (see
     // `visibility.rs` — "CR is silent; this is an out-of-game capability").
-    // In particular this is NOT covered by the CR 732.2a note above.
+    // In particular this is NOT covered by the CR 733.2a note above.
     next_state.debug_mode = state.debug_mode;
     next_state.debug_permitted = state.debug_permitted.clone();
 
@@ -669,6 +669,7 @@ fn restart_between_games_with_starting_player(
     next_state.card_db = state.card_db.clone();
     next_state.card_identity_rules = state.card_identity_rules;
     next_state.copied_card_data = state.copied_card_data;
+    next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {
@@ -965,7 +966,7 @@ mod tests {
         );
     }
 
-    /// CR 723.1: a two-seat game in a live match with one player-control effect
+    /// CR 724.1: a two-seat game in a live match with one player-control effect
     /// over the active seat. The controller is deliberately *not* the active
     /// player: a latch whose controller is the active seat routes every seat to
     /// itself and reads identically to no latch at all.
@@ -1001,12 +1002,12 @@ mod tests {
         assert_eq!(
             state.turn_decision_controller,
             Some(controller),
-            "reach guard: CR 723.1 control is live before the game ends"
+            "reach guard: CR 724.1 control is live before the game ends"
         );
         state
     }
 
-    /// CR 104.1 + CR 723.1: no player-control effect survives the game, in any of
+    /// CR 104.1 + CR 724.1: no player-control effect survives the game, in any of
     /// the places one is recorded. `clause` names what the calling row discriminates.
     fn assert_no_control_survives(state: &GameState, clause: &str) {
         assert_eq!(
@@ -1031,7 +1032,7 @@ mod tests {
         );
     }
 
-    /// CR 104.1 + CR 723.1: a match forfeit does not go through
+    /// CR 104.1 + CR 724.1: a match forfeit does not go through
     /// `elimination::end_game`, so it ends player control itself.
     #[test]
     fn a_trusted_match_forfeit_ends_player_control() {
@@ -1519,7 +1520,7 @@ mod tests {
         assert!(!matches!(choose.waiting_for, WaitingFor::GameOver { .. }));
     }
 
-    /// CR 732.2a opt-in persistence across the ENGINE between-games rebuild. A Bo3 match
+    /// CR 733.2a opt-in persistence across the ENGINE between-games rebuild. A Bo3 match
     /// created with the detector Interactive (projected onto `loop_detection` by
     /// `set_match_config`) must KEEP it Interactive after `restart_between_games_with_starting_player` builds a fresh
     /// `GameState::new` for game 2. This guards the engine `match_flow` rebuild — distinct
@@ -1571,6 +1572,9 @@ mod tests {
         state.game_number = 2;
         state.next_game_chooser = Some(PlayerId(1));
         state.sideboard_submitted.clear();
+        // A replayed older match keeps its clean-up rule in the rebuilt game (CR 400.7).
+        state.stored_face_cleanup_rules =
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace;
         state.waiting_for = WaitingFor::BetweenGamesSideboard {
             player: PlayerId(0),
             game_number: 2,
@@ -1621,6 +1625,10 @@ mod tests {
         assert_eq!(
             state.match_config.loop_detection,
             LoopDetectionMode::Interactive
+        );
+        assert_eq!(
+            state.stored_face_cleanup_rules,
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace
         );
     }
 

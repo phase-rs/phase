@@ -266,4 +266,67 @@ describe("CommanderDamage", () => {
 
     expect(screen.queryByTestId("commander-damage-1")).not.toBeInTheDocument();
   });
+
+  describe("own-seat attacker names", () => {
+    afterEach(() => {
+      useGameStore.setState({ gameMode: null });
+      useMultiplayerStore.setState({ playerNames: new Map() });
+    });
+
+    const boardWithAttacker = (gameMode: "ai" | "spectate") => {
+      const attackerCmd = buildCommanderGameObject({
+        id: 101,
+        owner: 0,
+        controller: 0,
+        name: "Isamaru, Hound of Konda",
+        power: 2, toughness: 2, base_power: 2, base_toughness: 2,
+        card_types: { core_types: ["Creature"], supertypes: ["Legendary"], subtypes: ["Dog"] },
+        mana_cost: { type: "Cost", shards: ["White"], generic: 0 }, color: ["White"], base_color: ["White"],
+      });
+      useGameStore.setState({
+        gameMode,
+        gameState: buildGameState({
+          players: [
+            buildPlayer({ id: 0, life: 40 }),
+            buildPlayer({ id: 1, life: 33 }),
+          ],
+          objects: buildObjectMap(attackerCmd),
+          next_object_id: 1000,
+          next_timestamp: 2,
+          format_config: buildCommanderFormatConfig(),
+          command_zone: [attackerCmd.id],
+          commander_damage: [{ player: 1, commander: attackerCmd.id, damage: 7 }],
+          derived: {
+            commander_damage_by_attacker: {
+              "0": [{ victim: 1, commander: attackerCmd.id, damage: 7 }],
+            },
+          },
+        }),
+      });
+    };
+
+    it("names the attacker to a watcher instead of calling seat 0 You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      boardWithAttacker("spectate");
+      render(<CommanderDamage playerId={1} />);
+
+      expect(screen.getByTitle("Commander damage from Ada: 7/21")).toBeInTheDocument();
+      expect(screen.queryByTitle(/You/)).not.toBeInTheDocument();
+    });
+
+    it("falls back to the seat name for a watcher when the attacker has no lobby name", () => {
+      boardWithAttacker("spectate");
+      render(<CommanderDamage playerId={1} />);
+
+      expect(screen.getByTitle("Commander damage from Seat 1: 7/21")).toBeInTheDocument();
+    });
+
+    it("still calls the viewer's own commander damage You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      boardWithAttacker("ai");
+      render(<CommanderDamage playerId={1} />);
+
+      expect(screen.getByTitle("Commander damage from You: 7/21")).toBeInTheDocument();
+    });
+  });
 });

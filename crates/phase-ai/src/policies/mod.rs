@@ -7,7 +7,7 @@ mod blight_value;
 mod board_development;
 mod board_wipe_telegraph;
 mod card_advantage;
-mod chalice_avoidance;
+pub(crate) mod chalice_avoidance;
 mod combat_withdrawal;
 pub(crate) mod combo_line;
 mod commander_zone_return;
@@ -90,4 +90,5 @@ pub mod tests;
 pub use registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyRegistry, PolicyVerdict, TacticalPolicy,
 };
+pub(crate) use self_bounce_target::SelfBounceTargetPolicy;
 pub(crate) use self_cost_value::payment_surplus_seeds;

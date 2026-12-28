@@ -596,7 +596,7 @@ export class DraftPodHostAdapter {
                 roomCode: hostResult.roomCode,
                 status: view ? hostStatusForView(view) : "lobby",
                 view,
-                workspaceState: view ? host.getHostWorkspaceState() : null,
+                workspaceState: view && view.status !== "Lobby" ? host.getHostWorkspaceState() : null,
                 ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
               };
               const prepared = installation.prepare(publication);

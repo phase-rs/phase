@@ -162,6 +162,9 @@ fn declare_attackers_accepts_turn_boundary_auto_pass_but_rejects_stack_empty() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: Vec::new(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -290,6 +293,9 @@ fn turn_boundary_auto_pass_submits_a_legal_empty_attacker_declaration() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -328,6 +334,9 @@ fn turn_boundary_auto_pass_does_not_bypass_must_attack() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1303,6 +1312,9 @@ fn declare_attackers_own_turn_stop_pauses_empty_attacker_submit() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1361,6 +1373,9 @@ fn declare_attackers_opponents_turns_stop_does_not_pause_on_own_turn() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2802,7 +2817,7 @@ fn own_run_above_an_opponent_entry() -> GameState {
     state
 }
 
-/// CR 117.3b + CR 117.4 + CR 732.2b: each skipped window is authorized against
+/// CR 117.3b + CR 117.4 + CR 733.2b: each skipped window is authorized against
 /// its own top. P0's standing pass covers the windows over its own entries but
 /// not the window over P1's entry, so the boundary stops before it.
 #[test]
@@ -3413,7 +3428,7 @@ fn until_stack_empty_stops_on_interactive_waiting_for() {
     );
 }
 
-/// CR 732.2: the halt helper pauses a runaway cascade to a settled Priority
+/// CR 733.2: the halt helper pauses a runaway cascade to a settled Priority
 /// for the active player, emits exactly one `ResolutionHalted` carrying the
 /// deduped+sorted stack-source ids, and resets consecutive-pass tracking.
 #[test]
@@ -3468,7 +3483,7 @@ fn emit_resolution_halt_settles_priority_and_emits_event() {
     assert_eq!(involved[0], vec![ObjectId(3), ObjectId(7)]);
 }
 
-/// CR 732.2 regression: a large but TERMINATING stack must resolve fully
+/// CR 733.2 regression: a large but TERMINATING stack must resolve fully
 /// without tripping the runaway backstop — the growth ceilings are sized
 /// far above honest wide play (a 264-deep stack is nowhere near them).
 #[test]
@@ -3573,7 +3588,7 @@ fn until_stack_empty_does_not_advance_phase_after_stack_empties() {
     ));
 }
 
-/// U-gate (CR 732.5): the loop-shortcut gate must probe EVERY living player,
+/// U-gate (CR 733.5): the loop-shortcut gate must probe EVERY living player,
 /// not just the current priority holder. Here the NON-priority player P1 holds a
 /// meaningful (non-mana activated) ability while the current holder P0 has none.
 ///
@@ -3618,6 +3633,9 @@ fn empty_attacker_set_auto_submits_without_any_auto_pass_mode() {
     let waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: Vec::new(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: Vec::new(),
         valid_attack_targets_by_attacker: Some(Default::default()),
         attacker_constraints: Default::default(),
@@ -3938,7 +3956,7 @@ fn phase_stop_hit_team_turn_membership_in_two_headed_giant() {
     );
 }
 
-/// CR 723.5 + CR 805.4a: stop scope follows the preference owner's team
+/// CR 724.5 + CR 805.4a: stop scope follows the preference owner's team
 /// turn when turn control redirects decisions to a teammate of the active
 /// player. This pins the derivation; the production-path 2HG x turn-control
 /// playthrough is explicitly out of scope (no such fixture exists).
@@ -4282,7 +4300,7 @@ fn auto_pass_parks_at_an_optional_block() {
             if !valid_blocker_ids.is_empty()));
 }
 
-/// CR 117.3d + CR 732.2b: a session another player consented to never passes
+/// CR 117.3d + CR 733.2b: a session another player consented to never passes
 /// an AutoPass window that opposing activity interrupted, and keeps the
 /// session for the holder's explicit answer. Previously consenting to the
 /// session does not acknowledge a later opposing object.
@@ -4450,13 +4468,13 @@ fn session_over_an_opposing_spell(
     state
 }
 
-/// CR 117.3d + CR 723.5: a standing Auto-pass is a full pass, so it outranks every
+/// CR 117.3d + CR 724.5: a standing Auto-pass is a full pass, so it outranks every
 /// session that would hold the seat's window over an opponent's new spell: a
 /// rechecking session, a committed session the seat does not represent (while it
 /// holds a playable ability), and the seat's own Pass turn request, whether the
 /// spell is pushed before or after the consent. Each case is shown against the
 /// same board on Fewer stops, where the session still holds the window. A legacy
-/// latch and the CR 732.2c shortcut still hold it, and Full control outranks all.
+/// latch and the CR 733.2c shortcut still hold it, and Full control outranks all.
 #[test]
 fn auto_pass_outranks_every_session_that_would_hold_its_window() {
     let drives = |state: &mut GameState| {
@@ -5554,7 +5572,7 @@ fn a_rechecking_session_never_changes_the_representatives_own_recommendation() {
     }
 }
 
-/// CR 732.2c: the replay-hold clause itself. While a shortcut transcript is being
+/// CR 733.2c: the replay-hold clause itself. While a shortcut transcript is being
 /// materialized a standing Auto-pass never adds a pass of its own; outside the
 /// replay it passes. The discriminator is `precast_shortcut_runtime.materializing`.
 #[test]
@@ -5575,7 +5593,7 @@ fn a_standing_auto_pass_holds_only_while_a_shortcut_transcript_is_replayed() {
     assert!(is_break(&priority_auto_pass_decision(&state, PlayerId(0))));
 }
 
-/// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
+/// CR 733.2c + CR 117.3d: a standing Auto-pass never passes through a CR 733.2c
 /// pre-cast copy shortcut that must diverge, whatever sessions are live: the
 /// window stays the player's until it meaningfully diverges.
 #[test]
@@ -5672,7 +5690,7 @@ fn replaying_a_stack_push_installs_its_journaled_latch_not_a_recomputed_one() {
     assert!(old.interrupted_actors.is_empty());
 }
 
-/// CR 117.4 + CR 723.5: the pass destination goes only to an actor that has an
+/// CR 117.4 + CR 724.5: the pass destination goes only to an actor that has an
 /// unpassed seat to answer for, and never to another seat, a spectator, a seat
 /// that already passed, or a prompt that is not priority.
 #[test]
@@ -5714,7 +5732,7 @@ fn pass_destination_goes_only_to_an_actor_with_an_unpassed_seat() {
     assert_eq!(destination(&state, None), None);
 }
 
-/// CR 723.5: while Mindslaver controls a seat, the controller's stops and the
+/// CR 724.5: while Mindslaver controls a seat, the controller's stops and the
 /// controller's mode decide that seat's windows. The controlled seat's own
 /// preferences are not consulted.
 #[test]
@@ -5845,7 +5863,7 @@ fn a_representatives_session_never_authorizes_a_teammates_window() {
     );
 }
 
-/// CR 117.3d + CR 733.1: an Auto-pass seat's interruption is acknowledged by a
+/// CR 117.3d + CR 734.1: an Auto-pass seat's interruption is acknowledged by a
 /// response that is completed, not by one that is started and reversed. P1's
 /// Bolt interrupts P0; P0 starts a Bolt of its own, reaches target selection and
 /// cancels. The whole action is reversed, so P0 is still interrupted, holds
@@ -6215,7 +6233,7 @@ fn p0_interrupted_by_a_bolt(
     (runner, second_bolt)
 }
 
-/// CR 602.2b + CR 733.1 + CR 117.3d: crew is activated like a spell is cast, and
+/// CR 602.2b + CR 734.1 + CR 117.3d: crew is activated like a spell is cast, and
 /// backing out of its creature selection reverses the whole action. Cancelling it
 /// leaves the Auto-pass seat interrupted and holding priority over the Bolt;
 /// completing the crew is a response and acknowledges the interruption.
@@ -6284,7 +6302,7 @@ fn cancelling_a_crew_activation_keeps_the_auto_pass_interruption() {
     );
 }
 
-/// CR 601.2a + CR 601.2i + CR 733.1 + CR 117.3d: a spell is put on the stack at
+/// CR 601.2a + CR 601.2i + CR 734.1 + CR 117.3d: a spell is put on the stack at
 /// announcement but is not cast until it is paid for, and a cancel reverses the
 /// whole action. P1 starts a Bolt and backs out: P0's standing pass was never
 /// interrupted, so it stays armed; the same Bolt, completed, no longer interrupts
@@ -6513,7 +6531,7 @@ fn conceding_does_not_restore_the_departed_seats_interruption() {
     );
 }
 
-/// CR 116.2b + CR 702.37e + CR 733.1 + CR 117.3d: turning a creature face up is
+/// CR 116.2b + CR 702.37e + CR 734.1 + CR 117.3d: turning a creature face up is
 /// a special action, not a response. Starting it and backing out reverses the
 /// whole action, and completing it answers nothing either, so an interrupted
 /// Auto-pass seat stays interrupted and holding priority over the Bolt both times.
@@ -6601,7 +6619,7 @@ fn a_turn_face_up_special_action_keeps_the_auto_pass_interruption() {
     );
 }
 
-/// CR 602.2b + CR 733.1 + CR 117.3d: an activated ability is announced like a
+/// CR 602.2b + CR 734.1 + CR 117.3d: an activated ability is announced like a
 /// spell, so cancelling it at target selection leaves the Auto-pass seat
 /// interrupted with priority over the Bolt, and completing it answers the
 /// interruption.
@@ -6897,7 +6915,7 @@ mod idle_turn {
         state.clone()
     }
 
-    /// Mindslaver-style table: P1 takes its turn and P0 controls it (CR 723.5).
+    /// Mindslaver-style table: P1 takes its turn and P0 controls it (CR 724.5).
     pub(super) fn controlled_turn_table(seats: u8) -> GameState {
         let mut state = table(seats);
         state.active_player = PlayerId(1);
@@ -7047,7 +7065,7 @@ fn one_seat_without_the_standing_pass_stalls_the_chain_at_that_seat() {
     }
 }
 
-/// CR 723.5 + CR 117.3d: under Mindslaver the controller's mode decides the
+/// CR 724.5 + CR 117.3d: under Mindslaver the controller's mode decides the
 /// controlled seat's windows. The controller opting in passes the controlled
 /// seat's windows even though that seat chose nothing; the controlled seat
 /// opting in without its controller does not.
@@ -7094,7 +7112,7 @@ fn a_controlled_seat_follows_its_controllers_standing_pass_not_its_own() {
     );
 }
 
-/// CR 117.3d + CR 102.3 + CR 405.1 + CR 723.5: through the real cast pipeline at
+/// CR 117.3d + CR 102.3 + CR 405.1 + CR 724.5: through the real cast pipeline at
 /// a three-seat table where every setting is the seat's own. P0 and P2 stand on
 /// AutoPass, P1 is on Normal. P1's Lightning Bolt interrupts neither opposing
 /// AutoPass seat: one pass by P1 is answered by P2 and by P0 in turn, the Bolt
@@ -7407,7 +7425,7 @@ fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
 /// P0 and P2 (installed by hand, as only an older record or save can set it): a
 /// seat sees only its own entries, never an opponent's; a spectator sees none. This
 /// is the negative control for the test above: removing the privacy filter makes it
-/// fail. A 2-Headed Giant teammate and a controlling seat (CR 723.5) see none of
+/// fail. A 2-Headed Giant teammate and a controlling seat (CR 724.5) see none of
 /// the other seat's entries either.
 #[test]
 fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
@@ -7469,7 +7487,7 @@ fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
         std::collections::HashMap::from([(PlayerId(1), PriorityPassingMode::FullControl)])
     );
 
-    // Turn control (CR 723.5): the controlling seat sees only its own entries, not
+    // Turn control (CR 724.5): the controlling seat sees only its own entries, not
     // the controlled seat's.
     let mut controlled = state.clone();
     controlled.turn_decision_controller = Some(PlayerId(1));
@@ -7481,7 +7499,7 @@ fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
     );
 }
 
-/// CR 102.3 + CR 723.5: at four seats and under turn control no push latches
+/// CR 102.3 + CR 724.5: at four seats and under turn control no push latches
 /// anybody, and the gate reads the mode of the seat that owns the window
 /// (`priority_passing_mode(mode_owner)`): a controller's mode decides a controlled
 /// seat's window, never the controlled seat's own.
@@ -7591,7 +7609,7 @@ fn a_save_from_a_released_version_loads_with_its_modes_and_no_latch() {
     assert!(priority::holds_full_control(&loaded, PlayerId(0)));
 }
 
-/// A save made in the middle of a controlled turn (CR 723.5) by a released
+/// A save made in the middle of a controlled turn (CR 724.5) by a released
 /// version holds stops per seat. The released reading looked at the controlled
 /// seat's own stops; this reading looks at its controller's, the same as the
 /// live game. Loading it neither fails nor guesses: the controller's stop fires
@@ -7708,10 +7726,10 @@ fn an_unanswered_interruption_survives_a_save_and_load() {
     assert!(priority::auto_pass_interrupted(&loaded, PlayerId(0)));
 }
 
-/// CR 117.1 + CR 117.4 + CR 732.2c: the run pause is visibility only and stays
+/// CR 117.1 + CR 117.4 + CR 733.2c: the run pause is visibility only and stays
 /// separate from the pass offer. P0 on Full Control begins Resolve All over
 /// three Scute Swarm landfall triggers and is parked at its own window. The
-/// CR 732.2c divergence latch withholds P0's pass, and the pause is still
+/// CR 733.2c divergence latch withholds P0's pass, and the pause is still
 /// published beside `pass_destination == None`. The latch is not reachable
 /// through public actions with a committed run (the reducer refuses
 /// `BeginResolveAll` first), so it is seeded here, as the `priority.rs` guard
@@ -8085,7 +8103,7 @@ fn pass_turn_records_are_read_per_seat() {
     assert!(priority::pass_turn_shortcut(&team, PlayerId(1)).is_some());
 }
 
-/// CR 723.5: while another player controls a seat, the controller installs and
+/// CR 724.5: while another player controls a seat, the controller installs and
 /// owns the request. The record exists and names the controller as installer
 /// in both preference orders: neither the controller's nor the owner's standing
 /// mode changes the explicit request's authority.
@@ -8150,7 +8168,7 @@ fn pass_turn_shortcuts_default_to_absent_in_saves() {
 }
 
 // ---------------------------------------------------------------------------
-// Reaction-aware Pass turn: delegation (CR 723.5) and shared teams (CR 805.5)
+// Reaction-aware Pass turn: delegation (CR 724.5) and shared teams (CR 805.5)
 // ---------------------------------------------------------------------------
 
 /// State where P0 controls P1's turn (P1 active), with both seats on "Fewer
@@ -8186,7 +8204,7 @@ fn delegated_pass_turn_state() -> GameState {
     state
 }
 
-/// CR 723.5: while the controller still answers for the seat, the reaction-aware
+/// CR 724.5: while the controller still answers for the seat, the reaction-aware
 /// request it installed runs; once the seat is answered by someone else (control
 /// ended mid-turn, for example because the controller left), the inherited
 /// reaction-aware request ends instead of running as the new submitter's own.
@@ -8216,7 +8234,7 @@ fn pass_turn_reaction_aware_request_of_a_departed_controller_is_not_inherited() 
     );
 }
 
-/// CR 723.5: the controller's cancel withdraws the request it installed for the
+/// CR 724.5: the controller's cancel withdraws the request it installed for the
 /// controlled seat; the controlled seat's own cancel leaves it.
 #[test]
 fn pass_turn_cancel_follows_the_installer() {
@@ -8309,7 +8327,7 @@ fn pass_turn_shared_team_probes_a_teammates_object_per_member() {
     );
 }
 
-/// CR 732.2a + CR 732.2b: two turn-boundary requests are not a mutual yield to
+/// CR 733.2a + CR 733.2b: two turn-boundary requests are not a mutual yield to
 /// a recurring trigger. P0 returns Worldgorger Dragon with Animate Dead and runs
 /// a turn-boundary request; P1 ("Fewer stops", nothing to respond with) runs an
 /// armed one. The runner decides to pass P0's opposing trigger for P1, and the
@@ -8538,7 +8556,7 @@ fn arm_end_of_turn() -> GameAction {
     }
 }
 
-/// CR 723.5 + CR 805.8 + CR 732.2c: P2 controls the other team's shared turn and
+/// CR 724.5 + CR 805.8 + CR 733.2c: P2 controls the other team's shared turn and
 /// the window is on P1, who owes a different action before passing. P2's
 /// auto-pass request resolves to the holder P1 and is refused, and the engine
 /// publishes that refusal to P2 only.
@@ -8895,7 +8913,7 @@ fn shared_team_scan_lets_standing_auto_pass_override_a_spent_recurrence() {
     }
 }
 
-/// CR 723.5 + CR 117.3d: for a controlled seat the recurrence authority reads
+/// CR 724.5 + CR 117.3d: for a controlled seat the recurrence authority reads
 /// the controller's standing mode, never the owner's. The controller's Auto-pass
 /// overrides the spent hand-back; the owner's Auto-pass under a Standard
 /// controller does not.
@@ -8947,7 +8965,7 @@ fn spent_recurrence_follows_the_controllers_standing_mode() {
 }
 
 // ---------------------------------------------------------------------------
-// Standing priority yields under turn control (CR 723.5)
+// Standing priority yields under turn control (CR 724.5)
 // ---------------------------------------------------------------------------
 
 /// True when `owner`'s stored yield matches the top entry, read as the owner
@@ -8989,7 +9007,7 @@ fn yield_to_top(state: &mut GameState, owner: PlayerId) {
     );
 }
 
-/// A free-for-all game on P1's turn that P0 controls (CR 723.5), with the
+/// A free-for-all game on P1's turn that P0 controls (CR 724.5), with the
 /// window synced so `priority_player` is the submitter. The latch is set
 /// before any record is armed, so a later install is the controller's.
 fn controlled_free_for_all_state(seats: u8) -> GameState {
@@ -9033,10 +9051,10 @@ fn ladder_over_top(state: &GameState, window: PlayerId) -> priority::StandingPri
     priority::standing_priority_pass(state, window, state.stack.back())
 }
 
-/// CR 723.5 + CR 117.3d: a standing yield belongs to the player who makes the
+/// CR 724.5 + CR 117.3d: a standing yield belongs to the player who makes the
 /// decision. On P1's turn, controlled by P0, P1's window reads P0's yields and
 /// P1's own are inert; the controller's yield keeps governing the controller's
-/// own window (CR 723.8) and no other seat's. The top is Soul Warden's trigger
+/// own window (CR 724.8) and no other seat's. The top is Soul Warden's trigger
 /// ("Whenever another creature enters, you gain 1 life.") under P3, an opponent
 /// of every window seat read here, so the own-object rung never decides.
 #[test]
@@ -9053,7 +9071,7 @@ fn a_standing_yield_on_a_controlled_window_belongs_to_the_controller() {
         // The controller's yield does not leak to a seat it does not control.
         ("uncontrolled P2, controller's yield", 2, &[0], Undecided),
         ("uncontrolled P2, own yield", 2, &[2], Granted),
-        // CR 723.8: the controller's own window keeps its own yield.
+        // CR 724.8: the controller's own window keeps its own yield.
         ("controller's own window, own yield", 0, &[0], Granted),
     ];
     for (label, window, yielders, expected) in rows {
@@ -9075,7 +9093,7 @@ fn a_standing_yield_on_a_controlled_window_belongs_to_the_controller() {
     }
 }
 
-/// CR 117.1 + CR 723.5: Full Control outranks the yield, read from the
+/// CR 117.1 + CR 724.5: Full Control outranks the yield, read from the
 /// controller; and the owner's yield is inert while controlled but not deleted
 /// (control cleared), and the read follows the live latch when it is
 /// reassigned.
@@ -9126,7 +9144,7 @@ fn a_standing_yield_read_follows_full_control_and_the_live_controller() {
         "with control cleared, P1's own yield answers P1's window"
     );
 
-    // Latch reassigned: the read follows the live latch (CR 723.5), so the
+    // Latch reassigned: the read follows the live latch (CR 724.5), so the
     // previous controller's yield stops applying and the new one's starts.
     let mut state = controlled_free_for_all_state(4);
     push_opposing_recurring_trigger(&mut state, PlayerId(3), 10_000);
@@ -9177,7 +9195,7 @@ fn controlled_two_headed_giant_state(top_controller: PlayerId) -> GameState {
     state
 }
 
-/// CR 805.8 + CR 723.5 + CR 117.3d: controlling a player on a shared team turn
+/// CR 805.8 + CR 724.5 + CR 117.3d: controlling a player on a shared team turn
 /// controls the whole team, so each controlled member's window reads the
 /// controller's yields and the members' own are inert, while the opposing
 /// team's other seat keeps its own.
@@ -9372,6 +9390,9 @@ fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
             WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: Vec::new(),
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: Vec::new(),
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),

@@ -8,7 +8,7 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
-use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading};
+use crate::types::events::{DamageResultSource, GameEvent, LifeChangePosition, LifeTotalReading};
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
     PendingLifeTotalAssignment, ResidentDrainPolicy, StagedLifeGainSubstitute, StagedLifeGains,
@@ -828,6 +828,7 @@ fn settle_life_gain(
         return Ok(0);
     }
 
+    let position = life_change_position(state, pid, gain_amount, |p| p.life_gained_this_turn);
     // CR 119.9: gaining 0 life is no life-gain event, so nothing is mutated or
     // journaled; the `LifeChanged` below still fires with amount 0, which no
     // gain trigger reads as a gain.
@@ -840,6 +841,7 @@ fn settle_life_gain(
         crate::game::layers::LayerInvalidationDimension::LifeTotal,
     );
     events.push(GameEvent::LifeChanged {
+        position,
         player_id: pid,
         amount: arithmetic::u32_to_i32_saturating(gain_amount),
         // CR 119.3 + CR 810.9a: each settled event carries its intermediate
@@ -869,6 +871,23 @@ pub(crate) fn max_representable_energy_spend(player: &crate::types::player::Play
         .energy
         .min(u32::MAX.saturating_sub(player.energy_paid_or_lost_this_turn))
         .min(i32::MAX as u32)
+}
+
+/// CR 119.3 + CR 119.9 + CR 702.15e: sample before the write, even within a batch.
+fn life_change_position(
+    state: &GameState,
+    player: PlayerId,
+    amount: u32,
+    prior: impl FnOnce(&crate::types::player::Player) -> u32,
+) -> LifeChangePosition {
+    match (
+        amount,
+        state.players.iter().find(|p| p.id == player).map(prior),
+    ) {
+        (0, _) | (_, None) => LifeChangePosition::Unreported,
+        (_, Some(0)) => LifeChangePosition::First,
+        _ => LifeChangePosition::Later,
+    }
 }
 
 /// CR 119.3: applies a final life change of `delta` through the writer as consecutive
@@ -1219,6 +1238,7 @@ fn settle_life_loss(
         }
     }
 
+    let position = life_change_position(state, pid, loss_amount, |p| p.life_lost_this_turn);
     // A loss of 0 changes nothing: no state mutation and no journal command;
     // the event below still fires as before.
     if loss_amount != 0 {
@@ -1242,6 +1262,7 @@ fn settle_life_loss(
         crate::game::layers::LayerInvalidationDimension::LifeTotal,
     );
     events.push(GameEvent::LifeChanged {
+        position,
         player_id: pid,
         amount: -arithmetic::u32_to_i32_saturating(loss_amount),
         // CR 119.3 + CR 810.9a: read the displayed pool after this individual

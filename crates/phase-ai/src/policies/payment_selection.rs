@@ -304,7 +304,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
         return Some(-preservation_cost);
     };
 
-    // CR 721.2a-b: Station threshold abilities unlock at N+ charge counters.
+    // CR 722.2a-b: Station threshold abilities unlock at N+ charge counters.
     // Prefer the least sufficient creature for the next threshold instead of
     // spending excess power that has no additional threshold value.
     if contribution >= remaining {
@@ -374,7 +374,7 @@ fn station_trigger_condition_threshold(condition: &TriggerCondition) -> Option<u
             minimum,
             maximum: None,
         } if is_station_charge_counter(counters) => Some(*minimum),
-        // CR 721.2a: the parser reads a station trigger's gate at the event
+        // CR 722.2a: the parser reads a station trigger's gate at the event
         // (`EventTime`), conjoined with any printed condition. Never look
         // under `Or` / `Not`, where a counter test is no station milestone.
         TriggerCondition::EventTime { condition } => station_trigger_condition_threshold(condition),
@@ -447,6 +447,16 @@ fn payment_cost(
         PayCostKind::ReturnToHand => 0.5 + permanent_board_value(state, obj_id, penalties) * 0.5,
         PayCostKind::ExileFromZone { zone } => match zone {
             ExileCostSourceZone::Hand => cost_card_value(state, obj_id) * 1.2,
+            ExileCostSourceZone::Graveyard => 0.1 + cost_card_value(state, obj_id) * 0.2,
+        },
+        // CR 121.1: a draw takes the top card, so a hand card put on top of the
+        // library comes back and costs less than one put on the bottom, which is
+        // as good as exiled.
+        PayCostKind::PutIntoLibrary { zone, position } => match zone {
+            ExileCostSourceZone::Hand => {
+                let weight = if position.is_top() { 0.6 } else { 1.2 };
+                cost_card_value(state, obj_id) * weight
+            }
             ExileCostSourceZone::Graveyard => 0.1 + cost_card_value(state, obj_id) * 0.2,
         },
         PayCostKind::ExileMaterials { .. } => match state.objects.get(&obj_id).map(|o| o.zone) {
@@ -721,7 +731,7 @@ mod tests {
                 .modifications(vec![ContinuousModification::AddType {
                     core_type: CoreType::Creature,
                 }])
-                .description(format!("CR 721.2b: Spacecraft unlocks at {threshold}+")),
+                .description(format!("CR 722.2b: Spacecraft unlocks at {threshold}+")),
         );
         id
     }

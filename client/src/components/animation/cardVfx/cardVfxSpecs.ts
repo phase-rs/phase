@@ -21,6 +21,8 @@ import {
   type SweepSpec,
 } from "./cardFlightSpecs.ts";
 import type { CounterChange } from "./tallyEffects.ts";
+import type { CardPose } from "./cardAnchors.ts";
+import type { PresentingBounds } from "../../../utils/visibleRect.ts";
 
 /** A permanent broken apart where it lies. */
 export interface CardShatterSpec {
@@ -71,6 +73,8 @@ export interface DamageStrikeSpec {
   origin: ResolvingOrigin;
   target: DamageStrikeTarget;
   amount: number;
+  /** All of it was prevented: the strike ends at the shield and marks nothing. */
+  caught?: true;
   pace: number;
   owningStepMs: number;
   /** True while this hit has not landed. */
@@ -151,6 +155,37 @@ export interface CoveredSpec {
   objectId: ObjectId;
 }
 
+/** What a started pile card calls back, and what it must keep off. */
+export interface PileCardHooks {
+  /** Its first frame is on the canvas. */
+  onFirstFrame(): void;
+  /** The layer dropped it, before or after that frame. */
+  onLost(): void;
+  /** It has played to its end. */
+  onDone(): void;
+  cancelled(): boolean;
+  /** Viewport boxes it may not paint in, where any lie within its reach. */
+  keepClear?: () => readonly PresentingBounds[];
+}
+
+/** Breaks or dissolves the card at `pose` (viewport px); false when the layer
+ *  can no longer draw it. */
+export type StartPileCard = (pose: CardPose, hooks: PileCardHooks) => boolean;
+
+/** The one card shown leaving a pile. It breaks beside the pile, where no
+ *  permanent lies, so the layer only prepares it and its owner starts it. */
+export interface PileCardSpec {
+  kind: "pileCard";
+  look: "shatter" | "exile" | "sacrifice";
+  /** The pile's card, whose surface the copy repeats. */
+  source: HTMLElement;
+  face: AnimationImageSnapshot | null;
+  pace: number;
+  owningStepMs: number;
+  /** The face is loaded. The owner calls one of the two, once. */
+  ready(start: StartPileCard, discard: () => void): void;
+}
+
 /** Everything the card VFX layer presents, by `kind`. */
 export type CardVfxSpec =
   | CardFlightSpec
@@ -161,7 +196,8 @@ export type CardVfxSpec =
   | CounterRippleSpec
   | LifeChangeSpec
   | CounterChangeSpec
-  | CoveredSpec;
+  | CoveredSpec
+  | PileCardSpec;
 
 
 // CR 701.8a / CR 701.21a: a destroyed or sacrificed permanent moves to its
@@ -275,7 +311,7 @@ function exileDissolveSpecFor(
 
 function damageStrikeSpecFor(
   event: AnimationEvent,
-  { pre, pace, owningStepMs, snapshotSeq }: CardFlightSpecContext,
+  { pre, pace, owningStepMs, snapshotSeq, prevented }: CardFlightSpecContext,
 ): DamageStrikeSpec | null {
   if (pace <= 0 || event.type !== "DamageDealt") return null;
   const cause = damageCauseOf(event, pre);
@@ -289,7 +325,11 @@ function damageStrikeSpecFor(
     if (!object) return null;
     target = { kind: "permanent", objectId: ref.Object, face: paintedPermanentSnapshot(object) };
   }
-  return { kind: "damage", ...cause, target, amount, pace, owningStepMs, snapshotSeq };
+  const strike = { kind: "damage" as const, ...cause, target, pace, owningStepMs, snapshotSeq };
+  // What was prevented sizes the strike that would have dealt it: the largest shield it shows.
+  return amount === 0 && prevented && prevented.length > 0
+    ? { ...strike, amount: Math.max(...prevented), caught: true }
+    : { ...strike, amount };
 }
 
 // CR 701.6a: to counter a spell or ability is to cancel it, removing it from

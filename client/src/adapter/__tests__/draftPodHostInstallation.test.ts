@@ -68,6 +68,12 @@ const wasmState = vi.hoisted(() => ({
   importHook: null as ((json: string, difficulty: number, fallback: () => unknown) => unknown) | null,
   exportHook: null as ((fallback: () => string) => string) | null,
   checkRestorableHook: null as ((json: string) => { type: "Admitted" | "Incompatible" | "Unreadable" }) | null,
+  /** The engine's published pick-clock classification for the pod's lobby. */
+  pickClock: "Timed" as PickClockClassification,
+  /** Fields a test lays over every player view the engine answers. */
+  viewPatch: {} as Record<string, unknown>,
+  /** Fields a test lays over the engine's procedure. */
+  procedurePatch: {} as Record<string, unknown>,
 }));
 
 function makeView(
@@ -131,6 +137,7 @@ function makeView(
     tournament_format: "Swiss",
     pod_policy: "Competitive",
     match_config: { match_type: "Bo1" },
+    ...wasmState.viewPatch,
   };
 }
 
@@ -173,6 +180,13 @@ const wasmMock = vi.hoisted(() => ({
     post_draft_play: "TournamentPairings",
     launch_capability: "None",
     match_config: { match_type: "Bo1" },
+    ...wasmState.procedurePatch,
+  })),
+  draft_lobby_metadata: vi.fn(() => ({
+    source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+    pack_count: 3,
+    pack_set_codes: ["TST", "TST", "TST"],
+    pick_clock: wasmState.pickClock,
   })),
   check_restorable_draft_session: vi.fn((json: string) => {
     if (wasmState.checkRestorableHook) return wasmState.checkRestorableHook(json);
@@ -286,7 +300,7 @@ import {
   type DraftPodHostInstallation,
   type DraftPodHostPublication,
 } from "../draftPodHostAdapter";
-import { drainDraftEngineOperations, withDraftEngineOperation } from "../draft-adapter";
+import { drainDraftEngineOperations, withDraftEngineOperation, type PickClockClassification } from "../draft-adapter";
 import {
   captureDraftHostLocator,
   prepareDraftHostLocator,
@@ -455,6 +469,9 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     wasmState.importHook = null;
     wasmState.exportHook = null;
     wasmState.checkRestorableHook = null;
+    wasmState.pickClock = "Timed";
+    wasmState.viewPatch = {};
+    wasmState.procedurePatch = {};
     wasmState.sessionJson = '{"status":"Lobby"}';
     await withDraftEngineOperation((lease) => {
       lease.beginInstallation().commit();
@@ -821,6 +838,136 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
 
     await adapterB.dispose({ preserveSession: true });
   });
+
+  /**
+   * A host reloads mid-draft and its guest returns within grace. The reconnect
+   * lifts the recovered pause, and that is what restarts the pick clock, so the
+   * whole path is the production one: `DraftPodHostAdapter` prepares, activates
+   * and publishes the host; the grace is the record's own saved deadline; and
+   * the guest arrives through the room as an encoded frame.
+   *
+   * Policy and classification are crossed because the classification alone
+   * decides. The guest must be ACKNOWLEDGED before either clock outcome counts:
+   * a rejected guest leaves the pod paused, which also shows no clock.
+   *
+   * REVERT-FAILING: refuse the `installed` lifecycle in the timer continuation
+   * of `reconcileEffectivePause` and both `Timed` rows red.
+   */
+  it.each([
+    { pickClock: "Timed", podPolicy: "Competitive" },
+    { pickClock: "Timed", podPolicy: "Casual" },
+    { pickClock: "Untimed", podPolicy: "Competitive" },
+    { pickClock: "Untimed", podPolicy: "Casual" },
+  ] as const)(
+    "restarts a recovered pod's pick clock from the published classification when its guest reconnects ($pickClock, $podPolicy)",
+    async ({ pickClock, podPolicy }) => {
+      const pile = (index: number, refusal: "PileNotActive" | null) => ({
+        index,
+        total: 1,
+        revealed: [],
+        legality: [
+          { decision: "Take", refusal },
+          { decision: "Decline", refusal },
+        ],
+      });
+      const distribution = { SharedStackPiles: { pile_count: 3 } };
+      wasmState.pickClock = pickClock;
+      wasmState.procedurePatch = { distribution };
+      wasmState.viewPatch = {
+        kind: "Winston",
+        pod_policy: podPolicy,
+        launch_capability: "None",
+        commanders_required: 0,
+        addable_cards: [],
+        draft_effects: [],
+        distribution,
+        current_pack: null,
+        shared_stack: {
+          main_stack_remaining: 11,
+          total_cards: 20,
+          active_seat: 1,
+          active_pile: 0,
+          piles: [pile(0, null), pile(1, "PileNotActive"), pile(2, "PileNotActive")],
+          decisions: 5,
+          history: [],
+          forced_draw: null,
+        },
+      };
+      // Only the pick clock's own interval and the wall clock are controlled;
+      // the wire codec and the installation keep real scheduling.
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+
+      // Not the default grace window, so a freshly granted one is distinguishable.
+      const savedDeadline = Date.now() + 45_000;
+      const session = makeSavedSession({
+        kind: "Winston",
+        podPolicy,
+        reconnectDeadlines: { 1: savedDeadline },
+      });
+      idbState.store.set("phase-draft-host:pod-key-1", session);
+
+      const adapter = new DraftPodHostAdapter();
+      const hostTicks: number[] = [];
+      adapter.onEvent((event) => {
+        if (event.type === "timerTick") hostTicks.push(event.remainingMs);
+      });
+      const inst = makeInstallation({ persistenceId: "pod-key-1" });
+      await adapter.initialize(
+        makeConfig({ kind: "Winston", podPolicy, recovery: { session } }),
+        inst.installation,
+      );
+      const host = internalHost(adapter);
+      const runtime = host as unknown as {
+        lifecycle: string;
+        paused: boolean;
+        disconnectedSeats: Map<number, { deadlineAt: number }>;
+        mutationQueue: Promise<void>;
+        detachedContinuations: Set<Promise<void>>;
+      };
+      // The installed host is paused on the grace it read from the record.
+      expect(runtime.lifecycle).toBe("installed");
+      expect(runtime.disconnectedSeats.get(1)?.deadlineAt).toBe(savedDeadline);
+      expect(runtime.paused).toBe(true);
+      expect(host.activeTimerContext).toBeNull();
+
+      const guest = new FakeDraftDataConnection();
+      roomState.guestHandlers.get("AAAAA")!(guest);
+      await guest.receiveRaw(await encodeDraftWireMessage({
+        type: "draft_reconnect",
+        draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+        draftToken: "guest-tok-1",
+      }));
+      const received = () => Promise.all(guest.sentRaw.map((raw) => decodeDraftWireMessage(raw)));
+      await vi.waitFor(() => expect(guest.sentRaw.length).toBeGreaterThan(0));
+      expect((await received())[0]).toMatchObject({ type: "draft_reconnect_ack", seatIndex: 1 });
+
+      // The reconnect, then the timer continuation it may have started, settle
+      // before either outcome is read, so "no clock" is not merely "not yet".
+      await vi.waitFor(() => expect(runtime.paused).toBe(false));
+      await runtime.mutationQueue;
+      await Promise.all([...runtime.detachedContinuations]);
+      const armed = pickClock === "Timed";
+      expect(host.activeTimerContext).toBe(armed ? "pick" : null);
+
+      // And the clock runs: both the host and the guest see it count down.
+      vi.advanceTimersByTime(3_000);
+      expect(hostTicks).toHaveLength(armed ? 3 : 0);
+      if (armed) {
+        await vi.waitFor(async () => {
+          expect(await received()).toContainEqual({
+            type: "draft_timer_sync",
+            remainingMs: hostTicks.at(-1),
+          });
+        });
+        expect(hostTicks.at(-1)).toBeLessThan(hostTicks[0]!);
+      }
+
+      await adapter.dispose({ preserveSession: true });
+      if (!armed) {
+        expect((await received()).some((message) => message.type === "draft_timer_sync")).toBe(false);
+      }
+    },
+  );
 
   it("answers a join that reached the room before the host subscribed, through the room's own pending path", async () => {
     const signaling = Object.assign(new EventEmitter(), {

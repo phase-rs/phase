@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{char, digit1, multispace0, satisfy, space0};
+use nom::character::complete::{alphanumeric1, char, digit1, multispace0, satisfy, space0};
 use nom::combinator::{all_consuming, eof, map, map_res, not, opt, peek, recognize, value, verify};
 use nom::multi::many1;
 use nom::sequence::{delimited, preceded, terminated};
@@ -15,7 +15,7 @@ use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
-use crate::types::keywords::KeywordKind;
+use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::mana::{ManaCost, ManaCostShard, ManaType};
 use crate::types::player::PlayerCounterKind;
 
@@ -814,6 +814,34 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
         input,
         nom::error::ErrorKind::Fail,
     )))
+}
+
+/// A bare keyword name read as a presence test, "[object] has <keyword>".
+/// CR 702.11e, CR 702.16a, CR 702.124n: variants sharing the keyword's kind count.
+/// Trample over planeswalkers (CR 702.19c) has a separate kind and does not.
+pub(crate) fn parse_keyword_presence_kind(input: &str) -> OracleResult<'_, KeywordKind> {
+    // `Keyword::from_str` reads bare "protection" as `Unknown`, and "partner" is
+    // deliberately absent from `KEYWORDS`.
+    let bare: OracleResult<'_, KeywordKind> = terminated(
+        alt((
+            value(KeywordKind::Protection, tag("protection")),
+            value(KeywordKind::Partner, tag("partner")),
+        )),
+        not(peek(alphanumeric1)),
+    )
+    .parse(input);
+    if bare.is_ok() {
+        return bare;
+    }
+    let (rest, name) = parse_keyword_name(input)?;
+    let Ok(keyword) = name.parse::<Keyword>();
+    match keyword.kind() {
+        KeywordKind::Unknown => Err(nom::Err::Error(OracleError::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        ))),
+        kind => Ok((rest, kind)),
+    }
 }
 
 /// CR 702.43a: keyword names whose keyword defines a triggered ability that

@@ -10,12 +10,17 @@
 //! phase-rs/phase#12742: "if it's your combat phase" (Great Train Heist) and
 //! "if it's a main phase" (Sokenzan, Valor's Reach) gate the added phase.
 
+use crate::support::{assert_damage_dealt, shared_card_db};
 use engine::database::synthesis::synthesize_planechase;
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::deck_loading::create_planar_deck_card;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::planechase::{restamp_planar_objects_to_controller, PlanarDieFace};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::player_has_hexproof;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -29,6 +34,7 @@ use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseGroup, TurnSegment};
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 const MORAUG: &str = "Each creature you control gets +1/+0 for each time it has attacked this turn.
 Landfall — Whenever a land you control enters, if it's your main phase, there's an additional combat phase after this phase. At the beginning of that combat, untap all creatures you control.";
@@ -503,6 +509,268 @@ fn cast_heist_and_resolve(board: &mut HeistBoard) {
         !is_tapped(&board.runner, board.witness),
         "the Heist untapped its controller's creature"
     );
+}
+
+fn heist_combat(mountains: usize) -> (GameScenario, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new_n_player(3, 477);
+    scenario.at_phase(Phase::BeginCombat);
+    let heist = scenario.add_real_card(P0, "Great Train Heist", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    for _ in 0..mountains {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    (scenario, heist, bears)
+}
+
+fn resolve_treasure_mode(scenario: GameScenario, heist: ObjectId) -> GameRunner {
+    let mut runner = scenario.build();
+    runner.cast(heist).modes(&[2]).target_player(P1).resolve();
+    assert!(has_priority_in(&runner, Phase::BeginCombat, P0));
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+    runner
+}
+
+fn assert_treasures(runner: &GameRunner, count: usize) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let treasures: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|obj| obj.name == "Treasure")
+        .collect();
+    assert_eq!(treasures.len(), count);
+    assert!(treasures
+        .iter()
+        .all(|obj| obj.is_token && obj.controller == P0 && obj.tapped));
+}
+
+fn unblocked_damage(
+    runner: &mut GameRunner,
+    attackers: &[ObjectId],
+    defender: PlayerId,
+    damage: i32,
+) {
+    let before = runner.life(defender);
+    let attacks: Vec<_> = attackers
+        .iter()
+        .map(|id| (*id, AttackTarget::Player(defender)))
+        .collect();
+    runner.declare_attackers(&attacks).unwrap();
+    drive_until(runner, &[], |r| {
+        has_priority_in(r, Phase::DeclareBlockers, P0)
+    });
+    runner.combat_damage();
+    assert!(has_priority_in(runner, Phase::EndCombat, P0));
+    assert_eq!(runner.life(defender), before - damage);
+}
+
+/// CR 603.2c: simultaneous hits on the chosen player trigger separately.
+#[test]
+fn great_train_heist_counts_each_creature_hitting_the_chosen_opponent() {
+    let (mut scenario, heist, bears) = heist_combat(2);
+    let giant = scenario.add_real_card(
+        P0,
+        "Hill Giant",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = resolve_treasure_mode(scenario, heist);
+    unblocked_damage(&mut runner, &[bears, giant], P1, 5);
+    assert_treasures(&runner, 2);
+}
+
+#[test]
+fn great_train_heist_ignores_noncombat_damage_and_the_other_opponent() {
+    let (mut scenario, heist, bears) = heist_combat(2);
+    let pinger = scenario.add_real_card(
+        P0,
+        "Prodigal Pyromancer",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = resolve_treasure_mode(scenario, heist);
+    let ping = runner.activate(pinger, 0).target_player(P1).resolve();
+    assert_damage_dealt(ping.events(), pinger, TargetRef::Player(P1), 1, false);
+    assert_treasures(&runner, 0);
+    unblocked_damage(&mut runner, &[bears], P2, 2);
+    assert_treasures(&runner, 0);
+}
+
+#[test]
+fn great_train_heist_ignores_damage_to_the_chosen_opponents_blocker() {
+    let (mut scenario, heist, bears) = heist_combat(2);
+    let giant = scenario.add_real_card(
+        P1,
+        "Hill Giant",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = resolve_treasure_mode(scenario, heist);
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .unwrap();
+    drive_until(&mut runner, &[], |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P1, .. }
+        )
+    });
+    runner.declare_blockers(&[(giant, bears)]).unwrap();
+    let combat = runner.combat_damage();
+    assert_damage_dealt(combat.events(), bears, TargetRef::Object(giant), 2, true);
+    assert!(has_priority_in(&runner, Phase::EndCombat, P0));
+    assert_treasures(&runner, 0);
+}
+
+/// CR 603.7b: the watch lasts through the extra combat and expires this turn.
+#[test]
+fn great_train_heist_watches_both_combats_but_not_the_next_turn() {
+    let (mut scenario, heist, bears) = heist_combat(5);
+    for player in [P0, P1, P2] {
+        scenario.add_real_card(
+            player,
+            "Grizzly Bears",
+            Zone::Library,
+            shared_card_db().unwrap(),
+        );
+    }
+    let mut runner = scenario.build();
+    drive_until(&mut runner, &[bears], |r| {
+        has_priority_in(r, Phase::DeclareBlockers, P0)
+    });
+    assert!(is_tapped(&runner, bears));
+    runner
+        .cast(heist)
+        .modes(&[0, 2])
+        .target_player(P1)
+        .resolve();
+    assert!(has_priority_in(&runner, Phase::DeclareBlockers, P0));
+    assert!(!is_tapped(&runner, bears));
+    let turn = runner.state().turn_number;
+    runner.combat_damage().assert_life_delta(P1, -2);
+    assert_treasures(&runner, 1);
+    drive_until(&mut runner, &[], |r| {
+        has_priority_in(r, Phase::BeginCombat, P0)
+    });
+    assert_eq!(runner.state().turn_number, turn);
+    unblocked_damage(&mut runner, &[bears], P1, 2);
+    assert_treasures(&runner, 2);
+
+    drive_until(&mut runner, &[], |r| r.state().turn_number > turn);
+    assert!(runner.state().delayed_triggers.is_empty());
+    drive_until(&mut runner, &[], |r| {
+        r.state().active_player == P0 && has_priority_in(r, Phase::BeginCombat, P0)
+    });
+    unblocked_damage(&mut runner, &[bears], P1, 2);
+    assert_eq!(
+        runner
+            .battlefield_names()
+            .iter()
+            .filter(|name| *name == "Treasure")
+            .count(),
+        2
+    );
+}
+
+/// CR 608.2c + CR 700.2c: one target, with modes in printed order.
+#[test]
+fn great_train_heist_all_modes_keep_the_opponent_bound() {
+    let (mut scenario, heist, bears) = heist_combat(7);
+    let giant = scenario.add_real_card(
+        P0,
+        "Hill Giant",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = scenario.build();
+    tap(&mut runner, bears);
+    let cast = runner
+        .cast(heist)
+        .modes(&[2, 1, 0])
+        .target_player(P2)
+        .commit();
+    let root = cast.state().stack.back().unwrap().ability().unwrap();
+    assert_eq!(declared_targets_in_chain(root), [TargetRef::Player(P2)]);
+    let instructions: Vec<_> =
+        std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .map(|node| EffectKind::from(&node.effect))
+            .collect();
+    assert_eq!(
+        instructions,
+        [
+            EffectKind::UntapAll,
+            EffectKind::AdditionalPhase,
+            EffectKind::GenericEffect,
+            EffectKind::TargetOnly,
+            EffectKind::CreateDelayedTrigger
+        ]
+    );
+    cast.resolve();
+    assert!(has_priority_in(&runner, Phase::BeginCombat, P0));
+    assert!(!is_tapped(&runner, bears));
+    assert_eq!(runner.state().extra_phases.len(), 1);
+    assert!(runner.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
+    // The Bears hit the chosen opponent and the Giant hits the other one.
+    let (chosen, other) = (runner.life(P2), runner.life(P1));
+    runner
+        .declare_attackers(&[
+            (bears, AttackTarget::Player(P2)),
+            (giant, AttackTarget::Player(P1)),
+        ])
+        .unwrap();
+    drive_until(&mut runner, &[], |r| {
+        has_priority_in(r, Phase::DeclareBlockers, P0)
+    });
+    runner.combat_damage();
+    assert!(has_priority_in(&runner, Phase::EndCombat, P0));
+    assert_eq!(runner.life(P2), chosen - 3);
+    assert_eq!(runner.life(P1), other - 4);
+    assert_treasures(&runner, 1);
+}
+
+/// CR 702.11c + CR 608.2b: hexproof makes the sole target illegal.
+#[test]
+fn great_train_heist_illegal_opponent_stops_every_mode() {
+    let (mut scenario, heist, bears) = heist_combat(7);
+    let db = shared_card_db().unwrap();
+    let witness = scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let calm = scenario.add_real_card(P1, "Blossoming Calm", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::White);
+    let mut runner = scenario.build();
+    tap(&mut runner, witness);
+    runner
+        .cast(heist)
+        .modes(&[0, 1, 2])
+        .target_player(P1)
+        .commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    runner.cast(calm).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(player_has_hexproof(runner.state(), P1));
+    runner.resolve_top();
+    assert!(has_priority_in(&runner, Phase::BeginCombat, P0));
+    assert_eq!(runner.state().objects[&heist].zone, Zone::Graveyard);
+    assert!(is_tapped(&runner, witness));
+    assert!(runner.state().extra_phases.is_empty());
+    assert_eq!(
+        runner.state().objects[&bears].power(Reader::Outside),
+        Some(2)
+    );
+    assert!(!runner.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
+    unblocked_damage(&mut runner, &[bears], P1, 2);
+    assert_treasures(&runner, 0);
 }
 
 /// CR 500.8 + CR 506.1: in every step of its controller's combat phase, Great

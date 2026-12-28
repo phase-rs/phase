@@ -6,7 +6,8 @@
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
   "animation": {
-    "hiddenCard": "Carta nascosta"
+    "hiddenCard": "Carta nascosta",
+    "regenerated": "Rigenerata"
   },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
@@ -1644,6 +1645,8 @@
       "subtitleUpTo_other": "Seleziona fino a {{count}} carte da mettere {{destination}}",
       "subtitleManaValueUpTo_one": "Seleziona fino a {{count}} carta con valore di mana totale di {{value}} o meno da mettere {{destination}}",
       "subtitleManaValueUpTo_other": "Seleziona fino a {{count}} carte con valore di mana totale di {{value}} o meno da mettere {{destination}}",
+      "subtitleMatchUpTo_one": "Scegli fino a {{count}} carta, una per ciascuna descrizione indicata",
+      "subtitleMatchUpTo_other": "Scegli fino a {{count}} carte, una per ciascuna descrizione indicata",
       "destinationTop": "in cima al tuo grimorio",
       "destinationBattlefield": "sul campo di battaglia",
       "destinationHand": "nella tua mano",
@@ -1710,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi",
+      "subtitleUpToDifferentNames": "Scegli fino a {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",
@@ -2077,8 +2083,8 @@
     },
     "revealUntilBottom": {
       "title": "Metti il resto in fondo",
-      "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
-      "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
+      "subtitle_one": "Metti {{count}} carta in fondo al tuo grimorio",
+      "subtitle_other": "Metti {{count}} carte in fondo al tuo grimorio in qualsiasi ordine",
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {
@@ -2306,6 +2312,62 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "choose": "Scegli un costo",
+    "cast": {
+      "mana": "Usa il costo di mana",
+      "decline": "Rifiuta questo costo",
+      "base": "Usa il costo di {{cost}}",
+      "waive": "Lancia senza pagare il suo costo di mana",
+      "other": "Usa il costo alternativo",
+      "energy": "Paga {{amount}} energia",
+      "evidence": "Raccogli prove {{amount}}",
+      "life_one": "Paga {{count}} punto vita",
+      "life_few": "Paga {{count}} punti vita",
+      "life_many": "Paga {{count}} punti vita",
+      "life_other": "Paga {{count}} punti vita",
+      "color": {
+        "one": {
+          "White": "bianca",
+          "Blue": "blu",
+          "Black": "nera",
+          "Red": "rossa",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "bianche",
+          "Blue": "blu",
+          "Black": "nere",
+          "Red": "rosse",
+          "Green": "verdi"
+        }
+      },
+      "you": {
+        "title": "Come lancerai {{spell}}?",
+        "one": "Esilia una carta {{color}} dalla tua mano",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "two": "Esilia due carte {{color}} dalla tua mano",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano"
+      },
+      "player": {
+        "title": "Come lancerà {{spell}} il giocatore {{player}}?",
+        "one": "Esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "two": "Esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}"
+      }
+    },
     "offspring": {
       "question": "Pagare il costo di prole di {{cost}}?",
       "pay": "Paga prole",
@@ -2731,6 +2793,60 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "Pagare {{cost}} per pescare una carta?",
+    "payDrawQuestion_few": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawQuestion_many": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawQuestion_other": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_one": "Far pagare {{cost}} a {{player}} per pescare una carta?",
+    "payDrawPlayerQuestion_few": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_many": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_other": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDraw_one": "Paga {{cost}} per pescare una carta",
+    "payDraw_few": "Paga {{cost}} per pescare {{count}} carte",
+    "payDraw_many": "Paga {{cost}} per pescare {{count}} carte",
+    "payDraw_other": "Paga {{cost}} per pescare {{count}} carte",
+    "payDrawPlayer_one": "Fai pagare {{cost}} a {{player}} per pescare una carta",
+    "payDrawPlayer_few": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payDrawPlayer_many": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payDrawPlayer_other": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payGainQuestion_one": "Pagare {{cost}} per guadagnare {{count}} punto vita?",
+    "payGainQuestion_few": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainQuestion_many": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainQuestion_other": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_one": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punto vita?",
+    "payGainPlayerQuestion_few": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_many": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_other": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGain_one": "Paga {{cost}} per guadagnare {{count}} punto vita",
+    "payGain_few": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGain_many": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGain_other": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_one": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punto vita",
+    "payGainPlayer_few": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_many": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_other": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payUntapQuestion": "Pagare {{cost}} per STAPpare {{source}}?",
+    "payUntapPlayerQuestion": "Far pagare {{cost}} a {{player}} per STAPpare {{source}}?",
+    "payUntap": "Paga {{cost}} per STAPpare {{source}}",
+    "payUntapPlayer": "Fai pagare {{cost}} a {{player}} per STAPpare {{source}}",
+    "payTransformQuestion": "Pagare {{cost}} per trasformare {{source}}?",
+    "payTransformPlayerQuestion": "Far pagare {{cost}} a {{player}} per trasformare {{source}}?",
+    "payTransform": "Paga {{cost}} per trasformare {{source}}",
+    "payTransformPlayer": "Fai pagare {{cost}} a {{player}} per trasformare {{source}}",
+    "createTreasure_one": "Crea una pedina Tesoro",
+    "createTreasure_few": "Crea {{count}} pedine Tesoro",
+    "createTreasure_many": "Crea {{count}} pedine Tesoro",
+    "createTreasure_other": "Crea {{count}} pedine Tesoro",
+    "letCreateTreasure_one": "Lascia che {{player}} crei una pedina Tesoro",
+    "letCreateTreasure_few": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "letCreateTreasure_many": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "letCreateTreasure_other": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "payQuestion": "Pagare {{cost}}?",
+    "payPlayerQuestion": "Far pagare {{cost}} a {{player}}?",
+    "pay": "Paga {{cost}}",
+    "dontPay": "Non pagare",
+    "payPlayer": "Fai pagare {{cost}} a {{player}}",
+    "declinePlayer": "Fai rifiutare il pagamento a {{player}}",
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
       "lookAtTop_few": "Guarda {{count}} carte",
@@ -2911,9 +3027,12 @@
     "title": "Cambia bersaglio",
     "scopeSingle": "Scegli un nuovo bersaglio per la magia",
     "scopeMulti": "Scegli nuovi bersagli per la magia",
+    "scopeNamed": "Scegli un bersaglio da cambiare in {{target}}",
     "subtitle": "{{scope}}. Attuale: {{current}}",
     "confirm": "Conferma",
     "badgeNewTarget": "Nuovo bersaglio",
+    "badgeReplaced": "Diventa {{target}}",
+    "positionLabel": "Bersaglio {{index}}",
     "slotLabel": "Bersaglio {{index}}: {{current}} → {{chosen}}",
     "unselected": "invariato",
     "keep": "Mantieni"
@@ -3026,6 +3145,7 @@
   "outsideGame": {
     "fromExile": "Dall'esilio",
     "fromCompanion": "Dal compagno",
+    "fromBasicLandSupply": "Dalla riserva di terre base",
     "fromSideboard": "Dalla sideboard",
     "fromBoosterPack": "Da una busta {{setCode}}",
     "fromCubeBoosterPack": "Da una busta del cube"
