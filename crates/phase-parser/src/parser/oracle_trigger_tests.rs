@@ -28643,7 +28643,7 @@ fn ivy_specified_copy_shape() {
     assert!(trigger.optional && trigger.valid_target.is_none());
     let mut other = TypedFilter::creature();
     other.properties.push(FilterProp::Another);
-    let mut card = TypedFilter::new(TypeFilter::Card);
+    let mut card = TypedFilter::default();
     card.properties = vec![
         FilterProp::TargetsOnly {
             filter: Box::new(TargetFilter::Typed(other)),
