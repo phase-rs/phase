@@ -616,6 +616,29 @@ fn winds_of_change_lone_commander_keeps_the_rest_of_the_spell() {
     }
 }
 
+/// CR 608.2c + CR 903.9b: two seats in a row pause on a lone commander, and the last seat
+/// still acts after both.
+#[test]
+fn winds_of_change_two_lone_commanders_keep_turn_order() {
+    let mut scenario = commander_game(3);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Winds of Change", false, WINDS_OF_CHANGE)
+        .id();
+    seat(&mut scenario, P0, &[]);
+    seat(&mut scenario, P1, &[]);
+    seat(&mut scenario, P2, &["H1", "H2"]);
+    commander_in_hand(&mut scenario, P0);
+    commander_in_hand(&mut scenario, P1);
+    let mut runner = scenario.build();
+    let before = drawn(&runner);
+
+    let resolution = cast_and_finish(&mut runner, spell, &[DECLINE, ACCEPT]);
+
+    assert_eq!(resolution.prompted, [P0, P1]);
+    assert_eq!(shuffled_players(&resolution.events), [P0, P1, P2]);
+    assert_eq!(draws_since(&runner, &before), [1, 0, 2]);
+}
+
 /// CR 608.2c + CR 903.9b: the fixed-count wheel keeps the same order and its seven draws.
 #[test]
 fn timetwister_lone_commander_shuffles_in_turn_order() {

@@ -137,8 +137,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// (CR 608.2e). Earlier recordings retain their per-seat continuations.
 /// Version 24 shuffles both hands and permanents for The Great Aurora, skips
 /// immovable library tokens for draws, mills and dredge, and counts
-/// departing permanents once in mass moves. Earlier recordings are refused at an
-/// affected action or Resolve All boundary.
+/// departing permanents once in mass moves. A player whose only object paused a
+/// mass move finishes before the next player acts (CR 608.2c). Earlier
+/// recordings are refused at an affected action or Resolve All boundary.
 pub const REPLAY_FORMAT_VERSION: u32 = LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION;
 
 /// First format with cross-zone shuffles, filtered library reads, and mass-move counts.

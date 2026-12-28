@@ -1294,6 +1294,7 @@ struct LibraryReplayStep {
     merged_components: HashSet<ObjectId>,
     counted_moves: HashSet<ObjectId>,
     paused_moves: HashMap<ObjectId, Zone>,
+    seats_follow_paused_move: bool,
     journal_len: usize,
     turn: u32,
 }
@@ -1400,6 +1401,27 @@ impl LibraryReplayStep {
                 _ => None,
             })
             .collect();
+        // CR 608.2c: a seat whose only object paused has parked its own remainder with
+        // the later seats, or the rest of the spell, behind it.
+        let seats_follow_paused_move = state
+            .resolution_stack
+            .active_change_zone()
+            .and_then(|frame| frame.pending.as_ref())
+            .zip(
+                state
+                    .resolution_stack
+                    .ability_continuation_at_top_or_parent(),
+            )
+            .is_some_and(|(moved, own)| {
+                let seat = Some(moved.controller);
+                own.pending.chain.scoped_player == seat
+                    && (own.pending.player_scope_tail.is_some()
+                        || std::iter::successors(
+                            own.pending.chain.sub_ability.as_deref(),
+                            |node| node.sub_ability.as_deref(),
+                        )
+                        .any(|node| node.scoped_player != seat))
+            });
         Some(Self {
             cross_zone_spells,
             token_libraries,
@@ -1407,6 +1429,7 @@ impl LibraryReplayStep {
             merged_components,
             counted_moves,
             paused_moves,
+            seats_follow_paused_move,
             journal_len: state.resolved_rules_journal.entries().len(),
             turn: state.turn_number,
         })
@@ -1418,6 +1441,12 @@ impl LibraryReplayStep {
         events: &[GameEvent],
         index: u32,
     ) -> Result<(), ReplayError> {
+        if self.seats_follow_paused_move {
+            return Err(library_replay_desync(
+                index,
+                "a player finishes a paused move before the next player acts",
+            ));
+        }
         let changed_spell = state.resolving_stack_entry.as_ref().is_some_and(|entry| {
             self.cross_zone_spells.contains(&entry.id)
         }) || events.iter().any(|event| matches!(event,
@@ -5179,6 +5208,49 @@ mod tests {
                 old.seek(1).expect("the boundary did not change");
             } else {
                 assert_refused_at_version(&mut old, 24);
+            }
+        }
+    }
+
+    /// CR 608.2c: the lone commander's answer decides when the other seat shuffles. A
+    /// one-player instruction has no other seat, so its older recording still replays.
+    #[test]
+    fn format_24_guards_the_seat_order_after_a_lone_commander() {
+        let p0 = PlayerId(0);
+        for (card, text, changed) in [
+            ("Winds of Change", "Each player shuffles the cards from their hand into their library, then draws that many cards.", true),
+            ("Timetwister", "Each player shuffles their hand and graveyard into their library, then draws seven cards. (Then put Timetwister into its owner's graveyard.)", true),
+            ("Whirlpool Rider", "When this creature enters, shuffle the cards from your hand into your library, then draw that many cards.", false),
+        ] {
+            let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = if changed {
+                scenario.add_spell_to_hand_from_oracle(p0, card, false, text).id()
+            } else {
+                scenario.add_creature_to_hand_from_oracle(p0, card, 1, 1, text).id()
+            };
+            scenario
+                .add_creature_to_hand(p0, "Isamaru, Hound of Konda", 2, 2)
+                .as_legendary()
+                .commander();
+            scenario.with_cards_in_hand(PlayerId(1), &["A", "B"]);
+            for player in [p0, PlayerId(1)] {
+                scenario.with_library_top(player, &["1", "2", "3", "4", "5", "6", "7", "8"]);
+            }
+            let mut runner = scenario.build();
+            let paused = runner.cast(spell).resolve();
+            assert!(
+                matches!(paused.final_waiting_for(), WaitingFor::ReplacementChoice { player, .. } if *player == p0),
+                "{card}"
+            );
+
+            let mut recording = ExploreRecording::new(runner.state().clone());
+            recording.record(p0, GameAction::ChooseReplacement { index: 0 });
+            recording.assert_replays(24);
+            if changed {
+                assert_refused_at_version(&mut recording.player(23), 24);
+            } else {
+                recording.assert_replays(23);
             }
         }
     }
