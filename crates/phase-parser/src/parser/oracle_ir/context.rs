@@ -253,7 +253,9 @@ pub enum TokenPtFollowup {
 /// `SelfRef`) and the plural set "those creatures"/"any of those creatures" (→
 /// `ParentTarget`) — are recognized ONLY under `Delayed`, so a standalone printed
 /// trigger that happens to contain those words stays coverage-honest (`Unknown`)
-/// instead of binding its source to `Any`. A typed scope rather than a bare bool
+/// instead of binding its source to `Any`. The damage recipient "to that player"
+/// (→ `ParentTarget`) is read only under `Delayed` as well; a printed trigger with
+/// those words keeps no recipient filter. A typed scope rather than a bare bool
 /// per the codebase's "typed enum over bool" convention.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TriggerConditionScope {

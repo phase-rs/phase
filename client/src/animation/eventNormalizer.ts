@@ -92,6 +92,9 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
+  // The attachment moves on the board once the update commits (AttachLayer).
+  "Attached",
+  "Unattached",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */

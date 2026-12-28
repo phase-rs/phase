@@ -49,11 +49,13 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
-import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { getPerspectivePlayerId, getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { clearLibraryRiffles, finishLibraryRiffle, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { isLibraryCardRevealedToViewer } from "../../viewmodel/gameStateView.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
@@ -522,6 +524,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     cancelPresentationTails();
   }, [motionEnabled]);
 
+  useLayoutEffect(() => {
+    if (!motionEnabled) clearLibraryRiffles();
+    return usePreferencesStore.subscribe((next, previous) => {
+      if (next.pacingMultipliers.effects <= 0 && previous.pacingMultipliers.effects > 0) clearLibraryRiffles();
+    });
+  }, [motionEnabled]);
+
   // Explicit invalidation is independent of natural step promotion/drain. It
   // also ends every live swing, so none outlives a skipped, abandoned or
   // replaced presentation. A run that plays out leaves its swings to finish:
@@ -535,6 +544,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
       clearTargetsIllegalCues();
+      clearLibraryRiffles();
       usePreventionCues.getState().clear();
       cancelCardSlams();
       clearCardLandings();
@@ -550,6 +560,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       if (next.pendingUndoId !== previous.pendingUndoId
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+      if (next.lastCommittedSeq <= previous.lastCommittedSeq) return;
+      for (const [seat, riffle] of useLibraryRiffleStore.getState().bySeat) {
+        const library = next.gameState?.players[seat]?.library;
+        if (!library || library.length < 2 || isLibraryCardRevealedToViewer(next.gameState, library[0], getPlayerId())) {
+          finishLibraryRiffle(seat, riffle.id);
+        }
+      }
     });
     return () => {
       unsubscribeAnimation();
