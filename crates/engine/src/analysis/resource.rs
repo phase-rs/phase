@@ -3581,18 +3581,18 @@ impl ResourceVector {
     }
 
     /// CR 733.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
-    /// unbounded progress on ≥1 axis without leaving the loop's controller with an
-    /// unsustainable net deficit on a *consumed* axis (their own life or mana).
+    /// unbounded progress on ≥1 axis with no player's mana pool falling and without the
+    /// loop's controller losing life.
     ///
-    /// Distinct from [`Self::is_net_progress`] only in *who* the consumed-axis
-    /// constraint applies to: the controller's life going negative is unsustainable
+    /// Distinct from [`Self::is_net_progress`] only in whose life may not fall:
+    /// the controller's life going negative is unsustainable
     /// (false), but an *opponent's* life/library going negative is the drain/mill win
     /// (progress).
     pub(crate) fn net_progress_for(&self, controller: PlayerId) -> bool {
         self.progress_for(controller) && !self.life_falls_for(controller)
     }
 
-    /// CR 106.4 + CR 733.2a: no type of mana falls in any player's pool and at least one axis grows
+    /// CR 118.3 + CR 733.2a: no type of mana falls in any player's pool and at least one axis grows
     /// without bound. A player can spend only the mana in their own pool, so no other pool's gain
     /// pays for one that falls.
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
@@ -21579,7 +21579,7 @@ mod tests {
         }
         // (h) the PROPOSER at life 3 losing 1/cycle ⇒ N <= 3. Kills the deleted
         //     `p == proposer => unbounded` special case: `net_progress_for` reads only the
-        //     proposer's mana and life, so it cannot see this at all.
+        //     proposer's life, never the bound it sets.
         assert!(bound_with(&life_loss_delta(&[(0, 1)]), &bound_board(&[3, 40]), &[]) <= 3);
         // (i) the PROPOSER gaining 3 poison/cycle from 0 ⇒ N <= 4. Same defect on the axis
         //     `net_progress_for` is entirely blind to.

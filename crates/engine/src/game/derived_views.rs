@@ -5800,13 +5800,13 @@ fn turn_order_views(
     (turn_order, viewer_turn_number)
 }
 
-/// The seat a resource axis LANDS ON, for the four axes that name one — and `None` for every
+/// The seat a resource axis LANDS ON, for each axis that names one — and `None` for every
 /// axis that is a whole-game quantity with no seat at all.
 ///
 /// **This is the SINGLE authority for that partition.** Both consumers derive from it rather
 /// than restating it: [`attribution_player`] below (which resolves `None` to the loop's
 /// controller for the HUD badge) and `game::interaction`'s CR 733.2a shortcut preview (which
-/// publishes `None` as "no seat"). Two exhaustive matches over the same 17 `ResourceAxis`
+/// publishes `None` as "no seat"). Two exhaustive matches over the same `ResourceAxis`
 /// variants would force a future payload-keyed axis to make two decisions but not the SAME
 /// decision, and the offer could then attribute a seat the HUD does not.
 ///

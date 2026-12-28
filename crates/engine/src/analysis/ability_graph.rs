@@ -2376,7 +2376,7 @@ fn mana_cost_amount(cost: &ManaCost) -> i64 {
     }
 }
 
-/// CR 106.4: a cost is paid from the controller's own pool.
+/// CR 118.3a: mana is paid from the payer's own pool, here the controller's.
 fn sink_mana(acc: &mut NodeAcc, mana: ManaType, amount: i64) {
     *acc.net.mana.entry((CONTROLLER, mana)).or_insert(0) -= amount;
 }
