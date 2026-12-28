@@ -143,7 +143,8 @@ export const presentBoardFlight = (
         && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      if (refused && (surface.dataset.groupedIds?.trim().includes(" ") || surface.closest("[data-battlefield-drawer]")
+      if (refused && (surface.dataset.groupedIds?.trim().includes(" ")
+        || surface.closest('[data-battlefield-drawer], [data-pile-layout]:not([data-pile-layout="scroll"])')
         || drawerPermanentSurface(objectId))) return refused();
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();

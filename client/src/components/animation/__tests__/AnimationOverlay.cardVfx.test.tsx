@@ -732,6 +732,7 @@ describe("commit-owned cast and arrival", () => {
     it.each([
       ["a fifth Forest from the library", "Library", "covered"],
       ["five returning Persistent Petitioners", "Graveyard", "representative"],
+      ["a creature arriving as the only face in a folded row", "Graveyard", "folded"],
       ["a fifth Forest in a collapsed row", "Library", "summary"],
       ["a fifth Forest in an open battlefield drawer", "Library", "drawer"],
       ["a fifth Forest with no surface before timeout", "Library", "late"],
@@ -743,9 +744,10 @@ describe("commit-owned cast and arrival", () => {
       const source = mountAnchor(container, `data-${from.toLowerCase()}-pile`, 0, 10, 20);
       const ids = [7, 8, 9, 10, 11];
       const forest = from === "Library";
-      const arriving = forest ? ids.slice(4) : ids;
+      const arriving = kind === "folded" ? ids.slice(0, 1) : forest ? ids.slice(4) : ids;
       const card = forest ? gameObjectFactory.named("Forest").land() : gameObjectFactory.named("Persistent Petitioners").creature(1, 3);
-      const before = ids.map(id => card.withId(id).params({
+      const other = gameObjectFactory.named("Grizzly Bears").creature(2, 2);
+      const before = ids.map(id => (kind === "folded" && id !== ids[0] ? other : card).withId(id).params({
         zone: arriving.includes(id) ? from : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
       }).build());
       const after = before.map((obj): GameObject => arriving.includes(obj.id)
@@ -772,9 +774,20 @@ describe("commit-owned cast and arrival", () => {
         pile.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
         container.append(pile);
       }
-      pile.dataset.groupedIds = ids.join(" ");
+      if (kind !== "folded") pile.dataset.groupedIds = ids.join(" ");
       const claim = (tile: HTMLElement) => takeCardLanding(arriving[0], 2, useGameStore.getState().gameSessionGeneration, 1, tile);
       if (kind === "representative") act(() => claim(pile));
+      if (kind === "folded") {
+        const row = document.createElement("div");
+        row.dataset.battlefieldRow = "creatures";
+        row.dataset.pileLayout = "beside";
+        const badge = document.createElement("button");
+        badge.dataset.permanentCount = "row-total";
+        row.append(pile, badge);
+        container.append(row);
+        act(() => claim(pile));
+        expect(particles.summonBurst).toHaveBeenCalledTimes(1);
+      }
       if (kind === "drawer") {
         const drawer = document.createElement("div");
         drawer.dataset.battlefieldDrawer = "right";
