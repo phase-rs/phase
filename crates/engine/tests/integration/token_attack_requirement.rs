@@ -361,6 +361,17 @@ fn creations_finished(events: &[GameEvent], source: ObjectId) -> usize {
         .count()
 }
 
+fn no_effect_on_a_missing_object(r: &GameRunner) {
+    assert!(!r
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .any(|effect| matches!(
+            effect.affected,
+            TargetFilter::SpecificObject { id } if !r.state().objects.contains_key(&id)
+        )));
+}
+
 fn assert_ledger(r: &GameRunner, ids: &[ObjectId]) {
     let mut ledger = r.state().last_created_token_ids.clone();
     ledger.sort();
@@ -535,6 +546,7 @@ fn conceding_at_the_soldiers_choice_finishes_the_spell() {
     assert!(r.state().unsettled_entry_batch_events.is_empty());
     assert!(tokens(&r, "Soldier").is_empty());
     assert!(tokens(&r, "Elemental").is_empty());
+    no_effect_on_a_missing_object(&r);
 }
 
 #[test]
@@ -574,6 +586,7 @@ fn cutpurse_controller_conceding_at_the_soldiers_choice_resumes_the_spell() {
     assert!(r.state().resolving_stack_entry.is_none());
     assert!(r.state().unsettled_entry_batch_events.is_empty());
     assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    no_effect_on_a_missing_object(&r);
 }
 
 #[test]
