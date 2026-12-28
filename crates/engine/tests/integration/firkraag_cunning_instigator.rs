@@ -66,6 +66,7 @@ const PREEMINENT_CAPTAIN: &str = "First strike (This creature deals combat damag
 const BOROS_RECRUIT: &str = "({R/W} can be paid with either {R} or {W}.)\nFirst strike";
 const GIDEON_JURA: &str = "[+2]: During target opponent's next turn, creatures that player controls attack Gideon Jura if able.\n[−2]: Destroy target tapped creature.\n[0]: Until end of turn, Gideon Jura becomes a 6/6 Human Soldier creature that's still a planeswalker. Prevent all damage that would be dealt to him this turn.";
 const CONFISCATE: &str = "Enchant permanent\nYou control enchanted permanent.";
+const IMPRISONED_IN_THE_MOON: &str = "Enchant creature, land, or planeswalker\nEnchanted permanent is a colorless land with \"{T}: Add {C}\" and loses all other card types and abilities.";
 const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const PROPAGANDA: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
 
@@ -383,6 +384,16 @@ fn free_spell(scenario: &mut GameScenario, name: &str, is_instant: bool, text: &
         .id()
 }
 
+fn free_aura(scenario: &mut GameScenario, name: &str, text: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand(P0, name, false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["enchant"], text)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
 /// Pass priority, declining to block and accepting "you may", until `done` holds.
 fn play_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
     for _ in 0..96 {
@@ -572,15 +583,8 @@ fn gideon_answered_by(
 /// requirement still applies to them, and they had to attack.
 #[test]
 fn a_creature_required_to_attack_its_controllers_planeswalker_had_to_attack() {
-    let (mut runner, firkraag, gideon, bears) = gideon_answered_by(|scenario| {
-        scenario
-            .add_spell_to_hand(P0, "Confiscate", false)
-            .as_enchantment()
-            .with_subtypes(vec!["Aura"])
-            .from_oracle_text_with_keywords(&["Enchant"], CONFISCATE)
-            .with_mana_cost(ManaCost::zero())
-            .id()
-    });
+    let (mut runner, firkraag, gideon, bears) =
+        gideon_answered_by(|scenario| free_aura(scenario, "Confiscate", CONFISCATE));
     let taken = &runner.state().objects[&gideon];
     assert_eq!(
         (taken.zone, taken.controller),
@@ -602,8 +606,28 @@ fn a_creature_required_to_attack_its_controllers_planeswalker_had_to_attack() {
     assert_eq!(payoffs(&runner, firkraag), 1);
 }
 
+/// CR 506.7: P0 turns Gideon Jura into a land with Imprisoned in the Moon, so he can't be
+/// attacked (CR 506.3). He is still the Gideon the Bears are required to attack, and they
+/// had to attack.
+#[test]
+fn a_creature_required_to_attack_a_planeswalker_turned_land_had_to_attack() {
+    let (mut runner, firkraag, gideon, bears) = gideon_answered_by(|scenario| {
+        free_aura(scenario, "Imprisoned in the Moon", IMPRISONED_IN_THE_MOON)
+    });
+    let imprisoned = &runner.state().objects[&gideon];
+    assert_eq!(
+        (imprisoned.zone, &imprisoned.card_types.core_types),
+        (Zone::Battlefield, &vec![CoreType::Land]),
+        "reach guard: Gideon is a land and not a planeswalker"
+    );
+    declare(&mut runner, &[(bears, AttackTarget::Player(P1))]);
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
 /// CR 506.7: Gideon Jura is in his owner's hand when attackers are declared, so nothing
-/// requires the Bears to attack. The test above is the positive.
+/// requires the Bears to attack. The two tests above are the positives.
 #[test]
 fn a_requirement_to_attack_a_planeswalker_that_left_does_not_count() {
     let (mut runner, firkraag, gideon, bears) =
