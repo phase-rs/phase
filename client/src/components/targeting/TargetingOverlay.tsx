@@ -326,7 +326,7 @@ export function TargetingOverlay({
   // CR 608.2d + CR 115.10a: a single-pick resolution choice picked on the board. It is a
   // CHOICE made while the ability resolves, not a target — so no target wording, and no
   // Cancel: the spell or ability is already resolving (CR 608.2d), so nothing is left to
-  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 733.1).
+  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 734.1).
   // Highlights come from the engine's `eligible` via the shared click authorities.
   const isChooseObjectsSinglePick = waitingFor?.type === "ChooseObjectsSelection" && waitingFor.data.max === 1;
   // Skip (choose nothing) only when the engine-published `min` admits an empty selection.

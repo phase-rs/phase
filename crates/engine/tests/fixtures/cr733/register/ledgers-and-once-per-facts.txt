@@ -882,7 +882,7 @@ player_damage_history	excluded_clone_site_ids	crates/engine/src/types/game_state
 player_damage_history	excluded_non_gamestate_site_ids	crates/engine/src/types/game_state.rs:52654:_loop_incarnation_carriers_are_classified:destructure
 player_damage_history	excluded_non_gamestate_site_ids	crates/engine/src/types/game_state.rs:54399:_gamestate_partition_is_total:destructure
 player_damage_history	final_authority	crate::game::ledger::apply_resolved_ledger_edit
-player_damage_history	note	CR 733.1: the committed damage command owns both journals.
+player_damage_history	note	CR 734.1: the committed damage command owns both journals.
 player_damage_history	owning_module	crates/engine/src/game/ledger.rs
 player_damage_history	pause	no
 player_damage_history	phase	16b

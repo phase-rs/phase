@@ -12318,7 +12318,7 @@ fn tolarian_terror_self_cost_reduction_applies_from_hand() {
     }
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's discount counts instant cards,
+/// CR 601.2f + CR 716.2: Hearth Elemental's discount counts instant cards,
 /// sorcery cards, and permanent cards that have an Adventure exactly once.
 #[test]
 fn hearth_elemental_self_cost_reduction_counts_adventures() {
@@ -24027,7 +24027,7 @@ fn cancel_targeted_activated_ability_does_not_untap_source() {
     assert!(events.is_empty());
 }
 
-/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// CR 601.2 + CR 734.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
 /// target.") cancelled at target choice emits exactly one
 /// `SpellCastCancelled` naming the bolt and the hand it returned to.
 #[test]
@@ -24075,7 +24075,7 @@ fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
 
-/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// CR 601.2 + CR 734.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
 /// target.") cancelled at mana payment emits exactly one `SpellCastCancelled`
 /// naming the bolt and the hand it returned to.
 #[test]
@@ -24135,7 +24135,7 @@ fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
 
-/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
+/// CR 702.34 + CR 734.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
 /// from the graveyard and cancelled returns to the graveyard and emits one
 /// `SpellCastCancelled`.
 #[test]
@@ -24182,7 +24182,7 @@ fn cancel_flashback_think_twice_returns_to_graveyard() {
     assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
 }
 
-/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
+/// CR 903.8 + CR 734.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
 /// creature tokens, where X is the number of Goblins you control.") cast as a
 /// commander from the command zone and cancelled returns to the command zone.
 #[test]
@@ -24232,7 +24232,7 @@ fn cancel_commander_cast_returns_to_command_zone() {
     assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
 }
 
-/// CR 601.2i + CR 733.1: a completed cast (Grizzly Bears) emits no
+/// CR 601.2i + CR 734.1: a completed cast (Grizzly Bears) emits no
 /// `SpellCastCancelled`.
 #[test]
 fn completed_cast_emits_no_spell_cast_cancelled() {
@@ -24266,7 +24266,7 @@ fn completed_cast_emits_no_spell_cast_cancelled() {
         .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
 }
 
-/// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
+/// CR 734.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
 /// create a 1/1 red Elemental creature token.") must not trigger when the cast
 /// of Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") is
 /// cancelled; the undone announcement creates no token and puts no trigger on
@@ -24769,7 +24769,7 @@ fn cancel_cast_during_target_selection_returns_to_priority() {
     assert_eq!(state.stack[0].id, obj_id);
     assert!(!state.players[0].hand.is_empty());
 
-    // CR 601.2 + CR 733.1: Cancel -> the placeholder stack entry is popped and the
+    // CR 601.2 + CR 734.1: Cancel -> the placeholder stack entry is popped and the
     // card remains in hand (no zone revert needed because no zone change
     // has been committed yet).
     let result = apply_as_current(&mut state, GameAction::CancelCast).unwrap();
@@ -24848,7 +24848,7 @@ fn spell_is_on_stack_during_target_selection() {
     }
 }
 
-/// CR 601.2 + CR 733.1: Cancelling from `ManaPayment` pops the placeholder stack
+/// CR 601.2 + CR 734.1: Cancelling from `ManaPayment` pops the placeholder stack
 /// entry pushed at announcement. Exercises the Convoke path which keeps
 /// the PendingCast on outer `GameState::pending_cast`.
 #[test]
@@ -29845,7 +29845,7 @@ fn create_adventure_in_hand(state: &mut GameState, player: PlayerId) -> ObjectId
     obj_id
 }
 
-/// CR 715.3a + CR 304.1: Adventure instant faces (Blow Off Steam, Stomp)
+/// CR 716.3a + CR 304.1: Adventure instant faces (Blow Off Steam, Stomp)
 /// must be castable at instant speed even when the creature face fails
 /// sorcery-speed timing outside main phases (issue #4001).
 #[test]
@@ -40554,7 +40554,7 @@ mod prototype_cast_flow {
         obj_id
     }
 
-    /// CR 718.2 + CR 718.3b: the prototype cost is an alternative
+    /// CR 719.2 + CR 719.3b: the prototype cost is an alternative
     /// CHARACTERISTIC, not an alternative cost (CR 118.9) — the one-shot
     /// free-cast rider is the single alternative cost applied, so it zeroes
     /// a prototyped cast exactly as it zeroes a normal cast. Mirror image of
@@ -40583,7 +40583,7 @@ mod prototype_cast_flow {
         assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
         assert!(
             matches!(prepared.mana_cost, ManaCost::NoCost),
-            "the free-cast rider must zero the prototyped cast (CR 718.2), got {:?}",
+            "the free-cast rider must zero the prototyped cast (CR 719.2), got {:?}",
             prepared.mana_cost
         );
     }
@@ -40647,7 +40647,7 @@ mod prototype_cast_flow {
     }
 }
 
-/// CR 702.162a + CR 712.14a: More Than Meets the Eye end-to-end. A transform
+/// CR 702.162a + CR 712.11a: More Than Meets the Eye end-to-end. A transform
 /// DFC in hand with `Keyword::MoreThanMeetsTheEye(cost)` offers
 /// `WaitingFor::AlternativeCastChoice { keyword: MoreThanMeetsTheEye }` when
 /// both costs are affordable; selecting the alternative cost casts the spell
@@ -40766,7 +40766,7 @@ mod mtmte_cast_flow {
         .expect("MTMTE alternative cast must succeed");
         assert_eq!(state.stack.len(), 1, "the spell must be on the stack");
         let stacked = state.objects.get(&obj).unwrap();
-        // CR 712.11a: a spell cast converted is put onto the stack with
+        // CR 712.8a: a spell cast converted is put onto the stack with
         // its back face up. This must be true before resolution, not only
         // after the permanent enters.
         assert_eq!(
@@ -40790,7 +40790,7 @@ mod mtmte_cast_flow {
             Zone::Battlefield,
             "the creature must resolve onto the battlefield"
         );
-        // CR 712.14a: converted cast enters with the back face up.
+        // CR 712.11a: converted cast enters with the back face up.
         assert!(
             resolved.transformed,
             "MTMTE converted cast must enter transformed (back face up)"
@@ -49907,7 +49907,7 @@ fn a_free_grant_still_casts_the_evoker_without_the_evoke_election() {
     assert_ne!(prepared.casting_variant, CastingVariant::Evoke);
 }
 
-/// CR 718.2 + CR 718.3b: prototyped casting swaps alternative
+/// CR 719.2 + CR 719.3b: prototyped casting swaps alternative
 /// CHARACTERISTICS — the prototype mana cost IS the spell's mana cost, not
 /// an alternative cost per CR 118.9. A free grant plus the Prototype
 /// election is therefore legal and must stay admitted.
@@ -49936,7 +49936,7 @@ fn a_free_grant_keeps_the_prototype_election_from_exile() {
         exiled,
         Some(CastingVariant::Prototype),
     )
-    .expect("a free grant plus the prototype election is one alternative cost (CR 718.2)");
+    .expect("a free grant plus the prototype election is one alternative cost (CR 719.2)");
     assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
 }
 
@@ -50214,7 +50214,7 @@ fn free_play_from_exile_grant_still_casts_the_evoker_without_the_evoke_election(
     );
 }
 
-/// CR 718.2 + CR 718.3b (R7, extension per plan review): prototyped casting
+/// CR 719.2 + CR 719.3b (R7, extension per plan review): prototyped casting
 /// swaps alternative CHARACTERISTICS, not cost — so the Ozai-shape free
 /// grant stacks with the Prototype election exactly like the
 /// `ExileWithAltCost`-free shape pinned by
@@ -50246,7 +50246,7 @@ fn free_play_from_exile_grant_keeps_the_prototype_election_from_exile() {
         Some(CastingVariant::Prototype),
     )
     .expect(
-        "an Ozai-shape free grant plus the prototype election is one alternative cost (CR 718.2)",
+        "an Ozai-shape free grant plus the prototype election is one alternative cost (CR 719.2)",
     );
     assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
 }
@@ -51742,7 +51742,7 @@ fn bounded_object_exile_land_permissions_share_the_exile_play_ledger() {
     );
 }
 
-/// CR 715.3d + CR 116.2a: an exiled land-front adventurer's own Adventure
+/// CR 716.3d + CR 116.2a: an exiled land-front adventurer's own Adventure
 /// permission is elected before a coexisting once-per-turn impulse grant, so
 /// playing it spends none of that grant's slot and the sibling land sharing
 /// the grant's source stays playable.
@@ -60056,9 +60056,9 @@ fn resolution_test_face_legality(
     )
 }
 
-/// CR 701.18b + CR 712.12 + CR 305.2b + CR 305.3: only a Play policy admits
+/// CR 701.18b + CR 712.9 + CR 305.2b + CR 305.3: only a Play policy admits
 /// the land face of a spell//land modal card, and only while that land play
-/// is legal now. The spell face is judged independently (CR 712.11c).
+/// is legal now. The spell face is judged independently (CR 712.8c).
 #[test]
 fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
     use ResolutionFaceAction::{Cast, PlayLand};
@@ -60116,7 +60116,7 @@ fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
     );
 }
 
-/// CR 712.12: a Play policy's filter judges the land face being played, on the
+/// CR 712.9: a Play policy's filter judges the land face being played, on the
 /// projection that elects it — not the card's front. Bala Ged Recovery //
 /// Bala Ged Sanctuary in exile: a Land filter admits Sanctuary even though the
 /// card's front is a sorcery, and a Sorcery filter rejects the land face even
@@ -60190,7 +60190,7 @@ fn resolution_land_back_face_admission_reads_the_policy_filter_on_the_played_fac
     ));
 }
 
-/// CR 712.12 + CR 305.2a: when the land face is a Play election's only legal
+/// CR 712.9 + CR 305.2a: when the land face is a Play election's only legal
 /// face, it is returned for the caller to play and no temporary permission
 /// remains. The same card under a Cast policy is rejected outright: a Cast
 /// instruction never elects a land face (CR 601.2).
@@ -60240,7 +60240,7 @@ fn resolution_play_election_plays_the_only_legal_land_face_and_leaves_no_permiss
     assert!(cast_state.objects[&spell].casting_permissions.is_empty());
 }
 
-/// CR 712.12 + CR 305.2a: with both faces legal, a Play election offers both
+/// CR 712.9 + CR 305.2a: with both faces legal, a Play election offers both
 /// plus `CancelCast`; electing the land face plays it during resolution by its
 /// back face, consumes the allowance, and leaves no permission.
 #[test]
@@ -60714,7 +60714,7 @@ fn resolution_trial_mana_lower_bound_defers_to_an_offered_alternative_cost() {
     ));
 }
 
-/// CR 712.14a: a transformed-resolution permission keeps a transforming DFC's
+/// CR 712.11a: a transformed-resolution permission keeps a transforming DFC's
 /// front face on the stack and lets the established post-entry transform make
 /// it enter on its back face.  Pre-swapping here would double-transform it.
 #[test]
@@ -65029,7 +65029,7 @@ mod unreadable_additional_cost_is_refused_not_free {
         );
     }
 
-    /// CR 601.2 + CR 733.1: a force-submitted cast that is refused mid-
+    /// CR 601.2 + CR 734.1: a force-submitted cast that is refused mid-
     /// announcement must not wedge — `CancelCast` returns the game to the
     /// moment before the proposal.
     #[test]
@@ -65049,7 +65049,7 @@ mod unreadable_additional_cost_is_refused_not_free {
                 targets: vec![TargetRef::Object(victim)],
             })
             .expect_err("the unreadable additional cost must refuse the cast");
-        // CR 733.1: the rejected action was rolled back, so the announcement is
+        // CR 734.1: the rejected action was rolled back, so the announcement is
         // still live and must be backed out explicitly.
         assert_eq!(runner.state().stack.len(), 1);
         runner
@@ -65134,7 +65134,7 @@ mod unreadable_additional_cost_is_refused_not_free {
             format!("{err:?}").contains("Cost not implemented"),
             "the refusal must name the unreadable cost, got {err:?}"
         );
-        // CR 733.1: the illegal action is reversed — nothing was destroyed, no
+        // CR 734.1: the illegal action is reversed — nothing was destroyed, no
         // mana was spent, and the spell is still in hand.
         assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&bystander].zone, Zone::Battlefield);
@@ -67732,7 +67732,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
     );
 }
 
-/// CR 715.2b + CR 715.3 + CR 715.3d / CR 720.2b + CR 720.3 + CR 720.3d:
+/// CR 716.2b + CR 716.3 + CR 716.3d / CR 721.2b + CR 721.3 + CR 721.3d:
 /// Non-copy resolution casts of Adventure (`Bonecrusher Giant // Stomp`) and
 /// Omen (`Dirgur Island Dragon // Skimming Strike`) set `CastingVariant::Adventure`
 /// / `CastingVariant::Omen` WITHOUT setting `modal_back_face = true`, preventing
@@ -67881,7 +67881,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
                 front: true,
                 back: false,
             },
-            "CR 715.3a: creature-only policy must reject Stomp (Instant — Adventure)"
+            "CR 716.3a: creature-only policy must reject Stomp (Instant — Adventure)"
         );
 
         let p1_life_before = state.players[1].life;
@@ -67953,11 +67953,11 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
         assert_eq!(
             obj.zone,
             Zone::Exile,
-            "CR 715.3d: Adventure resolves to exile"
+            "CR 716.3d: Adventure resolves to exile"
         );
         assert_eq!(
             obj.name, "Bonecrusher Giant",
-            "CR 715.4: single restore must return normal front face (not double-swapped to Stomp)"
+            "CR 716.4: single restore must return normal front face (not double-swapped to Stomp)"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
@@ -67967,7 +67967,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
             obj.casting_permissions
                 .iter()
                 .any(|p| matches!(p, CastingPermission::AdventureCreature)),
-            "CR 715.3d: resolved Adventure grants AdventureCreature permission"
+            "CR 716.3d: resolved Adventure grants AdventureCreature permission"
         );
     }
 
@@ -68061,11 +68061,11 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
         assert_eq!(
             obj.zone,
             Zone::Library,
-            "CR 720.3d: Omen shuffles into library"
+            "CR 721.3d: Omen shuffles into library"
         );
         assert_eq!(
             obj.name, "Dirgur Island Dragon",
-            "CR 720.4: single restore must return normal front face"
+            "CR 721.4: single restore must return normal front face"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
@@ -68074,7 +68074,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
     }
 }
 
-/// CR 715.2a + CR 715.4 + CR 733.1 + CR 608.2g: When a non-copy `{X}` Adventure
+/// CR 716.2a + CR 716.4 + CR 734.1 + CR 608.2g: When a non-copy `{X}` Adventure
 /// card (`Horn of Valhalla // Ysgard's Call`, `{1}{W}` // `{X}{W}{W}`) is
 /// elected onto its Adventure face (`CastingVariant::Adventure`,
 /// `modal_back_face == false`, `cast_face_committed == true`) and rejected
@@ -68224,12 +68224,12 @@ fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commi
         );
         assert_eq!(
             obj.name, "Horn of Valhalla",
-            "CR 715.4 + CR 733.1: rejected Adventure must restore normal front face ({reject_action:?})"
+            "CR 716.4 + CR 734.1: rejected Adventure must restore normal front face ({reject_action:?})"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
             Some(LayoutKind::Adventure),
-            "CR 715.2a: rejected Adventure must restore LayoutKind::Adventure ({reject_action:?})"
+            "CR 716.2a: rejected Adventure must restore LayoutKind::Adventure ({reject_action:?})"
         );
         assert!(!obj.modal_back_face);
         assert!(

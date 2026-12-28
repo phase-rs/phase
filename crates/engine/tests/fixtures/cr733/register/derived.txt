@@ -160,7 +160,7 @@ meld_pair_registry	phase	16h
 meld_pair_registry	reachable_site_count	0
 meld_pair_registry	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
 outside_game_back_faces	classification	derived
-outside_game_back_faces	derivability	Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b) from the card database.
+outside_game_back_faces	derivability	Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database.
 outside_game_back_faces	pause	no
 outside_game_back_faces	phase	16h
 outside_game_back_faces	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db

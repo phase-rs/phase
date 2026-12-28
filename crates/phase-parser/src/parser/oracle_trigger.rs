@@ -1363,7 +1363,7 @@ fn parse_referenced_player_phrase(input: &str) -> OracleResult<'_, ()> {
         value((), tag::<_, _, OracleError<'_>>("another player")),
         value((), tag("an opponent")),
         value((), tag("a player")),
-        // CR 508.1a + CR 725.1: "attacks the monarch ... that player controls" —
+        // CR 508.1a + CR 726.1: "attacks the monarch ... that player controls" —
         // the monarch is the attacked player chosen at attack declaration, so
         // the trailing "that player" anaphor binds to
         // `ControllerRef::DefendingPlayer { reading: AsDeclared }` (CR 508.7a; The Spear of Bashenga:
@@ -1733,7 +1733,7 @@ fn parse_you_attack_player_object(rest: &str) -> OracleResult<'_, AttackTargetFi
             AttackTargetFilter::Player,
             tag::<_, _, OracleError<'_>>(" a player"),
         ),
-        // CR 725.1: exactly one player holds the monarch designation, so the
+        // CR 726.1: exactly one player holds the monarch designation, so the
         // per-attacked-player split is degenerate here — but binding it still
         // beats the batch-global defender when the monarch is attacked
         // alongside another player.
@@ -8591,14 +8591,14 @@ pub(crate) fn attack_intervening_if_anaphor_is_attacked_player(def: &TriggerDefi
         && attack_clause_names_attacked_player(def)
 }
 
-/// CR 508.5 + CR 725.1: does this attack clause name a unique ATTACKED PLAYER —
+/// CR 508.5 + CR 726.1: does this attack clause name a unique ATTACKED PLAYER —
 /// the antecedent a bare "that player" anaphor needs?
 ///
 /// Two distinct noun sources, which is why this is a `match` on
 /// `attack_target_filter` rather than one flat `valid_target.is_some()` conjunct:
 ///
 /// - `Monarch` is SELF-SUFFICIENT. "attacks the monarch" names the attacked
-///   player by DESIGNATION (CR 725.1), and the parser emits it with
+///   player by DESIGNATION (CR 726.1), and the parser emits it with
 ///   `valid_target: None` — the designation is the whole noun, so there is no
 ///   residual player filter to record (The Spear of Bashenga). Requiring
 ///   `valid_target` here made this arm dead on the production path: a real
@@ -8606,7 +8606,7 @@ pub(crate) fn attack_intervening_if_anaphor_is_attacked_player(def: &TriggerDefi
 ///   gate and kept the `ScopedPlayer` anchor, which
 ///   `targeting::extract_player_from_event` resolves to the ATTACKING player for
 ///   `AttackersDeclared`. `Monarch` is a Player-type attack per
-///   `trigger_matchers::attack_target_type_matches`, with an added CR 725.1
+///   `trigger_matchers::attack_target_type_matches`, with an added CR 726.1
 ///   identity constraint, so the defending player is still unique.
 /// - `Player` / `PlayerOrPlaneswalker` are attack SCOPES, not nouns: they say a
 ///   player may be attacked, not WHICH one. The named player lives in
@@ -8822,7 +8822,7 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
             })
         }
 
-        // CR 716.2a: Class level condition.
+        // CR 717.2a: Class level condition.
         StaticCondition::ClassLevelGE { level } => {
             Some(TriggerCondition::ClassLevelGE { level: *level })
         }
@@ -8944,7 +8944,7 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
             })
         }
 
-        // CR 725.1 + CR 109.5: Monarch status bridges directly, carrying its
+        // CR 726.1 + CR 109.5: Monarch status bridges directly, carrying its
         // subject scope. Never collapse `player` to `Controller` here.
         StaticCondition::IsMonarch { player } => Some(TriggerCondition::IsMonarch {
             player: player.clone(),
@@ -8970,9 +8970,9 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
                 player: player.clone(),
             })
         }
-        // CR 726.3: Initiative status bridges directly.
+        // CR 727.3: Initiative status bridges directly.
         StaticCondition::IsInitiative => Some(TriggerCondition::IsInitiative),
-        // CR 725.1: "there is no monarch" bridges directly.
+        // CR 726.1: "there is no monarch" bridges directly.
         StaticCondition::NoMonarch => Some(TriggerCondition::NoMonarch),
         // CR 702.131a: City's Blessing bridges directly.
         StaticCondition::HasCityBlessing => Some(TriggerCondition::HasCityBlessing),
@@ -15791,7 +15791,7 @@ fn strip_while_state_clause(condition: &str) -> Option<(String, WhileStateGate)>
     Some((condition[..pos].trim_end().to_string(), gate))
 }
 
-/// CR 701.27e: "Some triggered abilities trigger when an object 'transforms
+/// CR 701.27f: "Some triggered abilities trigger when an object 'transforms
 /// into' an object with a specified characteristic." Such a line is a TRIGGERED
 /// ABILITY even though it is printed with `As` rather than CR 603.1's
 /// `[When/Whenever/At]` templating (Sephiroth, One-Winged Angel; Shinryu,
@@ -15934,7 +15934,7 @@ fn parse_trigger_condition_with_limit(
         return (mode, def);
     }
 
-    // CR 714.2e: "whenever the final chapter ability of a Saga you control
+    // CR 715.2e: "whenever the final chapter ability of a Saga you control
     // resolves". Dispatched before subject decomposition — the grammatical
     // subject of this clause is an ABILITY, not a permanent, so the generic
     // subject/event-verb path would mis-bind "chapter ability" as the object
@@ -15979,8 +15979,8 @@ fn parse_trigger_condition_with_limit(
     }
 
     // --- Subject + event decomposition ---
-    // CR 603.1 + CR 701.27e: strip the leading trigger keyword. `When`/`Whenever`
-    // are CR 603.1's printed templating; the CR 701.27e `As … transforms into …`
+    // CR 603.1 + CR 701.27f: strip the leading trigger keyword. `When`/`Whenever`
+    // are CR 603.1's printed templating; the CR 701.27f `As … transforms into …`
     // head is admitted through `parse_as_transforms_into_keyword`, which guards
     // itself against CR 614.1c `As … enters` replacements. `At` is deliberately
     // absent: phase triggers are claimed upstream by `try_parse_phase_trigger`
@@ -17792,20 +17792,20 @@ fn parse_chosen_color_spell_modifier(modifier: &str) -> Option<FilterProp> {
     .map(|(_, prop)| prop)
 }
 
-/// CR 700.2 + CR 722.3d: spell-designation adjectives that qualify "spell" in a
+/// CR 700.2 + CR 723.3d: spell-designation adjectives that qualify "spell" in a
 /// cast trigger ("a modal spell", "a prepared spell"). The trailing space in
 /// each tag is the word boundary.
 fn parse_spell_designation_adjective(i: &str) -> OracleResult<'_, FilterProp> {
     alt((
         // CR 700.2: a modal spell.
         value(FilterProp::Modal, tag("modal ")),
-        // CR 722.3d: a spell cast as a prepare spell (or a copy of one).
+        // CR 723.3d: a spell cast as a prepare spell (or a copy of one).
         value(FilterProp::PrepareSpell, tag("prepared ")),
     ))
     .parse(i)
 }
 
-/// CR 700.2 + CR 722.3d: re-attach the optional designation adjective peeled by
+/// CR 700.2 + CR 723.3d: re-attach the optional designation adjective peeled by
 /// `parse_spell_designation_adjective` to the built spell filter (`None` leaves
 /// the filter unchanged). Every cast-trigger branch (`you cast`, `<who> casts`)
 /// attaches through here, before owner scoping, so the branches cannot drift.
@@ -19219,7 +19219,7 @@ fn try_parse_event(
                 // `valid_target = AttachedTo` (Curse of Predation, Curse of Chaos,
                 // Curse of Inertia).
                 value(AttackTargetFilter::Player, tag(" enchanted player")),
-                // CR 508.1a + CR 725.1: "attacks the monarch" — a Player-type
+                // CR 508.1a + CR 726.1: "attacks the monarch" — a Player-type
                 // attack whose defending player must currently hold the monarch
                 // designation. The monarch-identity check is stateful and lives
                 // in `attack_target_matches`, not in this pure type parse (The
@@ -20296,7 +20296,7 @@ fn try_parse_event(
             // CR 702.100b: "evolves" / "evolve" — evolve trigger
             value(SimpleEvent::Evolves, tag("evolves")),
             value(SimpleEvent::Evolves, tag("evolve")),
-            // CR 712.14: "transforms" / "transforms into"
+            // CR 712.11: "transforms" / "transforms into"
             value(SimpleEvent::Transforms, tag("transforms")),
             // CR 702.184a: "stations ~" — actor-side Station trigger.
             value(SimpleEvent::Stations, tag("stations ")),
@@ -24257,7 +24257,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         }
         return Some((TriggerMode::LifeGained, def));
     }
-    // CR 725.1: "Whenever you become the monarch" / "Whenever an opponent becomes
+    // CR 726.1: "Whenever you become the monarch" / "Whenever an opponent becomes
     // the monarch" — monarch-designation trigger. Decompose into prefix (whenever/when)
     // + subject (you/opponent/player) + verb (become/becomes) + "the monarch".
     if let Some((valid_target, after)) = parse_become_monarch_trigger(lower) {
@@ -24270,7 +24270,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::BecomeMonarch, def));
     }
 
-    // CR 726.2: "Whenever you take the initiative" / "Whenever a player takes the
+    // CR 727.2: "Whenever you take the initiative" / "Whenever a player takes the
     // initiative" — initiative-designation trigger.
     if let Some((valid_target, after)) = parse_takes_initiative_trigger(lower) {
         if !after.trim().is_empty() {
@@ -24924,7 +24924,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         };
         def.spell_cast_origin = cast_origin;
 
-        // CR 700.2 + CR 722.3d: Peel an optional leading spell-designation
+        // CR 700.2 + CR 723.3d: Peel an optional leading spell-designation
         // adjective ("modal ", "prepared ") off the payload BEFORE the
         // type-phrase / spell-qualifier parsers run. Neither word is a card
         // type, so `parse_type_phrase_folding("modal spell")` yields an empty
@@ -25096,7 +25096,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     Err(_) => (spell_clause, OriginConstraint::Any),
                 };
             def.spell_cast_origin = cast_origin;
-            // CR 700.2 + CR 722.3d: peel the same optional leading designation
+            // CR 700.2 + CR 723.3d: peel the same optional leading designation
             // adjective ("modal ", "prepared ") as the "you cast a/an" branch, so
             // "an opponent casts a prepared spell" narrows `valid_card` instead of
             // dropping the adjective and firing on every spell. Each path below
@@ -26431,7 +26431,7 @@ fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
 pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> {
     use crate::types::ability::{FilterProp, TypedFilter};
 
-    // CR 715.2a: The post-spell path recognizes only the Adventure qualifier.
+    // CR 716.2a: The post-spell path recognizes only the Adventure qualifier.
     // Other relative clauses must fall through to the existing type-phrase
     // parsing path, which preserves its target-filter distribution.
     if all_consuming((
@@ -28547,7 +28547,7 @@ fn try_parse_discard_trigger(
 /// "Another" self-exclusion (e.g., Mazirek's "another permanent") is carried by
 /// `FilterProp::Another` from `parse_trigger_subject`; the runtime matcher enforces
 /// it via `FilterProp::Another` → `object_id != source.id` in `filter.rs`.
-/// CR 714.2e: "Whenever the final chapter ability of \<saga\>
+/// CR 715.2e: "Whenever the final chapter ability of \<saga\>
 /// triggers/resolves" — Historian's Boon, Narci Fable Singer, Tom Bombadil.
 ///
 /// The one axis the printed class varies over is WHICH point of the observed
@@ -28558,7 +28558,7 @@ fn try_parse_discard_trigger(
 /// subject grammar here.
 ///
 /// Deliberately requires "final": an unqualified "a chapter ability of …"
-/// observer is NOT accepted, because CR 714.2b makes each chapter symbol its own
+/// observer is NOT accepted, because CR 715.2b makes each chapter symbol its own
 /// triggered ability and a single lore-counter addition can cross several
 /// chapter numbers at once. Such an observer must fire once per crossed ability,
 /// which the event-keyed matcher cannot express from one `CounterAdded`.
@@ -29411,7 +29411,7 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<PlayCardSubject> {
     })
 }
 
-/// CR 725.1: Parse "whenever/when [subject] become(s) the monarch" trigger.
+/// CR 726.1: Parse "whenever/when [subject] become(s) the monarch" trigger.
 ///
 /// Decomposes the phrase into three axes via nom combinators:
 /// 1. Prefix: "whenever " / "when "
@@ -29450,7 +29450,7 @@ fn parse_become_monarch_trigger(lower: &str) -> Option<(Option<TargetFilter>, &s
     Some((valid_target, after_monarch))
 }
 
-/// CR 726.2: Parse "when/whenever [you|a player] take(s) the initiative".
+/// CR 727.2: Parse "when/whenever [you|a player] take(s) the initiative".
 fn parse_takes_initiative_trigger(lower: &str) -> Option<(Option<TargetFilter>, &str)> {
     let (after_prefix, _) = alt((
         tag::<_, _, OracleError<'_>>("whenever "),
@@ -29891,7 +29891,7 @@ mod modal_spell_cast_trigger_tests {
     }
 }
 
-/// CR 722.3d: "Whenever you cast a prepared spell" parses a `SpellCast` trigger
+/// CR 723.3d: "Whenever you cast a prepared spell" parses a `SpellCast` trigger
 /// whose `valid_card` carries `FilterProp::PrepareSpell`, sharing the
 /// spell-designation adjective peel with "modal" (CR 700.2).
 #[cfg(test)]
@@ -29951,7 +29951,7 @@ mod prepared_spell_cast_trigger_tests {
                 controller: None,
                 properties: vec![FilterProp::PrepareSpell],
             })),
-            "CR 722.3d: 'a prepared spell' must narrow valid_card to PrepareSpell"
+            "CR 723.3d: 'a prepared spell' must narrow valid_card to PrepareSpell"
         );
         assert_eq!(trigger.valid_target, Some(TargetFilter::Controller));
         let execute = trigger
@@ -30331,7 +30331,7 @@ mod two_or_more_card_types_trigger_tests {
     }
 }
 
-/// CR 700.2 + CR 722.3d: the `<who> casts a ...` cast-trigger branch (an
+/// CR 700.2 + CR 723.3d: the `<who> casts a ...` cast-trigger branch (an
 /// opponent, a player, enchanted player) peels the "modal" / "prepared"
 /// designation adjective exactly as the `you cast` branch does. Each positive
 /// is paired with the same caster's plain-spell negative; `valid_target` is the
@@ -30888,7 +30888,7 @@ mod cost_x_totality_guard_tests {
     }
 }
 
-/// CR 714.2e: the final-chapter meta-trigger building block —
+/// CR 715.2e: the final-chapter meta-trigger building block —
 /// "whenever [the final] chapter ability of \<saga\> triggers/resolves".
 ///
 /// These exercise the lifecycle axis the combinator composes, the shared
@@ -30955,7 +30955,7 @@ mod saga_chapter_ability_trigger_tests {
         );
     }
 
-    /// CR 714.2b: an UNQUALIFIED chapter-ability observer must be refused, not
+    /// CR 715.2b: an UNQUALIFIED chapter-ability observer must be refused, not
     /// silently accepted as if it were the final-chapter one. Each chapter
     /// symbol is its own triggered ability, so one lore-counter addition
     /// crossing several chapter numbers triggers that many abilities; an

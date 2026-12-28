@@ -1536,7 +1536,7 @@ export const PermanentCard = memo(function PermanentCard({
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
-              // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+              // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
               // counter unboundedly — render ∞ instead of the (still-finite) real count.
               const unbounded = isUnbounded(row);
               return (

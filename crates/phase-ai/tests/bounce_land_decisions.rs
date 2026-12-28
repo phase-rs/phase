@@ -682,7 +682,7 @@ fn mindslaver_preserves_owner_and_submitter() {
     assert_eq!(r.state().scheduled_turn_controls.len(), 1);
     assert_eq!(r.state().objects[&artifact].zone, Zone::Graveyard);
     next_main(&mut r, P1);
-    // CR 723.3 + CR 723.5: P1 controls the lands, P0 makes the choice.
+    // CR 724.3 + CR 724.5: P1 controls the lands, P0 makes the choice.
     assert_eq!(r.state().turn_decision_controller, Some(P0));
     enter(&mut r, ch);
     r.resolve_top();

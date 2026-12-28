@@ -5022,7 +5022,7 @@ mod tests {
     /// `PhysicalContest*` `GameEvent`s, `ClientMessage::ContestClick` and
     /// `ServerMessage::ContestProgress`; a v146 peer cannot parse the new tags, so
     /// it must be refused before it receives v147 state.
-    /// v146: `ConfirmedPeriod` gains `counted_by` (CR 732.2a counted loop offers) and `performance`,
+    /// v146: `ConfirmedPeriod` gains `counted_by` (CR 733.2a counted loop offers) and `performance`,
     /// and a loop offer's `win_kind` becomes optional; a v145 peer drops the field
     /// or cannot parse the offer, so it must be refused before it receives v146 state.
     /// v145: `ParentTargetMissingReason` gains `SearchLibrary` (CR 701.23b),
@@ -5107,8 +5107,8 @@ mod tests {
     /// `outer_declared_players` (CR 603.7a), the players a delayed ability's
     /// creating chain named by group, omitted when empty; amended in place, not
     /// bumped.
-    /// `FilterProp::PrepareSpell` (CR 722.3d), the `scope` field on
-    /// `Effect::BecomePrepared` / `BecomeUnprepared` (CR 722.3a + CR 115.10a),
+    /// `FilterProp::PrepareSpell` (CR 723.3d), the `scope` field on
+    /// `Effect::BecomePrepared` / `BecomeUnprepared` (CR 723.3a + CR 115.10a),
     /// `SpellCastRecord::prepared_copy_source`, `CopiableValues::prepare_face`
     /// and `GameObject::copied_prepare_face` are new in serialized full-game
     /// state; a v122 peer cannot parse the new `FilterProp` tag and would read a

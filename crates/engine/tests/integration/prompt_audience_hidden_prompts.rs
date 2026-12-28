@@ -345,7 +345,7 @@ fn actor_only_prompts_follow_turn_control() {
         s.waiting_for,
         WaitingFor::AlternativeCastChoice { .. }
     ));
-    // CR 723.4: a player controlling another sees what they see.
+    // CR 724.4: a player controlling another sees what they see.
     for seat in [P0, P1] {
         assert_eq!(filter_state_for_viewer(s, seat).waiting_for, s.waiting_for);
     }

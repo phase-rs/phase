@@ -184,7 +184,7 @@ fn lethal_sting_needs_a_creature_that_can_get_the_counter() {
             "{own:?}: the cast must not be offered"
         );
         // A spell with two targets to choose from is refused when its costs come
-        // to be paid (CR 601.2h + CR 733.1).
+        // to be paid (CR 601.2h + CR 734.1).
         let action = cast_action(&board, CastPaymentMode::Auto);
         let mut result = board.runner.act(action);
         if matches!(
@@ -293,7 +293,7 @@ fn a_replacement_order_choice_resumes_the_cast() {
 }
 
 /// CR 601.2g-h: mana abilities come first, so sacrificing the only creature for
-/// the last mana leaves nothing to pay the counter with (CR 733.1).
+/// the last mana leaves nothing to pay the counter with (CR 734.1).
 #[test]
 fn the_counter_cost_is_paid_after_mana_abilities() {
     for creatures in [1, 2] {

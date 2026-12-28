@@ -412,7 +412,7 @@ fn granted_miracle_offer_is_hidden_from_everyone_else() {
     assert_open_offer_hidden(runner.state(), drawn);
 }
 
-/// CR 723.4: whoever controls P0 sees what P0 sees; nobody else does.
+/// CR 724.4: whoever controls P0 sees what P0 sees; nobody else does.
 #[test]
 fn controlled_player_and_controller_both_see_the_offer() {
     let (mut runner, drawn) = at_the_offer();

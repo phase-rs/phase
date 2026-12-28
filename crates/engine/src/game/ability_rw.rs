@@ -2131,7 +2131,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::FirstCombatPhaseOfTurn
         | TriggerCondition::HasMaxSpeed
-        // CR 725.1: no `legacy_player_scope` classifier exists, and both scopes
+        // CR 726.1: no `legacy_player_scope` classifier exists, and both scopes
         // the parser can emit (`Controller`, `ScopedPlayer`) have non-legacy
         // `ControllerRef` analogues, so the monarch subject axis stays here.
         | TriggerCondition::IsMonarch { .. }
@@ -2291,7 +2291,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::DayNightIs { .. }
         | StaticCondition::CastVariantPaid { .. }
         | StaticCondition::ClassLevelGE { .. }
-        // CR 725.1: no `legacy_player_scope` classifier exists; see the
+        // CR 726.1: no `legacy_player_scope` classifier exists; see the
         // `legacy_trigger_condition` sibling arm for the same reasoning.
         | StaticCondition::IsMonarch { .. }
         // CR 508.5: same current-family subject scopes as the monarch's.
@@ -3284,7 +3284,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
-        // CR 613.1b + CR 725.5: designation-anchored control carries no
+        // CR 613.1b + CR 726.5: designation-anchored control carries no
         // frozen event-context tag (scalar designation payload only).
         | ContinuousModification::ChangeControllerToDesignation { .. }
         | ContinuousModification::SetBasicLandType { .. }
@@ -3419,7 +3419,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::ReassembleContraptionOnSprocket { target, .. }
         | Effect::ApplySticker { target, .. }
         | Effect::RememberCard { target, .. }
-        // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
+        // CR 726.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
         | Effect::DiscardCard { target, .. }
@@ -6995,7 +6995,7 @@ fn rw_effect(
         // event-context ref there retains the batch prompt (CR 603.10a).
         Effect::Goad { target }
         | Effect::GoadAll { target }
-        // Scope-invariant by design (CR 722.3a): the mass form is a write to each
+        // Scope-invariant by design (CR 723.3a): the mass form is a write to each
         // population member, and the `Other` kind conflicts with every read, so
         // both scopes are fail-closed alike.
         | Effect::BecomePrepared { target, scope: _ }
@@ -7052,7 +7052,7 @@ fn rw_effect(
         // orders it against same-event writers of that scheme instead of
         // auto-ordering.
         Effect::SetSchemeInMotion { target: _ } => (reads_event_live(), None),
-        // CR 725.1 + CR 725.3: the designation write, plus the chosen-target
+        // CR 726.1 + CR 726.3: the designation write, plus the chosen-target
         // write axis — "target opponent becomes the monarch" writes to a player
         // named by a CR 115.1 target slot, exactly like `Effect::ExtraTurn`.
         Effect::BecomeMonarch { target } => {
@@ -8042,7 +8042,7 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
 
 fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
     match x {
-        // CR 725.1: the monarch designation itself is global state with no
+        // CR 726.1: the monarch designation itself is global state with no
         // member/event binding; the read profile is entirely determined by the
         // subject scope, classified through the shared `PlayerScope` walker.
         TriggerCondition::IsMonarch { player } => rw_player_scope(player),
@@ -8224,7 +8224,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
 
 fn rw_static_condition(x: &StaticCondition) -> RwProfile {
     match x {
-        // CR 725.1: see the `rw_trigger_condition` sibling — the read profile is
+        // CR 726.1: see the `rw_trigger_condition` sibling — the read profile is
         // entirely determined by the monarch subject scope.
         StaticCondition::IsMonarch { player } => rw_player_scope(player),
         // CR 508.5: see the `TriggerCondition::IsDefendingPlayer` arm — the

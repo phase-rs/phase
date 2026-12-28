@@ -1,4 +1,4 @@
-//! CR 732.2a: the play trace — every play and answer every player makes in the current step, and
+//! CR 733.2a: the play trace — every play and answer every player makes in the current step, and
 //! the spans it carries past that step (CR 500.7, CR 500.8), keyed by the ability made, which
 //! names the candidate periods a shortcut may repeat.
 //!
@@ -424,7 +424,7 @@ impl TraceEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamingCause {
-    /// CR 104.4b + CR 732.1b: a node repeated with an optional choice between its occurrences.
+    /// CR 104.4b + CR 733.1b: a node repeated with an optional choice between its occurrences.
     Repeat,
     /// A triggered node is about to resolve again, and its resolution asked an optional answer, or
     /// an optional answer and another node's repeat were made since its previous instance resolved.
@@ -433,7 +433,7 @@ pub enum NamingCause {
     Restored,
     /// No play was consumed and this one is legal now.
     LegalNow,
-    /// CR 104.4b + CR 732.4: a triggered node is about to resolve again with no optional answer
+    /// CR 104.4b + CR 733.4: a triggered node is about to resolve again with no optional answer
     /// or play since its previous instance resolved.
     MandatoryRecurrence,
 }
@@ -472,12 +472,12 @@ struct PendingRead {
 /// An action that reverses a play the trace holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reversal {
-    /// CR 733.1: a cancel reverses the entire play in progress.
+    /// CR 734.1: a cancel reverses the entire play in progress.
     Process,
     /// Untapping a manually tapped land reverses the latest mana ability it activated.
     ManaSource(ObjectId),
     /// Withdrawing a mana ability at its payment window reverses that activation alone, in the
-    /// shape CR 733.1 gives a reversal: mana abilities activated meanwhile stand. The activation
+    /// shape CR 734.1 gives a reversal: mana abilities activated meanwhile stand. The activation
     /// is named by its source and its `PendingManaAbility::chain_place`.
     ManaAbility(ObjectId, usize),
 }
@@ -526,7 +526,7 @@ pub(crate) struct PlayTrace {
     unread: usize,
     marks: WindowMarks,
     undo: im::Vector<UndoPoint>,
-    /// CR 733.1: the mana abilities the engine reversed inside the action in progress.
+    /// CR 734.1: the mana abilities the engine reversed inside the action in progress.
     reversed: Vec<(ObjectId, usize)>,
     /// A reducer-discovered illegal casting procedure, rather than CancelCast.
     process_reversed: bool,
@@ -599,7 +599,7 @@ impl WindowMarks {
         } = self;
         let remap = |index: usize| kept_at.iter().filter(|&&at| at < index).count();
         Self {
-            // CR 732.2a: a declined window period stays offered until it recurs past the kept
+            // CR 733.2a: a declined window period stays offered until it recurs past the kept
             // entries it was offered over. An offered carried span is not carried: the discard
             // drops every named carried span, so nothing left in the window is the span it named.
             offered: offered
@@ -1019,7 +1019,7 @@ enum Choice {
     Play(Play),
     Answer(Answer),
     Reverse(Reversal),
-    /// A preference, a permission, or a shortcut or Resolve All negotiation (CR 732.2a): not a game choice.
+    /// A preference, a permission, or a shortcut or Resolve All negotiation (CR 733.2a): not a game choice.
     Setting,
 }
 
@@ -1335,7 +1335,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
             cardinality,
             ..
         } => optional_if(*optional || *cardinality == ObjectSelectionCardinality::AnyNumber),
-        // CR 732.2a + CR 104.4b: the shortcut and Resolve All negotiations are not instructions.
+        // CR 733.2a + CR 104.4b: the shortcut and Resolve All negotiations are not instructions.
         WaitingFor::ResolveAllConsent { .. }
         | WaitingFor::ResolveAllReady { .. }
         | WaitingFor::LoopShortcut { .. }
@@ -1435,7 +1435,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
 }
 
 /// CR 104.4b: the loop decision `action` answers at `prompt`; `None` for a play, a pass, a
-/// setting, or a prompt with a single forced option (CR 732.4).
+/// setting, or a prompt with a single forced option (CR 733.4).
 pub(crate) fn answered_choice(
     action: &GameAction,
     prompt: &WaitingFor,
@@ -1670,14 +1670,14 @@ pub(crate) fn begin_action(
     })
 }
 
-/// CR 733.1: the engine reversed this mana ability's activation inside the action in progress.
+/// CR 734.1: the engine reversed this mana ability's activation inside the action in progress.
 pub(crate) fn mana_ability_reversed(state: &mut GameState, source: ObjectId, place: usize) {
     if let Some(trace) = state.play_trace.as_deref_mut() {
         trace.reversed.push((source, place));
     }
 }
 
-/// CR 733.1: the cast rollback also reversed mana activations made during it.
+/// CR 734.1: the cast rollback also reversed mana activations made during it.
 /// Use the trace's exact undo identities, including nested choices.
 pub(crate) fn cast_mana_abilities_reversed(state: &mut GameState) {
     if let Some(trace) = state.play_trace.as_deref_mut() {
@@ -1695,7 +1695,7 @@ pub(crate) fn cast_mana_abilities_reversed(state: &mut GameState) {
     }
 }
 
-/// CR 733.1: a failed casting procedure reverses the same play as CancelCast.
+/// CR 734.1: a failed casting procedure reverses the same play as CancelCast.
 pub(crate) fn casting_procedure_reversed(state: &mut GameState) {
     if let Some(trace) = state.play_trace.as_deref_mut() {
         trace.process_reversed = true;
@@ -1716,7 +1716,7 @@ pub(crate) fn end_action(
             state.play_trace = snapshot.before;
             return;
         }
-        // CR 733.1: an action that can't be legally completed is reversed entire, as a cancel is.
+        // CR 734.1: an action that can't be legally completed is reversed entire, as a cancel is.
         Some(ActionDisposition::Reversed) => {
             state.play_trace = snapshot.before;
             reverse(state, Reversal::Process);
@@ -1780,7 +1780,7 @@ pub(crate) fn end_action(
 
 /// Restores the trace to its state before the reversed play and records again what came after it
 /// that the reversal leaves standing; a cancel leaves only the mana abilities activated while
-/// making the play and their choices, which the engine does not reverse (CR 733.1), and a
+/// making the play and their choices, which the engine does not reverse (CR 734.1), and a
 /// withdrawn mana ability leaves everything but its own answers.
 fn reverse(state: &mut GameState, reversal: Reversal) {
     let Some(trace) = state.play_trace.as_deref() else {
@@ -2109,7 +2109,7 @@ fn read_legality(state: &GameState, holder: PlayerId, locus: &PlayLocus) -> Opti
     Some(legal)
 }
 
-/// CR 104.4b + CR 732.4: how the span back to the start of the recurring triggered `node`'s
+/// CR 104.4b + CR 733.4: how the span back to the start of the recurring triggered `node`'s
 /// period, ending at a frame with `stack`, is named — `TriggerTop` when its resolution asked an
 /// optional answer, or an optional answer and another node's repeat were made since with no play;
 /// `MandatoryRecurrence` when neither a play nor an optional answer was made since; otherwise not
@@ -2144,7 +2144,7 @@ pub(crate) fn batched_sibling(placed: Option<Placement>, preceding: Option<Place
     placed.is_some() && placed == preceding
 }
 
-/// CR 104.4b + CR 732.2a: a period's frame, by its depth and the entry directly beneath its top.
+/// CR 104.4b + CR 733.2a: a period's frame, by its depth and the entry directly beneath its top.
 #[derive(Clone, Debug)]
 pub(crate) struct FrameBase {
     depth: usize,
@@ -2201,7 +2201,7 @@ fn period_start(
             .find(|&before| resolves_node(before))
             .and_then(|before| trace.placed.get(&before).copied())
     };
-    // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame.
+    // CR 104.4b + CR 733.2a: a period runs from a frame back to that frame.
     (0..=*trace.last.get(&node)?)
         .rev()
         .take_while(|&at| floor.is_none_or(|floor| at > floor))
@@ -2225,7 +2225,7 @@ fn period_start(
         })
 }
 
-/// CR 104.4b + CR 732.2a: what a mandatory-recurrence span was read as.
+/// CR 104.4b + CR 733.2a: what a mandatory-recurrence span was read as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Witnessed {
     Declared,
@@ -2241,7 +2241,7 @@ pub(crate) enum Witnessed {
         objects: crate::analysis::resource::PeriodObjects,
     },
     Refused,
-    /// CR 704.5a + CR 732.2a: a loss period the mandatory pass cannot crown, which its holder may
+    /// CR 704.5a + CR 733.2a: a loss period the mandatory pass cannot crown, which its holder may
     /// shortcut.
     Breakable,
 }
@@ -2378,7 +2378,7 @@ pub(crate) fn note_awaited(state: &mut GameState, records: im::Vector<AwaitedRec
 }
 
 /// The window's naming, at the base's priority window: a play the period made is named once it
-/// is available again (CR 732.1b, CR 732.2a), before it is repeated. Returns every span named
+/// is available again (CR 733.1b, CR 733.2a), before it is repeated. Returns every span named
 /// since the window before, repeats first, in the order they were named.
 pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
     if !recording(state) {
@@ -2387,7 +2387,7 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
         return Vec::new();
     };
-    // CR 732.2a: another seat's open window records the holder's plays only so they replay;
+    // CR 733.2a: another seat's open window records the holder's plays only so they replay;
     // they are named for the holder only inside its own.
     if !state.records_loops_for(holder) {
         return Vec::new();
@@ -2480,7 +2480,7 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
                 if read_legality(state, holder, &remade.unwrap_or(locus)) == Some(true) {
                     trace.spent_from.remove(&node);
                     if cause == NamingCause::Restored && trace.consumed.contains(&node) {
-                        // CR 732.1b: the period a restoration closes runs from the node's first
+                        // CR 733.1b: the period a restoration closes runs from the node's first
                         // play since the restoration before, and is asked ahead of its tail.
                         if let Some(&Some(first)) = trace.restored.get(&node) {
                             if first < start {
@@ -2552,7 +2552,7 @@ fn carried_cause(
     carrying: &im::HashMap<PlayerId, CarryingIndex>,
 ) -> Option<NamingCause> {
     let node = span.trace.find(&span.key)?;
-    // CR 732.1b + CR 732.2a: a carried trigger's period holding an optional answer and no play is
+    // CR 733.1b + CR 733.2a: a carried trigger's period holding an optional answer and no play is
     // one its player may shortcut; its key's return in a later window is the recurrence.
     let answered_only = || {
         span.trace.last_optional.is_some()
@@ -2566,7 +2566,7 @@ fn carried_cause(
             && (span.trace.optional_triggers.contains(&node) || answered_only()))
         .then_some(NamingCause::TriggerTop),
         None => {
-            // CR 500.7 + CR 732.2a: an extra-turn period comes round in the step it began in.
+            // CR 500.7 + CR 733.2a: an extra-turn period comes round in the step it began in.
             if span.reach == PeriodReach::ExtraTurn
                 && WindowKey::of(state).phase() != span.trace.window.phase()
             {
@@ -2614,7 +2614,7 @@ pub(crate) fn note_offered(state: &mut GameState, span: NamedSpan) {
     }
 }
 
-/// CR 732.2a: whether `span` names a period this window already offered: a window span ending
+/// CR 733.2a: whether `span` names a period this window already offered: a window span ending
 /// within the trace as it stood at the offer, or the offered carried span itself. A refused
 /// declaration leaves the plays standing, so this is what keeps the window from offering it again.
 pub(crate) fn offer_latched(state: &GameState, span: NamedSpan) -> bool {
@@ -2652,7 +2652,7 @@ fn current(state: &GameState) -> Option<&PlayTrace> {
         .filter(|trace| trace.window == WindowKey::of(state))
 }
 
-/// CR 732.2a: drops `holder`'s plays and resolutions from the window's trace, each with the answers
+/// CR 733.2a: drops `holder`'s plays and resolutions from the window's trace, each with the answers
 /// made after it, since a period is evidence about the seat that made it and only the holder's own
 /// is theirs to discard.
 pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
@@ -2662,7 +2662,7 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
     };
     let mut kept = PlayTrace::new(trace.window);
     kept.carrying = trace.carrying.clone();
-    // CR 733.1: another seat's play in progress keeps the point its cancel returns to.
+    // CR 734.1: another seat's play in progress keeps the point its cancel returns to.
     let process_at = play_in_progress(state)
         .then(|| {
             trace
@@ -2693,14 +2693,14 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
         .filter(|span| span.seat != holder)
         .cloned()
         .collect();
-    // CR 732.2a: the records outlive the entries, so a loop its holder declines is still found to
+    // CR 733.2a: the records outlive the entries, so a loop its holder declines is still found to
     // have stalled.
     state.play_trace =
         (!kept.entries.is_empty() || !kept.carried.is_empty() || !kept.marks.awaited.is_empty())
             .then(|| Box::new(kept));
 }
 
-/// CR 732.2a: a seat's evidence never spans a change of its loop-recording key, so no period
+/// CR 733.2a: a seat's evidence never spans a change of its loop-recording key, so no period
 /// splices plays made before a press onto plays made after it.
 pub(crate) fn key_edge(state: &mut GameState, seat: PlayerId) {
     roll(state);
@@ -3007,7 +3007,7 @@ mod tests {
         ))
     }
 
-    /// CR 732.2a: a trace whose every entry the discarding seat made is kept for the records it
+    /// CR 733.2a: a trace whose every entry the discarding seat made is kept for the records it
     /// holds, and is dropped without any.
     #[test]
     fn a_discard_of_every_entry_keeps_the_awaited_records() {
@@ -3023,7 +3023,7 @@ mod tests {
         );
     }
 
-    /// CR 104.4b + CR 732.2a: a play or an optional answer ends the loop the records measured, even
+    /// CR 104.4b + CR 733.2a: a play or an optional answer ends the loop the records measured, even
     /// where a later discard drops that play or answer from the trace.
     #[test]
     fn a_play_or_an_optional_answer_clears_the_awaited_records() {
@@ -3332,7 +3332,7 @@ mod tests {
         assert_eq!(misclassified, Vec::<&str>::new());
     }
 
-    /// CR 104.4b + CR 732.4: a loop decision is an answer with more than one option; a pass
+    /// CR 104.4b + CR 733.4: a loop decision is an answer with more than one option; a pass
     /// and a single forced option are none.
     #[test]
     fn answered_choice_is_an_answer_with_more_than_one_option() {
@@ -3462,7 +3462,7 @@ mod tests {
         assert_eq!(off.loop_decision_tally.optional, tally.optional + 1);
     }
 
-    /// CR 732.2a: proposing, answering or declining a shortcut or a Resolve All is not a game
+    /// CR 733.2a: proposing, answering or declining a shortcut or a Resolve All is not a game
     /// choice, so the trace records none of them; a pass and a concession stay passes.
     #[test]
     fn negotiation_actions_are_settings() {
@@ -3519,7 +3519,7 @@ mod tests {
         }
     }
 
-    /// CR 104.4b + CR 603.2 + CR 732.2a: a trigger resolving twice a period at the frame's depth
+    /// CR 104.4b + CR 603.2 + CR 733.2a: a trigger resolving twice a period at the frame's depth
     /// starts its span at the resolution with the frame's entry beneath it, for a mandatory
     /// recurrence and for an optional trigger alike.
     #[test]
@@ -3794,7 +3794,7 @@ mod tests {
         assert_eq!(start("Animate Dead", [1, 2]), Some(1), "lone");
     }
 
-    /// CR 732.1b + CR 732.2a: a carried trigger's span holding an optional answer and no play is
+    /// CR 733.1b + CR 733.2a: a carried trigger's span holding an optional answer and no play is
     /// named at the trigger's return when its cycle is all triggers; a play in the span, a cycle
     /// with a play, or only mandatory answers names nothing. No card text is exercised.
     #[test]

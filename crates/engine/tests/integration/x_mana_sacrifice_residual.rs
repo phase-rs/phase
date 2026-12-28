@@ -1019,7 +1019,7 @@ fn fiend_unpaid_cancel_and_invalid_selections_do_not_create_tap_observers() {
             _ => unreachable!(),
         };
         let before = serde_json::to_value(invalid.state()).unwrap();
-        // CR 118.3 + CR 733.1: invalid payments leave the public action snapshot unchanged.
+        // CR 118.3 + CR 734.1: invalid payments leave the public action snapshot unchanged.
         assert!(
             invalid
                 .act(GameAction::SelectCards { cards: selected })

@@ -857,13 +857,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.back-face-land-mode-unproducible",
         area: "actions",
-        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.12). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
+        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.9). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
         suggested_protocol_extension: "Clarify whether backFaceLand is meant to be decided at advertisement time; if so, the engine would need to resolve the face before offering the play.",
     },
     UnsupportedCapability {
         code: "local.mdfc-face-choice-unsupported",
         area: "prompts",
-        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.12's front/back choice has no counterpart in the nineteen PromptInput families.",
+        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.9's front/back choice has no counterpart in the nineteen PromptInput families.",
         suggested_protocol_extension: "Add a modal-face choice prompt carrying the two candidate faces.",
     },
     UnsupportedCapability {
@@ -1133,13 +1133,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.cast-choice-unsupported",
         area: "prompts",
-        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.12), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
+        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.9), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
         suggested_protocol_extension: "None needed upstream — ChooseFromSelection covers all five; a namespaced prompt `kind` discriminator (see the crate docs' one upstream ask) would let a programmatic client tell them apart without parsing prose.",
     },
     UnsupportedCapability {
         code: "local.retarget-unsupported",
         area: "prompts",
-        reason: "CR 707.10c / CR 722.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
+        reason: "CR 707.10c / CR 723.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
         suggested_protocol_extension: "None needed upstream — adapter work.",
     },
     UnsupportedCapability {
@@ -1283,8 +1283,8 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.loop-shortcut-unsupported",
         area: "responses",
-        reason: "CR 732: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
-        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 732.1 shortcuts are a table convention the protocol has no reason to model first.",
+        reason: "CR 733: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
+        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 733.1 shortcuts are a table convention the protocol has no reason to model first.",
     },
     UnsupportedCapability {
         code: "local.serum-powder-mulligan-vendor-extension",
@@ -1362,7 +1362,7 @@ pub fn build_game_view(
         winner_id,
         monarch_id: state.monarch.map(encode_player_id),
         initiative_holder_id: state.initiative.map(encode_player_id),
-        // CR 731.1: "The game starts with neither designation", so `None` is
+        // CR 732.1: "The game starts with neither designation", so `None` is
         // `Neither` rather than a missing value.
         day_time: match state.day_night {
             None => DayTime::Neither,
@@ -3163,7 +3163,7 @@ pub fn convert_available_action(
         | GameAction::RevokeDebugPermission { .. } => {
             AvailableActionConversion::Unsupported("local.debug-action-unsupported")
         }
-        // CR 732.2a/b/c: the interactive loop-shortcut protocol is opt-in
+        // CR 733.2a/b/c: the interactive loop-shortcut protocol is opt-in
         // (`LoopDetectionMode::Interactive`) and never reached on the legacy manabrew
         // protocol — a legacy client never sets that mode.
         GameAction::DeclareShortcut { .. }
@@ -3623,7 +3623,7 @@ fn build_card_dto<L: CardTextLookup>(
         } else {
             Vec::new()
         },
-        // CR 712.4a / CR 730.2: mutate and meld piles.
+        // CR 713.1a / CR 731.2: mutate and meld piles.
         merged_card_ids: if board_state_visible {
             object
                 .merged_components
@@ -5994,7 +5994,7 @@ mod tests {
     }
 
     /// Sibling of the above. `ChooseBoardTargets` is built from two engine
-    /// states, and only one of them can be cancelled: CR 733.1 rollback
+    /// states, and only one of them can be cancelled: CR 734.1 rollback
     /// withdraws a pending *cast*, and a triggered ability has none
     /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
     /// `allows_cancel_cast` is false and no `CancelCast` candidate is
@@ -8122,7 +8122,7 @@ mod tests {
         state.objects.get_mut(&class_id).unwrap().class_level = Some(2);
         let saga = state.objects.get_mut(&saga_id).unwrap();
         saga.card_types.subtypes.push("Saga".to_string());
-        // CR 714.2: `saga_chapter` is the chapter-symbol provenance that marks a
+        // CR 715.2: `saga_chapter` is the chapter-symbol provenance that marks a
         // trigger as a chapter ability; a bare lore threshold is not one, so
         // `final_chapter_number` would report `None` without it.
         saga.trigger_definitions = vec![
@@ -8138,7 +8138,7 @@ mod tests {
                     threshold: Some(3),
                 })
                 .saga_chapter(3),
-            // CR 714.2: a lore threshold WITHOUT chapter-symbol provenance is not
+            // CR 715.2: a lore threshold WITHOUT chapter-symbol provenance is not
             // a chapter ability. Its threshold is deliberately higher than the
             // real final chapter, so this fixture fails if `final_chapter_number`
             // ever regresses to inferring chapters from thresholds.

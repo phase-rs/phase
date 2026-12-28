@@ -308,9 +308,9 @@ impl DecisionOptions {
 /// contract's semantic owner, and that seat. An option then names each target
 /// in the words the board uses for it (`You`, `Player N`, `controlled by`), and
 /// cannot name what the board hides. Under turn control the authorized actor
-/// makes the decision (CR 723.5), but the board, and so the options, are still
+/// makes the decision (CR 724.5), but the board, and so the options, are still
 /// the controlled seat's: what that seat may see is visible to its controller
-/// too (CR 723.4), and its objects keep their normal controllers (CR 723.3).
+/// too (CR 724.4), and its objects keep their normal controllers (CR 724.3).
 fn candidate_lines(
     visible: &GameState,
     viewer: PlayerId,
@@ -330,7 +330,7 @@ fn candidate_lines(
         .collect()
 }
 
-/// CR 723.3 + CR 723.4 + CR 723.5: keep the controlled seat's board and names.
+/// CR 724.3 + CR 724.4 + CR 724.5: keep the controlled seat's board and names.
 /// Only the submitter sees the damage operations and allocation bounds. Check
 /// both seats against the live decision before using that filtered prompt.
 fn decision_view(state: &GameState, contract: &AiDecisionContract) -> LlmResult<GameState> {
@@ -365,7 +365,7 @@ fn decision_view(state: &GameState, contract: &AiDecisionContract) -> LlmResult<
 }
 
 /// The contract an LLM seat decides `semantic_owner`'s decision from: the issued one without the
-/// shorten that names the seat's zero place (CR 732.2b), which an AI takes only with a proven stop,
+/// shorten that names the seat's zero place (CR 733.2b), which an AI takes only with a proven stop,
 /// and an LLM seat proves none.
 pub fn llm_decision_contract(state: &GameState, semantic_owner: PlayerId) -> AiDecisionContract {
     let mut contract = AiDecisionContract::issue(state, semantic_owner);
@@ -696,7 +696,7 @@ pub fn build_game_decision_prompt(
             instruction: options.chat_instruction(),
             viewer,
             history: render.history,
-            // CR 723.5: a decision another player makes for this seat, while
+            // CR 724.5: a decision another player makes for this seat, while
             // they control its turn, belongs to no thread of the seat's.
             game: (state.match_phase == MatchPhase::InGame
                 && contract.authorized_actor == contract.semantic_owner)
@@ -3260,7 +3260,7 @@ mod tests {
             pass_pair(r);
         }
 
-        // CR 723.3 + CR 723.5: P0 submits both decisions on P1's controlled
+        // CR 724.3 + CR 724.5: P0 submits both decisions on P1's controlled
         // turn. Neither P1's own projection nor a spectator gets the rows.
         fn assert_private_damage_prompt(state: &GameState) {
             for view in [
@@ -3641,7 +3641,7 @@ mod tests {
             (bolt, angels)
         }
 
-        // CR 723.3 + CR 723.5 + CR 723.8: P0 acts for both seats, but
+        // CR 724.3 + CR 724.5 + CR 724.8: P0 acts for both seats, but
         // the Angels and both damage decisions still belong to P1.
         #[test]
         fn mindslaver_keeps_the_damage_order_and_all_three_harms_way_splits() {
@@ -3769,7 +3769,7 @@ mod tests {
                 assert!(branch.state().stack.is_empty());
             }
 
-            // CR 723.3 + CR 723.5: neither seat alone identifies the
+            // CR 724.3 + CR 724.5: neither seat alone identifies the
             // decision. A mismatched contract must not expose P0's rows.
             for state in [r.state(), allocation.state()] {
                 let live = AiDecisionContract::issue(state, P1);
@@ -4682,7 +4682,7 @@ mod tests {
         assert_eq!(outside_game_options(state), expected);
     }
 
-    /// CR 723.4 + CR 723.5: while Player 0 controls Player 1's turn
+    /// CR 724.4 + CR 724.5: while Player 0 controls Player 1's turn
     /// (Mindslaver), Player 1's decisions are put to Player 0, who sees what
     /// Player 1 sees. The board is still Player 1's, and so are the words the
     /// options use: "You" is Player 1 in both.

@@ -67,7 +67,7 @@ max_lands_per_turn	phase	16h
 max_lands_per_turn	reachable_site_count	0
 max_lands_per_turn	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
 missing_player_damage_history	classification	out_of_reachable_closure
-missing_player_damage_history	note	CR 733.1: this decode-only carrier is consumed before a restored game can be played.
+missing_player_damage_history	note	CR 734.1: this decode-only carrier is consumed before a restored game can be played.
 missing_player_damage_history	pause	no
 missing_player_damage_history	phase	16h
 missing_player_damage_history	reason	Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer.

@@ -90,7 +90,7 @@ fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
 
 /// The spell is not offered, and submitting the cast anyway changes nothing: a
 /// spell with a target or an X to announce is refused when its costs come to be
-/// paid (CR 601.2h + CR 733.1).
+/// paid (CR 601.2h + CR 734.1).
 fn assert_not_castable(runner: &mut GameRunner, spell: ObjectId) {
     let from = zone(runner, spell);
     let mana = runner.state().players[0].mana_pool.total();
@@ -545,7 +545,7 @@ fn announce_taxed_land_grant(board: &mut LandGrantBoard) {
     );
 }
 
-/// CR 701.20a + CR 733.1: the reveal ends when the spell leaves the stack, by
+/// CR 701.20a + CR 734.1: the reveal ends when the spell leaves the stack, by
 /// being countered or by the cast being cancelled.
 #[test]
 fn land_grant_reveal_ends_when_it_is_countered_or_cancelled() {

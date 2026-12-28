@@ -502,7 +502,7 @@ export function createAIController(config: AIControllerConfig): AIController {
   }
 
   /**
-   * CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key as a
+   * CR 733.2a: under Tournament loop detection an AI seat reports its loop-recording key as a
    * human client does; the engine decides which key is due. Returns whether a check started,
    * so no decision is scheduled until the engine has no key proposal for this prompt.
    */

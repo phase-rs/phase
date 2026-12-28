@@ -161,7 +161,7 @@ fn coretype_plane_phenomenon_roundtrip() {
 #[test]
 fn planar_die_legality_uses_semantic_priority_seat_under_turn_control() {
     // CR 901.9 / CR 116.2i: the active player may roll the planar die as a
-    // special action while they have priority. CR 723 turn-control effects can
+    // special action while they have priority. CR 724 turn-control effects can
     // route the authorized submitter through another player, but the rules
     // legality remains attached to the controlled active seat.
     let mut state = GameState::new_two_player(7);

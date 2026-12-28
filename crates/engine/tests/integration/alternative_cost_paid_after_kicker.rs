@@ -143,7 +143,7 @@ fn primal_prayers_energy_is_paid_after_the_kicker_answer() {
     }
 }
 
-/// CR 733.1: a cast abandoned at the kicker prompt pays nothing.
+/// CR 734.1: a cast abandoned at the kicker prompt pays nothing.
 #[test]
 fn cast_abandoned_at_the_kicker_prompt_keeps_the_energy() {
     for phase in [Phase::Upkeep, Phase::PreCombatMain] {

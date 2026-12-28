@@ -235,7 +235,7 @@ fn advanced_reconstruction_exile_outcome(seed: u64) -> ExiledPick {
         "seed {seed}: expected P0 priority, got {:?}",
         runner.state().waiting_for
     );
-    // CR 716.2a: the level-2 "whenever one or more cards leave your
+    // CR 717.2a: the level-2 "whenever one or more cards leave your
     // graveyard" trigger applies only while the Class is level 2 or higher;
     // at level 1 the graveyard exile deals no damage.
     assert_eq!(

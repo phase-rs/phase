@@ -1,4 +1,4 @@
-//! CR 732.2a: every loop offer the combo corpus reaches is shown to its AI proposer at one count,
+//! CR 733.2a: every loop offer the combo corpus reaches is shown to its AI proposer at one count,
 //! and every difficulty answers it the same way; a draw loop's count leaves the proposer the cards
 //! its draw steps take up to and including its next turn's (CR 504.1 + CR 704.5b).
 
@@ -135,7 +135,7 @@ fn assert_every_answer(state: &GameState, expected: &GameAction, row: &str) {
     assert_answers(state, &EVERY_DIFFICULTY, expected, row);
 }
 
-/// CR 732.2a + CR 732.2b: the proposer's library after it declares `count` and every other
+/// CR 733.2a + CR 733.2b: the proposer's library after it declares `count` and every other
 /// player accepts.
 fn library_after_take(state: &GameState, count: u32) -> usize {
     let proposer = offer(state).proposer;
@@ -284,21 +284,21 @@ fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]
     }
 }
 
-/// CR 732.2a: a corpus offer stating no take of its own and naming no winner is declared at its
+/// CR 733.2a: a corpus offer stating no take of its own and naming no winner is declared at its
 /// suggestion on VeryEasy, Easy and Medium.
 #[test]
 fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_lower_difficulties() {
     assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[..3]);
 }
 
-/// CR 732.2a: a corpus offer stating no take of its own and naming no winner is declared at its
+/// CR 733.2a: a corpus offer stating no take of its own and naming no winner is declared at its
 /// suggestion on Hard, VeryHard and CEDH.
 #[test]
 fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_higher_difficulties() {
     assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[3..]);
 }
 
-/// CR 732.2a: on every difficulty a corpus period of mana abilities alone is declined
+/// CR 733.2a: on every difficulty a corpus period of mana abilities alone is declined
 /// (CR 605.3a), a bounded offer naming its proposer is declared at its winning count
 /// (CR 104.2a), and a bounded draw loop is declared at the most repetitions that leave the
 /// proposer a card for its next draw step (CR 504.1 + CR 704.5b).
@@ -438,7 +438,7 @@ fn an_ai_draw_loop_that_cannot_keep_its_next_draw_declines() {
     );
 }
 
-/// CR 732.2a: a shortcut is a sequence of choices that may be legally taken, so when the engine
+/// CR 733.2a: a shortcut is a sequence of choices that may be legally taken, so when the engine
 /// refuses the proposer's issued count, every difficulty and the parallel worker decline.
 /// Restored offer: Worldgorger Dragon + Animate Dead + Banisher Priest + Altar of the Brood, the
 /// printed board tried for a fixed count over an unperformable take, never reaches the offer.

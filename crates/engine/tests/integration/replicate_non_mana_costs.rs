@@ -1839,7 +1839,7 @@ fn reiterating_bolt_leaves_energy_for_the_mana_ability_that_funds_it() {
         assert_eq!(runner.state().players[0].energy, energy - 1);
         assert!(runner.state().objects[&hub].tapped);
         if cancel {
-            // CR 733.1: cancel the spell and keep the completed mana ability.
+            // CR 734.1: cancel the spell and keep the completed mana ability.
             act(&mut runner, GameAction::CancelCast);
             assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
             assert!(runner.state().objects[&hub].tapped);

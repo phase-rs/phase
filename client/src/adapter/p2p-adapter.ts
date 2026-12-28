@@ -2435,7 +2435,7 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.disposed) throw hostDisposedError();
   }
 
-  // CR 732.1 + CR 732.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
+  // CR 733.1 + CR 733.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
   private runStateRefusal(action: GameAction, message: string): AdapterError | null {
     if (this.gameRunState === "running"
       || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal")) return null;
@@ -2799,7 +2799,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
         return advanced;
       }
-      // CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key
+      // CR 733.2a: under Tournament loop detection an AI seat reports its loop-recording key
       // as a human client does, whether or not it owns the pending decision.
       const proposal = (state.loop_detection?.type === "Tournament"
         ? await this.wasm.getAiLoopKeyProposal(this.aiSeatIndices())
@@ -7100,7 +7100,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /**
-   * CR 732.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
+   * CR 733.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
    * releases it. A native host's server does this when the suspended seat's socket closes.
    */
   private releaseAwaySeatLoopKey(pid: PlayerId): void {
