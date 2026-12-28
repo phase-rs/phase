@@ -1293,7 +1293,10 @@ pub(crate) enum ImperativeFamilyAst {
         flips: crate::types::ability::CoinFlipRun,
     },
     /// CR 506.4: Remove a creature from combat.
-    RemoveFromCombat(TargetFilter),
+    RemoveFromCombat {
+        target: TargetFilter,
+        scope: EffectScope,
+    },
     /// CR 508.7: reselect what an attacking creature is attacking.
     ReselectAttackTarget(TargetFilter),
     Shuffle(ShuffleImperativeAst),
@@ -1392,7 +1395,7 @@ impl ImperativeFamilyAst {
             | Self::WinTheGame
             | Self::RollDie { .. }
             | Self::FlipCoins { .. }
-            | Self::RemoveFromCombat(..)
+            | Self::RemoveFromCombat { .. }
             | Self::ReselectAttackTarget(..)
             | Self::Shuffle(..)
             | Self::Put(..)

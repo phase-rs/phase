@@ -13760,7 +13760,9 @@ pub(crate) fn paused_payment_x_announcement(
             ..
         } => match mode {
             TapCreaturesSelectionMode::VariableX => Some(ContinuationXAnnouncement::TappedCount),
-            TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::Aggregate(_) => None,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::AnyNumber
+            | TapCreaturesSelectionMode::Aggregate(_) => None,
         },
         WaitingFor::PayAmountChoice {
             resource,
@@ -19617,7 +19619,6 @@ mod tests {
 
         // A kind that names no "<verb>ed this way" action records nothing.
         for kind in [
-            EffectKind::Tap,
             EffectKind::Untap,
             EffectKind::PutAtLibraryPosition,
             EffectKind::CastFromZone,
@@ -19639,6 +19640,12 @@ mod tests {
             causes.is_empty(),
             "a library destination names no \"this way\" action"
         );
+
+        // CR 701.26a: a tap names its own action without a destination (Devout
+        // Invocation's "for each creature tapped this way").
+        let (members, causes) = publish(EffectKind::Tap, None);
+        assert_eq!(members.len(), 1, "a tap must publish its selection");
+        assert_eq!(causes, vec![ThisWayCause::Tapped]);
 
         // CR 701.13a: the same call with a destination whose action exists
         // records it — the live control, so no leg above can pass by the
