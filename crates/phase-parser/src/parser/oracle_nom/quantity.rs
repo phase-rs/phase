@@ -15,7 +15,7 @@ use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
-use super::condition::{parse_apostrophe, parse_apostrophe_s};
+use super::condition::{parse_apostrophe, parse_apostrophe_s, player_recipient_filter};
 use super::context::ParseContext;
 use super::duration::parse_cast_snapshot_suffix;
 use super::error::{oracle_err, OracleResult};
@@ -34,10 +34,10 @@ use crate::parser::oracle_ir::context::{
     PlayerAntecedents, PopulationControllerBinding,
 };
 use crate::parser::oracle_target::{
-    owned_zone_props, parse_counter_suffix, parse_demonstrative_player_possessive,
-    parse_opponents_possessive, parse_shared_quality, parse_shared_quality_clause,
-    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_zone_in_or_from, TargetSyntax,
+    owned_zone_props, parse_counter_suffix, parse_dealt_damage_clause,
+    parse_demonstrative_player_possessive, parse_opponents_possessive, parse_shared_quality,
+    parse_shared_quality_clause, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_zone_in_or_from, TargetSyntax,
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
@@ -7234,6 +7234,38 @@ fn parse_population_player_anaphor(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2i: "you controlled" describes the source at the time of the hit.
+fn parse_for_each_damage_source_this_turn(input: &str) -> OracleResult<'_, QuantityRef> {
+    let controller_clause = " you controlled that ";
+    map_opt(
+        pair(
+            terminated(take_until(controller_clause), tag(controller_clause)),
+            parse_dealt_damage_clause,
+        ),
+        |(type_phrase, damage)| {
+            let FilterProp::DealtDamageThisTurn { kind, recipient } = damage else {
+                return None;
+            };
+            let target = match recipient {
+                Some(PlayerFilter::All) => TargetFilter::Player,
+                Some(PlayerFilter::Controller) => player_recipient_filter(ControllerRef::You),
+                _ => return None,
+            };
+            let (mut source, rest) = parse_type_phrase_folding(type_phrase);
+            if !rest.trim().is_empty() || !quantity_filter_has_meaningful_content(&source) {
+                return None;
+            }
+            attach_controller_to_quantity_filter(&mut source, ControllerRef::You);
+            Some(QuantityRef::DamageSourceCountThisTurn {
+                source: Box::new(source),
+                target: Box::new(target),
+                damage_kind: kind,
+            })
+        },
+    )
+    .parse(input)
+}
+
 fn parse_for_each_clause_ref_with_they_controller<'a>(
     input: &'a str,
     antecedents: &PlayerAntecedents,
@@ -7366,7 +7398,9 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         )),
     ))
     .or(alt((
-        |input| parse_for_each_combat_creature_controlled(input, antecedents),
+        alt((parse_for_each_damage_source_this_turn, |input| {
+            parse_for_each_combat_creature_controlled(input, antecedents)
+        })),
         parse_for_each_combat_creature_other_than_source,
         parse_for_each_attacking_controller_type,
         |input| parse_for_each_blocking_type(input, blocking_subject),

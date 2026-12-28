@@ -317,6 +317,7 @@ pub(crate) fn quantity_ref_reads_battlefield(qty: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }

@@ -1043,7 +1043,7 @@ fn parse_turn_window(input: &str) -> OracleResult<'_, TurnWindow> {
 /// lifts the controller predicate onto the object's controller and the
 /// remaining `Player` child refuses the object outright (`filter.rs`: "Players
 /// are not objects"), so only a player recipient can satisfy the condition.
-fn player_recipient_filter(controller: ControllerRef) -> TargetFilter {
+pub(super) fn player_recipient_filter(controller: ControllerRef) -> TargetFilter {
     TargetFilter::And {
         filters: vec![
             TargetFilter::Player,
