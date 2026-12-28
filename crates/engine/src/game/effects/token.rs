@@ -1738,7 +1738,13 @@ fn drive_token_event_delivery(
     // Keep the remaining positions of a resumed event in the same pre-entry board segment.
     let (delivery, owed) = crate::game::pre_entry_view::with_copy_batch_board(state, |state| {
         deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
-            deliver_token_event_positions(state, cursor, pause_event, events)
+            deliver_token_event_positions(
+                state,
+                cursor,
+                pause_event,
+                held_frame.as_ref().map(|(frame, _)| frame),
+                events,
+            )
         })
     });
     // CR 608.2c: a paused exit hands over what it owes now and settles the
@@ -1760,6 +1766,7 @@ fn deliver_token_event_positions(
     state: &mut GameState,
     mut cursor: PendingTokenEventDelivery,
     pause_event: PendingEffectResolutionEvent,
+    copy_owner: Option<&PendingCopyTokenResolution>,
     events: &mut Vec<GameEvent>,
 ) -> (CreateTokenDelivery, Vec<ObjectId>) {
     while !cursor.remaining.is_empty() {
@@ -1839,12 +1846,11 @@ fn deliver_token_event_positions(
                 cursor.delivered.push(PositionedTokenIds { position, ids });
                 match status.completion {
                     super::token_copy::CopyTokenApplyCompletion::Completed => {}
-                    // CR 608.2c: the event's last batch, and the pause owes no
-                    // terminal event — a CopyToken owner emits it, or an
-                    // earlier pause of this event already carries it.
+                    // CR 608.2c: the event's last batch, and the detached
+                    // CopyToken owner finishes the event: it emits the terminal
+                    // event and holds the next instruction below itself.
                     super::token_copy::CopyTokenApplyCompletion::Paused
-                        if cursor.remaining.is_empty()
-                            && matches!(pause_event, PendingEffectResolutionEvent::Suppress) =>
+                        if cursor.remaining.is_empty() && copy_owner.is_some() =>
                     {
                         let primary_ids = primary_token_ids(&cursor.delivered);
                         // The copy pause published `initial ++ its finished
@@ -1855,12 +1861,13 @@ fn deliver_token_event_positions(
                     }
                     super::token_copy::CopyTokenApplyCompletion::Paused => {
                         // CR 614.1a + CR 616.2: batches remain behind this copy
-                        // pause, or it is the event's last batch and still owes
-                        // the caller's terminal event (CR 608.2c), which the
-                        // cursor's completion carries once the event is
-                        // delivered. Its finished copies are in `delivered`; the rest
-                        // of the batch reaches the ledger when its pause resumes
-                        // (a liminal entry's commit, an entry counter or Aura host
+                        // pause, or it is the event's last batch. Even then the
+                        // cursor stays: the next instruction waits below it until
+                        // the whole event is delivered (CR 608.2c), and its
+                        // completion carries any terminal event owed. Its
+                        // finished copies are in `delivered`; the rest of the
+                        // batch reaches the ledger when its pause resumes (a
+                        // liminal entry's commit, an entry counter or Aura host
                         // answer, or a direct choice), and the resume drops the
                         // ids the event already holds.
                         state.last_created_token_ids.clear();
