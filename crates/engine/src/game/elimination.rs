@@ -4879,7 +4879,9 @@ fn abandon_source_bound_resolution_prompt(
     // the leaver's own Abundance, on a draw of a payment that left with them)
     // is torn down before the continuation beneath it, which the carrier's
     // abandonment expects on top.
-    if state.active_multi_draw_frame().is_some() {
+    if state.active_multi_draw_frame().is_some()
+        || state.resolution_stack.interrupted_draw().is_some()
+    {
         super::replacement::abandon_post_replacement_continuation(state);
     }
 
@@ -4979,6 +4981,18 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
+    // CR 800.4a + CR 121.6b: the leaver's move can be part of a substitute for one of a
+    // surviving player's draws, as in `abandon_source_bound_resolution_prompt`: only that
+    // substitute goes, and the survivor's other draws resume.
+    if state.resolution_stack.interrupted_draw().is_some()
+        && super::replacement::departed_choice_sits_in_surviving_work(state, leaving_set)
+    {
+        super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
+        state.set_waiting_for(WaitingFor::Priority {
+            player: players::next_player(state, player),
+        });
+        return;
+    }
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),

@@ -36,7 +36,7 @@ use crate::types::ability::{
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
     QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
-    TargetChoiceTiming, TargetFilter, TypeFilter, TypedFilter,
+    TargetChoiceTiming, TargetFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -5932,12 +5932,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `refuse_unenforced_aggregate_resolution_selection`.
     super::lower::refuse_unenforced_aggregate_resolution_selection(&mut result);
 
-    // CR 115.1c + CR 608.2d: "Target opponent chooses a permanent they control
-    // and returns it..." needs a resolution-time choice by the announced
-    // opponent. The generic target parser produces a TargetOnly permanent plus
-    // Bounce; refuse the whole shape until that lowering lands (Teferi,
-    // Temporal Pilgrim -12 follow-up), so no object target is announced.
-    refuse_unsupported_target_opponent_choice(&mut result);
+    // CR 608.2c: "... chooses a permanent they control and returns it" — "it"
+    // is the chosen permanent, not the announced player.
+    bind_chosen_object_return(&mut result);
 
     bind_arrival_controller_guards(&mut result, false);
     history_transport.finish(result)
@@ -5968,43 +5965,39 @@ fn bind_arrival_controller_guards(def: &mut AbilityDefinition, has_producer: boo
     }
 }
 
-fn refuse_unsupported_target_opponent_choice(def: &mut AbilityDefinition) {
-    let is_target_opponent_permanent = matches!(
+/// CR 608.2c: rebind the return chained after an announced player's own object
+/// choice (`lower_targeted_player_object_choice`) from the chain's player target
+/// to the object that player chose.
+fn bind_chosen_object_return(def: &mut AbilityDefinition) {
+    if matches!(
         &*def.effect,
-        Effect::TargetOnly {
-            target: TargetFilter::Typed(filter),
-        } if filter.controller == Some(ControllerRef::TargetOpponent)
-            && filter.type_filters.contains(&TypeFilter::Permanent)
-    );
-    let bounces_parent = def.sub_ability.as_deref().is_some_and(|sub| {
-        matches!(
-            &*sub.effect,
-            Effect::Bounce {
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Player,
+            ..
+        }
+    ) {
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            if let Effect::Bounce {
                 target: TargetFilter::ParentTarget,
+                destination,
                 ..
+            } = *sub.effect
+            {
+                *sub.effect = Effect::BounceAll {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    destination,
+                    count: None,
+                };
             }
-        )
-    });
-    if is_target_opponent_permanent && bounces_parent {
-        let description =
-            "Target opponent chooses a permanent they control and returns it to its owner's hand."
-                .to_string();
-        // Drop the executable return itself; promote any later sequential
-        // siblings so the independently unsupported shuffle remains visible.
-        let later = def
-            .sub_ability
-            .as_deref_mut()
-            .and_then(|bounce| bounce.sub_ability.take());
-        *def.effect =
-            Effect::unimplemented("target-opponent permanent choice", description.as_str());
-        def.sub_ability = later;
-        return;
+        }
     }
     if let Some(sub) = def.sub_ability.as_deref_mut() {
-        refuse_unsupported_target_opponent_choice(sub);
+        bind_chosen_object_return(sub);
     }
     if let Some(otherwise) = def.else_ability.as_deref_mut() {
-        refuse_unsupported_target_opponent_choice(otherwise);
+        bind_chosen_object_return(otherwise);
     }
 }
 
@@ -8218,12 +8211,11 @@ mod arena_tests {
     #[test]
     fn token_creation_result_requires_the_bare_controller_connector() {
         use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
 
-        // Springheart Nantuko supplies the payment, creation and result pattern.
-        // Switch only the connector. Chains of Mephistopheles supplies the
-        // echoed-discard form that shares the same general outcome condition.
+        // No printed card uses Lightning Runner's “If you pay” in Springheart Nantuko's
+        // token sequence. Swap only the connector to isolate payment binding.
         let parse = |connector| {
             token_result_ir(&format!(
             "You may pay {{1}}. {connector}, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card."
@@ -8267,8 +8259,9 @@ mod arena_tests {
             ("If they do", OtherSubjectIf),
             ("If that player does", OtherSubjectIf),
             ("If the player does", OtherSubjectIf),
-            ("If you discard a card this way", EchoedDiscardIf),
-            ("If the player discards a card this way", EchoedDiscardIf),
+            ("If you pay", EchoedActionIf),
+            ("If you discard a card this way", EchoedActionIf),
+            ("If the player discards a card this way", EchoedActionIf),
         ] {
             let ir = parse(connector);
             let [same_payment, other_producer, other_reader] = ir.clauses.as_slice() else {

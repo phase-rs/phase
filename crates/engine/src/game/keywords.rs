@@ -194,14 +194,16 @@ pub fn stack_has_split_second(state: &GameState) -> bool {
         })
 }
 
+/// CR 702.34a: the cost of the flashback instance [`default_keyword_instance`]
+/// picks. `None` when no instance has a payable cost.
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
-    let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Flashback)?;
+    let keyword = default_keyword_instance(state, object_id, KeywordKind::Flashback)?;
     flashback_cost_of(state, object_id, &keyword)
 }
 
 /// CR 702.34a: the flashback cost one flashback instance of `object_id` names,
 /// with its placeholder mana cost resolved against the card. `None` when
-/// `keyword` isn't a flashback instance.
+/// `keyword` isn't a flashback instance or its cost is unpayable (CR 118.6).
 pub(crate) fn flashback_cost_of(
     state: &GameState,
     object_id: ObjectId,
@@ -209,9 +211,9 @@ pub(crate) fn flashback_cost_of(
 ) -> Option<FlashbackCost> {
     match keyword {
         Keyword::Flashback(cost) => match cost {
-            FlashbackCost::Mana(mana_cost) => Some(FlashbackCost::Mana(resolve_keyword_mana_cost(
-                state, object_id, mana_cost,
-            ))),
+            FlashbackCost::Mana(mana_cost) => {
+                payable_keyword_mana_cost(state, object_id, mana_cost).map(FlashbackCost::Mana)
+            }
             FlashbackCost::NonMana(ability_cost) => {
                 Some(FlashbackCost::NonMana(ability_cost.clone()))
             }
@@ -269,13 +271,14 @@ pub fn effective_escape_data(
     state: &GameState,
     object_id: ObjectId,
 ) -> Option<(ManaCost, AbilityCost)> {
-    let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Escape)?;
+    let keyword = default_keyword_instance(state, object_id, KeywordKind::Escape)?;
     escape_data_of(state, object_id, &keyword)
 }
 
 /// CR 702.138a: the mana sub-cost and residual one escape instance of
 /// `object_id` names (see [`effective_escape_data`]). `None` when `keyword`
-/// isn't an escape instance or has no residual.
+/// isn't an escape instance, has no residual, or has an unpayable mana sub-cost
+/// (CR 118.6: Underworld Breach on a card with no mana cost).
 pub(crate) fn escape_data_of(
     state: &GameState,
     object_id: ObjectId,
@@ -288,7 +291,7 @@ pub(crate) fn escape_data_of(
             // (the exile sub-cost). No residual ⇒ unparsed placeholder ⇒ refuse.
             let residual = residual?;
             let mana =
-                resolve_keyword_mana_cost(state, object_id, &mana.unwrap_or(ManaCost::NoCost));
+                payable_keyword_mana_cost(state, object_id, &mana.unwrap_or(ManaCost::NoCost))?;
             Some((mana, residual))
         }
         _ => None,
@@ -326,12 +329,13 @@ pub fn effective_dredge_value(state: &GameState, object_id: ObjectId) -> Option<
 /// CR 702.187b: Effective Mayhem alt-cost for a card in the graveyard, honoring
 /// off-zone characteristic grants (e.g. Green Goblin's "Each nonland card in
 /// your graveyard has mayhem. The mayhem cost is equal to its mana cost.") in
-/// addition to a printed Mayhem keyword. The availability gate ("discarded this
-/// turn") is checked separately by the caster, not here.
+/// addition to a printed Mayhem keyword. `None` also when that cost is unpayable
+/// (CR 118.6). The availability gate ("discarded this turn") is checked
+/// separately by the caster, not here.
 pub fn effective_mayhem_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Mayhem)?;
     match keyword {
-        Keyword::Mayhem(cost) => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
+        Keyword::Mayhem(cost) => payable_keyword_mana_cost(state, object_id, &cost),
         _ => None,
     }
 }
@@ -341,8 +345,8 @@ pub fn effective_mayhem_cost(state: &GameState, object_id: ObjectId) -> Option<M
 /// hand without foretell has foretell. Its foretell cost is equal to its mana
 /// cost reduced by {2}.") in addition to a printed Foretell keyword. Resolves the
 /// placeholder cost (`SelfManaCost` / `SelfManaCostReduced`) against the card's
-/// own printed mana cost via `resolve_keyword_mana_cost`, mirroring
-/// `effective_mayhem_cost`.
+/// own printed mana cost via `resolve_keyword_mana_cost`. Unlike
+/// `effective_mayhem_cost`, it doesn't refuse an unpayable cost.
 pub fn effective_foretell_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     // CR 702.143a + CR 113.6b: single authority (mirrors effective_mayhem/harmonize/
     // sneak). effective_keyword_for_object routes battlefield->obj.keywords, else->the
@@ -360,13 +364,13 @@ pub fn effective_foretell_cost(state: &GameState, object_id: ObjectId) -> Option
 /// sorcery card in your graveyard gains harmonize until end of turn. Its
 /// harmonize cost is equal to its mana cost.") in addition to a printed Harmonize
 /// keyword. Resolves `ManaCost::SelfManaCost` to the card's own mana cost via
-/// `resolve_keyword_mana_cost`, mirroring `effective_mayhem_cost`. The
-/// tap-a-creature cost reduction (CR 702.180a/b) is applied separately at
-/// payment time.
+/// `payable_keyword_mana_cost`, mirroring `effective_mayhem_cost`; `None` also
+/// when that cost is unpayable (CR 118.6). The tap-a-creature cost reduction
+/// (CR 702.180a/b) is applied separately at payment time.
 pub fn effective_harmonize_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Harmonize)?;
     match keyword {
-        Keyword::Harmonize(cost) => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
+        Keyword::Harmonize(cost) => payable_keyword_mana_cost(state, object_id, &cost),
         _ => None,
     }
 }
@@ -437,7 +441,8 @@ pub(super) fn effective_suspend_x_floor(
 /// cost is a single `ManaCost` to that cost on `object_id`. Returns `None` for
 /// kinds whose cost is not a single `ManaCost` (Flashback non-mana, Escape
 /// compound) — the parser never emits those, so a `None` here is a defensive
-/// refusal that surfaces a misparse rather than silently miscosting.
+/// refusal that surfaces a misparse rather than silently miscosting. A harmonize
+/// or mayhem cost equal to a missing mana cost is `None` too (CR 118.6).
 pub fn effective_keyword_mana_cost(
     state: &GameState,
     object_id: ObjectId,
@@ -523,15 +528,41 @@ pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
 }
 
 /// The instance of `kind` a single-instance reader uses (the latest applied
-/// grant off the battlefield). For an instance-elected method this is the
-/// cast route the engine took before casts announced an instance; AI reach
-/// prices its first pass from it so that pass stays exactly the earlier one.
+/// grant off the battlefield), passing over instances with an unpayable cost
+/// (CR 118.6) while the card has a payable one. For an instance-elected method
+/// this is the cast route the engine took before casts announced an instance; AI
+/// reach prices its first pass from it so that pass stays the earlier one, except
+/// where the latest instance's cost is unpayable.
 pub(crate) fn default_keyword_instance(
     state: &GameState,
     object_id: ObjectId,
     kind: KeywordKind,
 ) -> Option<Keyword> {
-    effective_keyword_for_object(state, object_id, kind)
+    let latest = effective_keyword_for_object(state, object_id, kind)?;
+    if alternative_cost_instance_is_payable(state, object_id, &latest) {
+        return Some(latest);
+    }
+    effective_keyword_instances(state, object_id, kind)
+        .into_iter()
+        .rev()
+        .find(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword))
+        .or(Some(latest))
+}
+
+/// CR 118.6 + CR 601.2h: whether the alternative cost `keyword` names on
+/// `object_id` can be paid at all: a flashback or escape cost equal to a mana
+/// cost the card doesn't have can't. An escape cost that can't be read isn't
+/// payable either. Every other keyword answers `true`.
+pub(crate) fn alternative_cost_instance_is_payable(
+    state: &GameState,
+    object_id: ObjectId,
+    keyword: &Keyword,
+) -> bool {
+    match keyword {
+        Keyword::Flashback(_) => flashback_cost_of(state, object_id, keyword).is_some(),
+        Keyword::Escape(_) => escape_data_of(state, object_id, keyword).is_some(),
+        _ => true,
+    }
 }
 
 /// CR 113.2c + CR 601.2b: whether `object_id` has two or more distinct
@@ -573,26 +604,36 @@ pub fn effective_keyword_instances(
 
 /// CR 601.2b + CR 118.9a: the keyword instance a cast pays for `kind`, as the
 /// cast announces it. A named instance must still be one of the card's
-/// instances; with none named, a sole instance is the answer and several are
-/// refused as ambiguous rather than priced off whichever comes last. `Ok(None)`
-/// when the card has no instance of `kind`.
+/// instances; with none named, the sole instance with a payable cost is the
+/// answer and several are refused as ambiguous rather than priced off whichever
+/// comes last. When no instance is payable (CR 118.6) one is still returned, for
+/// preparation to refuse. `Ok(None)` when the card has no instance of `kind`.
 pub(crate) fn elect_alternative_cost_keyword(
     state: &GameState,
     object_id: ObjectId,
     kind: KeywordKind,
     named: Option<&Keyword>,
 ) -> Result<Option<Keyword>, EngineError> {
-    let mut instances = effective_keyword_instances(state, object_id, kind);
+    let instances = effective_keyword_instances(state, object_id, kind);
     match named {
         Some(keyword) if instances.contains(keyword) => Ok(Some(keyword.clone())),
         Some(_) => Err(EngineError::ActionNotAllowed(
             "The announced alternative cost is no longer one of this card's abilities".to_string(),
         )),
-        None if instances.len() > 1 => Err(EngineError::ActionNotAllowed(
-            "This card has several alternative costs of that kind; announce which one is paid"
-                .to_string(),
-        )),
-        None => Ok(instances.pop()),
+        None => {
+            let mut payable = instances
+                .iter()
+                .filter(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword));
+            match (payable.next(), payable.next()) {
+                (Some(_), Some(_)) => Err(EngineError::ActionNotAllowed(
+                    "This card has several alternative costs of that kind; announce which one is \
+                     paid"
+                        .to_string(),
+                )),
+                (Some(sole), None) => Ok(Some(sole.clone())),
+                (None, _) => Ok(instances.last().cloned()),
+            }
+        }
     }
 }
 
@@ -749,6 +790,18 @@ pub(crate) fn self_mana_cost_is_unpayable(
         // the recipient's mana value, which is 0 for a no-mana-cost object.
         ManaCost::NoCost | ManaCost::Cost { .. } | ManaCost::SelfManaValue => false,
     }
+}
+
+/// CR 118.6: a granted alternative cost concretized by
+/// [`resolve_keyword_mana_cost`], or `None` when it is unpayable
+/// ([`self_mana_cost_is_unpayable`]).
+fn payable_keyword_mana_cost(
+    state: &GameState,
+    object_id: ObjectId,
+    cost: &ManaCost,
+) -> Option<ManaCost> {
+    (!self_mana_cost_is_unpayable(state, object_id, cost))
+        .then(|| resolve_keyword_mana_cost(state, object_id, cost))
 }
 
 /// CR 601.2f + CR 602.1a: Resolve `SelfManaCost` / `SelfManaValue` placeholders

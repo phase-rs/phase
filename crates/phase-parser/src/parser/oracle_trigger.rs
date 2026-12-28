@@ -10,16 +10,19 @@ use nom::multi::{many0, many1, many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
+use super::oracle_effect::animation::sizes_animation_by_quantity;
 use super::oracle_effect::conditions::{
     parse_phase_name_set, source_saddled_filter, split_leading_conditional,
 };
 use super::oracle_effect::gap_diagnosis::clause_gap_unimplemented;
+use super::oracle_effect::imperative::parse_counted_group_anaphor;
 #[cfg(test)]
 use super::oracle_effect::parse_effect_chain_ir;
 use super::oracle_effect::{
     attach_terminal_die_result_branches_before_finalization, condition_text_is_rehomeable,
     lower_effect_chain_ir, parse_effect_chain_ir_ability_root, parse_player_relative_clause,
-    parse_where_x_is, rebind_event_context_amount_counts_in_ability, target_filter_controller_ref,
+    parse_where_x_is, rebind_event_context_amount_counts_in_ability,
+    subject_binds_it_to_event_object, target_filter_controller_ref,
     try_parse_reanimator_aura_etb_effect_ir, try_parse_reanimator_aura_grant_etb_effect_ir,
     try_parse_trigger_source_owner_shuffle,
 };
@@ -46,7 +49,9 @@ use super::oracle_nom::condition::{
     parse_inner_condition, parse_spell_history_filter, parse_there_are_battlefield_count_clause,
     source_attacked_or_blocked_this_turn_filter,
 };
-use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has_counters};
+use super::oracle_nom::condition::{
+    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+};
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
@@ -107,9 +112,10 @@ use crate::types::ability::{
     PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope,
     QuantityExpr, QuantityRef, RenownSubject, RestrictionExpiry, RestrictionPlayerScope,
     SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
-    SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
-    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneRef,
+    SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetChoiceTiming,
+    TargetFilter, TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend,
+    TypeFilter, TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChoiceCandidateSource,
+    ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -2135,6 +2141,28 @@ pub(crate) fn relative_opponent_scope_for_condition(
     batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
 }
 
+/// CR 603.2c + CR 608.2c: a "one or more ... damage to your opponents" head
+/// introduces "those opponents". It triggers once for all of them
+/// (`WholeBatch`); a per-recipient head names one opponent per firing, which
+/// `relative_opponent_scope_for_condition` binds instead.
+pub(crate) fn plural_opponent_antecedent_for_condition(
+    head: &TriggerDefinition,
+) -> Option<RelativeOpponent> {
+    let names_opponents = head.valid_target.as_ref().is_some_and(|filter| {
+        matches!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            }) if filter.is_player_scope()
+        )
+    });
+    (head.mode == TriggerMode::DamageDoneOnceByController
+        && head.damage_received_grouping == DamageReceivedGrouping::WholeBatch
+        && names_opponents)
+        .then_some(RelativeOpponent::TriggeringPlayer)
+}
+
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
 /// that a trigger condition introduces for `"that player"`/`"they"`-style
 /// anaphors in the trigger's effect body.
@@ -2410,7 +2438,8 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             None
         };
 
-    let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
+    let if_pronoun_ref =
+        anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref(), &effect_lower);
     let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
@@ -2446,6 +2475,11 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // in your graveyard, return it") supplies a nearer source reference than
         // the trigger condition. Choosing that reference is a parser heuristic
         // grounded in English grammar, not a rule defined by CR 608.2k.
+        //
+        // The pin covers an intervening-`if` whose leaf is listed in
+        // `condition_names_source`. `HasCounters` and source-scoped
+        // `QuantityComparison` also name the source but are not listed, because
+        // no printed card needs them.
         //
         // The two were previously ordered condition-first. That was unobservable
         // while `parse_effect_chain_ir` discarded this field wholesale (see the
@@ -2518,6 +2552,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     };
 
     effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
+    effect_ctx.plural_opponent_antecedent = plural_opponent_antecedent_for_condition(&partial_def);
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
@@ -4280,6 +4315,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
+    if let Some(zone) = event_batch_zone(&def) {
+        if let Some(execute) = def.execute.as_deref_mut() {
+            lift_event_batch_pick(execute, zone, &modifiers.effect_lower);
+        }
+    }
+
     let history = match (transport, def.execute.take()) {
         (Some(transport), Some(execute)) => {
             let lowered = transport.finish(*execute);
@@ -4295,6 +4336,99 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         value: def,
         history,
     }
+}
+
+/// CR 603.2c + CR 603.6 + CR 509.3a: where a batched ("one or more") trigger's
+/// event leaves the objects it names, for the events whose whole batch the
+/// engine can bind. `None` for every other trigger.
+fn event_batch_zone(def: &TriggerDefinition) -> Option<Zone> {
+    if !def.batched {
+        return None;
+    }
+    match def.mode {
+        TriggerMode::BlocksOrBecomesBlocked
+            if def.valid_target.is_none()
+                && matches!(
+                    def.valid_card,
+                    None | Some(TargetFilter::SelfRef | TargetFilter::AttachedTo)
+                ) =>
+        {
+            Some(Zone::Battlefield)
+        }
+        TriggerMode::ChangesZoneAll => def
+            .destination
+            .filter(|zone| matches!(zone, Zone::Graveyard | Zone::Battlefield)),
+        TriggerMode::DamageDoneOnceByController => Some(Zone::Battlefield),
+        TriggerMode::DiscardedAll => Some(Zone::Graveyard),
+        _ => None,
+    }
+}
+
+/// CR 608.2c + CR 608.2d: "[you may] exile/return/put one of them/those [noun]"
+/// at the head of a trigger body. A pick made at random is a different
+/// instruction and is refused.
+fn event_batch_pick_head(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = opt(tag("you may ")).parse(input)?;
+    let (rest, _) = alt((tag("exile "), tag("return "), tag("put "))).parse(rest)?;
+    let (rest, _) = verify(parse_counted_group_anaphor, |count: &u32| *count == 1).parse(rest)?;
+    let (rest, _) = peek(alt((eof, tag(" "), tag(".")))).parse(rest)?;
+    let (rest, _) = verify(take_till(|c| c == '.'), |sentence: &str| {
+        !scan_contains(sentence, "at random")
+    })
+    .parse(rest)?;
+    Ok((rest, ()))
+}
+
+/// CR 608.2c + CR 608.2d + CR 115.10a: a batched trigger that moves "one of
+/// them" makes its controller choose that object as the ability resolves; it is
+/// not a target. The choice becomes the root and the move becomes its
+/// continuation, followed by the printed riders.
+fn lift_event_batch_pick(execute: &mut AbilityDefinition, zone: Zone, effect_lower: &str) {
+    if event_batch_pick_head(effect_lower).is_err() {
+        return;
+    }
+    match execute.effect.as_mut() {
+        Effect::ChangeZone { origin, target, .. }
+            if matches!(
+                target,
+                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+            ) =>
+        {
+            *target = TargetFilter::ParentTarget;
+            origin.get_or_insert(zone);
+        }
+        Effect::Bounce { target, .. }
+            if matches!(
+                target,
+                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+            ) =>
+        {
+            *target = TargetFilter::ParentTarget;
+        }
+        _ => return,
+    }
+    let choice = Effect::ChooseFromZone {
+        count: 1,
+        zone,
+        additional_zones: Vec::new(),
+        zone_owner: Default::default(),
+        filter: None,
+        chooser: Default::default(),
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: Default::default(),
+        constraint: None,
+    };
+    let mut moved = AbilityDefinition::new(execute.kind, Effect::NoOp);
+    // The move keeps its own allocation: `HistoryTransport` finds it by address.
+    moved.effect = std::mem::replace(&mut execute.effect, Box::new(choice));
+    moved.sub_ability = execute.sub_ability.take();
+    moved.duration = execute.duration.take();
+    moved.forward_result = std::mem::take(&mut execute.forward_result);
+    execute.target_choice_timing = TargetChoiceTiming::default();
+    execute.sub_ability = Some(Box::new(moved));
 }
 
 /// CR 608.2c: the targeter rebind's stop rule BEFORE a link: a delayed trigger
@@ -9203,6 +9337,27 @@ fn parse_first_time_tapped_intervening_if(input: &str) -> OracleResult<'_, Trigg
     Ok((rest, TriggerCondition::FirstTimeObjectTappedThisTurn))
 }
 
+/// CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker". "It" is the
+/// permanent the `PermanentTapped` event names.
+fn parse_declared_as_attacker_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (_, negated, _, _)) = (
+        tag("if it"),
+        parse_it_copula,
+        tag("being declared as an attacker"),
+        nom_primitives::peek_clause_terminator,
+    )
+        .parse(input)?;
+    let declared = TriggerCondition::TappedByAttackDeclaration;
+    let condition = if negated {
+        TriggerCondition::Not {
+            condition: Box::new(declared),
+        }
+    } else {
+        declared
+    };
+    Ok((rest, condition))
+}
+
 /// CR 122.1 + CR 603.4: "if it's the first time counters have been put on that
 /// creature/permanent this turn" — intervening-if gating a counter trigger on the
 /// triggering object's first counter placement of the turn (Stalwart Successor).
@@ -9809,8 +9964,8 @@ fn extract_if_condition_with_card_name(
         );
     }
 
-    // CR 603.4 + CR 702.33d-f + CR 702.166a: an ETB "if it was kicked
-    // [twice]" or "if it was bargained" clause is an
+    // CR 603.4 + CR 702.33d-f + CR 702.166a: an enters or cast trigger's "if
+    // it / that spell was kicked [twice]" or "bargained" clause is an
     // intervening-if, so an unpaid trigger must never be put on the stack or
     // ask for targets. The effect parser's resolution-time condition is too
     // late for this shape.
@@ -9954,6 +10109,17 @@ fn extract_if_condition_with_card_name(
     // triggering-object-referential, so it cannot lower through a StaticCondition.
     if let Some((before, condition, rest)) =
         scan_preceded(&lower, parse_first_time_tapped_intervening_if)
+    {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
+    }
+
+    // CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker" (Verity
+    // Circle, Rhoda). Event-referential: it reads why the triggering tap happened,
+    // so it cannot lower through a StaticCondition.
+    if let Some((before, condition, rest)) =
+        scan_preceded(&lower, parse_declared_as_attacker_intervening_if)
     {
         let pos = before.len();
         let clause_len = lower.len() - before.len() - rest.len();
@@ -12837,48 +13003,63 @@ fn parse_additional_cost_intervening_if(
 ) -> OracleResult<'_, TriggerCondition> {
     use nom::bytes::complete::tag_no_case;
 
-    let (input, _) = preceded(
+    // CR 603.4 + CR 608.2k: "that spell" is the cast spell the trigger
+    // condition names, so the payment asked about is that spell's.
+    let (input, names_cast_spell) = preceded(
         tag_no_case("if "),
         alt((
-            tag_no_case("it was "),
-            tag_no_case("~ was "),
-            verify(
-                alt((
-                    tag_no_case("he was "),
-                    tag_no_case("she was "),
-                    tag_no_case("they were "),
-                )),
-                |_: &str| self_entry,
+            value(false, tag_no_case("it was ")),
+            value(false, tag_no_case("~ was ")),
+            value(
+                false,
+                verify(
+                    alt((
+                        tag_no_case("he was "),
+                        tag_no_case("she was "),
+                        tag_no_case("they were "),
+                    )),
+                    |_: &str| self_entry,
+                ),
             ),
+            value(true, tag_no_case("that spell was ")),
         )),
     )
     .parse(input)?;
-    let (input, (source, min_count, kicker_cost)) = terminated(
-        alt((
-            map(
-                preceded(
-                    tag_no_case("kicked"),
-                    alt((
-                        map(
-                            delimited(
-                                tag_no_case(" with its "),
-                                nom_primitives::parse_mana_cost,
-                                tag_no_case(" kicker"),
+    let (input, (source, min_count, kicker_cost)) = verify(
+        terminated(
+            alt((
+                map(
+                    preceded(
+                        tag_no_case("kicked"),
+                        alt((
+                            map(
+                                delimited(
+                                    tag_no_case(" with its "),
+                                    nom_primitives::parse_mana_cost,
+                                    tag_no_case(" kicker"),
+                                ),
+                                |cost| (1, Some(cost)),
                             ),
-                            |cost| (1, Some(cost)),
-                        ),
-                        value((2, None), tag_no_case(" twice")),
-                        value((1, None), peek(tag(","))),
-                    )),
+                            value((2, None), tag_no_case(" twice")),
+                            value((1, None), peek(tag(","))),
+                        )),
+                    ),
+                    |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
                 ),
-                |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
-            ),
-            value(
-                (AdditionalCostPaymentSource::NonKicker, 1, None),
-                tag_no_case("bargained"),
-            ),
-        )),
-        peek(tag(",")),
+                value(
+                    (AdditionalCostPaymentSource::NonKicker, 1, None),
+                    tag_no_case("bargained"),
+                ),
+            )),
+            peek(tag(",")),
+        ),
+        // CR 702.33f: "kicked with its [A] kicker" is linked to the object's
+        // own kicker ability, so it is not accepted for another spell.
+        |(_, _, kicker_cost): &(
+            AdditionalCostPaymentSource,
+            u32,
+            Option<crate::types::mana::ManaCost>,
+        )| { !names_cast_spell || kicker_cost.is_none() },
     )
     .parse(input)?;
     Ok((
@@ -16032,6 +16213,53 @@ pub(crate) struct TriggerConditionAnaphors {
 }
 
 impl TriggerConditionAnaphors {
+    /// The source as a bare pronoun's antecedent, when it is nearer than the
+    /// event's object. CR 608.2k lets an effect refer to an object the trigger
+    /// condition names; choosing the nearer of two is the English reading of the
+    /// text (CR 608.2c), not a ranking the rules define.
+    ///
+    /// Pins when the intervening-"if" puts the source off the battlefield, or
+    /// when the pronoun would name the event's object and the source is named
+    /// after that object: by the intervening-"if", or in a spell-cast condition
+    /// ("a spell that targets ~", "while ~ is exiled").
+    pub(crate) fn source_pronoun_pin(
+        &self,
+        definition: &TriggerDefinition,
+        if_condition: Option<&TriggerCondition>,
+        body_lower: &str,
+    ) -> Option<TargetFilter> {
+        if if_condition.is_some_and(pins_source_off_battlefield) {
+            return Some(TargetFilter::SelfRef);
+        }
+        let binds_event_object = match &self.object_pronoun_ref {
+            Some(filter) => *filter == TargetFilter::TriggeringSource,
+            None => subject_binds_it_to_event_object(Some(&self.subject)),
+        };
+        // Held back while an animation keeps the Enchantment type it should
+        // replace (CR 205.1a, #9648), so the condition stays true: a state
+        // trigger would fire again without end (CR 603.8), and a size read from
+        // the event would be reset by every later one.
+        if !binds_event_object
+            || definition.mode == TriggerMode::StateCondition
+            || sizes_animation_by_quantity(body_lower)
+        {
+            return None;
+        }
+        let source_named_later = match if_condition {
+            Some(condition) => condition_names_source(condition),
+            None => {
+                definition.mode == TriggerMode::SpellCast
+                    && (targets_the_source(definition.valid_card.as_ref())
+                        || matches!(
+                            &definition.condition,
+                            Some(condition @ TriggerCondition::EventTime { .. })
+                                if condition_names_source(condition)
+                        ))
+            }
+        };
+        source_named_later.then_some(TargetFilter::SelfRef)
+    }
+
     pub(crate) fn demonstrative_pin(
         &self,
         definition: &TriggerDefinition,
@@ -16824,29 +17052,120 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
         .map(|_| TargetFilter::ExiledBySource)
 }
 
-/// CR 608.2k: When an intervening-if pins the trigger source off the
-/// battlefield (`SourceInZone` not Battlefield), object anaphors in the effect
-/// body refer to the source card, not the event's `valid_card`.
-fn trigger_object_pronoun_ref_for_intervening_if(
-    if_condition: &Option<TriggerCondition>,
-) -> Option<TargetFilter> {
-    fn pins_source_off_battlefield(condition: &TriggerCondition) -> bool {
-        match condition {
-            TriggerCondition::SourceInZone { zone } => *zone != Zone::Battlefield,
-            TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
-                conditions.iter().any(pins_source_off_battlefield)
-            }
-            TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
-                pins_source_off_battlefield(condition)
-            }
-            _ => false,
-        }
-    }
+/// Whether an intervening-if puts the trigger source in a zone other than the
+/// battlefield, so object anaphors in the body name the source card.
+fn pins_source_off_battlefield(condition: &TriggerCondition) -> bool {
+    condition.any_leaf(|leaf| {
+        matches!(leaf, TriggerCondition::SourceInZone { zone } if *zone != Zone::Battlefield)
+    })
+}
 
-    if_condition
-        .as_ref()
-        .filter(|condition| pins_source_off_battlefield(condition))
-        .map(|_| TargetFilter::SelfRef)
+/// "... a spell that targets ~": the spell filter names the source.
+fn targets_the_source(spell: Option<&TargetFilter>) -> bool {
+    let Some(TargetFilter::Typed(spell)) = spell else {
+        return false;
+    };
+    spell.properties.iter().any(
+        |prop| matches!(prop, FilterProp::Targets { filter } if **filter == TargetFilter::SelfRef),
+    )
+}
+
+/// Whether a trigger condition tests the ability's own source.
+///
+/// `DealtDamageBySourceThisTurn`, `DealtDamageThisTurnBySource` and
+/// `PlacedByAbilitySource` mention the source but describe the event's object.
+/// `HasCounters` and a source-scoped `QuantityComparison` also name the source;
+/// they are not listed because no printed card needs them.
+fn condition_names_source(condition: &TriggerCondition) -> bool {
+    condition.any_leaf(|leaf| match leaf {
+        TriggerCondition::SourceMatchesFilter { .. }
+        | TriggerCondition::SourceIsTapped
+        | TriggerCondition::SourceInZone { .. }
+        | TriggerCondition::SourceIsAttacking { .. }
+        | TriggerCondition::SourceIsTransformed
+        | TriggerCondition::SourceIsFaceUp
+        | TriggerCondition::SourceIsFaceDown
+        | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceEnteredThisTurn
+        | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat => true,
+        TriggerCondition::GainedLife { .. }
+        | TriggerCondition::LostLife
+        | TriggerCondition::Descended
+        | TriggerCondition::ControlsType { .. }
+        | TriggerCondition::NoSpellsCastLastTurn
+        | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+        | TriggerCondition::DuringPlayersTurn { .. }
+        | TriggerCondition::ChoseOtherRingBearer
+        | TriggerCondition::ChoseRingBearer
+        | TriggerCondition::EchoDue
+        | TriggerCondition::MinCoAttackers { .. }
+        | TriggerCondition::SolveConditionMet
+        | TriggerCondition::ClassLevelGE { .. }
+        | TriggerCondition::AttractionVisitRoll { .. }
+        | TriggerCondition::WasCast { .. }
+        | TriggerCondition::WasPlayed
+        | TriggerCondition::AdditionalCostPaid { .. }
+        | TriggerCondition::CastVariantPaid { .. }
+        | TriggerCondition::CastVariantPaidPersistent { .. }
+        | TriggerCondition::ActivatedAbilityIsNonMana
+        | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+        | TriggerCondition::DealtDamageBySourceThisTurn
+        | TriggerCondition::DealtDamageThisTurnBySource { .. }
+        | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
+        | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+        | TriggerCondition::WasType { .. }
+        | TriggerCondition::LifeTotalGE { .. }
+        | TriggerCondition::ControlCount { .. }
+        | TriggerCondition::ControlsNone { .. }
+        | TriggerCondition::AttackedThisTurn
+        | TriggerCondition::FirstCombatPhaseOfTurn
+        | TriggerCondition::CastSpellThisTurn { .. }
+        | TriggerCondition::QuantityComparison { .. }
+        | TriggerCondition::QuantityQuality { .. }
+        | TriggerCondition::HasMaxSpeed
+        | TriggerCondition::IsMonarch { .. }
+        | TriggerCondition::IsPoisoned { .. }
+        | TriggerCondition::IsDefendingPlayer { .. }
+        | TriggerCondition::HasBoon { .. }
+        | TriggerCondition::IsInitiative
+        | TriggerCondition::NoMonarch
+        | TriggerCondition::WasStartingPlayer { .. }
+        | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+        | TriggerCondition::HasCityBlessing
+        | TriggerCondition::HasEnduringStory
+        | TriggerCondition::CompletedDungeon { .. }
+        | TriggerCondition::CounterAddedThisTurn
+        | TriggerCondition::LostLifeLastTurn
+        | TriggerCondition::DefendingPlayerControlsNone { .. }
+        | TriggerCondition::TributeNotPaid
+        | TriggerCondition::CastDuringPhase { .. }
+        | TriggerCondition::CurrentPhaseIs { .. }
+        | TriggerCondition::CastTimingPermission { .. }
+        | TriggerCondition::ManaColorSpent { .. }
+        | TriggerCondition::ManaSpentCondition { .. }
+        | TriggerCondition::HadCounters { .. }
+        | TriggerCondition::ControlsCommander { .. }
+        | TriggerCondition::IsRenowned { .. }
+        | TriggerCondition::HasCounters { .. }
+        | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+        | TriggerCondition::ZoneChangeObjectIsTapped
+        | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+        | TriggerCondition::EventObjectMatchesFilter { .. }
+        | TriggerCondition::DamagedPlayerIsEventSourceOwner
+        | TriggerCondition::ChosenLabelIs { .. }
+        | TriggerCondition::AttackersDeclaredCount { .. }
+        | TriggerCondition::ExceptFirstDrawInDrawStep
+        | TriggerCondition::PlacedByAbilitySource
+        | TriggerCondition::AddedManaWithThisAbilityThisTurn
+        | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+        | TriggerCondition::TriggeringSpellMatchesFilter { .. }
+        | TriggerCondition::And { .. }
+        | TriggerCondition::Or { .. }
+        | TriggerCondition::Not { .. }
+        | TriggerCondition::EventTime { .. } => false,
+    })
 }
 
 /// CR 608.2c: Rewrite a trigger body's self-return anaphor from `ParentTarget`
@@ -17730,6 +18049,15 @@ fn parse_damage_to_qualifier_with_rest(
         ),
     ))
     .parse(rest)
+}
+
+/// CR 608.2c + CR 603.7a: "to that player" at a clause end names the player the
+/// creating spell or ability chose (Great Train Heist). Read only under
+/// `TriggerConditionScope::Delayed`; the caller binds it as `ParentTarget`.
+fn parse_damage_to_that_player(after_damage: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = (tag::<_, _, OracleError<'_>>("to "), tag("that player"))
+        .parse(after_damage.trim_start())?;
+    nom_primitives::peek_clause_terminator(rest)
 }
 
 /// CR 603.1 + CR 603.2: A relative clause in a damage trigger's recipient
@@ -18786,6 +19114,11 @@ fn try_parse_event(
                 // guard inside the combinator declines "creature or player" /
                 // "creature or opponent", which fall through to the player axis.
                 def.valid_target = Some(filter);
+            } else if ctx.trigger_condition_scope == TriggerConditionScope::Delayed
+                && parse_damage_to_that_player(after_damage).is_ok()
+            {
+                // CR 603.2 + CR 603.7a: only damage to the chosen player matches.
+                def.valid_target = Some(TargetFilter::ParentTarget);
             } else if let Some(filter) = parse_damage_to_qualifier(after_damage) {
                 // Ordinary player recipient ("to a player" / "to an opponent" /
                 // …) — unchanged from the pre-Taii behavior.
@@ -24222,17 +24555,31 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Drawn, def));
     }
 
-    // CR 701.26: "you tap an untapped creature an opponent controls"
-    for prefix in [
-        "whenever you tap an untapped creature an opponent controls",
-        "when you tap an untapped creature an opponent controls",
-    ] {
-        if lower == prefix {
+    // CR 701.26a + CR 603.2c: "whenever you tap an untapped <permanent>" and the
+    // batched "... one or more untapped <permanents>". `true` is the batched form.
+    fn parse_you_tap_trigger_line(i: &str) -> OracleResult<'_, (bool, &str)> {
+        preceded(
+            pair(alt((tag("whenever "), tag("when "))), tag("you tap ")),
+            pair(
+                alt((
+                    value(true, tag("one or more untapped ")),
+                    value(false, tag("an untapped ")),
+                )),
+                rest,
+            ),
+        )
+        .parse(i)
+    }
+    if let Ok((_, (batched, subject_text))) = parse_you_tap_trigger_line(lower) {
+        let (filter, remainder) = super::oracle_target::parse_target(subject_text);
+        // Only an untapped permanent can be tapped, so "untapped" adds nothing to
+        // the filter, which is read after the tap.
+        if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
             let mut def = make_base();
             def.mode = TriggerMode::Taps;
-            def.valid_card = Some(TargetFilter::Typed(
-                TypedFilter::creature().controller(ControllerRef::Opponent),
-            ));
+            def.valid_card = Some(filter);
+            def.valid_target = Some(TargetFilter::Controller);
+            def.batched = batched;
             return Some((TriggerMode::Taps, def));
         }
     }

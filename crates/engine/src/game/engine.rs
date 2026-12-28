@@ -17805,6 +17805,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::TapCreatures { mode, direction } => {
                     casting_costs::pay_tap_creatures_selection(
                         state,
+                        *player,
                         *min_count,
                         *count,
                         *mode,
@@ -19365,7 +19366,12 @@ fn apply_non_priority_pass_action(
             // CR 701.26a + CR 508.1f: route the convoke tap through the single
             // authority so a "can't become tapped" creature is refused (no
             // summoning sickness check — CR 702.51a + CR 302.6).
-            crate::game::restrictions::tap_permanent_for_cost(state, object_id, &mut events)?;
+            crate::game::restrictions::tap_permanent_for_cost(
+                state,
+                *player,
+                object_id,
+                &mut events,
+            )?;
             // CR 702.51a + CR 702.126a + CR 701.67a: each mode taps the permanent
             // "rather than pay that mana", so no mana is produced (CR 106.3).
             // `convoke_payment` is the one marker for that substitution: it
@@ -25038,7 +25044,7 @@ fn handle_crew_announcement(
     // creature "crews" the Vehicle. Routed through the single authority so a
     // "can't become tapped" creature is refused.
     for &cid in creature_ids {
-        crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
+        crate::game::restrictions::tap_permanent_for_cost(state, player, cid, events)?;
     }
 
     // CR 602.5b: Record this crew activation so an "Activate only once each turn"
@@ -25189,7 +25195,7 @@ fn handle_station_announcement(
     // CR 701.26a: Tap the creature as cost payment. Routed through the single
     // authority (CR 508.1f exempts attacker declaration) so a "can't become
     // tapped" creature is refused.
-    crate::game::restrictions::tap_permanent_for_cost(state, creature_id, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, player, creature_id, events)?;
 
     Ok(push_keyword_action(
         state,
@@ -25372,7 +25378,7 @@ fn handle_saddle_announcement(
     // creature "saddles" the Mount. Routed through the single authority so a
     // "can't become tapped" creature is refused.
     for &cid in creature_ids {
-        crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
+        crate::game::restrictions::tap_permanent_for_cost(state, player, cid, events)?;
     }
     record_saddle_payment(state, mount_id, creature_ids);
 

@@ -14,7 +14,8 @@ use engine::game::deck_validation::{
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
 use engine::types::ability::{
-    AbilityTag, ContinuousModification, Effect, FilterProp, TargetChoiceTiming, TargetFilter,
+    is_loyalty_ability_cost, AbilityCost, AbilityTag, ContinuousModification, CostCategory, Effect,
+    FilterProp, TargetChoiceTiming, TargetFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -1590,7 +1591,7 @@ fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
 }
 
-fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
+fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     let committed = ConfirmedMisparses::committed();
     assert_eq!(
         committed.class_of(key),
@@ -1637,7 +1638,67 @@ fn counter_card_census_rows_are_retired() {
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
     ] {
-        assert_counter_card_row_retired(key, class);
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_cost_cards.rs`.
+#[test]
+fn cost_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bigger on the inside", MisparseClass::WrongDuration),
+        ("boommobile", MisparseClass::Other),
+        ("firecat blitz", MisparseClass::CostWrong),
+        ("gargantuan leech", MisparseClass::WrongZone),
+        ("immoral bargain", MisparseClass::CostWrong),
+        ("origin of thor", MisparseClass::TargetWrong),
+        ("panoptic projektor", MisparseClass::DroppedQualifier),
+        ("quicken", MisparseClass::WrongDuration),
+        ("storm, force of nature", MisparseClass::WrongDuration),
+        ("tardis", MisparseClass::WrongDuration),
+        ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// The one `[−X]` cost of the fixture face `key`.
+fn fixture_minus_x_cost(key: &str) -> AbilityCost {
+    let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(key).expect("fixture face");
+    let costs: Vec<&AbilityCost> = face
+        .abilities
+        .iter()
+        .filter_map(|ability| ability.cost.as_ref())
+        .filter(|cost| matches!(cost, AbilityCost::RemoveCounter { .. }))
+        .collect();
+    let [minus_x] = costs.as_slice() else {
+        panic!("{key}: expected one [−X] cost, got {:?}", face.abilities);
+    };
+    (*minus_x).clone()
+}
+
+/// Chandra, Awakened Inferno and Dyfed, the Guiding Hand: each `cost_wrong` row
+/// cited the card's `[−X]` ability. CR 107.7 reads `[−X]` as "Remove X loyalty
+/// counters from this permanent" and CR 606.2 makes its ability a loyalty
+/// ability; the parsed cost now classifies as a loyalty payment, so a loyalty
+/// timing permission reaches it. Runtime witnesses: the `[−X]` tests in
+/// `teferi_master_of_time.rs` and, for Chandra's exile rider,
+/// `chandra_awakened_inferno_exiles_only_the_permanent_it_damaged` in
+/// `anger_of_the_gods_die_exile.rs`.
+#[test]
+fn minus_x_loyalty_census_rows_are_retired() {
+    for key in ["chandra, awakened inferno", "dyfed, the guiding hand"] {
+        assert_released_census_row_retired(key, MisparseClass::CostWrong);
+        let minus_x = fixture_minus_x_cost(key);
+        assert!(is_loyalty_ability_cost(&minus_x), "{key}: {minus_x:?}");
+        assert!(
+            minus_x.categories().contains(&CostCategory::PaysLoyalty),
+            "{key}: {minus_x:?}"
+        );
     }
 }
 

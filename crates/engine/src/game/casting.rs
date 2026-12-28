@@ -1018,6 +1018,9 @@ struct PreparedSpellCast {
     /// instance-elected method (`keywords::instance_elected_kind`); `None`
     /// otherwise. Copied onto every pending cast built from this preparation.
     alternative_cost_keyword: Option<Keyword>,
+    /// CR 118.6a: the non-mana part of the alternative cost that `mana_cost` prices for a
+    /// missing mana cost (web-slinging's returned creature), for the menu of casting options.
+    required_alternative_residual: Option<AbilityCost>,
     /// CR 406.3a + CR 702.168b + CR 733.1: Whether a face-down cast originated
     /// from an object that was already face down in its origin zone (e.g.,
     /// face-down exile), so rolling back restores `face_down = true`.
@@ -2097,16 +2100,17 @@ fn escape_instance_residual_payable(
     .is_some_and(|(_, residual)| residual.is_payable_for_spell(state, player, prepared.object_id))
 }
 
-/// CR 702.180: Check if an object has the Harmonize keyword. Off-zone-aware so a
-/// granted graveyard harmonize (Songcrafter Mage) is recognized, mirroring
-/// `has_flashback_keyword`.
+/// CR 702.180a + CR 118.6: Check if an object has the Harmonize keyword with a
+/// payable cost. Off-zone-aware so a granted graveyard harmonize (Songcrafter
+/// Mage) is recognized.
 fn has_harmonize_keyword(state: &GameState, object_id: ObjectId) -> bool {
-    super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::Harmonize)
+    super::keywords::effective_harmonize_cost(state, object_id).is_some()
 }
 
-/// CR 702.34: Check if an object has the Flashback keyword.
+/// CR 702.34a + CR 118.6: Check if an object has the Flashback keyword with a
+/// payable cost.
 fn has_flashback_keyword(state: &GameState, object_id: ObjectId) -> bool {
-    super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::Flashback)
+    super::keywords::effective_flashback_cost(state, object_id).is_some()
 }
 
 /// CR 702.187b: Mayhem may be used only "as long as you discarded this card
@@ -2848,7 +2852,10 @@ fn has_effective_graveyard_cast_keyword(
     // keyword checks below are now off-zone-aware and key on `object_id` only.
     _obj: &crate::game::game_object::GameObject,
 ) -> bool {
-    super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::Escape)
+    // CR 702.138a + CR 118.6: escape casts the card only for its escape cost, and
+    // that cost can be unpayable. Then it doesn't open the graveyard to another
+    // alternative cost, a pending free cast (World War Hulk), either (CR 118.9a).
+    super::keywords::effective_escape_data(state, object_id).is_some()
         || has_retrace_keyword(state, object_id)
         || jumpstart_castable_from_graveyard(state, object_id)
         || has_harmonize_keyword(state, object_id)
@@ -3107,6 +3114,18 @@ fn granted_spell_keywords_for(
 
     // CR 601.2a: single origin-zone chain (see `spell_cast_origin_zone`).
     let origin_zone = spell_cast_origin_zone(state, spell_obj);
+    // CR 601.2a: Secret Arcade makes a card an enchantment, which Mothlight Processionist
+    // gives convoke, only as the proposed spell. The projection copies the state, so it is
+    // taken only while something can grant a keyword.
+    let keyword_can_be_granted = static_kind_present(state, StaticModeKind::CastWithKeyword)
+        || !state.pending_next_spell_modifiers.is_empty()
+        || super::static_abilities::player_scoped_transient_grant_definitions(state, Some(caster))
+            .any(|(_, _, def)| matches!(def.mode, StaticMode::CastWithKeyword { .. }));
+    let proposed = keyword_can_be_granted
+        .then(|| proposed_graveyard_spell_state(state, caster, object_id))
+        .flatten();
+    let state = proposed.as_deref().unwrap_or(state);
+    let spell_obj = &state.objects[&object_id];
 
     let mut keywords = Vec::new();
     // CR 702.26b + CR 604.1: Functioning gate owned by
@@ -3441,27 +3460,112 @@ pub(super) fn granted_spell_alternative_cost_for(
     fused: bool,
     timing: Option<CastTimingPermission>,
 ) -> Option<GrantedSpellAlternativeCost> {
-    let spell_obj = state.objects.get(&object_id)?;
-    // CR 601.2a: same origin chain as the keyword-grant walkers, so a re-ask
-    // after finalize (cast_from_zone stamped, pending cleared) still sees the
-    // true origin instead of Zone::Stack.
-    let origin_zone = spell_cast_origin_zone(state, spell_obj);
+    granted_spell_alternative_costs(state, caster, object_id, fused, timing).next()
+}
+
+/// CR 118.6a + CR 118.9: whether `obj` is a card with no mana cost cast from a
+/// graveyard. Only an alternative cost casts it, so the spell's own option and every
+/// permanent's grant of a cost reach it there. The timing that a grant adds (Primal
+/// Prayers' flash) stays with a cast from the hand.
+pub(super) fn graveyard_cast_lacks_mana_cost(obj: &GameObject, origin: Zone) -> bool {
+    origin == Zone::Graveyard && matches!(obj.mana_cost, ManaCost::NoCost)
+}
+
+/// CR 601.2a + CR 613.1: `state` with a card that [`graveyard_cast_lacks_mana_cost`] as the
+/// spell `caster` proposes, for the readers of its characteristics while it still is in the
+/// graveyard. Maskwood Nexus gives another player's card its types only there, and the
+/// permission's own type rider (The Tomb of Aclazotz) applies there, too (CR 611.2f). `None`
+/// for any other cast, or when nothing can change the spell.
+fn proposed_graveyard_spell_state(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+) -> Option<Box<GameState>> {
+    let object = state.objects.get(&object_id)?;
+    if !graveyard_cast_lacks_mana_cost(object, object.zone) {
+        return None;
+    }
+    let on_stack = super::layers::cast_may_change_layer_characteristics(state, object)
+        .then(|| {
+            // CR 112.2: once the spell is announced, its controller is the player who cast it.
+            let caster = state
+                .stack
+                .iter()
+                .find(|entry| entry.id == object_id)
+                .map_or(caster, |entry| entry.controller);
+            project_spell_on_stack(state, caster, object_id, None).map(|(view, _)| view)
+        })
+        .flatten();
+    graveyard_rider_projected_state(on_stack.as_deref().unwrap_or(state), object_id)
+        .map(Box::new)
+        .or(on_stack)
+}
+
+/// CR 118.6a + CR 118.9: the alternative costs that a card with no mana cost cast from a
+/// graveyard has through keywords. From the hand each is a casting method of its own; here
+/// the method already is the graveyard permission, so the cost is listed. Web-slinging
+/// (Amazing Spider-Man), freerunning (Ezio Auditore da Firenze) and prowl (Hunting
+/// Velociraptor) are given to "spells you cast"; the other keywords of this kind are given
+/// to cards in the hand, or for a cost equal to the missing mana cost.
+pub(super) fn graveyard_keyword_alternative_costs(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+) -> Vec<AbilityCost> {
+    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    let state = proposed.as_deref().unwrap_or(state);
+    effective_spell_keyword_instances(state, caster, object_id)
+        .into_iter()
+        .filter_map(|keyword| match keyword {
+            Keyword::WebSlinging(cost) => Some(casting_costs::web_slinging_ability_cost(cost)),
+            // CR 702.173a: only if an Assassin or commander connected this turn.
+            Keyword::Freerunning(cost) => state
+                .assassin_or_commander_dealt_combat_damage_this_turn
+                .contains(&caster)
+                .then_some(AbilityCost::Mana { cost }),
+            // CR 702.76a: only if a creature with one of the spell's types did.
+            Keyword::Prowl(cost) => prowl_damage_ledger_satisfied(state, caster, object_id)
+                .then_some(AbilityCost::Mana { cost }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every grant that [`granted_spell_alternative_cost_for`] takes the first of.
+pub(super) fn granted_spell_alternative_costs(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+    fused: bool,
+    timing: Option<CastTimingPermission>,
+) -> impl Iterator<Item = GrantedSpellAlternativeCost> + '_ {
+    let spell = state.objects.get(&object_id).map(|spell_obj| {
+        // CR 601.2a: same origin chain as the keyword-grant walkers, so a re-ask
+        // after finalize (cast_from_zone stamped, pending cleared) still sees the
+        // true origin instead of Zone::Stack.
+        (spell_obj, spell_cast_origin_zone(state, spell_obj))
+    });
+    // CR 601.2a: a filter reads the proposed spell, which `caster` controls even if the
+    // card in the graveyard is another player's (Maskwood Nexus makes it a Samurai only
+    // then).
+    let proposed = OnceCell::new();
 
     // CR 604.1: Functioning gate owned by `game_active_statics`.
-    for (source_obj, def) in super::functioning_abilities::game_active_statics(state) {
+    super::functioning_abilities::game_active_statics(state).filter_map(move |(source_obj, def)| {
+        let (spell_obj, origin_zone) = spell?;
         let StaticMode::CastWithAlternativeCost {
             cost,
             timing_permission,
             frequency,
         } = &def.mode
         else {
-            continue;
+            return None;
         };
 
         // CR 601.3c: only a grant carrying the asked-for timing, whichever grant this cast
         // would apply and whether or not it can be paid.
         if timing.is_some() && *timing_permission != timing {
-            continue;
+            return None;
         }
 
         // CR 118.9 + CR 601.2b: a once-per-turn grant already applied this turn
@@ -3471,7 +3575,7 @@ pub(super) fn granted_spell_alternative_cost_for(
                 .alt_cost_grant_permissions_used
                 .contains(&source_obj.id)
         {
-            continue;
+            return None;
         }
 
         // CR 118.9 + CR 601.2a (#7575): the offer's default reach is hand
@@ -3480,7 +3584,8 @@ pub(super) fn granted_spell_alternative_cost_for(
         // spell you cast from exile") — a mixed `Or` whose unscoped branch
         // matched must not unlock the non-hand reach, and a filterless grant
         // ("spells you cast") is zone-less by definition. Zone-less grants
-        // (Rooftop Storm class) therefore keep their hand-only reach.
+        // (Rooftop Storm class) therefore keep their hand-only reach, except for a
+        // graveyard card with no mana cost.
         let matches = if origin_zone == Zone::Hand {
             def.affected.as_ref().is_none_or(|filter| {
                 super::filter::spell_object_matches_filter_from_state_for(
@@ -3493,6 +3598,24 @@ pub(super) fn granted_spell_alternative_cost_for(
                     &state.all_creature_types,
                     fused,
                 )
+            })
+        } else if graveyard_cast_lacks_mana_cost(spell_obj, origin_zone) {
+            def.affected.as_ref().is_none_or(|filter| {
+                proposed
+                    .get_or_init(|| project_spell_on_stack(state, caster, object_id, None))
+                    .as_ref()
+                    .is_some_and(|(view, _)| {
+                        super::filter::spell_object_matches_filter_from_state_for(
+                            view,
+                            &view.objects[&object_id],
+                            origin_zone,
+                            caster,
+                            filter,
+                            source_obj.id,
+                            &view.all_creature_types,
+                            fused,
+                        )
+                    })
             })
         } else {
             def.affected.as_ref().is_some_and(|filter| {
@@ -3507,22 +3630,18 @@ pub(super) fn granted_spell_alternative_cost_for(
                 )
             })
         };
-        if matches {
-            return Some(GrantedSpellAlternativeCost {
-                // CR 107.3c + CR 118.9: A static's alternative cost can bind X
-                // to the affected spell's mana value (Kentaro). Concretize the
-                // typed placeholder before affordability or payment; the mana
-                // payment layer otherwise treats unresolved placeholders as a
-                // zero mana component.
-                cost: super::keywords::resolve_self_mana_in_ability_cost(state, object_id, cost),
-                timing_permission: *timing_permission,
-                once_per_turn_source: (*frequency == CastFrequency::OncePerTurn)
-                    .then_some(source_obj.id),
-            });
-        }
-    }
-
-    None
+        matches.then(|| GrantedSpellAlternativeCost {
+            // CR 107.3c + CR 118.9: A static's alternative cost can bind X
+            // to the affected spell's mana value (Kentaro). Concretize the
+            // typed placeholder before affordability or payment; the mana
+            // payment layer otherwise treats unresolved placeholders as a
+            // zero mana component.
+            cost: super::keywords::resolve_self_mana_in_ability_cost(state, object_id, cost),
+            timing_permission: *timing_permission,
+            once_per_turn_source: (*frequency == CastFrequency::OncePerTurn)
+                .then_some(source_obj.id),
+        })
+    })
 }
 
 /// CR 118.9 + CR 601.2a: Whether this cast matches the grant's `affected`
@@ -3960,7 +4079,13 @@ pub(super) fn build_spell_meta(
     // and its `has_no_abilities` census read the same incarnation (a granted
     // keyword clears "no abilities").
     let keyword_kinds = effective_spell_keyword_kinds(state, caster, object_id);
-    let obj = state.objects.get(&object_id)?;
+    // CR 601.2a: mana for one creature type (Cavern of Souls) pays for the proposed spell.
+    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    let obj = proposed
+        .as_deref()
+        .unwrap_or(state)
+        .objects
+        .get(&object_id)?;
     // CR 611.2f: the grant's "is a [type] in addition to its other types"
     // rider (The Tomb of Aclazotz) applies from the moment the spell is put on
     // the stack, so the spell is paid for as that type (Cavern of Souls).
@@ -4924,6 +5049,65 @@ pub(super) fn cast_has_elected_alternative_cost(
     })
 }
 
+/// CR 118.6a: whether a permission to cast a spell from any zone without paying its mana
+/// cost (Fires of Invention) covers `obj`, cast from a graveyard. The engine offers no
+/// such cast there, so it stands in for the missing mana cost.
+/// The cast isn't recorded as a once-per-turn permission's use of the turn.
+fn graveyard_cast_is_free(
+    state: &GameState,
+    player: PlayerId,
+    obj: &GameObject,
+    casting_variant: CastingVariant,
+) -> bool {
+    // CR 601.2a: the filters read the proposed spell, which `player` controls even if
+    // the card is another player's.
+    let proposed = OnceCell::new();
+    super::functioning_abilities::game_active_statics(state).any(|(source, def)| {
+        let StaticMode::CastFromHandFree {
+            frequency,
+            origin: CastFreeOrigin::DefaultCastPermission,
+        } = &def.mode
+        else {
+            return false;
+        };
+        source.controller == player
+            && (frequency.is_unlimited()
+                || !state.hand_cast_free_permissions_used.contains(&source.id))
+            && def.affected.as_ref().is_none_or(|filter| {
+                proposed
+                    .get_or_init(|| {
+                        project_spell_on_stack(state, player, obj.id, Some(casting_variant))
+                    })
+                    .as_ref()
+                    .is_some_and(|(view, _)| {
+                        super::filter::spell_object_matches_filter_from_state_for(
+                            view,
+                            &view.objects[&obj.id],
+                            Zone::Graveyard,
+                            player,
+                            filter,
+                            source.id,
+                            &view.all_creature_types,
+                            false,
+                        )
+                    })
+            })
+    })
+}
+
+/// Whether `variant` leaves the spell's mana cost in place: a plain cast, or one from a
+/// graveyard with a permission (CR 601.2f), retrace (CR 702.81a) or jump-start
+/// (CR 702.133a).
+fn method_keeps_mana_cost(variant: CastingVariant) -> bool {
+    matches!(
+        variant,
+        CastingVariant::Normal
+            | CastingVariant::GraveyardPermission { .. }
+            | CastingVariant::Retrace
+            | CastingVariant::JumpStart
+    )
+}
+
 /// CR 118.6 + CR 601.2h: whether this cast would pay a mana cost the card
 /// doesn't have. A normal-cost grant (`NormalCost` provenance, or a stored
 /// `SelfManaCost`) restates the card's printed cost, which for a card with no
@@ -4940,11 +5124,15 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
     casting_variant: CastingVariant,
     origin: Zone,
 ) -> bool {
-    if casting_permission_index.is_none()
-        && casting_variant == CastingVariant::Normal
+    let method_pays_printed_cost = match origin {
+        Zone::Hand | Zone::Command | Zone::Graveyard => method_keeps_mana_cost(casting_variant),
+        Zone::Library | Zone::Battlefield | Zone::Stack | Zone::Exile => false,
+    };
+    let pays_missing_cost = method_pays_printed_cost
         && matches!(obj.mana_cost, ManaCost::NoCost)
-        && matches!(origin, Zone::Hand | Zone::Command)
-    {
+        && !(origin == Zone::Graveyard
+            && graveyard_cast_is_free(state, player, obj, casting_variant));
+    if casting_permission_index.is_none() && pays_missing_cost {
         return !unlimited_hand_cast_free_applies(state, player, obj, casting_variant)
             && !next_spell_without_paying_applies(state, player, obj.id, casting_variant);
     }
@@ -4965,11 +5153,18 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
                         ManaCost::NoCost
                     )
             }
-            // A face-based cast, an impulse permission, a non-mana alternative
-            // cost, or an exile mechanic with its own cost: none stores the
-            // normal-cost grant this predicate reads.
+            // CR 118.6 + CR 601.2f: a paid play permission on a card that is in
+            // the graveyard (Ark of Hunger's milled card, CR 701.17c) leaves the
+            // printed mana cost in place.
+            crate::types::ability::CastingPermission::PlayFromExile { .. } => {
+                origin == Zone::Graveyard
+                    && pays_missing_cost
+                    && permission.is_normal_cost_authority_for_rider()
+            }
+            // A face-based cast, a non-mana alternative cost, or an exile
+            // mechanic with its own cost: none stores the normal-cost grant
+            // this predicate reads.
             crate::types::ability::CastingPermission::AdventureCreature
-            | crate::types::ability::CastingPermission::PlayFromExile { .. }
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
             | crate::types::ability::CastingPermission::Plotted { .. }
@@ -9644,8 +9839,9 @@ pub(super) fn apply_pending_next_spell_stack_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }
@@ -10738,6 +10934,7 @@ fn casting_variant_choice_option(
             )
         })
     });
+    let residual = residual.or_else(|| candidate.prepared.required_alternative_residual.clone());
     Some(CastingVariantChoiceOption {
         variant: candidate.prepared.casting_variant,
         face,
@@ -10813,8 +11010,9 @@ pub fn current_casting_variant_choice_options(
 /// CR 601.2b + CR 601.2f: the cast an unannounced `CastSpell` of `object_id`
 /// priced before casts announced a keyword instance: the casting method the
 /// preparation precedence picks, with each instance-elected method at its
-/// single-instance reader's instance (the latest applied grant). Read-only;
-/// AI reach prices its first, baseline pass from it.
+/// single-instance reader's instance (the latest applied grant, or the latest
+/// one with a payable cost when that one's cost is unpayable). Read-only; AI
+/// reach prices its first, baseline pass from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefaultCastElection {
     pub variant: CastingVariant,
@@ -11732,8 +11930,8 @@ fn casting_candidates(
 
 /// CR 113.2c + CR 601.2b: one candidate per distinct keyword instance of an
 /// instance-elected method (each instance is its own alternative cost); every
-/// other method stays one plain candidate. An instance whose cost can't be
-/// read (an unparsed escape with no residual) offers nothing.
+/// other method stays one plain candidate. An escape whose cost can't be read
+/// (unparsed, with no residual) or can't be paid (CR 118.6) offers nothing.
 fn instance_candidates(
     state: &GameState,
     object_id: ObjectId,
@@ -12564,8 +12762,13 @@ fn prepare_spell_cast_announced_inner(
                 (Some(mana), flashback_mana_cost, flashback_non_mana_cost)
             }
             (CastingVariant::Flashback, Some(keyword)) => {
-                let elected = super::keywords::flashback_cost_of(state, object_id, keyword);
-                let (mana, non_mana) = split_flashback_cost_components(elected.as_ref());
+                let elected = super::keywords::flashback_cost_of(state, object_id, keyword)
+                    .ok_or_else(|| {
+                        EngineError::ActionNotAllowed(
+                            "The announced flashback cost can't be paid".to_string(),
+                        )
+                    })?;
+                let (mana, non_mana) = split_flashback_cost_components(Some(&elected));
                 (escape_cost, mana, non_mana)
             }
             _ => (escape_cost, flashback_mana_cost, flashback_non_mana_cost),
@@ -12754,6 +12957,11 @@ fn prepare_spell_cast_announced_inner(
     // CR 601.2f + CR 118.9a: One-shot "the next spell … without paying its mana cost".
     let next_spell_without_paying =
         next_spell_without_paying_applies(state, player, object_id, casting_variant);
+    // CR 609.4b + CR 611.2f: the cost, also an alternative one, is paid under the terms
+    // of the graveyard permission (Whispersteel Dagger's "mana of any color").
+    let terms_state = graveyard_authority
+        .as_ref()
+        .and_then(|resolution| resolution.authority().payment_terms_state(state));
     // CR 118.6 + CR 118.6a + CR 601.2h: a cast that would pay a nonexistent
     // printed mana cost is refused, unless a payable alternative cost will be
     // applied for it. Price the first payable alternative for the preview.
@@ -12766,10 +12974,10 @@ fn prepare_spell_cast_announced_inner(
         casting_variant,
         obj.zone,
     ) {
-        let alternative = (casting_variant == CastingVariant::Normal)
+        let alternative = method_keeps_mana_cost(casting_variant)
             .then(|| {
                 casting_costs::payable_spell_alternative_cost_details_at_index(
-                    state,
+                    terms_state.as_ref().unwrap_or(state),
                     player,
                     object_id,
                     casting_permission_index,
@@ -12796,13 +13004,13 @@ fn prepare_spell_cast_announced_inner(
                     "A card with no mana cost can't be cast by paying its mana cost".to_string(),
                 )
             })?;
-        Some(
-            split_alt_cost_components(&alternative.cost)
-                .0
-                .unwrap_or_else(ManaCost::zero),
-        )
+        Some(split_alt_cost_components(&alternative.cost))
     } else {
         None
+    };
+    let (required_alternative, required_alternative_residual) = match required_alternative {
+        Some((mana, residual)) => (Some(mana.unwrap_or_else(ManaCost::zero)), residual),
+        None => (None, None),
     };
 
     // CR 601.2b + CR 118.9a: CastFromHandFree — static permission grants free
@@ -12877,9 +13085,13 @@ fn prepare_spell_cast_announced_inner(
         };
     // CR 118.9a: ExileWithAltCost { zero } / Discover / Suspend payoff — treat as
     // `NoCost` so the mana-payment phase is skipped identically to hand-free paths.
-    let exile_alt_cost_free = alt_cost_from_exile
-        .as_ref()
-        .is_some_and(ManaCost::is_without_paying_mana);
+    // CR 118.6a: Emry's permission stores a missing mana cost as `NoCost`, too, but such a
+    // cast pays its required alternative.
+    let exile_alt_cost_free = required_alternative.is_none()
+        && alt_cost_from_exile
+            .as_ref()
+            .is_some_and(ManaCost::is_without_paying_mana);
+    let alt_cost_from_exile = required_alternative.or(alt_cost_from_exile);
     // CR 702.94a + CR 603.11 + CR 608.2g: the miracle triggered ability GRANTS the
     // cast during its resolution at the cost latched when the offer was enqueued
     // (draw.rs concretized it, e.g. Aminatou's SelfManaCostReduced{4} -> MV-4). The
@@ -13076,7 +13288,6 @@ fn prepare_spell_cast_announced_inner(
             .or(prowl_cost)
             .or(surge_cost)
             .or(face_down_cost)
-            .or(required_alternative)
             .unwrap_or_else(|| obj.mana_cost.clone())
     };
     // CR 601.3b + CR 702.8a: A spell has effective flash from its own keywords
@@ -13197,9 +13408,6 @@ fn prepare_spell_cast_announced_inner(
     // CR 611.2f: a graveyard grant's type rider (The Tomb of Aclazotz) already
     // applies as the total cost is determined, so a "Vampire spells cost {1}
     // less" modifier sees the spell as a Vampire.
-    let terms_state = graveyard_authority
-        .as_ref()
-        .and_then(|resolution| resolution.authority().payment_terms_state(state));
     apply_all_cost_modifiers(
         terms_state.as_ref().unwrap_or(state),
         player,
@@ -13292,6 +13500,7 @@ fn prepare_spell_cast_announced_inner(
         top_of_library_cast_latch: top_of_library_permission_src
             .map(|grant| Box::new(grant.latch())),
         alternative_cost_keyword,
+        required_alternative_residual,
         restore_face_down_in_origin_zone: None,
     })
 }
@@ -14324,6 +14533,9 @@ fn locked_cost_with(
 /// battlefield collector already uses; the spell's own definitions are checked
 /// directly because a self-spell reducer ("This spell costs {1} less to cast")
 /// lives on a card in hand, which that index does not cover.
+/// Player-held grants (`static_abilities::player_held_grants`) are deliberately
+/// not asked about: every printed one reduces generic mana only, so it commutes
+/// with every other reduction and never needs an order election (CR 601.2f).
 fn cast_can_have_cost_modifiers(state: &GameState, pending: &PendingCast) -> bool {
     if static_kind_present(state, StaticModeKind::ModifyCost) {
         return true;
@@ -14971,6 +15183,10 @@ pub(super) fn recompute_pending_mana_total_with(
     x: Option<u32>,
     ctx: &CostFinalizeContext,
 ) -> ManaCost {
+    // CR 611.2f: a graveyard grant's type rider (The Tomb of Aclazotz) applies to the
+    // total from the announcement on, as it does to the printed cost's.
+    let terms_state = casting_costs::declaration_payment_terms_state(state, pending);
+    let state = terms_state.as_ref().unwrap_or(state);
     recompute_pending_mana_total_using(
         &SpellCostView::for_variant(
             state,
@@ -16553,22 +16769,14 @@ fn battlefield_cost_modifier_applies_on_view(
     )
 }
 
-/// CR 604.1: presence gate for transient (duration-scoped) `ModifyCost`
+/// CR 604.1: presence gate for player-held (duration-scoped) `ModifyCost`
 /// grants. The O(1) `static_mode_presence` index tracks only battlefield /
 /// command-zone printed statics, never TCE-borne `GrantStaticAbility` modes,
-/// so this small scan of `transient_continuous_effects` is the gate for the
-/// transient side — mirroring the split presence gate in
-/// `collect_static_activated_ability_cost_modifiers`.
+/// so this is the gate for the transient side — mirroring the split presence
+/// gate in `collect_static_activated_ability_cost_modifiers`.
 pub(super) fn transient_modify_cost_present(state: &GameState) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        tce.modifications.iter().any(|m| {
-            matches!(
-                m,
-                ContinuousModification::GrantStaticAbility { definition }
-                    if matches!(definition.mode, StaticMode::ModifyCost { .. })
-            )
-        })
-    })
+    super::static_abilities::player_held_grants(state, None)
+        .any(|grant| matches!(grant.definition.mode, StaticMode::ModifyCost { .. }))
 }
 
 /// CR 601.2f: label a transient grant's row in the reduction-order prompt. A
@@ -16723,128 +16931,88 @@ fn collect_battlefield_cost_modifiers(
     }
 
     // CR 611.2 + CR 601.2f: duration-scoped continuous ModifyCost grants
-    // that are genuinely player-wide (Moonrise Towers' "spells you cast this
-    // turn cost {3} less", installed as a SpecificPlayer TCE layers never
-    // grafts onto any object). Installed by a resolving ability as a
-    // GenericEffect grant and read here, off the TCE, through the SAME gates
-    // as battlefield statics — there is no parallel reduction pathway.
-    // Mirrors the activation-side transient collector; the spell path simply
-    // never had one, so these grants silently did nothing. Object-bound
-    // grants stay on the functioning-static path above and are never read
-    // here (CR 611.2c).
+    // that are player-held ("spells you cast this turn cost {N} less"),
+    // installed by a resolving ability as a SpecificPlayer TCE that layers
+    // never graft onto any object, and read here, off the TCE, through the
+    // SAME gates as battlefield statics — there is no parallel reduction
+    // pathway. Object-bound grants (a static an object gains for itself, and
+    // grants in saves made before these became player-held) are grafted onto
+    // their recipient by the layer-6 apply, so the static pass above owns them
+    // and `player_held_grants` never yields them (CR 611.2c).
     if has_transient {
-        for tce in &state.transient_continuous_effects {
-            // CR 611.2a: a lapsed effect stays stored until a sweep, so list
-            // presence is not liveness — the shared authority decides whether
-            // this grant still applies before anything else reads it.
-            if !super::layers::transient_effect_is_live(state, tce) {
+        for grant in super::static_abilities::player_held_grants(state, None) {
+            let tce = grant.effect;
+            let definition = grant.definition;
+            let Some(modifier) = definition.board_wide_cost_modifier() else {
+                continue;
+            };
+            if !super::layers::transient_gate_conditions(tce).all(|condition| {
+                super::layers::evaluate_condition(state, condition, tce.controller, tce.source_id)
+            }) {
                 continue;
             }
-            // CR 611.2c + CR 604.1: only player-wide grants are read off the
-            // TCE. An object-bound grant is grafted onto its recipient by the
-            // layer-6 apply, so `game_functioning_statics` already yields it
-            // and the static pass owns it — reading it here too double-counts
-            // (Will X=2 reducing {3} to {0}), and reading it after its
-            // recipient stops functioning would re-scope an object-bound
-            // definition into a board-wide discount on unrelated spells.
-            if !matches!(tce.affected, TargetFilter::SpecificPlayer { .. }) {
+            if definition.condition.as_ref().is_some_and(|condition| {
+                !evaluate_cost_mod_static_condition(
+                    state,
+                    condition,
+                    caster,
+                    tce.controller,
+                    tce.source_id,
+                    casting_variant,
+                )
+            }) {
                 continue;
             }
-            let grants =
-                tce.modifications
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ordinal, modification)| match modification {
-                        ContinuousModification::GrantStaticAbility { definition } => {
-                            match &definition.mode {
-                                StaticMode::ModifyCost { .. } => Some((ordinal, definition)),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    });
-            for (ordinal, definition) in grants {
-                let Some(modifier) = definition.board_wide_cost_modifier() else {
-                    continue;
+            if !modifier.caster_scope.admits(caster, tce.controller) {
+                continue;
+            }
+            let BoardWideCostModifier {
+                mode,
+                amount,
+                spell_filter,
+                dynamic_count,
+                caster_scope: _,
+                condition: _,
+                reach,
+            } = modifier;
+            let is_raise = matches!(mode, CostModifyMode::Raise);
+            // The spell itself is the filter context, not the TCE source:
+            // the matcher requires an existing source object and a
+            // sourceless grant (dungeon sentinel) has none, while the
+            // spell exists by construction and its controller IS the
+            // caster — which the caster-scope gate above already bound to
+            // the grantor. So "you" resolves to the right player either
+            // way, with no stale-source dependency.
+            if !spell_cost_filter_admits(
+                view,
+                spell_filter,
+                spell_id,
+                targets,
+                target_sensitive_only,
+            ) {
+                continue;
+            }
+            let base_amount = amount.clone();
+            let multiplier = if let Some(qty_ref) = dynamic_count {
+                let qty_expr = crate::types::ability::QuantityExpr::Ref {
+                    qty: qty_ref.clone(),
                 };
-                if !super::layers::transient_gate_conditions(tce).all(|condition| {
-                    super::layers::evaluate_condition(
-                        state,
-                        condition,
-                        tce.controller,
-                        tce.source_id,
-                    )
-                }) {
-                    continue;
-                }
-                if definition.condition.as_ref().is_some_and(|condition| {
-                    !evaluate_cost_mod_static_condition(
-                        state,
-                        condition,
-                        caster,
-                        tce.controller,
-                        tce.source_id,
-                        casting_variant,
-                    )
-                }) {
-                    continue;
-                }
-                if !modifier.caster_scope.admits(caster, tce.controller) {
-                    continue;
-                }
-                let BoardWideCostModifier {
-                    mode,
-                    amount,
-                    spell_filter,
-                    dynamic_count,
-                    caster_scope: _,
-                    condition: _,
-                    reach,
-                } = modifier;
-                let is_raise = matches!(mode, CostModifyMode::Raise);
-                // The spell itself is the filter context, not the TCE source:
-                // the matcher requires an existing source object and a
-                // sourceless grant (dungeon sentinel) has none, while the
-                // spell exists by construction and its controller IS the
-                // caster — which the caster-scope gate above already bound to
-                // the grantor. So "you" resolves to the right player either
-                // way, with no stale-source dependency.
-                if !spell_cost_filter_admits(
-                    view,
-                    spell_filter,
-                    spell_id,
-                    targets,
-                    target_sensitive_only,
-                ) {
-                    continue;
-                }
-                let base_amount = amount.clone();
-                let multiplier = if let Some(qty_ref) = dynamic_count {
-                    let qty_expr = crate::types::ability::QuantityExpr::Ref {
-                        qty: qty_ref.clone(),
-                    };
-                    super::quantity::resolve_quantity(
-                        state,
-                        &qty_expr,
-                        tce.controller,
-                        tce.source_id,
-                    )
+                super::quantity::resolve_quantity(state, &qty_expr, tce.controller, tce.source_id)
                     .max(0) as u32
-                } else {
-                    1
-                };
-                collected.push(CostModification {
-                    is_raise,
-                    amount: base_amount,
-                    multiplier,
-                    reach,
-                    provenance: ReductionProvenance::TransientEffect {
-                        effect: tce.id,
-                        ordinal: ordinal.min(u8::MAX as usize) as u8,
-                    },
-                    display_name: transient_grant_display_name(state, tce),
-                });
-            }
+            } else {
+                1
+            };
+            collected.push(CostModification {
+                is_raise,
+                amount: base_amount,
+                multiplier,
+                reach,
+                provenance: ReductionProvenance::TransientEffect {
+                    effect: tce.id,
+                    ordinal: grant.ordinal.min(u8::MAX as usize) as u8,
+                },
+                display_name: transient_grant_display_name(state, tce),
+            });
         }
     }
 
@@ -17429,9 +17597,18 @@ impl<'a> SpellCostView<'a> {
             && object.stickers.is_empty()
             && object.counters(Reader::Ability).is_empty()
             && matches!(filter, TargetFilter::Typed(typed) if typed.properties.iter().all(fixed_pt_gate))
-            && *self.origin_characteristics_stable.get_or_init(|| {
-                !super::layers::cast_may_change_layer_characteristics(self.state, object)
-            })
+            && self.origin_characteristics_stable()
+    }
+
+    fn origin_characteristics_stable(&self) -> bool {
+        *self.origin_characteristics_stable.get_or_init(|| {
+            self.state
+                .objects
+                .get(&self.spell_id)
+                .is_some_and(|object| {
+                    !super::layers::cast_may_change_layer_characteristics(self.state, object)
+                })
+        })
     }
 
     fn matches_with_projection(
@@ -17453,8 +17630,12 @@ impl<'a> SpellCostView<'a> {
         if !state.objects.contains_key(&source_id) {
             return false;
         }
+        // CR 601.2a: a card with no mana cost in a graveyard is priced as the proposed
+        // spell, whose types can differ (Maskwood Nexus with another player's card).
+        let project_types = graveyard_cast_lacks_mana_cost(object, object.zone)
+            && !self.origin_characteristics_stable();
         // Reject a mismatched spell type or caster scope without cloning state.
-        if let (true, TargetFilter::Typed(typed)) = (project_pt, filter) {
+        if let (true, false, TargetFilter::Typed(typed)) = (project_pt, project_types, filter) {
             let head = TargetFilter::Typed(TypedFilter {
                 type_filters: typed.type_filters.clone(),
                 controller: typed.controller.clone(),
@@ -17473,7 +17654,7 @@ impl<'a> SpellCostView<'a> {
             }
         }
         let read_origin_pt = project_pt && self.can_read_origin_pt(object, filter);
-        let (view, origin) = if project_pt && !read_origin_pt {
+        let (view, origin) = if project_types || (project_pt && !read_origin_pt) {
             let Some((projected, origin)) = self
                 .proposed
                 .get_or_init(|| project_spell_on_stack(state, caster, spell_id, casting_variant))
@@ -26649,6 +26830,7 @@ fn transient_preserves_cast_offer_targets(
             | GrantTrigger { .. }
             | GrantReplacement { .. }
             | RemoveAllAbilities
+            | RemoveSourceAbility { .. }
             | AddType { .. }
             | RemoveType { .. }
             | AddSubtype { .. }
@@ -27718,6 +27900,20 @@ pub(super) fn library_cast_payment_terms_state(
         priced.active_top_of_library_cast_latch = Some(Box::new(latch.clone()));
         priced
     })
+}
+
+/// CR 609.4b + CR 611.2f: `state` with the terms of the library or graveyard permission
+/// that `context`'s cast is announced under, where `state` doesn't have them yet.
+pub(super) fn announced_payment_terms_state(
+    state: &GameState,
+    context: &crate::types::ability::SpellContext,
+) -> Option<GameState> {
+    library_cast_payment_terms_state(state, context.top_of_library_cast_latch.as_deref()).or_else(
+        || {
+            let latch = context.graveyard_permission_latch.as_ref()?;
+            latch_payment_terms_state(state, latch)
+        },
+    )
 }
 
 /// CR 601.2b: the pending cast a prepared spell's additional-cost declaration
@@ -33362,8 +33558,9 @@ fn apply_mana_spell_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }
@@ -42430,6 +42627,14 @@ fn activate_with_cost_carrier_inner(
         );
     }
 
+    // CR 606.3: every loyalty activation is recorded, on this route too. It is
+    // reached by a permanent with no loyalty value yet (Robaran Mercenaries).
+    let loyalty_player = ability_def
+        .cost
+        .as_ref()
+        .is_some_and(crate::types::ability::is_loyalty_ability_cost)
+        .then_some(player);
+
     if let Some(ref cost) = ability_def.cost {
         require_locked_activation_cost(carrier.as_deref(), ActivationCostGuardSite::DirectPay)?;
         if variable_speed_payment_range(cost, effective_speed(state, player)).is_some() {
@@ -42489,6 +42694,8 @@ fn activate_with_cost_carrier_inner(
             // not the unpaid suffix that remains after the pause.
             pending.activation_cost_paused_on_draw =
                 crate::game::engine::cost_includes_draw_instruction(cost);
+            // The resumed payment places the ability and records it there.
+            pending.pending_loyalty_activation_player = loyalty_player;
             if let Some(pending) =
                 casting_costs::attach_pending_cast_to_cost_move(state, Box::new(pending))
             {
@@ -42554,6 +42761,9 @@ fn activate_with_cost_carrier_inner(
         events,
     );
     commit_crime_after_stack_placement(state, crime_candidate, player, events);
+    if let Some(activation_player) = loyalty_player {
+        super::planeswalker::record_loyalty_activation(state, source_id, activation_player);
+    }
 
     record_activated_ability_placed(
         state,
@@ -42824,6 +43034,18 @@ pub(crate) fn record_activation_announcement(
         ability.context.loyalty_counters_removed = Some(0);
     }
     bind_activation_provenance(state, source_id, ability_index, ability);
+    // CR 602.2a + CR 113.7a + CR 113.10: "this ability" is the ability being
+    // announced, read from the same live slot the announcement binds. Read
+    // raw from `abilities` (not the cost-concretized
+    // `activation_ability_definition`) because the layer-6 removal compares it
+    // structurally against that same vector.
+    if let Some(announced) = state
+        .objects
+        .get(&source_id)
+        .and_then(|source| source.abilities.get(ability_index))
+    {
+        ability.bind_source_ability_removal_recursive(announced);
+    }
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so
@@ -43909,10 +44131,15 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. } => {
             player_scope_reads_chosen_target(player, read)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_reads_chosen_target(player, read)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_chosen_target(filter, read))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::BattlefieldEntriesThisTurn { player, filter }

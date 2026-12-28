@@ -1581,41 +1581,8 @@ fn a_performed_doubling_take_drains_its_last_run() {
 /// mill, and Konrad's 6 is delivered within it: P0 63.
 #[test]
 fn a_counted_take_whose_charge_grows_with_its_mill_delivers_the_hidden_damage() {
-    let db = shared_card_db().expect("the integration card database");
     for (bears, life) in [(0, 69), (6, 63)] {
-        let mut scenario = GameScenario::new_n_player(2, 42);
-        scenario.at_phase(Phase::PreCombatMain);
-        for name in [
-            SCUTE,
-            "Retreat to Coralhelm",
-            "Carnival of Souls",
-            "Liliana the Repentant",
-        ] {
-            scenario.add_real_card(P0, name, Zone::Battlefield, db);
-        }
-        let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
-        for _ in 0..6 {
-            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
-        }
-        let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
-        scenario.add_real_card(P1, "Syr Konrad, the Grim", Zone::Battlefield, db);
-        for _ in 0..80 {
-            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
-        }
-        let placed: Vec<ObjectId> = (0..bears)
-            .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db))
-            .collect();
-        for _ in 0..10 {
-            scenario.add_real_card(P1, "Swamp", Zone::Library, db);
-        }
-        scenario.with_life(P0, 100);
-        let mut runner = scenario.build();
-        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-        let mut board = Board {
-            runner,
-            gardener,
-            chancery,
-        };
+        let (mut board, placed) = milling_board(80, bears);
         assert_eq!(board.repetition(Order::Printed), Stop::Offer, "{bears}");
         let library = &mut board.runner.state_mut().players[0].library;
         for (depth, id) in placed.iter().enumerate() {
@@ -1654,4 +1621,129 @@ fn a_counted_take_whose_charge_grows_with_its_mill_delivers_the_hidden_damage() 
             "{bears}"
         );
     }
+}
+
+/// Board G beside Carnival of Souls and Liliana the Repentant with P1's Syr Konrad, the Grim, P0 at
+/// 100 over `swamps` Swamps and `bears` Grizzly Bears, P1 over 10 Swamps.
+fn milling_board(swamps: usize, bears: usize) -> (Board, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [
+        SCUTE,
+        "Retreat to Coralhelm",
+        "Carnival of Souls",
+        "Liliana the Repentant",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
+    scenario.add_real_card(P1, "Syr Konrad, the Grim", Zone::Battlefield, db);
+    for _ in 0..swamps {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    let placed: Vec<ObjectId> = (0..bears)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db))
+        .collect();
+    for _ in 0..10 {
+        scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    }
+    scenario.with_life(P0, 100);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let board = Board {
+        runner,
+        gardener,
+        chancery,
+    };
+    (board, placed)
+}
+
+/// CR 121.4 + CR 504.1 + CR 704.5b: a counted offer whose mill doubles each repetition is declared
+/// at the most repetitions after which the proposer keeps the card its next draw step takes, read
+/// from the counting replay's performance.
+#[test]
+fn a_counted_growing_mill_declares_the_count_that_keeps_its_next_draw() {
+    let (mut board, _) = milling_board(50, 0);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let state = board.state().clone();
+    let signature = offered_signature(&state).expect("the offer's period");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-4));
+    assert_eq!(offered_count(&state), Some(IterationCount::Fixed(4)));
+    assert_eq!(state.library_of(P0).len(), 48);
+    assert_eq!(
+        (state.phase, state.active_player),
+        (Phase::PreCombatMain, P0)
+    );
+    let template = match &state.waiting_for {
+        WaitingFor::LoopShortcut {
+            schema,
+            declaration,
+            ..
+        } => schema.suggestion(declaration.as_ref()).cloned(),
+        _ => unreachable!("offered_signature read the offer"),
+    };
+    let take = |count: u32| {
+        let mut taken = state.clone();
+        apply(
+            &mut taken,
+            P0,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: template.clone(),
+            },
+        )
+        .expect("the declaration is dispatched");
+        while let WaitingFor::RespondToShortcut { player, .. } = taken.waiting_for.clone() {
+            apply(
+                &mut taken,
+                player,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            )
+            .expect("each opponent accepts");
+        }
+        assert!(!taken.players[0].is_eliminated, "{count}");
+        taken.library_of(P0).len()
+    };
+    assert_eq!(take(4), 0);
+
+    let declares = |state: &GameState| -> Vec<IterationCount> {
+        engine::ai_support::legal_actions(state)
+            .into_iter()
+            .filter_map(|action| match action {
+                GameAction::DeclareShortcut { count, .. } => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(declares(&state), vec![IterationCount::Fixed(3)]);
+    assert_eq!(take(3), 20);
+
+    let restored = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+        serde_json::to_value(&state).expect("the offer state serializes"),
+    )
+    .expect("the offer state deserializes")
+    .into_game_state()
+    .expect("the offer state restores");
+    let restored_actions = engine::ai_support::legal_actions(&restored);
+    assert!(
+        matches!(
+            restored_actions.as_slice(),
+            [
+                GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(3),
+                    ..
+                },
+                GameAction::DeclineShortcut
+            ]
+        ),
+        "{restored_actions:?}"
+    );
 }

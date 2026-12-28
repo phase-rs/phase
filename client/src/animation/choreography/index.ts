@@ -12,13 +12,16 @@ import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
+import { rememberCommanderReturn } from "../commanderReturn.ts";
 import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
+import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
-import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
+import { isLibraryCardRevealedToViewer, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
@@ -56,6 +59,21 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   TokenCreated: presentTokenCreated,
   CardsRevealed: presentCardsRevealed,
   AbilityActivated: presentActivationCopy,
+  PlayerPerformedAction: ({ event }, { reduceMotion, vfxQuality, pace }) => {
+    if (event.type !== "PlayerPerformedAction" || event.data.action !== "ShuffledLibrary"
+        || reduceMotion || vfxQuality === "minimal" || pace <= 0) return;
+    const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+    const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
+    if (effectsPace <= 0) return;
+    const { gameState: committed, pendingUndoId } = useGameStore.getState();
+    if (pendingUndoId !== null) return;
+    const state = useAnimationStore.getState().animationNewState ?? committed;
+    const seat = resolvePileSeat(state, "library", event.data.player_id);
+    if ((committed?.players[seat]?.library?.length ?? 0) < 2) return;
+    const library = state?.players[seat]?.library;
+    if (!library || library.length < 2 || isLibraryCardRevealedToViewer(state, library[0], getPlayerId())) return;
+    startLibraryRiffle(seat, 600 * Math.max(1, effectsPace));
+  },
 };
 
 function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {
@@ -177,6 +195,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
+  rememberCommanderReturn(event, post, context.snapshotSeq, context.reduceMotion === true);
   if (isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;
     // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to

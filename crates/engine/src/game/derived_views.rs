@@ -80,6 +80,7 @@ use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
 use crate::types::statics::{StaticMode, StaticModeKind};
+use crate::types::token_presets::PredefinedTokenKind;
 use crate::types::zones::{EtbTapState, Zone};
 
 fn is_false(value: &bool) -> bool {
@@ -831,9 +832,31 @@ pub enum DoneStep {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
-pub enum LaterStep {
+pub enum ChoiceInstruction {
     /// CR 121.1: the next instruction calls for a draw.
-    Draw { player: PlayerRef, count: u32 },
+    Draw {
+        player: PlayerRef,
+        count: u32,
+    },
+    GainLife {
+        player: PlayerRef,
+        amount: u32,
+    },
+    UntapSource,
+    TransformSource,
+    CreateToken {
+        player: PlayerRef,
+        count: u32,
+        kind: PredefinedTokenKind,
+    },
+}
+
+pub type LaterStep = ChoiceInstruction;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentConsequence {
+    pub answer: AutoMayChoice,
+    pub instruction: ChoiceInstruction,
 }
 
 /// CR 702.33b + CR 702.33c: independent and repeated declarations at this offer.
@@ -902,6 +925,7 @@ pub enum RepeatableCostKeyword {
 pub enum ChoiceQuestion {
     /// CR 603.5 + CR 608.2g: an optional mana payment offered during resolution.
     PayResolutionMana {
+        consequence: Option<PaymentConsequence>,
         payer: PlayerRef,
         cost: ManaCost,
         description: String,
@@ -946,7 +970,8 @@ pub struct FixedDamageInstruction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
-    /// CR 118.12: choose whether to pay, without promising a later instruction.
+    /// CR 118.12: The player chooses whether to pay at resolution.
+    /// The label can include the instruction that depends on that choice.
     ResolutionPayment {
         answer: AutoMayChoice,
     },
@@ -1574,7 +1599,16 @@ fn choice_presentation(
         })
         .unwrap_or_default();
     let (question, outcomes) = frame
-        .and_then(|frame| typed_choice(state, &filtered.waiting_for, frame, viewer, remember))
+        .and_then(|frame| {
+            typed_choice(
+                state,
+                &filtered.waiting_for,
+                frame,
+                viewer,
+                remember,
+                source.as_ref(),
+            )
+        })
         .unwrap_or_else(|| {
             use ChoiceOutcomeLabel as Label;
             (
@@ -1693,8 +1727,9 @@ fn direct_draw(
 
 /// CR 603.5 + CR 608.2c–d: quote only the entire optional cost at this
 /// instruction, in the ordinary suspended firing selected by the answer handler.
-/// CR 118.3 + CR 608.2g: funding can change before payment. This view neither
-/// probes affordability nor predicts whether a later instruction will run.
+/// CR 118.3 + CR 608.2g: Payment requires sufficient resources, and players
+/// may activate mana abilities first. Check the purpose on the current board
+/// without testing affordability or simulating payment.
 ///
 /// Refused shapes keep the generic question: a price that is scaled, contains
 /// X or repeats, a payer other than the controller or triggering player (such
@@ -1706,6 +1741,7 @@ fn resolution_payment(
     frame: &crate::types::resolution::OptionalEffectFrame,
     payer: &TargetFilter,
     viewer: PlayerId,
+    source: Option<&ChoiceSourceView>,
 ) -> Option<ChoiceQuestion> {
     use super::{effects, targeting};
     use crate::types::ability::TriggerConstraint;
@@ -1723,13 +1759,13 @@ fn resolution_payment(
     };
     let WaitingFor::OptionalEffectChoice {
         player: asked,
-        source_id: source,
+        source_id: asked_source,
         ..
     } = &state.waiting_for
     else {
         return None;
     };
-    if player != asked || source_id != source || description.trim().is_empty() {
+    if player != asked || source_id != asked_source || description.trim().is_empty() {
         return None;
     }
     let head = &frame.ability;
@@ -1808,7 +1844,198 @@ fn resolution_payment(
         payer: PlayerRef::relative(seat, viewer),
         cost: cost.clone(),
         description: description.clone(),
+        consequence: payment_consequence(state, head, payer, seat, source, viewer),
     })
+}
+
+/// CR 118.12 + CR 608.2c: Follow instructions in order, checking the
+/// optional payment choice at the conditional clause. Name only a single
+/// gated instruction. CR 614.6: A replaced event never happens. Omit the
+/// purpose when a replacement applies, even if it only changes the amount.
+fn payment_consequence(
+    state: &GameState,
+    head: &crate::types::ability::ResolvedAbility,
+    payer: &TargetFilter,
+    seat: PlayerId,
+    source: Option<&ChoiceSourceView>,
+    viewer: PlayerId,
+) -> Option<PaymentConsequence> {
+    use super::{effects, engine_resolution_choices, replacement};
+    use crate::types::ability::{
+        EffectScope, PtValue, QuantityExpr, SubAbilityLink, TapStateChange, TokenAttackDestination,
+    };
+    use ChoiceInstruction as Instruction;
+
+    let child = head.sub_ability.as_deref()?;
+    if child.sub_link != SubAbilityLink::SequentialSibling
+        || child.optional
+        || child.optional_player.is_some()
+        || child.delayed_origin.is_some()
+        || child.sub_ability.is_some()
+        || state.ability_continuation_at_top_or_parent().is_some()
+        || child.controller != head.controller
+        || child.source_id != head.source_id
+        || !engine_resolution_choices::has_direct_execution(child)
+        || effects::bound_to_a_player_by_an_instruction(child)
+    {
+        return None;
+    }
+    let condition = child.condition.as_ref()?;
+    let positive = |quantity: &QuantityExpr| match quantity {
+        QuantityExpr::Fixed { value } if *value > 0 => Some(*value as u32),
+        _ => None,
+    };
+    // CR 400.7 + CR 702.26b: zone changes normally create new objects and
+    // phased-out permanents are normally treated as nonexistent. CR 113.7a:
+    // a triggered ability exists independently of its source on the stack.
+    // Require a disclosed, current link only to name an action on the source.
+    let linked = || {
+        state
+            .objects
+            .get(&source?.object_id?)
+            .filter(|o| o.is_phased_in_permanent())
+    };
+    let player = PlayerRef::relative(seat, viewer);
+    let has_replacement = |event| {
+        !replacement::find_applicable_replacements(
+            state,
+            &event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    };
+    let kind = PredefinedTokenKind::Treasure;
+    let instruction = match &child.effect {
+        // CR 109.5: "you" on an ordinary triggered ability refers to the
+        // source's controller when it triggered. Our draw and life labels
+        // name the payer, so require the same reference for the recipient.
+        Effect::Draw { target, count } if target == payer => {
+            use crate::types::proposed_event::{DrawEventStage, ProposedEvent};
+            let count = positive(count)?;
+            // CR 121.2a–b: Replacements can modify the instruction before
+            // individual draws. Draw limits apply to the individual draws.
+            let replaced = |stage, count| {
+                has_replacement(ProposedEvent::Draw {
+                    player_id: seat,
+                    count,
+                    stage,
+                    applied: Default::default(),
+                })
+            };
+            // CR 121.4: A player who attempts to draw from a library with no
+            // cards in it loses the game, so name a draw only when the library
+            // holds every card it promises.
+            let delivered = effects::draw::select_cards_to_draw(state, seat, count as usize);
+            if effects::draw::draw_choice_is_infeasible(state, seat, count)
+                || delivered.len() < count as usize
+                || replaced(DrawEventStage::Instruction, count)
+                || replaced(DrawEventStage::Individual, 1)
+            {
+                return None;
+            }
+            Instruction::Draw { player, count }
+        }
+        Effect::GainLife {
+            player: recipient,
+            amount,
+        } if recipient == payer => {
+            let amount = positive(amount)?;
+            // CR 119.7: A prohibited gain leaves no event to replace.
+            let gain = effects::life::proposed_life_gain(state, seat, amount, Default::default())?;
+            if has_replacement(gain) {
+                return None;
+            }
+            Instruction::GainLife { player, amount }
+        }
+        // CR 701.26b + CR 122.1d: Only tapped permanents can untap.
+        // A stun counter replaces untapping with removing one counter.
+        Effect::SetTapState {
+            target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        } => {
+            let object = linked()?;
+            if child.self_ref_binding(state) != Some(object.id)
+                || !object.tapped
+                || effects::tap_untap::has_stun_counter(object)
+                || !replacement::applicable_untap_replacements(state, object.id).is_empty()
+            {
+                return None;
+            }
+            Instruction::UntapSource
+        }
+        // CR 701.27f: use the generation captured when the ability was stacked.
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
+        } => {
+            linked()?;
+            if child.context.source_transformation_count.is_none()
+                || effects::transform_effect::optional_self_transform_is_impossible(state, child)
+            {
+                return None;
+            }
+            Instruction::TransformSource
+        }
+        // CR 111.10a: only the unmodified predefined Treasure.
+        // CR 800.4b: no token is created under a departed player's control.
+        Effect::Token {
+            name,
+            power: PtValue::Fixed(0),
+            toughness: PtValue::Fixed(0),
+            types,
+            colors,
+            keywords,
+            tapped: false,
+            count,
+            owner: TargetFilter::Controller,
+            attach_to: None,
+            enters_attacking: false,
+            attack_destination: TokenAttackDestination::ControllerChooses,
+            enters_blocking: None,
+            supertypes,
+            static_abilities,
+            enter_with_counters,
+            additional_members,
+        } if condition.is_not_optional_effect_performed()
+            && !effects::token::token_creator_has_left_game(state, child.controller)
+            && name == kind.subtype_str()
+            && types.as_slice() == ["Artifact", kind.subtype_str()]
+            && colors.is_empty()
+            && keywords.is_empty()
+            && supertypes.is_empty()
+            && static_abilities.is_empty()
+            && enter_with_counters.is_empty()
+            && additional_members.is_empty() =>
+        {
+            let count = positive(count)?;
+            let creation = effects::token::propose_token_member(
+                state,
+                child,
+                &child.effect,
+                child.controller,
+                crate::types::proposed_event::TokenHostRequest::NotRequested,
+            );
+            if has_replacement(creation) {
+                return None;
+            }
+            return Some(PaymentConsequence {
+                answer: AutoMayChoice::Decline,
+                instruction: Instruction::CreateToken {
+                    player: PlayerRef::relative(child.controller, viewer),
+                    count,
+                    kind,
+                },
+            });
+        }
+        _ => return None,
+    };
+    condition
+        .is_optional_effect_performed()
+        .then_some(PaymentConsequence {
+            answer: AutoMayChoice::Accept,
+            instruction,
+        })
 }
 
 fn typed_choice(
@@ -1817,13 +2044,14 @@ fn typed_choice(
     frame: &crate::types::resolution::OptionalEffectFrame,
     viewer: PlayerId,
     remember: bool,
+    source: Option<&ChoiceSourceView>,
 ) -> Option<(ChoiceQuestion, [ChoiceOutcomeView; 2])> {
     use crate::types::ability::QuantityExpr;
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
     match &ability.effect {
         Effect::PayCost { payer, .. } => {
-            let question = resolution_payment(state, filtered, frame, payer, viewer)?;
+            let question = resolution_payment(state, filtered, frame, payer, viewer, source)?;
             Some((
                 question,
                 neutral_outcomes(

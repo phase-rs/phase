@@ -29,13 +29,11 @@
 //! `enabled: false`, and for a pre-expired deadline — every path a picker special-case would
 //! have to be duplicated into.
 //!
-//! Note the two branches weight this policy DIFFERENTLY. The search-ON branch multiplies the
-//! tactical score by `tactical_weight` — `0.1` at a quiesced node, or `0.35` if an opponent's
-//! object is on the stack (the offer is raised at a priority window, which does not imply an
-//! empty stack); target-selection's `0.7` is unreachable here. The heuristic-only branch adds the
-//! score RAW. So the positive win bonus is attenuated up to 10x under search — deliberately,
-//! because there the beam's own continuation value already sees the crown. The REJECT is immune
-//! to the weight AND the temperature: `-inf * 0.1 == -inf * 0.35 == -inf`, and `exp(-inf / T) == 0`
+//! The proposer's answer to its own offer is the best admitted score, taken directly by
+//! `search.rs`'s `proposer_loop_answer` ahead of both branches, so neither search's
+//! `tactical_weight` nor the heuristic branch's sampling decides it on any difficulty. Where the
+//! scorer still folds this policy (beam interior nodes, rollout priors), the REJECT is immune to
+//! the weight AND the temperature: `-inf * 0.1 == -inf * 0.35 == -inf`, and `exp(-inf / T) == 0`
 //! at every temperature, so no difficulty ever throws the game away.
 //!
 //! ## Why the `IterationCount` gate is load-bearing for the CLASS
@@ -45,10 +43,9 @@
 //! name contradicts — so a count crossing nothing crowns nobody, and a `Fixed(n)` declare is real,
 //! committed board progress needing no crown whoever is latched. A reject that ignored the count
 //! would therefore be wrong for the class. The AI candidate generator itself proposes
-//! `Fixed` at the published SUGGESTION against a bounded offer — the count the offer's
-//! suggestion (`ShortcutDecisionSchema::suggestion`) drives, which is at or below the published
-//! capacity and is the same integer
-//! wherever a producer's two answers coincide; `Fixed(n)` is additionally reachable through the
+//! `Fixed` at `ai_support::proposer_count`'s count — the published SUGGESTION, or fewer for a
+//! period that draws from the proposer's library — which is at or below the published
+//! capacity; `Fixed(n)` is additionally reachable through the
 //! public `GameAction` surface. `handle_declare_shortcut` checks the declared count against the
 //! global cap and against the offer's own `deliverable_capacity`; what it
 //! never checks is the declared shape against the schema's *suggested* `iteration_count` (the
@@ -72,7 +69,7 @@
 
 use engine::analysis::decision_template::{DecisionPoint, DecisionTemplate, IterationCount};
 use engine::analysis::loop_check::LoopCertificate;
-use engine::analysis::resource::{AnnouncedLead, ChargeBound, PeriodSignature, ResourceAxis};
+use engine::analysis::resource::{AnnouncedLead, ChargeBound, ResourceAxis};
 use engine::game::period_confirm::{ConfirmedPeriod, PeriodPerformance};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -159,15 +156,12 @@ impl TacticalPolicy for LoopShortcutPolicy {
             // rejects: the outcome set is {no-op, minus a response window}, so declining weakly
             // dominates it.
             //
-            // ⚠ ORDER IS LOAD-BEARING: this arm MUST precede the `!schema.is_bounded() => na()`
-            // arm below. `Fixed(0)` matches that guard too, so with the arms the other way round
-            // a zero-count declare on an UNBOUNDED offer scored NEUTRAL rather than rejected —
-            // and the domination argument above does not depend on boundedness at all. A
-            // declaration that commits nothing spends the CR 732.2b window whether or not the
-            // offer carries a bound, so the two schema shapes must reach the same verdict.
-            // `loop_shortcut_unbounded_declare_rejects_zero_count` is the regression for the
-            // unbounded half specifically, and it goes RED via `na()` if this arm is moved back
-            // below.
+            // ⚠ ORDER IS LOAD-BEARING: this arm MUST precede the arms below, which `Fixed(0)`
+            // also matches — and the domination argument above does not depend on boundedness
+            // at all. A declaration that commits nothing spends the CR 732.2b window whether or
+            // not the offer carries a bound, so the two schema shapes must reach the same
+            // verdict. `loop_shortcut_unbounded_declare_rejects_zero_count` is the regression
+            // for the unbounded half specifically, and it goes RED if this arm is moved below.
             //
             // No engine producer publishes `Fixed(0)`, so the generator's own candidate never
             // reaches this arm. The arm states the scoring arm's OWN precondition rather than
@@ -176,47 +170,12 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 "loop_shortcut_bounded_declare_zero_count",
             )),
 
-            // CR 732.2a "a loop that repeats a specified number of times". The verdict splits
-            // on whether the OFFER states a real CR 704 bound, because the domination argument
-            // below is valid only when it does.
-            //
-            // UNBOUNDED offer ⇒ neither rejected nor boosted, deliberately. An offer whose
-            // producer measured no threshold publishes its absence, so it states
-            // no CR 704 threshold for a domination argument to stand on, and a count-blind
-            // reject would be wrong for the CLASS: `materialize_fixed_shortcut` drives and
-            // COMMITS `n` whole cycles, and a count that crosses nothing crowns nobody, so a
-            // small-`n` `Fixed` is genuine committed board progress whoever is latched.
-            //
-            // NOTE (tripwire, still live for the unbounded branch): a `Fixed(n)` large enough
-            // to cross lethal WOULD commit a `GameOver` — and against an offer whose name is
-            // RIGHT it still does. The drive crowns only the seat `proposal.predicted_winner` names
-            // (or any seat when it names nobody). Such a declare by a faller
-            // proposer is a committed self-loss, and this arm is still neutral on it. On a BOUNDED offer that hazard is
-            // discharged by the `loop_shortcut_declare_eliminates_proposer` arm BELOW, which asks
-            // `cycles_to_proposer_elimination` of the proposer alone. It is NOT discharged by
-            // `PeriodicDelta::elimination_cascade`'s contract: that cascade admits the proposer's
-            // own crossing as its last entry, so the published capacity can equal the proposer's
-            // own fatal count and a capacity-valued `Fixed` — the AI's only bounded candidate — can
-            // name it. That arm's remaining limit is stated where it sits, not assumed away here.
-            //
-            // The engine-side regression row that keeps this honest is
-            // `bounded_fixed_count_commits_exactly_n_periods`, which asserts zero eliminations
-            // and `committed == n × published δ` on all three fixtures.
-            //
-            // The guard asks the engine's `offered_fixed_count`, not `is_bounded` alone: a lethal
-            // drain stated at a fixed count — its crossing past what one take can drive — measured
-            // no rules threshold, yet its offered count IS the take it states, so the arms below
-            // score it at that count. Only a `Fixed` suggestion that states no take of its own
-            // stays neutral here.
-            (_, IterationCount::Fixed(_))
-                if engine::analysis::loop_check::offered_fixed_count(
-                    schema,
-                    *predicted_winner,
-                    certificate,
-                )
-                .is_none() =>
-            {
-                na()
+            // CR 732.2a + CR 104.2a: a take of an offer naming another seat as its winner crowns
+            // that seat, so declining weakly dominates it, bounded or not.
+            (Some(winner), IterationCount::Fixed(_)) if winner != proposer => {
+                PolicyVerdict::reject(PolicyReason::new(
+                    "loop_shortcut_declare_crowns_another_seat",
+                ))
             }
 
             // CR 732.2a: over the offered bound. The AI-side mirror of the engine's own
@@ -247,7 +206,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
             // the shortcut" who benefits, so the producer is right not to gate on proposer
             // benefit. That makes it the
             // DECIDING side's job, and nothing was doing it: the AI's only bounded candidate is `Fixed` at
-            // the published SUGGESTION — a count the offer's suggestion drives, at or below
+            // most the published SUGGESTION — a count the offer's suggestion drives, at or below
             // the published capacity, which the producer carries all the way to the binding
             // seat's own crossing. A self-mill period whose binding seat is the proposer
             // therefore scored CRITICAL for running the proposer's own library to exactly 0.
@@ -290,11 +249,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     // so ask its certificate whether the drain runs against the proposer. A count
                     // that drains the declarer toward a loss is never progress for them, whoever
                     // the drain crowns at its crossing.
-                    None if certificate
-                        .per_cycle
-                        .as_ref()
-                        .and_then(PeriodSignature::bounding)
-                        .is_none()
+                    None if certificate.per_cycle.is_none()
                         && certificate.drives_toward_a_loss(*proposer) =>
                     {
                         PolicyVerdict::reject(
@@ -308,6 +263,22 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     None if buys_only_mana_and_combats(certificate, period, *proposer) => {
                         PolicyVerdict::reject(
                             PolicyReason::new("loop_shortcut_declare_buys_only_mana_and_combats")
+                                .with_fact("declared", i64::from(*n)),
+                        )
+                    }
+                    // CR 732.2a: a take that states no rules threshold and crowns nobody commits
+                    // `n` repetitions of board progress, worth the draw offer's preference.
+                    None if predicted_winner.is_none()
+                        && engine::analysis::loop_check::offered_fixed_count(
+                            schema,
+                            *predicted_winner,
+                            certificate,
+                        )
+                        .is_none() =>
+                    {
+                        PolicyVerdict::preference(
+                            DRAW_PROPOSAL_PREFERENCE,
+                            PolicyReason::new("loop_shortcut_unstated_take_progress")
                                 .with_fact("declared", i64::from(*n)),
                         )
                     }
@@ -328,7 +299,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
 /// (CR 601.2g, CR 605.3a, CR 605.3b), and mana left unspent empties as the step ends (CR 106.4,
 /// CR 500.5), so a count buys none of it; a period that uses the stack (CR 603.3), or whose plays
 /// were not read, keeps its mana. An added combat phase (CR 500.8) buys only what its combat
-/// moves on another axis. An offer with no bounding signature is never read this way.
+/// moves on another axis. An offer with no signature is never read this way.
 fn buys_only_mana_and_combats(
     certificate: &LoopCertificate,
     period: &ConfirmedPeriod,
@@ -338,18 +309,14 @@ fn buys_only_mana_and_combats(
         Some(PeriodPerformance::ManaAbilitiesOnly) => true,
         Some(PeriodPerformance::UsesTheStack) | None => false,
     };
-    certificate
-        .per_cycle
-        .as_ref()
-        .and_then(PeriodSignature::bounding)
-        .is_some_and(|signature| {
-            // Which axes one repetition moves, whichever repetitions the signature states.
-            signature
-                .period
-                .delta
-                .unbounded_axes_for(proposer)
-                .iter()
-                .all(|axis| match axis {
+    certificate.per_cycle.as_ref().is_some_and(|signature| {
+        // Which axes one repetition moves, whichever repetitions the signature states.
+        signature
+            .period
+            .delta
+            .unbounded_axes_for(proposer)
+            .iter()
+            .all(|axis| match axis {
                 ResourceAxis::Mana(_) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
@@ -370,7 +337,7 @@ fn buys_only_mana_and_combats(
                 // CR 107.14: energy stays after the step ends, unlike mana, so a count buys it.
                 | ResourceAxis::Energy(_) => false,
             })
-        })
+    })
 }
 
 /// The fewest whole cycles of this offer's certified period, at most `declared`, that drive
@@ -451,13 +418,9 @@ fn cycles_to_proposer_elimination(
     declared: u32,
 ) -> Option<i64> {
     // A counted offer's suggestion stops short of its proposer's own departing repetition, and
-    // the suggestion is the only count this seat declares, so this estimate of one repetition
+    // no count this seat declares exceeds the suggestion, so this estimate of one repetition
     // times the count can only make it decline, never declare a fatal count.
-    let period = &certificate
-        .per_cycle
-        .as_ref()
-        .and_then(PeriodSignature::bounding)?
-        .period;
+    let period = &certificate.per_cycle.as_ref()?.period;
 
     // CR 704.3 + CR 704.5a: the first repetition inside which the proposer can reach 0 or less
     // life, off the engine's own authority. A scheduled pin may name the proposer at some
@@ -504,7 +467,7 @@ mod tests {
     use crate::config::{create_config, AiConfig, AiDifficulty, Platform};
     use crate::policies::context::SearchDepth;
     use crate::policies::registry::{NUDGE_MAX, PREFERENCE_MAX, STRONG_MAX};
-    use crate::search::{choose_action, score_candidates_with_session};
+    use crate::search::{choose_action, score_candidates_for_parallel_worker};
     use crate::session::AiSession;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::analysis::decision_template::{
@@ -645,33 +608,66 @@ mod tests {
         }
     }
 
-    /// Reach-guard: prove the synthetic offer state actually reaches the SCORER with BOTH
-    /// candidates alive. `validate_candidates` simulates both shortcut actions, and a 1-element
-    /// survivor set makes `deterministic_choice` (`search.rs:2127-2129`, `if actions.len() == 1`)
-    /// short-circuit the scorer entirely — which would make the e2e tests below pass with the
-    /// policy deleted. Exactly 2 scored entries is the only proof that neither happened.
-    fn assert_both_candidates_reach_the_scorer(state: &GameState, config: &AiConfig) {
-        let session = AiSession::arc_from_game(state);
-        let scored = score_candidates_with_session(state, P0, config, &session);
-        assert_eq!(
-            scored.len(),
-            2,
-            "both shortcut candidates must survive validate_candidates + gate_candidates and reach \
-             the scorer (1 entry ⇒ deterministic_choice short-circuited ⇒ the test would be \
-             VACUOUS); got {scored:?}"
-        );
+    /// Reach-guard: the engine issues the proposer both answers, so the choice between them is
+    /// the policy's and not a one-element domain's.
+    fn assert_both_candidates_are_issued(state: &GameState) {
+        let issued = issued(state);
+        assert_eq!(issued.len(), 2, "{issued:?}");
         assert!(
-            scored
+            issued
                 .iter()
-                .any(|(a, _)| matches!(a, GameAction::DeclareShortcut { .. })),
-            "DeclareShortcut must reach the scorer; got {scored:?}"
+                .any(|a| matches!(a, GameAction::DeclareShortcut { .. })),
+            "{issued:?}"
         );
-        assert!(
-            scored
-                .iter()
-                .any(|(a, _)| matches!(a, GameAction::DeclineShortcut)),
-            "DeclineShortcut must reach the scorer; got {scored:?}"
-        );
+        assert!(issued.contains(&GameAction::DeclineShortcut), "{issued:?}");
+    }
+
+    /// Every AI difficulty, each named by `every_difficulty_is_listed`'s wildcard-free match.
+    const EVERY_DIFFICULTY: [AiDifficulty; 6] = [
+        AiDifficulty::VeryEasy,
+        AiDifficulty::Easy,
+        AiDifficulty::Medium,
+        AiDifficulty::Hard,
+        AiDifficulty::VeryHard,
+        AiDifficulty::CEDH,
+    ];
+
+    #[test]
+    fn every_difficulty_is_listed() {
+        for (at, difficulty) in EVERY_DIFFICULTY.into_iter().enumerate() {
+            let rank = match difficulty {
+                AiDifficulty::VeryEasy => 0,
+                AiDifficulty::Easy => 1,
+                AiDifficulty::Medium => 2,
+                AiDifficulty::Hard => 3,
+                AiDifficulty::VeryHard => 4,
+                AiDifficulty::CEDH => 5,
+            };
+            assert_eq!(at, rank, "{difficulty:?}");
+        }
+    }
+
+    /// The answers the engine issues the proposer at `state`.
+    fn issued(state: &GameState) -> Vec<GameAction> {
+        engine::ai_support::candidate_actions(state)
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    }
+
+    /// The proposer's answer at `state` on every difficulty and seeds 0, 1 and 2.
+    fn every_answer(state: &GameState) -> Vec<(AiDifficulty, u64, Option<GameAction>)> {
+        EVERY_DIFFICULTY
+            .into_iter()
+            .flat_map(|difficulty| {
+                let config = create_config(difficulty, Platform::Native);
+                (0..3u64).map(move |seed| {
+                    let action =
+                        choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed));
+                    (difficulty, seed, action)
+                })
+            })
+            .collect()
     }
 
     /// The policy has NO `DeckFeatures` axis (it is a pure state-machine veto), so
@@ -735,27 +731,34 @@ mod tests {
         assert_eq!(kind_of(&v), "loop_shortcut_without_end_names_a_winner");
     }
 
-    /// Rows 3 + 5 + 7 — THE CLASS GUARD: `materialize_fixed_shortcut` COMMITS every cycle it
-    /// drives, and a count that crosses nothing crowns nobody, so a `Fixed(n)` declare is real
-    /// board progress for ANY latched winner. Proves the reject set is not one state too wide.
-    ///
-    /// This row stays green LEGITIMATELY, not by luck: `ShortcutDecisionSchema::default()`
-    /// measures no threshold, so `is_bounded()` is FALSE and the
-    /// verdict takes the deliberately-neutral unbounded branch. That branch is asserted
-    /// DIRECTLY by `loop_shortcut_unbounded_offer_keeps_fixed_neutral` below, so a future
-    /// re-scoping that deletes the `!schema.is_bounded()` guard fails THERE with a message
-    /// naming the guard, rather than here with no explanation.
+    /// CR 732.2a + CR 104.2a: a `Fixed` declare on an offer that states no take of its own is
+    /// scored by whom its take crowns: the proposer's crown is progress, another seat's is
+    /// refused, and a take crowning nobody keeps the draw offer's preference.
+    /// The offer states are built by hand: no printed board found reaches an offer naming a seat other than its proposer as winner.
     #[test]
-    fn declare_fixed_is_never_rejected() {
+    fn a_fixed_declare_on_an_unstated_offer_is_scored_by_whom_it_crowns() {
         for (predicted_winner, state) in unbounded_offer_states() {
-            let v = verdict_for(&state, &declare(IterationCount::Fixed(3)));
             assert_eq!(
-                delta_of(&v),
-                0.0,
-                "Fixed(n) is committed progress, never vetoed nor boosted (winner \
-                 {predicted_winner:?})"
+                engine::analysis::loop_check::offered_fixed_count(
+                    schema_of(&state),
+                    predicted_winner,
+                    certificate_of(&state)
+                ),
+                None,
+                "REACH-GUARD: the offer states no take of its own (winner {predicted_winner:?})"
             );
-            assert_eq!(kind_of(&v), "loop_shortcut_na");
+            let v = verdict_for(&state, &declare(IterationCount::Fixed(3)));
+            let expected = match predicted_winner {
+                None => "loop_shortcut_unstated_take_progress",
+                Some(P0) => "loop_shortcut_bounded_declare_progress",
+                Some(_) => "loop_shortcut_declare_crowns_another_seat",
+            };
+            assert_eq!(kind_of(&v), expected, "winner {predicted_winner:?}: {v:?}");
+            assert_eq!(
+                matches!(v, PolicyVerdict::Reject { .. }),
+                predicted_winner == Some(P1),
+                "winner {predicted_winner:?}: {v:?}"
+            );
         }
     }
 
@@ -811,19 +814,26 @@ mod tests {
         );
         assert_eq!(kind_of(&drained), "loop_shortcut_declare_drains_proposer");
 
-        // CR 732.2a: a signature no producer bounded the count with reads as none.
-        let verdict_scoped = |scope| {
-            kind_of(&verdict_for(
-                &rescoped(&fallback(P1), scope),
-                &declare(IterationCount::Fixed(OFFERED)),
-            ))
-        };
+        // CR 704.5a: an unbounded signature states every repetition's movement, so the walk
+        // charges the proposer the drain it carries.
+        let unbounded_drain = with_per_cycle(&fallback(P1), |per_cycle| {
+            *per_cycle = Some(PeriodSignature {
+                period: periodic(&[], &[(P0, 1), (P1, -1)]),
+                scope: SignatureScope::Unbounded,
+            });
+        });
         assert_eq!(
-            verdict_scoped(SignatureScope::Unbounded),
-            "loop_shortcut_declare_drains_proposer"
+            kind_of(&verdict_for(
+                &unbounded_drain,
+                &declare(IterationCount::Fixed(OFFERED))
+            )),
+            "loop_shortcut_declare_eliminates_proposer"
         );
         assert_ne!(
-            verdict_scoped(SignatureScope::EveryRepetition),
+            kind_of(&verdict_for(
+                &rescoped(&fallback(P1), SignatureScope::EveryRepetition),
+                &declare(IterationCount::Fixed(OFFERED)),
+            )),
             "loop_shortcut_declare_drains_proposer"
         );
     }
@@ -1517,9 +1527,6 @@ mod tests {
     /// * ⓟ2 delete the `n > schema.deliverable_capacity` conjunct ⇒ arm (ii) SCORES instead of
     ///   rejecting ⇒ FAILS while arm (i) still passes, which is what proves the reject half is
     ///   not carried by ⓟ1.
-    /// * ⓟ3 invert `ShortcutDecisionSchema::is_bounded()` to `is_none()` ⇒ the in-test schema reads
-    ///   unbounded ⇒ both arms take `na()` ⇒ FAILS, and so does
-    ///   `loop_shortcut_unbounded_offer_keeps_fixed_neutral`.
     #[test]
     fn loop_shortcut_bounded_declare_scores_and_rejects_over_bound() {
         let state = bounded_offer_state(10);
@@ -1590,25 +1597,14 @@ mod tests {
     /// CR 732.2a — the UNBOUNDED half of the same arm, which the row above structurally cannot
     /// see because it asserts a bounded schema as its reach-guard.
     ///
-    /// The defect this pins was real and measured: with `(_, Fixed(0))` sitting BELOW
-    /// `(_, Fixed(_)) if !schema.is_bounded() => na()`, a zero-count declare on an unbounded
-    /// offer matched the `na()` guard first and scored NEUTRAL. The domination argument does
-    /// not depend on boundedness — a declaration committing no cycles spends the CR 732.2b
+    /// The domination argument does not depend on boundedness — a declaration committing no cycles spends the CR 732.2b
     /// response window either way — so the two schema shapes must reach the same verdict.
     ///
     /// Driven across every `predicted_winner` because the arm binds `_` on that axis; if the
     /// reorder had accidentally been written as a winner-specific arm, only one of these three
     /// would pass.
     ///
-    /// THE `Fixed(4)` CONTRAST IS LOAD-BEARING, not decoration. A "fix" that deleted the
-    /// `!is_bounded() => na()` arm outright would satisfy the reject assertions above while
-    /// silently re-scoping every unbounded `Fixed(n)` into the bounded scoring path. Asserting
-    /// that a NON-zero count on the SAME state is still neutral is what distinguishes "the zero
-    /// arm now precedes the neutral arm" from "the neutral arm is gone".
-    ///
-    /// REVERT-PROBE: move the `(_, IterationCount::Fixed(0))` arm back below the
-    /// `!schema.is_bounded()` arm ⇒ `Fixed(0)` reaches `na()` ⇒ this row reads `"loop_shortcut_na"`
-    /// with delta `0.0` and FAILS, while every bounded row stays green.
+    /// The `Fixed(4)` contrast on the same state shows the zero arm refuses only a zero count.
     ///
     /// On the reason string: it still reads `..._bounded_declare_zero_count` although the arm
     /// now covers both schema shapes. Left as-is deliberately — a `PolicyReason` kind is a
@@ -1632,70 +1628,28 @@ mod tests {
             assert_eq!(kind_of(&zero), "loop_shortcut_bounded_declare_zero_count");
 
             let nonzero = verdict_for(&state, &declare(IterationCount::Fixed(4)));
-            assert_eq!(
+            assert_ne!(
                 kind_of(&nonzero),
-                "loop_shortcut_na",
-                "the neutral arm must survive the reorder — only ZERO is pulled ahead of it \
-                 (winner {predicted_winner:?})"
+                "loop_shortcut_bounded_declare_zero_count",
+                "only ZERO is refused by the zero arm (winner {predicted_winner:?})"
             );
-            assert_eq!(delta_of(&nonzero), 0.0);
-        }
-    }
-
-    /// CR 732.2a — the `na()` branch asserted DIRECTLY rather than inferred from which arm
-    /// happened to be reached. This row and the one above assert OPPOSITE outcomes for the
-    /// SAME `Fixed(n)`, discriminated by ONE field of the schema: a constant-`na()`
-    /// implementation fails the row above, a constant-`Score` implementation fails this one.
-    ///
-    /// REVERT-PROBES: ⓟ3 (invert `is_bounded()` to `is_none()`) ⇒ the default schema reads bounded ⇒
-    /// this row gets `Score` / `"…_progress"` ⇒ FAILS. ⓟ4 delete the
-    /// `!schema.is_bounded() => na()` branch ⇒ same failure, and `declare_fixed_is_never_rejected`
-    /// fails with it.
-    #[test]
-    fn loop_shortcut_unbounded_offer_keeps_fixed_neutral() {
-        for (predicted_winner, state) in unbounded_offer_states() {
-            assert!(
-                !schema_of(&state).is_bounded(),
-                "REACH-GUARD: this row asserts the UNBOUNDED branch, so the default schema must \
-                 read unbounded — `ShortcutDecisionSchema::default()` carries \
-                 no measured threshold; measured {:?}",
-                schema_of(&state).repetition_bound
-            );
-            let v = verdict_for(&state, &declare(IterationCount::Fixed(4)));
-            assert_eq!(
-                delta_of(&v),
-                0.0,
-                "an offer stating NO CR 704 bound gives the domination argument nothing to \
-                 stand on, so `Fixed(n)` is deliberately neutral (winner {predicted_winner:?})"
-            );
-            assert_eq!(kind_of(&v), "loop_shortcut_na");
         }
     }
 
     #[test]
     fn a_draw_offer_is_declared_as_one() {
-        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
         let state = without_end_offer(None);
-        assert_both_candidates_reach_the_scorer(&state, &config);
-
-        let session = AiSession::arc_from_game(&state);
-        let scored = score_candidates_with_session(&state, P0, &config, &session);
-        let score_of = |wanted: &GameAction| {
-            scored
-                .iter()
-                .find(|(a, _)| a == wanted)
-                .map(|(_, s)| *s)
-                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
-        };
-        let declare_score = score_of(&GameAction::DeclareShortcut {
-            count: IterationCount::WithoutEnd,
-            template: None,
-        });
-        let decline_score = score_of(&GameAction::DeclineShortcut);
-        assert!(
-            declare_score - decline_score > NUDGE_MAX,
-            "declare = {declare_score}, decline = {decline_score}"
-        );
+        assert_both_candidates_are_issued(&state);
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(
+                action,
+                Some(GameAction::DeclareShortcut {
+                    count: IterationCount::WithoutEnd,
+                    template: None,
+                }),
+                "{difficulty:?} seed {seed}"
+            );
+        }
     }
 
     /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
@@ -1703,7 +1657,6 @@ mod tests {
     #[test]
     fn a_draw_offer_naming_a_count_is_declared() {
         const OFFERED: u32 = 1_000;
-        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
         let state = offer_state_from(
             P0,
             None,
@@ -1722,26 +1675,17 @@ mod tests {
             !schema_of(&state).is_bounded(),
             "REACH-GUARD: no threshold measured"
         );
-        assert_both_candidates_reach_the_scorer(&state, &config);
-
-        let session = AiSession::arc_from_game(&state);
-        let scored = score_candidates_with_session(&state, P0, &config, &session);
-        let score_of = |wanted: &GameAction| {
-            scored
-                .iter()
-                .find(|(a, _)| a == wanted)
-                .map(|(_, s)| *s)
-                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
-        };
-        let declare_score = score_of(&GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(OFFERED),
-            template: None,
-        });
-        let decline_score = score_of(&GameAction::DeclineShortcut);
-        assert!(
-            declare_score - decline_score > NUDGE_MAX,
-            "declare = {declare_score}, decline = {decline_score}"
-        );
+        assert_both_candidates_are_issued(&state);
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(
+                action,
+                Some(GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(OFFERED),
+                    template: None,
+                }),
+                "{difficulty:?} seed {seed}"
+            );
+        }
     }
 
     /// An offer whose period's plays were not read keeps its mana: a count adding red mana for 3
@@ -1874,10 +1818,10 @@ mod tests {
 
     /// CR 500.8 + CR 615.1a: with Energy Field ("Prevent all damage that would be dealt to you
     /// by sources you don't control.") under P1, each counted period pays 1 of P0's life for an
-    /// extra combat whose damage is prevented, so the seats that do not search decline it; the
-    /// same board without Energy Field drains P1 and they declare it.
+    /// extra combat whose damage is prevented, so every difficulty declines it; the same board
+    /// without Energy Field drains P1 and every difficulty declares the offered count.
     #[test]
-    fn a_count_whose_combats_move_nothing_is_declined_by_the_seats_that_do_not_search() {
+    fn a_count_whose_combats_move_nothing_is_declined_on_every_difficulty() {
         use engine::types::game_state::LoopDetectionMode;
 
         let db = integration_card_db();
@@ -1904,14 +1848,30 @@ mod tests {
                 Some(axes),
                 "{mode:?} {p1:?}: the published signature"
             );
-            for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
-                let config = create_config(difficulty, Platform::Native);
-                let mut rng = SmallRng::seed_from_u64(0);
-                let action = choose_action(&state, P0, &config, &mut rng);
+            // The drain moves no library, so the count shown is the suggestion.
+            let count = schema_of(&state).iteration_count.clone();
+            assert_eq!(count, IterationCount::Fixed(17), "{mode:?} {p1:?}");
+            let declare = GameAction::DeclareShortcut {
+                count,
+                template: schema_of(&state)
+                    .suggestion(offer_period(&state).1)
+                    .cloned(),
+            };
+            assert_eq!(
+                issued(&state),
+                vec![declare.clone(), GameAction::DeclineShortcut],
+                "{mode:?} {p1:?}"
+            );
+            let expected = if declares {
+                declare
+            } else {
+                GameAction::DeclineShortcut
+            };
+            for (difficulty, seed, action) in every_answer(&state) {
                 assert_eq!(
-                    matches!(action, Some(GameAction::DeclareShortcut { .. })),
-                    declares,
-                    "{mode:?} {p1:?} {difficulty:?}: {action:?}"
+                    action,
+                    Some(expected.clone()),
+                    "{mode:?} {p1:?} {difficulty:?} seed {seed}"
                 );
             }
         }
@@ -2018,11 +1978,11 @@ mod tests {
 
     /// The action VeryEasy and Easy choose at the offer.
     fn non_searching_choices(state: &GameState) -> Vec<Option<GameAction>> {
+        assert_both_candidates_are_issued(state);
         [AiDifficulty::VeryEasy, AiDifficulty::Easy]
             .into_iter()
             .map(|difficulty| {
                 let config = create_config(difficulty, Platform::Native);
-                assert_both_candidates_reach_the_scorer(state, &config);
                 choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(0))
             })
             .collect()
@@ -2090,7 +2050,7 @@ mod tests {
             "{mode:?}"
         );
         let unbounded = rescoped(&state, SignatureScope::Unbounded);
-        assert_ne!(
+        assert_eq!(
             kind_of(&verdict_for(
                 &unbounded,
                 &offered_declare(
@@ -2099,18 +2059,34 @@ mod tests {
                 )
             )),
             "loop_shortcut_declare_eliminates_proposer",
-            "{mode:?}: an unbounded signature bounds no count"
+            "{mode:?}: an unbounded signature still states every repetition's movement"
         );
-        for action in non_searching_choices(&state) {
-            assert!(
-                matches!(
-                    &action,
-                    Some(GameAction::DeclareShortcut { count, .. })
-                        if *count == schema.iteration_count
-                ),
-                "{mode:?}: {action:?}"
-            );
+        // CR 704.5a: each repetition nets {C}{C} for 1 life, so 18 leaves P0 at 1 life.
+        assert_eq!(
+            schema.iteration_count,
+            IterationCount::Fixed(18),
+            "{mode:?}"
+        );
+        let declare = GameAction::DeclareShortcut {
+            count: schema.iteration_count.clone(),
+            template: schema.suggestion(offer_period(&state).1).cloned(),
+        };
+        assert_eq!(
+            issued(&state),
+            vec![declare.clone(), GameAction::DeclineShortcut],
+            "{mode:?}"
+        );
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
         }
+        // The scored worker path answers the proposer's offer as `choose_action` does.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let worker: Vec<GameAction> =
+            score_candidates_for_parallel_worker(&state, P0, &config, None)
+                .into_iter()
+                .map(|(action, _)| action)
+                .collect();
+        assert_eq!(worker, vec![declare]);
     }
 
     /// CR 605.3a + CR 106.4: Treasonous Ogre ("Pay 3 life: Add {R}.") makes its mana with a mana
@@ -2157,13 +2133,13 @@ mod tests {
             "{mode:?}"
         );
         let unbounded = rescoped(&state, SignatureScope::Unbounded);
-        assert_ne!(
+        assert_eq!(
             kind_of(&verdict_for(
                 &unbounded,
                 &offered_declare(&unbounded, count)
             )),
             "loop_shortcut_declare_buys_only_mana_and_combats",
-            "{mode:?}: an unbounded signature bounds no count"
+            "{mode:?}: an unbounded signature still states every repetition's movement"
         );
         for action in non_searching_choices(&state) {
             assert_eq!(action, Some(GameAction::DeclineShortcut), "{mode:?}");
@@ -2818,6 +2794,129 @@ mod tests {
                     WaitingFor::Priority { player: P0 }
                 ));
             }
+        }
+    }
+
+    /// The Magda turn-21 dump driven to its offer: at P0's empty-stack priority P0 activates Clock
+    /// of Omens ("Tap two untapped artifacts you control: Untap target artifact."), tapping
+    /// Battered Golem and Universal Automaton to untap Universal Automaton; every other priority
+    /// passes.
+    fn magda_offer() -> GameState {
+        use std::io::Read;
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/tests/fixtures/magda_treasure_turn21_4p.json.gz");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the Magda dump"))
+            .read_to_string(&mut json)
+            .expect("the Magda dump inflates");
+        let mut document: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+        engine::types::game_state::record_captured_onsets(&mut document);
+        let board = document.get("gameState").cloned().unwrap_or(document);
+        let mut state =
+            serde_json::from_value::<engine::types::game_state::PersistedGameState>(board)
+                .expect("the persisted shape")
+                .into_game_state()
+                .expect("the Magda dump restores");
+        state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+
+        let name_of = |state: &GameState, id: &ObjectId| {
+            state
+                .objects
+                .get(id)
+                .map_or(String::new(), |object| object.name.clone())
+        };
+        for _ in 0..80 {
+            if matches!(
+                state.waiting_for,
+                WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. }
+            ) {
+                return state;
+            }
+            let who = state.waiting_for.acting_player().expect("an acting player");
+            let actions = engine::ai_support::legal_actions_for_viewer(&state, who).0;
+            let find = |wanted: &dyn Fn(&GameAction) -> bool| actions.iter().find(|a| wanted(a));
+            let chosen = if let WaitingFor::Priority { player } = state.waiting_for {
+                (player == P0 && state.stack.is_empty())
+                    .then(|| {
+                        find(&|a| {
+                            matches!(a, GameAction::ActivateAbility { source_id, .. }
+                                if name_of(&state, source_id) == "Clock of Omens")
+                        })
+                    })
+                    .flatten()
+                    .or_else(|| find(&|a| matches!(a, GameAction::PassPriority)))
+            } else {
+                find(&|a| {
+                    matches!(a, GameAction::ChooseTarget { target: Some(TargetRef::Player(seat)) }
+                        if *seat == P1)
+                })
+                .or_else(|| {
+                    find(&|a| {
+                        matches!(a, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
+                            if name_of(&state, id) == "Universal Automaton")
+                    })
+                })
+                .or_else(|| {
+                    find(&|a| match a {
+                        GameAction::SelectCards { cards } => {
+                            let mut names: Vec<String> =
+                                cards.iter().map(|id| name_of(&state, id)).collect();
+                            names.sort_unstable();
+                            names == ["Battered Golem", "Universal Automaton"]
+                        }
+                        _ => false,
+                    })
+                })
+                .or_else(|| {
+                    find(&|a| matches!(a, GameAction::DecideOptionalEffect { accept: true }))
+                })
+                .or_else(|| actions.first())
+            }
+            .cloned()
+            .expect("an action at the beat");
+            let actor = engine::game::turn_control::authorized_submitter_for_player(&state, who);
+            engine::game::engine::apply(&mut state, actor, chosen).expect("the beat applies");
+        }
+        state
+    }
+
+    /// CR 732.2a: Magda, Brazen Outlaw ("Whenever a Dwarf you control becomes tapped, create a
+    /// Treasure token.") with Xorn ("If you would create one or more Treasure tokens, instead
+    /// create those tokens plus an additional Treasure token.") and Universal Automaton
+    /// ("Changeling") under Clock of Omens makes Treasures that persist while nothing falls, so the
+    /// unbounded offer naming no winner is declared at its offered count on every difficulty.
+    #[test]
+    fn magda_declares_its_offered_count_on_every_difficulty() {
+        let state = magda_offer();
+        let schema = schema_of(&state);
+        assert_eq!(state.waiting_for.acting_player(), Some(P0));
+        assert!(!schema.is_bounded(), "REACH-GUARD: the offer is unbounded");
+        assert_eq!(
+            engine::analysis::loop_check::offered_fixed_count(schema, None, certificate_of(&state)),
+            None,
+            "REACH-GUARD: the suggestion states no take of its own"
+        );
+        let declare = GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1000),
+            template: schema.suggestion(offer_period(&state).1).cloned(),
+        };
+        assert_eq!(
+            issued(&state),
+            vec![declare.clone(), GameAction::DeclineShortcut]
+        );
+        assert_eq!(
+            kind_of(&verdict_for(
+                &state,
+                &CandidateAction {
+                    action: declare.clone(),
+                    metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Utility),
+                }
+            )),
+            "loop_shortcut_unstated_take_progress"
+        );
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
         }
     }
 }

@@ -3830,6 +3830,7 @@ fn add_copy_subtype(
                 | GrantTrigger { .. }
                 | GrantReplacement { .. }
                 | RemoveAllAbilities
+                | RemoveSourceAbility { .. }
                 | RemoveType { .. }
                 | AddSubtype { .. }
                 | RemoveSubtype { .. }

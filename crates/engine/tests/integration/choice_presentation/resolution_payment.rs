@@ -13,6 +13,10 @@ use engine::types::triggers::TriggerMode;
 const DAWN: &str = "Dawn of Hope";
 const VAULT: &str = "Mana Vault";
 const TITHE: &str = "Smothering Tithe";
+const INITIATE: &str = "Apothecary Initiate";
+const BRIGID: &str = "Brigid, Clachan's Heart";
+const DOUN: &str = "Brigid, Doun's Mind";
+const ASHLING: &str = "Ashling, Rekindled";
 const WELL: &str = "Well of Lost Dreams";
 const P2: PlayerId = PlayerId(2);
 fn board(name: &str, p: PlayerId, n: u8, funds: usize) -> Board {
@@ -51,7 +55,29 @@ fn treasures(r: &GameRunner, owner: PlayerId) -> Vec<ObjectId> {
         })
         .collect()
 }
-fn payment(r: &GameRunner, viewer: PlayerId, p: PlayerId, source: ObjectId, cost: &str) -> Value {
+fn on_accept(instruction: Value) -> Value {
+    json!({"answer":{"type":"Accept"},"instruction":instruction})
+}
+fn draw() -> Value {
+    on_accept(json!({"type":"Draw","player":{"type":"You"},"count":1}))
+}
+fn gain(amount: i32) -> Value {
+    on_accept(json!({"type":"GainLife","player":{"type":"You"},"amount":amount}))
+}
+fn treasure(player: Value) -> Value {
+    json!({"answer":{"type":"Decline"},"instruction":{"type":"CreateToken","player":player,"count":1,"kind":"Treasure"}})
+}
+fn other(p: PlayerId) -> Value {
+    json!({"type":"Player","id":p})
+}
+fn payment(
+    r: &GameRunner,
+    viewer: PlayerId,
+    p: PlayerId,
+    source: ObjectId,
+    cost: &str,
+    expected: Value,
+) -> Value {
     let state = r.state();
     let WaitingFor::OptionalEffectChoice {
         player,
@@ -64,7 +90,32 @@ fn payment(r: &GameRunner, viewer: PlayerId, p: PlayerId, source: ObjectId, cost
         panic!("{:?}", state.waiting_for)
     };
     assert_eq!((*player, *source_id), (p, source));
+    assert!(frame(r).prompt_owner.is_frame());
     assert_eq!(frame(r).ability.source_id, source);
+    if !expected.is_null() {
+        let child = frame(r).ability.sub_ability.as_deref().unwrap();
+        assert_eq!(child.source_id, source);
+        assert_eq!(
+            child.sub_link,
+            engine::types::ability::SubAbilityLink::SequentialSibling
+        );
+        assert!(!child.optional);
+        let gate = child.condition.as_ref().unwrap();
+        match expected["answer"]["type"].as_str() {
+            Some("Accept") => assert!(gate.is_optional_effect_performed()),
+            Some("Decline") => assert!(gate.is_not_optional_effect_performed()),
+            _ => panic!("missing expected answer"),
+        }
+        assert!(child.sub_ability.is_none());
+        assert!(matches!(
+            (&child.effect, expected["instruction"]["type"].as_str()),
+            (Effect::Draw { .. }, Some("Draw"))
+                | (Effect::GainLife { .. }, Some("GainLife"))
+                | (Effect::SetTapState { .. }, Some("UntapSource"))
+                | (Effect::Transform { .. }, Some("TransformSource"))
+                | (Effect::Token { .. }, Some("CreateToken"))
+        ));
+    }
     assert!(frame(r).trigger_event.is_some() && !text.trim().is_empty());
     let before = checkpoint(state);
     let v = choice(r, viewer);
@@ -75,10 +126,20 @@ fn payment(r: &GameRunner, viewer: PlayerId, p: PlayerId, source: ObjectId, cost
     } else {
         json!({"type":"Player","id":p})
     };
+    if expected.is_null() {
+        assert_eq!(
+            v["question"].get("consequence"),
+            Some(&Value::Null),
+            "expected price only"
+        );
+    }
     assert_eq!(
         v["question"],
-        json!({"type":"PayResolutionMana","cost":price(cost),"description":text,"payer":payer})
+        json!({"type":"PayResolutionMana","cost":price(cost),"description":text,"payer":payer,"consequence":expected})
     );
+    let question: engine::game::derived_views::ChoiceQuestion =
+        serde_json::from_value(v["question"].clone()).unwrap();
+    assert_eq!(json!(question), v["question"]);
     assert_eq!(v.get("default_answer"), Some(&Value::Null));
     steps(&v, None, None);
     assert_eq!(v["outcomes"],json!(["Accept","Decline"].map(|a|json!({
@@ -162,6 +223,7 @@ fn compare_replay(r: &GameRunner, saved: &GameRunner, start: usize) {
 fn dawn_and_tithe_draw_spend_and_failed_acceptance() {
     for (name, p, n) in [
         (DAWN, P0, 2),
+        (TITHE, P0, 2),
         (TITHE, P1, 2),
         (TITHE, P1, 3),
         (TITHE, P2, 3),
@@ -179,16 +241,28 @@ fn dawn_and_tithe_draw_spend_and_failed_acceptance() {
                 lands,
                 library,
             } = board(name, p, n, spare);
+            let owner = if name == TITHE && p == P0 { P1 } else { P0 };
             let base = if name == DAWN { 2 } else { 1 };
             assert_eq!(tapped(&r, &lands), base);
             assert!(r.state().players[p.0 as usize].hand.contains(&library[0]));
             assert_eq!(r.state().library_of(p)[0], library[1]);
             assert_eq!(r.life(p), if name == DAWN { 23 } else { 20 });
             if spare > 0 {
-                let v = payment(&r, p, p, source, "{2}");
+                let v = payment(
+                    &r,
+                    p,
+                    p,
+                    source,
+                    "{2}",
+                    if name == DAWN {
+                        draw()
+                    } else {
+                        treasure(other(owner))
+                    },
+                );
                 assert!(v.get("interaction_id").is_none());
                 assert!(r.state().stack.is_empty());
-                assert!(treasures(&r, P0).is_empty());
+                assert!(treasures(&r, owner).is_empty());
                 if name == DAWN {
                     assert!(matches!(
                         frame(&r).trigger_event,
@@ -218,9 +292,16 @@ fn dawn_and_tithe_draw_spend_and_failed_acceptance() {
             }
             finish_draw(&mut r);
             let paid = accept && !late;
+            assert_eq!(
+                r.state().players[p.0 as usize].hand.contains(&library[1]),
+                name == DAWN && paid
+            );
             assert_eq!(tapped(&r, &lands), base + if paid || late { 2 } else { 0 });
             assert_eq!(r.state().players[p.0 as usize].mana_pool.total(), 0);
-            assert_eq!(treasures(&r, P0).len(), usize::from(name == TITHE && !paid));
+            assert_eq!(
+                treasures(&r, owner).len(),
+                usize::from(name == TITHE && !paid)
+            );
             assert_eq!(
                 r.state().players[p.0 as usize].hand.len(),
                 1 + usize::from(name == DAWN && paid)
@@ -261,7 +342,18 @@ fn upkeep_and_end_step_payments() {
                 lands,
                 library,
             } = board(name, P0, 2, funds);
-            let v = payment(&r, P0, P0, source, cost);
+            let v = payment(
+                &r,
+                P0,
+                P0,
+                source,
+                cost,
+                match name {
+                    VAULT => on_accept(json!({"type":"UntapSource"})),
+                    "Markov Purifier" => draw(),
+                    _ => Value::Null,
+                },
+            );
             assert!(v["question"]["description"]
                 .as_str()
                 .unwrap()
@@ -312,6 +404,14 @@ fn theory(name: &str, owner: PlayerId) -> (GameRunner, ObjectId, ObjectId, Vec<O
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain)
         .with_library_top(P0, &["Forest", "Island"]);
+    cast_memnite(s, name, owner)
+}
+
+fn cast_memnite(
+    mut s: GameScenario,
+    name: &str,
+    owner: PlayerId,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
     let source = card(&mut s, owner, name, Zone::Battlefield);
     let spell = card(&mut s, P0, "Memnite", Zone::Hand);
     let lands = (0..if name == "Unifying Theory" { 2 } else { 1 })
@@ -322,6 +422,14 @@ fn theory(name: &str, owner: PlayerId) -> (GameRunner, ObjectId, ObjectId, Vec<O
     assert!(r.state().stack.iter().any(|entry| entry.source_id == spell));
     resolve_trigger(&mut r, source);
     (r, source, spell, lands)
+}
+
+#[test]
+fn compound_draws_keep_the_price() {
+    let (depot, source, _, _) = theory("Customs Depot", P0);
+    payment(&depot, P0, P0, source, "{1}", Value::Null);
+    let Board { r, source, .. } = board("Oloro, Ageless Ascetic", P0, 2, 1);
+    payment(&r, P0, P0, source, "{1}", Value::Null);
 }
 
 #[test]
@@ -339,6 +447,7 @@ fn entry_and_triggering_caster() {
                 P0,
                 source,
                 if lands.len() == 1 { "{1}" } else { "{2}" },
+                draw(),
             );
             if lands.len() == 1 {
                 assert_eq!(r.state().objects[&spell].zone, Zone::Battlefield);
@@ -356,8 +465,24 @@ fn entry_and_triggering_caster() {
                     panic!("expected cast");
                 };
                 *controller = P1;
-                f.trigger_events = vec![event, second];
+                f.trigger_events = vec![event, second.clone()];
+                let mut ambient = r.state().clone();
+                ambient.current_trigger_event = Some(second);
+                assert_eq!(
+                    choice(&GameRunner::from_state(ambient), P0)["question"],
+                    v["question"]
+                );
+                let mut inherited = r.state().clone();
+                child(&mut inherited).targets.push(TargetRef::Player(P1));
+                assert_eq!(
+                    choice(&GameRunner::from_state(inherited), P0)["question"],
+                    v["question"]
+                );
                 let both = wire(&changed, Some(P0));
+                assert_eq!(
+                    both["derived"]["choice_presentation"]["question"],
+                    v["question"]
+                );
                 let events = &both["derived"]["choice_presentation"]["trigger_events"];
                 assert_eq!(events.as_array().unwrap().len(), 2);
                 assert_eq!(events[0], v["trigger_events"][0]);
@@ -398,6 +523,327 @@ fn entry_and_triggering_caster() {
     assert_eq!(r.state().objects[&mentor].zone, Zone::Battlefield);
 }
 
+fn life_offer(name: &str, spell: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    life_offer_with(name, spell, None)
+}
+
+fn life_offer_with(
+    name: &str,
+    spell: &str,
+    extra: Option<(PlayerId, &str)>,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = card(&mut s, P0, name, Zone::Battlefield);
+    let land = card(&mut s, P0, "Plains", Zone::Battlefield);
+    if let Some((player, permanent)) = extra {
+        card(&mut s, player, permanent, Zone::Battlefield);
+    }
+    let caster = if name == INITIATE { P1 } else { P0 };
+    let id = card(&mut s, caster, spell, Zone::Hand);
+    if spell == "Revitalize" || spell == "Reach Through Mists" {
+        if spell == "Revitalize" {
+            for _ in 0..2 {
+                card(&mut s, caster, "Plains", Zone::Battlefield);
+            }
+        } else {
+            card(&mut s, caster, "Island", Zone::Battlefield);
+        }
+        s.with_library_top(caster, &["Forest"]);
+    }
+    let mut r = build(s);
+    if caster == P1 {
+        pass(&mut r);
+    }
+    r.cast(id).commit();
+    if name != INITIATE || spell == "Revitalize" {
+        resolve_trigger(&mut r, source);
+    }
+    (r, source, id, land)
+}
+
+#[test]
+fn life_before_spell_resolution() {
+    for (name, spell, amount) in [(INITIATE, "Revitalize", 1), ("Lifesmith", "Memnite", 3)] {
+        let (r, source, id, land) = life_offer(name, spell);
+        payment(&r, P0, P0, source, "{1}", gain(amount));
+        assert_eq!(r.life(P0), 20);
+        assert!(!r.state().objects[&land].tapped);
+        for pay in [false, true] {
+            let mut run = restore(checkpoint(r.state()));
+            decide(&mut run, pay);
+            assert_eq!(run.state().stack.back().unwrap().source_id, id);
+            assert_eq!(run.state().objects[&land].tapped, pay);
+            assert_eq!(run.life(P0), 20 + if pay { amount } else { 0 });
+            assert_eq!(run.life(P1), 20);
+        }
+    }
+    let (mut r, _, id, _) = life_offer(INITIATE, "Reach Through Mists");
+    finish_draw(&mut r);
+    assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+    assert_eq!(r.life(P0), 20);
+}
+
+fn first_main(
+    name: &str,
+    owner: PlayerId,
+    before_copy: Option<fn(&mut GameRunner, ObjectId)>,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Draw)
+        .with_library_top(P0, &["Forest", "Plains"]);
+    let source = card(
+        &mut s,
+        owner,
+        if name == DOUN { BRIGID } else { name },
+        Zone::Battlefield,
+    );
+    let land = card(
+        &mut s,
+        owner,
+        match name {
+            DOUN => "Plains",
+            ASHLING => "Island",
+            _ => "Forest",
+        },
+        Zone::Battlefield,
+    );
+    if name == DOUN {
+        card(&mut s, owner, "Forest", Zone::Battlefield);
+        s.with_library_top(P1, &["Forest", "Plains"]);
+    }
+    let resonator = before_copy.map(|setup| {
+        for _ in 0..3 {
+            card(&mut s, owner, "Forest", Zone::Battlefield);
+        }
+        (
+            card(&mut s, owner, "Strionic Resonator", Zone::Battlefield),
+            setup,
+        )
+    });
+    let mut r = build(s);
+    let names = r
+        .state()
+        .objects
+        .values()
+        .flat_map(|o| {
+            std::iter::once(o.name.clone()).chain(o.back_face.iter().map(|face| face.name.clone()))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let reverse = if name == ASHLING {
+        "Ashling, Rimebound"
+    } else {
+        DOUN
+    };
+    let db = shared_card_db().unwrap();
+    let subset =
+        engine::database::card_db::CardDatabase::from_json_str(&db.export_subset_json(&names))
+            .unwrap();
+    assert!(subset.get_face_by_name(reverse).is_some());
+    engine::game::install_card_db(r.state_mut(), std::sync::Arc::new(subset));
+    if name == DOUN {
+        let state = r.state_mut();
+        state.active_player = owner;
+        state.priority_player = owner;
+        state.waiting_for = WaitingFor::Priority { player: owner };
+        r.advance_to_phase(Phase::PreCombatMain);
+        resolve_trigger(&mut r, source);
+        payment(
+            &r,
+            owner,
+            owner,
+            source,
+            "{G}",
+            on_accept(json!({"type":"TransformSource"})),
+        );
+        decide(&mut r, true);
+        finish_draw(&mut r);
+        let turn = r.state().turn_number;
+        // Pass out of the current main phase without re-entering it and
+        // firing the reverse face's trigger in the same turn.
+        for _ in 0..80 {
+            if r.state().turn_number > turn
+                && r.state().active_player == P0
+                && r.state().phase == Phase::PreCombatMain
+            {
+                break;
+            }
+            if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                r.declare_attackers(&[]).unwrap();
+            } else {
+                pass(&mut r);
+            }
+        }
+        assert!(r.state().turn_number > turn);
+        assert_eq!(r.state().active_player, P0);
+        assert_eq!(r.state().phase, Phase::PreCombatMain);
+    } else {
+        r.advance_to_phase(Phase::PreCombatMain);
+    }
+    assert_eq!(r.state().objects[&source].name, name);
+    if let Some((id, setup)) = resonator {
+        let original = r.state().stack.back().unwrap().id;
+        setup(&mut r, source);
+        r.act(GameAction::ActivateAbility {
+            source_id: id,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        r.pass_both_players();
+        assert_eq!(r.state().stack.len(), 2);
+        assert_ne!(r.state().stack.back().unwrap().id, original);
+    }
+    if owner == P0 {
+        resolve_trigger(&mut r, source);
+    }
+    (r, source, land)
+}
+
+#[test]
+fn first_main_transformations() {
+    for (name, cost, reverse) in [
+        (BRIGID, "{G}", DOUN),
+        (DOUN, "{W}", BRIGID),
+        (ASHLING, "{U}", "Ashling, Rimebound"),
+    ] {
+        let (r, source, land) = first_main(name, P0, None);
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            cost,
+            on_accept(json!({"type":"TransformSource"})),
+        );
+        let before = &r.state().objects[&source];
+        for pay in [false, true] {
+            let mut run = GameRunner::from_state(r.state().clone());
+            decide(&mut run, pay);
+            let after = &run.state().objects[&source];
+            assert_eq!(after.name, if pay { reverse } else { name });
+            assert_eq!(after.transformed, before.transformed ^ pay);
+            assert_eq!(after.incarnation, before.incarnation);
+            assert_eq!(
+                after.transformation_count,
+                before.transformation_count + if pay { 1 } else { 0 }
+            );
+            assert_eq!(run.state().objects[&land].tapped, pay);
+            let kithkin = pay && name == DOUN;
+            if pay && name == ASHLING {
+                // The reverse face has its own mana trigger and color decision.
+                assert_eq!(run.state().stack.back().unwrap().source_id, source);
+                assert!(run.state().active_optional_effect_frame().is_none());
+                continue;
+            }
+            assert_eq!(run.state().stack.len(), usize::from(kithkin));
+            if kithkin {
+                assert_eq!(run.state().stack.back().unwrap().source_id, source);
+            }
+            finish_draw(&mut run);
+            assert_eq!(
+                run.state()
+                    .objects
+                    .values()
+                    .filter(|o| o.is_token && o.name == "Kithkin")
+                    .count(),
+                usize::from(kithkin)
+            );
+        }
+        let (opponent, _, _) = first_main(name, P1, None);
+        assert!(opponent.state().stack.is_empty());
+        assert!(matches!(
+            opponent.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+#[test]
+fn copied_transform_payment() {
+    let (mut r, source, _) = first_main(BRIGID, P0, Some(|_, _| {}));
+    // CR 707.10 + CR 701.27f: both payments are independent, but the
+    // original cannot transform the permanent again after the copy does.
+    let forests: Vec<_> = r
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| r.state().objects[id].name == "Forest")
+        .collect();
+    assert_eq!(forests.len(), 4);
+    assert_eq!(tapped(&r, &forests), 2);
+    let generation = r.state().objects[&source].transformation_count;
+    for (expected, spent) in [
+        (on_accept(json!({"type":"TransformSource"})), 3),
+        (Value::Null, 4),
+    ] {
+        if spent == 4 {
+            resolve_trigger(&mut r, source);
+        }
+        assert_eq!(
+            frame(&r)
+                .ability
+                .sub_ability
+                .as_deref()
+                .unwrap()
+                .context
+                .source_transformation_count,
+            Some(generation)
+        );
+        payment(&r, P0, P0, source, "{G}", expected);
+        decide(&mut r, true);
+        assert_eq!(tapped(&r, &forests), spent);
+        assert_eq!(
+            r.state().objects[&source].transformation_count,
+            generation + 1
+        );
+        assert_eq!(r.state().objects[&source].name, DOUN);
+    }
+    finish_draw(&mut r);
+}
+
+#[test]
+fn copied_transform_same_face_generation_guard() {
+    // Projection control for CR 701.27f. Change only the generation so a
+    // copied stack stamp cannot pass by matching the face or object ID.
+    let (mut r, source, _) = first_main(
+        BRIGID,
+        P0,
+        Some(|r, source| {
+            r.state_mut()
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .transformation_count += 2;
+        }),
+    );
+    assert_eq!(
+        frame(&r)
+            .ability
+            .sub_ability
+            .as_deref()
+            .unwrap()
+            .context
+            .source_transformation_count,
+        Some(r.state().objects[&source].transformation_count)
+    );
+    payment(
+        &r,
+        P0,
+        P0,
+        source,
+        "{G}",
+        on_accept(json!({"type":"TransformSource"})),
+    );
+    decide(&mut r, false);
+    resolve_trigger(&mut r, source);
+    assert_eq!(r.state().objects[&source].name, BRIGID);
+    payment(&r, P0, P0, source, "{G}", Value::Null);
+    decide(&mut r, false);
+    finish_draw(&mut r);
+}
+
 fn definition(a: &mut ResolvedAbility) -> &mut TriggerDefinition {
     let occurrence = &a.trigger_definition_ref.as_ref().unwrap().occurrence;
     &mut a
@@ -425,6 +871,7 @@ fn reject(r: &GameRunner, p: PlayerId, edit: impl FnOnce(&mut OptionalEffectFram
     let mut state = r.state().clone();
     let baseline = choice(r, p);
     assert_eq!(baseline["question"]["type"], "PayResolutionMana");
+    assert!(baseline["question"]["consequence"].is_object());
     let f = state.active_optional_effect_frame_mut().unwrap();
     edit(f);
     assert_ne!(f, frame(r));
@@ -433,6 +880,7 @@ fn reject(r: &GameRunner, p: PlayerId, edit: impl FnOnce(&mut OptionalEffectFram
         let view = wire(&state, Some(p));
         let v = &view["derived"]["choice_presentation"];
         assert_eq!(v["question"]["type"], "Generic");
+        assert!(v["question"].get("consequence").is_none());
         assert_eq!(
             v["question"]["description"],
             baseline["question"]["description"]
@@ -447,6 +895,256 @@ fn reject(r: &GameRunner, p: PlayerId, edit: impl FnOnce(&mut OptionalEffectFram
         baseline
     );
 }
+fn child(state: &mut GameState) -> &mut ResolvedAbility {
+    state
+        .active_optional_effect_frame_mut()
+        .unwrap()
+        .ability
+        .sub_ability
+        .as_deref_mut()
+        .unwrap()
+}
+
+#[track_caller]
+fn price_only(r: &GameRunner, edit: impl FnOnce(&mut GameState)) {
+    let WaitingFor::OptionalEffectChoice { player, .. } = r.state().waiting_for else {
+        panic!()
+    };
+    let before = choice(r, player);
+    assert!(before["question"]["consequence"].is_object());
+    let mut state = r.state().clone();
+    edit(&mut state);
+    assert!(state
+        .active_optional_effect_frame()
+        .unwrap()
+        .prompt_owner
+        .is_frame());
+    assert_eq!(state.waiting_for, r.state().waiting_for);
+    let changed = choice(&GameRunner::from_state(state), player);
+    let mut expected = before["question"].clone();
+    expected["consequence"] = Value::Null;
+    assert_eq!(
+        changed["question"].get("consequence"),
+        Some(&Value::Null),
+        "expected price only"
+    );
+    assert_eq!(changed["question"], expected);
+    assert_eq!(choice(r, player), before);
+}
+
+#[test]
+fn terminal_payment_child() {
+    // Dawn of Hope is the base for the frame and gate edits. Eye of Vecna
+    // has a real tail. No printed card splices in a foreign source or frame.
+    use engine::types::ability::{EffectOutcomeSignal, SubAbilityLink};
+    use engine::types::game_state::PendingContinuation;
+    let Board { r, .. } = board(DAWN, P0, 2, 2);
+    let edits: &[fn(&mut ResolvedAbility)] = &[
+        |a| a.sub_link = SubAbilityLink::ContinuationStep,
+        |a| a.optional = true,
+        |a| a.optional_player = Some(TargetFilter::Controller),
+        |a| a.sub_ability = Some(Box::new(a.clone())),
+        |a| a.controller = P1,
+        |a| a.source_id = ObjectId(999),
+        |a| {
+            a.effect = Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: None,
+            }
+        },
+    ];
+    price_only(&r, |s| {
+        s.active_optional_effect_frame_mut()
+            .unwrap()
+            .ability
+            .sub_ability = None
+    });
+    for edit in edits {
+        price_only(&r, |s| edit(child(s)));
+    }
+    price_only(&r, |s| {
+        let offer = s.take_active_optional_effect_frame().unwrap().unwrap();
+        let pending = PendingContinuation::new(offer.ability.sub_ability.clone().unwrap(), s);
+        s.park_ability_continuation(pending);
+        s.push_optional_effect_frame(offer);
+    });
+    let performed = AbilityCondition::EffectOutcome {
+        signal: EffectOutcomeSignal::OptionalEffectPerformed,
+    };
+    let negative = AbilityCondition::Not {
+        condition: Box::new(performed.clone()),
+    };
+    for condition in [
+        None,
+        Some(negative.clone()),
+        Some(AbilityCondition::Not {
+            condition: Box::new(negative.clone()),
+        }),
+        Some(AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::CurrentScopeSucceeded,
+        }),
+        Some(AbilityCondition::WhenYouDo),
+        Some(AbilityCondition::And {
+            conditions: vec![performed.clone(), performed.clone()],
+        }),
+        Some(AbilityCondition::Or {
+            conditions: vec![performed.clone(), performed.clone()],
+        }),
+    ] {
+        price_only(&r, |s| child(s).condition = condition);
+    }
+    // Invert the printed gate on Apothecary Initiate, Mana Vault, Brigid
+    // and Smothering Tithe independently.
+    for run in [
+        life_offer(INITIATE, "Revitalize").0,
+        board(VAULT, P0, 2, 4).r,
+        first_main(BRIGID, P0, None).0,
+    ] {
+        price_only(&run, |s| child(s).condition = Some(negative.clone()));
+    }
+    let tithe = board(TITHE, P0, 2, 2).r;
+    price_only(&tithe, |s| child(s).condition = Some(performed));
+}
+
+#[test]
+fn payment_operands() {
+    // Nearest offers by row are Dawn of Hope, Unifying Theory, Apothecary
+    // Initiate and Smothering Tithe. No printed offer has a negative count.
+    use engine::types::ability::{PlayerScope, QuantityRef};
+    for (r, wrong) in [
+        (board(DAWN, P0, 2, 2).r, TargetFilter::TriggeringPlayer),
+        (theory("Unifying Theory", P0).0, TargetFilter::Controller),
+        (
+            life_offer(INITIATE, "Revitalize").0,
+            TargetFilter::TriggeringPlayer,
+        ),
+        (board(TITHE, P0, 2, 2).r, TargetFilter::TriggeringPlayer),
+    ] {
+        for filter in [
+            wrong,
+            TargetFilter::ParentTarget,
+            TargetFilter::ScopedPlayer,
+            TargetFilter::SpecificPlayer { id: P0 },
+            TargetFilter::Opponent,
+        ] {
+            price_only(&r, |s| match &mut child(s).effect {
+                Effect::Draw { target, .. }
+                | Effect::GainLife { player: target, .. }
+                | Effect::Token { owner: target, .. } => *target = filter,
+                _ => panic!(),
+            });
+        }
+        let set = |s: &mut GameState, q| match &mut child(s).effect {
+            Effect::Draw { count, .. }
+            | Effect::GainLife { amount: count, .. }
+            | Effect::Token { count, .. } => *count = q,
+            _ => panic!(),
+        };
+        for q in [
+            QuantityExpr::Fixed { value: 0 },
+            QuantityExpr::Fixed { value: -1 },
+            QuantityExpr::up_to(QuantityExpr::Fixed { value: 1 }),
+            QuantityExpr::Ref {
+                qty: QuantityRef::HandSize {
+                    player: PlayerScope::Controller,
+                },
+            },
+        ] {
+            price_only(&r, |s| set(s, q));
+        }
+        for value in [2, i32::MAX] {
+            let mut state = r.state().clone();
+            set(&mut state, QuantityExpr::Fixed { value });
+            let key = match &child(&mut state).effect {
+                // CR 121.4: no library holds this many cards, so the draw is
+                // not named. No printed offer outdraws the library by its own
+                // count; `last_library_card_is_not_promised` plays the real
+                // empty library.
+                Effect::Draw { .. } if value == i32::MAX => {
+                    price_only(&r, |s| set(s, QuantityExpr::Fixed { value }));
+                    continue;
+                }
+                Effect::GainLife { .. } => "amount",
+                _ => "count",
+            };
+            assert_eq!(
+                choice(&GameRunner::from_state(state), P0)["question"]["consequence"]
+                    ["instruction"][key],
+                value
+            );
+        }
+    }
+}
+
+#[test]
+fn plain_treasure_only() {
+    // Smothering Tithe supplies the plain Treasure. No printed Tithe offer
+    // independently varies these attributes or adds a second member.
+    use engine::types::ability::{
+        NamedDefenderScope, PlayerFilter, PtValue, TokenAttackDestination, TokenCreationMember,
+    };
+    use engine::types::card_type::Supertype;
+    use engine::types::counter::CounterType;
+    use engine::types::keywords::Keyword;
+    use engine::types::mana::ManaColor;
+    let Board { r, .. } = board(TITHE, P0, 2, 2);
+    macro_rules! change {
+        ($field:ident, $edit:expr) => {
+            price_only(&r, |s| {
+                let Effect::Token { $field, .. } = &mut child(s).effect else {
+                    panic!()
+                };
+                $edit;
+            });
+        };
+    }
+    change!(name, *name = "Gold".into());
+    change!(types, types[0] = "Creature".into());
+    change!(types, types[1] = "Gold".into());
+    change!(types, types.push("Clue".into()));
+    change!(types, *types = vec!["Creature".into()]);
+    change!(power, *power = PtValue::Fixed(1));
+    change!(toughness, *toughness = PtValue::Fixed(1));
+    change!(colors, colors.push(ManaColor::Red));
+    change!(keywords, keywords.push(Keyword::Flying));
+    change!(tapped, *tapped = true);
+    change!(attach_to, *attach_to = Some(TargetFilter::SelfRef));
+    change!(enters_attacking, *enters_attacking = true);
+    change!(
+        attack_destination,
+        *attack_destination = TokenAttackDestination::EachPlayer {
+            filter: PlayerFilter::Opponent,
+            scope: NamedDefenderScope::Player,
+        }
+    );
+    change!(
+        enters_blocking,
+        *enters_blocking = Some(TargetFilter::ParentTarget)
+    );
+    change!(supertypes, supertypes.push(Supertype::Legendary));
+    change!(
+        static_abilities,
+        static_abilities.push(StaticDefinition::new(StaticMode::Other(
+            "CantTransform".into()
+        )))
+    );
+    change!(
+        enter_with_counters,
+        enter_with_counters.push((CounterType::Stun, QuantityExpr::Fixed { value: 1 }))
+    );
+    let token = frame(&r)
+        .ability
+        .sub_ability
+        .as_ref()
+        .unwrap()
+        .effect
+        .clone();
+    change!(
+        additional_members,
+        additional_members.push(TokenCreationMember::new(token).unwrap())
+    );
+}
+
 #[test]
 fn ordinary_firing_and_instruction() {
     use engine::types::resolution::{OptionalEffectPromptOwner, ParkedOpponentMayPoll};
@@ -486,6 +1184,7 @@ fn ordinary_firing_and_instruction() {
     delayed.cast(creature).commit();
     delayed.advance_until_stack_empty();
     let origin = frame(&delayed).ability.delayed_origin.clone().unwrap();
+    price_only(&r, |s| child(s).delayed_origin = Some(origin.clone()));
     reject(&r, P0, |f| f.ability.delayed_origin = Some(origin));
 }
 
@@ -585,7 +1284,7 @@ fn vile_redeemer_cast_offers_colorless_payment() {
         let mut r = build(s);
         r.cast(redeemer).commit();
         resolve_trigger(&mut r, redeemer);
-        payment(&r, P0, P0, redeemer, "{C}");
+        payment(&r, P0, P0, redeemer, "{C}", Value::Null);
         assert_eq!(r.state().stack.back().unwrap().source_id, redeemer);
         assert!(!r.state().objects[&wastes].tapped);
         decide(&mut r, pay);
@@ -678,10 +1377,10 @@ fn direct_execution() {
                 kind: Default::default(),
             })
         },
-        |a| a.else_ability = a.sub_ability.clone(),
+        |a| a.else_ability = Some(Box::new(a.clone())),
         |a| {
             a.coin_branches = Some(Box::new(ResolvedCoinBranches {
-                won: a.sub_ability.as_deref().cloned(),
+                won: Some(a.clone()),
                 lost: None,
             }))
         },
@@ -710,6 +1409,635 @@ fn direct_execution() {
     ];
     for change in changes {
         reject(&r, P0, |f| change(&mut f.ability));
+        price_only(&r, |s| change(child(s)));
+    }
+}
+
+#[test]
+fn source_instructions() {
+    // Each edit starts from Mana Vault or Brigid, Clachan's Heart. No printed
+    // card rewrites a suspended source stamp or its phase binding.
+    use engine::game::game_object::{PhaseOutCause, PhaseStatus};
+    use engine::game::zones::move_to_zone;
+    use engine::types::ability::{EffectScope, TapStateChange};
+    use engine::types::game_state::DayNight;
+    use engine::types::keywords::Keyword;
+    let vault = board(VAULT, P0, 2, 4);
+    let (brigid, id, _) = first_main(BRIGID, P0, None);
+    for (r, source) in [(&vault.r, vault.source), (&brigid, id)] {
+        price_only(r, |s| match &mut child(s).effect {
+            Effect::SetTapState { target, .. } | Effect::Transform { target, .. } => {
+                *target = TargetFilter::ParentTarget
+            }
+            _ => panic!(),
+        });
+        price_only(r, |s| match &mut child(s).effect {
+            Effect::SetTapState { scope, .. } | Effect::Transform { scope, .. } => {
+                *scope = EffectScope::All
+            }
+            _ => panic!(),
+        });
+        price_only(r, |s| {
+            child(s)
+                .trigger_source
+                .as_mut()
+                .unwrap()
+                .identity
+                .reference
+                .incarnation += 1
+        });
+        price_only(r, |s| {
+            s.objects.get_mut(&source).unwrap().phase_status = PhaseStatus::PhasedOut {
+                cause: PhaseOutCause::Directly,
+            }
+        });
+        let mut controlled = GameRunner::from_state(r.state().clone());
+        controlled
+            .state_mut()
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .controller = P1;
+        price_only(&controlled, |s| {
+            let o = s.objects.get_mut(&source).unwrap();
+            o.back_face = Some(engine::game::printed_cards::snapshot_object_face(o));
+            engine::game::morph::apply_face_down_creature_characteristics(
+                o,
+                &engine::types::ability::FaceDownProfile::vanilla_2_2(),
+            );
+        });
+        price_only(r, |s| {
+            s.objects
+                .get_mut(&source)
+                .unwrap()
+                .name
+                .push_str(" changed")
+        });
+        for zone in [Zone::Graveyard, Zone::Library, Zone::Battlefield] {
+            price_only(r, |s| {
+                move_to_zone(s, source, Zone::Exile, &mut vec![]);
+                move_to_zone(s, source, zone, &mut vec![]);
+                if zone == Zone::Battlefield {
+                    s.objects.get_mut(&source).unwrap().tapped = true;
+                }
+            });
+        }
+        let baseline = choice(r, P0);
+        assert_eq!(choice(&controlled, P0)["question"], baseline["question"]);
+        let mut state = r.state().clone();
+        child(&mut state).targets.push(TargetRef::Player(P1));
+        assert_eq!(
+            choice(&GameRunner::from_state(state), P0)["question"],
+            baseline["question"]
+        );
+    }
+    price_only(&vault.r, |s| {
+        let Effect::SetTapState { state, .. } = &mut child(s).effect else {
+            panic!()
+        };
+        *state = TapStateChange::Tap;
+    });
+    price_only(&vault.r, |s| {
+        let a = child(s);
+        assert_eq!(a.scoped_player, Some(P0));
+        assert_eq!(a.context.trigger_bound_player.take(), Some(P0));
+    });
+    price_only(&vault.r, |s| {
+        s.objects.get_mut(&vault.source).unwrap().tapped = false
+    });
+    price_only(&brigid, |s| {
+        child(s).context.source_transformation_count = None
+    });
+    price_only(&brigid, |s| {
+        s.objects.get_mut(&id).unwrap().transformation_count += 2
+    });
+    price_only(&brigid, |s| {
+        s.objects.get_mut(&id).unwrap().back_face = None
+    });
+    for keyword in [Keyword::Daybound, Keyword::Nightbound] {
+        price_only(&brigid, |s| {
+            s.objects.get_mut(&id).unwrap().keywords.push(keyword)
+        });
+    }
+    price_only(&brigid, |s| {
+        let definition = StaticDefinition::new(StaticMode::Other("CantTransform".into()))
+            .affected(TargetFilter::SelfRef);
+        let object = s.objects.get_mut(&id).unwrap();
+        std::sync::Arc::make_mut(&mut object.base_static_definitions).push(definition);
+        s.layers_dirty.mark_full();
+        engine::game::layers::flush_layers(s);
+    });
+    for (designation, keyword) in [
+        (DayNight::Day, Keyword::Daybound),
+        (DayNight::Night, Keyword::Nightbound),
+    ] {
+        let mut run = GameRunner::from_state(brigid.state().clone());
+        run.state_mut().day_night = Some(designation);
+        price_only(&run, |s| {
+            s.objects.get_mut(&id).unwrap().keywords.push(keyword)
+        });
+        assert_eq!(run.state().day_night, Some(designation));
+    }
+    let mut token = brigid.state().clone();
+    token.objects.get_mut(&id).unwrap().is_token = true;
+    assert_eq!(
+        choice(&GameRunner::from_state(token), P0)["question"],
+        choice(&brigid, P0)["question"]
+    );
+}
+
+#[test]
+fn draw_limits_after_revitalize() {
+    for extra in [
+        None,
+        Some("Spirit of the Labyrinth"),
+        Some("Narset, Parter of Veils"),
+    ] {
+        let Board {
+            mut r,
+            source,
+            library,
+            lands,
+        } = boards::board_with(
+            shared_card_db().unwrap(),
+            DAWN,
+            P0,
+            2,
+            2,
+            extra.map(|name| (P1, name)),
+        );
+        // CR 121.2b: Revitalize has already used the first draw this turn.
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
+        assert!(r.state().players[0].hand.contains(&library[0]));
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{2}",
+            if extra.is_none() { draw() } else { Value::Null },
+        );
+        decide(&mut r, true);
+        finish_draw(&mut r);
+        assert_eq!(tapped(&r, &lands), 4);
+        assert_eq!(
+            r.state().players[0].hand.contains(&library[1]),
+            extra.is_none()
+        );
+        assert_eq!(
+            r.state().players[0].cards_drawn_this_turn,
+            if extra.is_none() { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn last_library_card_is_not_promised() {
+    for left in [1, 0] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = card(&mut s, P0, DAWN, Zone::Battlefield);
+        let lands: Vec<_> = (0..4)
+            .map(|_| card(&mut s, P0, "Plains", Zone::Battlefield))
+            .collect();
+        let spell = card(&mut s, P0, "Revitalize", Zone::Hand);
+        let library: Vec<_> = (0..=left)
+            .map(|_| card(&mut s, P0, "Forest", Zone::Library))
+            .collect();
+        let mut r = build(s);
+        r.cast(spell).commit();
+        resolve_trigger(&mut r, source);
+        // Revitalize has drawn, leaving `left` cards for Dawn of Hope's draw.
+        assert_eq!(r.state().library_of(P0).len(), left);
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{2}",
+            if left == 1 { draw() } else { Value::Null },
+        );
+        decide(&mut r, true);
+        assert_eq!(tapped(&r, &lands), 4);
+        let hand = &r.state().players[0].hand;
+        assert_eq!(
+            library.iter().filter(|id| hand.contains(id)).count(),
+            library.len()
+        );
+        // CR 121.4 + CR 704.5b: the attempted draw from the empty library
+        // loses the game the next time state-based actions are checked.
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::GameOver { .. }),
+            left == 0,
+            "{:?}",
+            r.state().waiting_for
+        );
+    }
+}
+
+#[test]
+fn draw_replacements_on_cast() {
+    use engine::types::game_state::ReplacementChoiceKind;
+    // CR 121.2a: Quantum Riddler modifies the entire instruction. Notion
+    // Thief and dredge replace an individual draw (CR 614.11). The caster pays
+    // and draws, so the lookup follows the payer, not Unifying Theory's
+    // controller: an opponent's Notion Thief applies whoever controls the
+    // Theory, and the payer's own never does.
+    for (owner, extra, named, ours, theirs) in [
+        (P0, None, true, 1, 0),
+        (
+            P0,
+            Some((P0, "Quantum Riddler", Zone::Battlefield)),
+            false,
+            2,
+            0,
+        ),
+        (
+            P0,
+            Some((P1, "Notion Thief", Zone::Battlefield)),
+            false,
+            0,
+            1,
+        ),
+        (
+            P1,
+            Some((P1, "Notion Thief", Zone::Battlefield)),
+            false,
+            0,
+            1,
+        ),
+        (
+            P0,
+            Some((P0, "Notion Thief", Zone::Battlefield)),
+            true,
+            1,
+            0,
+        ),
+        (P0, Some((P0, "Golgari Thug", Zone::Graveyard)), false, 0, 0),
+    ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Island", "Forest", "Plains", "Mountain"])
+            .with_library_top(P1, &["Swamp"]);
+        let modifier = extra.map(|(p, name, zone)| card(&mut s, p, name, zone));
+        let (mut r, source, _, lands) = cast_memnite(s, "Unifying Theory", owner);
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{2}",
+            if named { draw() } else { Value::Null },
+        );
+        decide(&mut r, true);
+        if let Some((_, _, Zone::Graveyard)) = extra {
+            // CR 702.52a: Dredge 4 mills four and returns the dredger instead.
+            let WaitingFor::ReplacementChoice {
+                player: P0,
+                kind: ReplacementChoiceKind::OptionalBranch,
+                candidates,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("{:?}", r.state().waiting_for)
+            };
+            assert_eq!(Some(candidates[0].source_id), modifier);
+            assert_eq!(candidates[1].description, "Decline");
+            r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+            assert!(r.state().players[0].hand.contains(&modifier.unwrap()));
+            assert_eq!(r.state().graveyard_of(P0).len(), 4);
+        }
+        finish_draw(&mut r);
+        assert_eq!(tapped(&r, &lands), 2);
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, ours);
+        assert_eq!(r.state().players[1].cards_drawn_this_turn, theirs);
+    }
+}
+
+#[test]
+fn life_gain_prohibitions_and_replacements() {
+    // CR 119.7: A prohibited gain cannot be replaced. CR 614.6: The
+    // replacement's loss or doubled gain occurs in place of the original.
+    for (extra, life) in [
+        (None, 21),
+        (Some((P1, "Leyline of Punishment")), 20),
+        (Some((P1, "Tainted Remedy")), 19),
+        (Some((P0, "Boon Reflection")), 22),
+    ] {
+        let (mut r, source, spell, land) = life_offer_with(INITIATE, "Revitalize", extra);
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{1}",
+            if extra.is_none() {
+                gain(1)
+            } else {
+                Value::Null
+            },
+        );
+        decide(&mut r, true);
+        assert!(r.state().objects[&land].tapped);
+        assert_eq!(r.state().stack.back().unwrap().source_id, spell);
+        assert_eq!(r.life(P0), life);
+        finish_draw(&mut r);
+        assert_eq!(r.life(P0), life);
+    }
+}
+
+#[test]
+fn tithe_creation_replacements() {
+    // CR 701.7a + CR 614.6: Create the tokens specified by the modified event.
+    for (extra, expected) in [
+        (None, vec!["Treasure"]),
+        (Some("Academy Manufactor"), vec!["Clue", "Food", "Treasure"]),
+        (Some("Doubling Season"), vec!["Treasure"; 2]),
+        (Some("Parallel Lives"), vec!["Treasure"; 2]),
+        (Some("Xorn"), vec!["Treasure"; 2]),
+    ] {
+        let Board {
+            mut r,
+            source,
+            lands,
+            ..
+        } = boards::board_with(
+            shared_card_db().unwrap(),
+            TITHE,
+            P0,
+            2,
+            2,
+            extra.map(|name| (P1, name)),
+        );
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{2}",
+            if extra.is_none() {
+                treasure(other(P1))
+            } else {
+                Value::Null
+            },
+        );
+        decide(&mut r, false);
+        finish_draw(&mut r);
+        assert_eq!(tapped(&r, &lands), 1);
+        let mut tokens: Vec<_> = r
+            .state()
+            .battlefield
+            .iter()
+            .map(|id| &r.state().objects[id])
+            .filter(|o| o.is_token)
+            .map(|o| {
+                assert_eq!((o.owner, o.controller), (P1, P1));
+                o.name.as_str()
+            })
+            .collect();
+        tokens.sort_unstable();
+        assert_eq!(tokens, expected);
+    }
+}
+
+fn upkeep_after_interference(name: &str, spell: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = card(&mut s, P0, name, Zone::Battlefield);
+    let lands = (0..if name == VAULT { 4 } else { 1 })
+        .map(|_| card(&mut s, P0, "Plains", Zone::Battlefield))
+        .collect();
+    for _ in 0..6 {
+        card(&mut s, P1, "Island", Zone::Battlefield);
+    }
+    let icy = spell == "Icy Manipulator";
+    let id = card(
+        &mut s,
+        P1,
+        spell,
+        if icy { Zone::Battlefield } else { Zone::Hand },
+    );
+    let mut r = build(s);
+    let st = r.state_mut();
+    st.active_player = P1;
+    st.priority_player = P1;
+    st.waiting_for = WaitingFor::Priority { player: P1 };
+    if name == VAULT {
+        pass(&mut r);
+        boards::activate_vault(&mut r, source);
+        pass(&mut r);
+    }
+    if icy {
+        r.activate(id, 0).target_object(source).resolve();
+    } else {
+        r.cast(id).target_object(source).resolve();
+    }
+    finish_draw(&mut r);
+    assert!(r.state().objects[&source].tapped);
+    advance_to_end_without_attacks(&mut r);
+    resolve_trigger(&mut r, source);
+    (r, source, lands)
+}
+
+#[test]
+fn brass_man_untap_replacement() {
+    for spell in ["Icy Manipulator", "Blossombind"] {
+        let (mut r, source, lands) = upkeep_after_interference("Brass Man", spell);
+        let prevented = spell == "Blossombind";
+        payment(
+            &r,
+            P0,
+            P0,
+            source,
+            "{1}",
+            if prevented {
+                Value::Null
+            } else {
+                on_accept(json!({"type":"UntapSource"}))
+            },
+        );
+        decide(&mut r, true);
+        finish_draw(&mut r);
+        // CR 101.2: Blossombind's prohibition takes precedence over the untap.
+        assert_eq!(tapped(&r, &lands), 1);
+        assert_eq!(r.state().objects[&source].tapped, prevented);
+    }
+}
+
+#[test]
+fn vault_replacements_and_mana() {
+    use engine::types::counter::CounterType;
+    let normal = board(VAULT, P0, 2, 4);
+    payment(
+        &normal.r,
+        P0,
+        P0,
+        normal.source,
+        "{4}",
+        on_accept(json!({"type":"UntapSource"})),
+    );
+    // No printed optional untap replacement applies at upkeep. Use the
+    // nearest prohibition (Blossombind) with an optional mode on Mana Vault
+    // to distinguish all replacements from mandatory prevention alone.
+    let optional = |s: &mut GameState, id| {
+        use engine::types::ability::{ReplacementDefinition, ReplacementMode};
+        use engine::types::replacements::ReplacementEvent;
+        let mut def =
+            ReplacementDefinition::new(ReplacementEvent::Untap).valid_card(TargetFilter::SelfRef);
+        def.mode = ReplacementMode::Optional { decline: None };
+        s.objects
+            .get_mut(&id)
+            .unwrap()
+            .replacement_definitions
+            .push(def);
+        s.replacement_index.dirty = true;
+    };
+    price_only(&normal.r, |s| optional(s, normal.source));
+    let mut unrelated = GameRunner::from_state(normal.r.state().clone());
+    optional(unrelated.state_mut(), normal.lands[0]);
+    assert_eq!(choice(&unrelated, P0), choice(&normal.r, P0));
+    let (mut r, source, lands) = upkeep_after_interference(VAULT, "Ice Flan");
+    assert_eq!(
+        r.state().objects[&source]
+            .counters(Reader::Outside)
+            .get(&CounterType::Stun),
+        Some(&1)
+    );
+    let before = payment(&r, P0, P0, source, "{4}", Value::Null);
+    let tap = offered(&r, lands[0]);
+    r.act(tap.clone()).unwrap();
+    assert_eq!(choice(&r, P0)["question"], before["question"]);
+    r.act(GameAction::UntapLandForMana {
+        object_id: lands[0],
+    })
+    .unwrap();
+    assert_eq!(choice(&r, P0), before);
+    r.act(tap).unwrap();
+    assert_eq!(
+        choice(&restore(checkpoint(r.state())), P0)["question"],
+        before["question"]
+    );
+    let answer = r
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    // CR 122.1d: Remove one stun counter instead of untapping.
+    assert!(!r.state().objects[&source]
+        .counters(Reader::Outside)
+        .contains_key(&CounterType::Stun));
+    assert!(!answer
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::PermanentUntapped { .. })));
+    assert!(answer.events.iter().any(|e| matches!(e, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == source)));
+    assert!(r.state().objects[&source].tapped);
+    assert_eq!(tapped(&r, &lands), 4);
+    finish_draw(&mut r);
+}
+
+#[test]
+fn conceded_treasure_creator() {
+    let Board { mut r, source, .. } = board(TITHE, P0, 3, 2);
+    payment(&r, P0, P0, source, "{2}", treasure(other(P1)));
+    apply(r.state_mut(), P1, GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(r.state().players[1].is_eliminated);
+    // CR 800.4b: even declining cannot create a token for the former controller.
+    assert_eq!(
+        choice(&r, P0)["question"].get("consequence"),
+        Some(&Value::Null),
+        "expected price only"
+    );
+    payment(&r, P0, P0, source, "{2}", Value::Null);
+    decide(&mut r, false);
+    finish_draw(&mut r);
+    assert!(treasures(&r, P1).is_empty());
+}
+
+#[test]
+fn independent_of_departed_source() {
+    // CR 113.7a + CR 117.2e: remove the source while its trigger is on
+    // the stack, before the resolving ability asks for payment.
+    for (name, spell, removal, cost, expected) in [
+        (DAWN, "Revitalize", "Naturalize", "{2}", draw()),
+        (INITIATE, "Revitalize", "Murder", "{1}", gain(1)),
+        (
+            TITHE,
+            "Reach Through Mists",
+            "Naturalize",
+            "{2}",
+            treasure(other(P1)),
+        ),
+    ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Forest", "Island", "Mountain"]);
+        let owner = if name == TITHE { P1 } else { P0 };
+        let source = card(&mut s, owner, name, Zone::Battlefield);
+        if name == DAWN {
+            card(&mut s, P1, DAWN, Zone::Battlefield);
+        }
+        let spell = card(&mut s, P0, spell, Zone::Hand);
+        let response = card(&mut s, P1, removal, Zone::Hand);
+        for _ in 0..3 {
+            card(
+                &mut s,
+                P1,
+                if name == INITIATE { "Swamp" } else { "Forest" },
+                Zone::Battlefield,
+            );
+        }
+        mana(
+            &mut s,
+            if name == TITHE {
+                ManaType::Blue
+            } else {
+                ManaType::White
+            },
+            4,
+        );
+        let mut r = build(s);
+        r.cast(spell).commit();
+        if name != INITIATE {
+            r.pass_both_players();
+        }
+        assert_eq!(r.state().stack.back().unwrap().source_id, source);
+        if matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }) {
+            pass(&mut r);
+        }
+        r.cast(response).target_object(source).commit();
+        r.pass_both_players();
+        assert_eq!(r.state().objects[&source].zone, Zone::Graveyard);
+        assert_eq!(r.state().stack.back().unwrap().source_id, source);
+        resolve_trigger(&mut r, source);
+        let view = payment(&r, P0, P0, source, cost, expected);
+        assert!(view["source"]["object_id"].is_null());
+        let top = *r.state().library_of(P0).front().unwrap();
+        let life = r.life(P0);
+        let pool = r.state().players[0].mana_pool.total();
+        for pay in [false, true] {
+            let mut run = restore(checkpoint(r.state()));
+            decide(&mut run, pay);
+            assert_eq!(
+                run.state().players[0].mana_pool.total(),
+                pool - if !pay {
+                    0
+                } else if name == INITIATE {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert_eq!(
+                run.state().players[0].hand.contains(&top),
+                name == DAWN && pay
+            );
+            assert_eq!(run.life(P0), life + i32::from(name == INITIATE && pay));
+            assert_eq!(
+                treasures(&run, P1).len(),
+                usize::from(name == TITHE && !pay)
+            );
+            finish_draw(&mut run);
+            assert_eq!(run.state().objects[&spell].zone, Zone::Graveyard);
+        }
     }
 }
 
@@ -775,7 +2103,7 @@ fn captured_phase_occurrence() {
         });
     }
     r.state_mut().objects.get_mut(&source).unwrap().incarnation += 1;
-    let v = payment(&r, P0, P0, source, "{4}");
+    let v = payment(&r, P0, P0, source, "{4}", Value::Null);
     assert_eq!(v["source"], json!({"name":VAULT,"object_id":null}));
 }
 
@@ -800,14 +2128,23 @@ fn payer_is_from_the_suspended_event() {
         }
         _ => panic!(),
     });
-    let filtered = filter_state_for_viewer(r.state(), P1);
-    let mut dead = r.state().clone();
-    dead.players[1].is_eliminated = true;
-    assert_eq!(
-        super::buyback::project(&dead, &filtered, P1)["question"]["type"],
-        "Generic"
-    );
-    let v = payment(&r, P1, P1, source, "{2}");
+    // Isolate the payer check from departure cleanup. For the four
+    // positive instructions the controller is also the payer.
+    for (offer, payer) in [
+        (&r, P1),
+        (&dawn, P0),
+        (&life_offer(INITIATE, "Revitalize").0, P0),
+        (&board(VAULT, P0, 2, 4).r, P0),
+        (&first_main(BRIGID, P0, None).0, P0),
+    ] {
+        let filtered = filter_state_for_viewer(offer.state(), payer);
+        let project = |state| super::buyback::project(state, &filtered, payer);
+        assert!(project(offer.state())["question"]["consequence"].is_object());
+        let mut dead = offer.state().clone();
+        dead.players[payer.0 as usize].is_eliminated = true;
+        assert_eq!(project(&dead)["question"]["type"], "Generic");
+    }
+    let v = payment(&r, P1, P1, source, "{2}", treasure(other(P0)));
     r.state_mut().current_trigger_event = frame(&dawn).trigger_event.clone();
     for stamp in [
         None,
@@ -1061,11 +2398,11 @@ fn conjunction_and_reflexive_or_delayed_children() {
         match name {
             "Ancestral Katana" => {
                 assert_eq!(child.condition, Some(AbilityCondition::WhenYouDo));
-                payment(&r, P0, P0, source, "{1}");
+                payment(&r, P0, P0, source, "{1}", Value::Null);
             }
             "Najal, the Storm Runner" => {
                 assert!(matches!(child.effect, Effect::CreateDelayedTrigger { .. }));
-                payment(&r, P0, P0, source, "{2}");
+                payment(&r, P0, P0, source, "{2}", Value::Null);
             }
             _ => {
                 generic(&r, P0);
@@ -1081,7 +2418,7 @@ fn conjunction_and_reflexive_or_delayed_children() {
                     .unwrap()
                     .sub_link = SubAbilityLink::SequentialSibling;
                 let plain = GameRunner::from_state(changed);
-                payment(&plain, P0, P0, source, "{1}");
+                payment(&plain, P0, P0, source, "{1}", Value::Null);
             }
         }
         decide(&mut r, false);
@@ -1113,7 +2450,7 @@ fn sparktongue_damage(pay: bool) {
     pass(&mut r);
     pass(&mut r);
     resolve_trigger(&mut r, dragon);
-    payment(&r, P0, P0, dragon, "{2}{R}");
+    payment(&r, P0, P0, dragon, "{2}{R}", Value::Null);
     assert_eq!(r.state().players[0].mana_pool.total(), 3);
     decide(&mut r, pay);
     if pay {
@@ -1154,7 +2491,7 @@ fn hylda_mode(pay: bool) {
     .unwrap();
     resolve_trigger(&mut r, hylda);
     assert!(r.state().objects[&bear].tapped);
-    payment(&r, P0, P0, hylda, "{1}");
+    payment(&r, P0, P0, hylda, "{1}", Value::Null);
     decide(&mut r, pay);
     if pay {
         assert!(matches!(
@@ -1199,7 +2536,7 @@ fn duplicator_copy(pay: bool) {
     .unwrap();
     assert_eq!(r.state().objects[&source].zone, Zone::Graveyard);
     resolve_trigger(&mut r, source);
-    payment(&r, P0, P0, source, "{2}");
+    payment(&r, P0, P0, source, "{2}", Value::Null);
     decide(&mut r, pay);
     finish_draw(&mut r);
     assert_eq!(tapped(&r, &lands), if pay { 4 } else { 2 });
@@ -1227,7 +2564,7 @@ fn horn_payment(pay: bool) {
         ..
     } = board("Horn of Plenty", P0, 2, 1);
     assert_eq!(r.state().objects[&source].controller, P1);
-    payment(&r, P0, P0, source, "{1}");
+    payment(&r, P0, P0, source, "{1}", Value::Null);
     decide(&mut r, pay);
     finish_draw(&mut r);
     assert_eq!(tapped(&r, &lands), usize::from(pay));
@@ -1640,7 +2977,7 @@ fn extort_manual_auto_and_undo() {
         boards::record_plays(&mut r);
         r.cast(spell).target_object(bear).commit();
         resolve_trigger(&mut r, source);
-        let v = payment(&r, P0, P0, source, "{W/B}");
+        let v = payment(&r, P0, P0, source, "{W/B}", Value::Null);
         assert!(r.state().objects[&forest].tapped);
         assert_eq!(tapped(&r, &[a, b]), 0);
         assert!(matches!(offered(&r, a), GameAction::TapLandForMana { .. }));
@@ -1731,7 +3068,7 @@ fn parked_mana_ability_and_face_down_source() {
             }
         };
         check(&r);
-        let view = payment(&r, P0, P0, source, "{W/B}");
+        let view = payment(&r, P0, P0, source, "{W/B}", Value::Null);
         assert_eq!(view["source"]["name"], name);
         assert_eq!(r.state().players[0].mana_pool.total(), 0);
         r.act(offered(&r, birds)).unwrap();
@@ -1796,7 +3133,7 @@ fn failed_payment_is_not_a_pause() {
             source,
             ..
         } = board(TITHE, P1, 2, 2);
-        payment(&r, P1, P1, source, "{2}");
+        payment(&r, P1, P1, source, "{2}", treasure(other(P0)));
         assert!(treasures(&r, P0).is_empty());
         if !funded {
             for id in &lands {
@@ -1843,7 +3180,7 @@ fn memorized_answer_replays_after_restore() {
             boards::record_plays(&mut r);
             r.cast(a).commit();
             resolve_trigger(&mut r, source);
-            payment(&r, P0, P0, source, "{2}");
+            payment(&r, P0, P0, source, "{2}", draw());
             let WaitingFor::OptionalEffectChoice {
                 may_trigger_key: Some(key),
                 same_card_may_trigger_choice_available: true,
@@ -1882,6 +3219,13 @@ fn memorized_answer_replays_after_restore() {
                 })
             );
             let mut restored = restore(checkpoint(r.state()));
+            if budget == 8 {
+                let mut cleared = restore(checkpoint(r.state()));
+                cleared.state_mut().clear_may_trigger_auto_choices(P0);
+                cleared.cast(b).commit();
+                resolve_trigger(&mut cleared, source);
+                payment(&cleared, P0, P0, source, "{2}", draw());
+            }
             let start = trace_len(&r);
             for run in [&mut r, &mut restored] {
                 run.cast(b).commit();
@@ -1993,7 +3337,7 @@ fn delegated(name: &str, commander: Option<&str>) -> Board {
                 assert_eq!(r.state().phase, Phase::Draw);
                 assert!(first.is_none());
                 assert!(r.state().players[1].hand.contains(&library[0]));
-                payment(&r, P0, P1, source, "{2}");
+                payment(&r, P0, P1, source, "{2}", treasure(json!({"type":"You"})));
                 first = frame(&r).trigger_event.clone();
                 apply(
                     r.state_mut(),
@@ -2041,7 +3385,26 @@ fn mindslaver_uses_only_the_controlled_players_resources() {
                 lands,
                 library,
             } = delegated(name, None);
-            payment(&r, P0, P1, source, "{2}");
+            payment(
+                &r,
+                P0,
+                P1,
+                source,
+                "{2}",
+                if name == DAWN {
+                    on_accept(json!({"type":"Draw","player":other(P1),"count":1}))
+                } else {
+                    treasure(json!({"type":"You"}))
+                },
+            );
+            let projected = choice(&r, P0);
+            r.state_mut().current_trigger_event = Some(GameEvent::CardDrawn {
+                player_id: P0,
+                object_id: library[0],
+                nth_in_turn: 1,
+                nth_in_step: 1,
+            });
+            assert_eq!(choice(&r, P0), projected);
             let tokens = treasures(&r, P0);
             let action = GameAction::DecideOptionalEffect { accept };
             let before = checkpoint(r.state());
@@ -2072,21 +3435,30 @@ fn successive_tithe_firings_retire_checked_answers() {
     s.at_phase(Phase::PreCombatMain)
         .with_library_top(P0, &["Forest", "Island", "Swamp"]);
     let source = card(&mut s, P1, TITHE, Zone::Battlefield);
-    let spells = [0, 1].map(|_| card(&mut s, P0, "Reach Through Mists", Zone::Hand));
-    mana(&mut s, ManaType::Blue, 6);
+    // CR 121.2: one instruction produces two individual draws.
+    let spell = card(&mut s, P0, "Divination", Zone::Hand);
+    mana(&mut s, ManaType::Blue, 7);
     let mut r = build(s);
     bind_interaction_authority(r.state_mut(), InteractionSessionId("tithe".into())).unwrap();
-    let mut previous = None;
-    for spell in spells {
-        r.cast(spell).commit();
+    let mut previous: Option<engine::types::interaction::InteractionSubmission> = None;
+    r.cast(spell).commit();
+    r.pass_both_players();
+    assert_eq!(r.state().players[0].hand.len(), 2);
+    if let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for {
+        assert_eq!(triggers.len(), 2);
+        r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+    }
+    assert_eq!(r.state().stack.len(), 2);
+    for accept in [true, false] {
         resolve_trigger(&mut r, source);
-        let v = payment(&r, P0, P0, source, "{2}");
-        let answer = GameAction::DecideOptionalEffect { accept: true };
+        let v = payment(&r, P0, P0, source, "{2}", treasure(other(P1)));
+        let answer = GameAction::DecideOptionalEffect { accept };
         let input = exact_choice(r.state(), P0, &answer);
         assert_eq!(v["interaction_id"], json!(input.interaction_id));
         let before = checkpoint(r.state());
         if let Some(stale) = previous {
-            assert_ne!(input, stale);
+            assert_ne!(input.interaction_id, stale.interaction_id);
             assert!(submit_interaction(r.state_mut(), P0, stale).is_err());
         }
         assert!(submit_interaction(r.state_mut(), P1, input.clone()).is_err());
@@ -2097,59 +3469,57 @@ fn successive_tithe_firings_retire_checked_answers() {
         assert_eq!(r.state().players[0].mana_pool, direct.players[0].mana_pool);
         assert_eq!(r.state().battlefield, direct.battlefield);
         previous = Some(input);
-        finish_draw(&mut r);
+        assert_eq!(r.state().players[0].mana_pool.total(), 2);
+        assert_eq!(treasures(&r, P1).len(), usize::from(!accept));
     }
-    assert_eq!(r.state().players[0].mana_pool.total(), 0);
-    assert!(treasures(&r, P1).is_empty());
+    finish_draw(&mut r);
 }
+
 #[test]
-fn remembered_selector_respects_instance_and_payer() {
+fn remembered_selector_respects_blinked_instance() {
     use MayTriggerAutoChoiceScope::{ExactInstance, SameCard};
     for scope in [ExactInstance, SameCard] {
-        let mut first = board(DAWN, P0, 2, 2).r;
-        first.act(remember(true, scope)).unwrap();
-        finish_draw(&mut first);
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain)
-            .with_library_top(P0, &["Forest", "Island", "Plains"]);
-        let spell = card(&mut s, P0, "Revitalize", Zone::Hand);
-        let other = card(&mut s, P0, DAWN, Zone::Battlefield);
-        mana(&mut s, ManaType::White, 4);
+            .with_library_top(P0, &["Forest", "Island", "Plains", "Swamp", "Mountain"]);
+        let source = card(&mut s, P0, DAWN, Zone::Battlefield);
+        let [first, second] = [0, 1].map(|_| card(&mut s, P0, "Revitalize", Zone::Hand));
+        let blink = card(&mut s, P0, "Flicker of Fate", Zone::Hand);
+        mana(&mut s, ManaType::White, 10);
         let mut r = build(s);
-        r.state_mut().may_trigger_auto_choices = first.state().may_trigger_auto_choices.clone();
-        r.cast(spell).commit();
-        resolve_trigger(&mut r, other);
+        r.cast(first).commit();
+        resolve_trigger(&mut r, source);
+        payment(&r, P0, P0, source, "{2}", draw());
+        r.act(remember(true, scope)).unwrap();
+        finish_draw(&mut r);
+        assert_eq!(r.state().players[0].hand.len(), 4);
+        let before = r.state().objects[&source].incarnation;
+        r.cast(blink).target_object(source).resolve();
+        finish_draw(&mut r);
+        // CR 400.7: the returned Dawn is a new object despite reusing the ID.
+        assert_eq!(r.state().objects[&source].zone, Zone::Battlefield);
+        assert_ne!(r.state().objects[&source].incarnation, before);
+        r.cast(second).commit();
+        resolve_trigger(&mut r, source);
         if scope == ExactInstance {
-            payment(&r, P0, P0, other, "{2}");
+            payment(&r, P0, P0, source, "{2}", draw());
             decide(&mut r, false);
         }
         finish_draw(&mut r);
         assert_eq!(
             r.state().players[0].hand.len(),
-            if scope == SameCard { 2 } else { 1 }
+            if scope == SameCard { 4 } else { 3 }
         );
-        if scope == SameCard {
-            let mut exact = board(DAWN, P0, 2, 2).r;
-            let WaitingFor::OptionalEffectChoice {
-                may_trigger_key: Some(key),
-                ..
-            } = exact.state().waiting_for.clone()
-            else {
-                panic!()
-            };
-            exact.state_mut().may_trigger_auto_choices =
-                first.state().may_trigger_auto_choices.clone();
-            assert_eq!(
-                exact.state().may_trigger_auto_choice_for_live_prompt(&key),
-                Some(AutoMayChoice::Accept)
-            );
-            exact.act(remember(false, ExactInstance)).unwrap();
-            assert_eq!(
-                exact.state().may_trigger_auto_choice_for_live_prompt(&key),
-                Some(AutoMayChoice::Decline)
-            );
-        }
+        assert_eq!(
+            r.state().players[0].mana_pool.total(),
+            if scope == SameCard { 0 } else { 2 }
+        );
     }
+}
+
+#[test]
+fn remembered_selector_respects_payer() {
+    use MayTriggerAutoChoiceScope::ExactInstance;
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
     let source = card(&mut s, P0, TITHE, Zone::Battlefield);
@@ -2170,7 +3540,7 @@ fn remembered_selector_respects_instance_and_payer() {
         }
         r.cast(id).commit();
         resolve_trigger(&mut r, source);
-        payment(&r, p, p, source, "{2}");
+        payment(&r, p, p, source, "{2}", treasure(other(P0)));
         r.act(remember(true, ExactInstance)).unwrap();
         finish_draw(&mut r);
     }
@@ -2183,7 +3553,26 @@ fn payment_captures() {
     let refresh = std::env::var_os("REFRESH_RESOLUTION_PAYMENTS").is_some();
     let mut captures = json!({});
     let mut record = |key: &str, mut r: GameRunner, p: PlayerId| {
-        if matches!(key, "Vault" | "TitheLocal" | "Delegated") {
+        let initial = choice(&r, p);
+        let expected = match key {
+            "Dawn" | "Purifier" | "Theory" => draw(),
+            "Guest" => on_accept(json!({"type":"Draw","player":other(P0),"count":1})),
+            "Delegated" => on_accept(json!({"type":"Draw","player":other(P1),"count":1})),
+            "Initiate" => gain(1),
+            "Brigid" => on_accept(json!({"type":"TransformSource"})),
+            "Vault" => on_accept(json!({"type":"UntapSource"})),
+            "Tithe" => treasure(other(P0)),
+            "TitheLocal" => treasure(other(P1)),
+            "DelegatedTithe" => treasure(json!({"type":"You"})),
+            "Extort" | "Parasite" => Value::Null,
+            _ => panic!("missing capture expectation for {key}"),
+        };
+        assert_eq!(
+            initial["question"].get("consequence"),
+            Some(&expected),
+            "{key}"
+        );
+        if matches!(key, "Dawn" | "Vault" | "TitheLocal" | "Delegated") {
             let path = root.join(format!("e2e/resolution-{key}.state.json"));
             if refresh {
                 let mut state = r.state().clone();
@@ -2204,6 +3593,7 @@ fn payment_captures() {
         bind_interaction_authority(r.state_mut(), InteractionSessionId("payment".into())).unwrap();
         let view = choice(&r, p);
         assert_eq!(view["question"]["type"], "PayResolutionMana");
+        assert_eq!(view["question"], initial["question"]);
         assert_eq!(
             view["interaction_id"],
             json!(r.state().active_interaction_slots[0].interaction_id)
@@ -2227,6 +3617,9 @@ fn payment_captures() {
     ] {
         record(key, board(name, p, 2, funds).r, p);
     }
+    record("Initiate", life_offer(INITIATE, "Revitalize").0, P0);
+    record("Brigid", first_main(BRIGID, P0, None).0, P0);
+    record("DelegatedTithe", delegated(TITHE, None).r, P0);
     record("Theory", theory("Unifying Theory", P1).0, P0);
     let mut guest = board(DAWN, P0, 2, 2).r;
     control_turn(&mut guest);

@@ -3382,8 +3382,10 @@ mod tests {
 
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: ObjectId(7),
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         });
         assert_eq!(triggering_source_destination_zone(&state), None);
     }
