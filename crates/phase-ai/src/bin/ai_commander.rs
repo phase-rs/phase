@@ -55,6 +55,10 @@
 //! - a proposer declined an offer that names it the winner;
 //! - a responder shortened at the zero place without a proven answer, or did not play the answer.
 //!
+//! `--shortcut-check` ends with a `Shortcut check covered` line: how many of the games assembled a
+//! package, performed a repetition, and saw an offer. A run that otherwise passed with neither a
+//! repetition nor an offer prints `SHORTCUT-CHECK EXERCISED NOTHING` and exits 5.
+//!
 //! Undetected loops are watched only for packages of two or more cards.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
@@ -801,7 +805,7 @@ fn run(cli: CliArgs) -> i32 {
         |games| games.iter().map(|game| game.seed).collect(),
     );
     let mut report_rows = Vec::new();
-    let mut failures = Vec::new();
+    let mut shortcuts = ShortcutRun::default();
     let exit_code = if pod_report.is_some() {
         if let Some(measurement) = &pre_screen_shortfall {
             report_rows.extend(report_seeds.iter().map(|seed| PodGameRow {
@@ -817,7 +821,7 @@ fn run(cli: CliArgs) -> i32 {
                 batch_games.as_deref(),
                 &seat_coverage,
                 &mut report_rows,
-                &mut failures,
+                &mut shortcuts,
             )
         }
     } else {
@@ -828,7 +832,7 @@ fn run(cli: CliArgs) -> i32 {
             batch_games.as_deref(),
             &seat_coverage,
             &mut report_rows,
-            &mut failures,
+            &mut shortcuts,
         )
     };
 
@@ -867,14 +871,30 @@ fn run(cli: CliArgs) -> i32 {
         seed,
         table,
         violation,
-    } in &failures
+    } in &shortcuts.failures
     {
         println!(
             "SHORTCUT-CHECK FAIL seed={seed} table={table}: {}",
             serde_json::json!(violation)
         );
     }
-    checked_exit_code(exit_code, &failures)
+    let ShortcutRun {
+        games,
+        assembled,
+        repeated,
+        offered,
+        ..
+    } = shortcuts;
+    println!(
+        "Shortcut check covered {games} games: {assembled} with an assembled package, {repeated} with a performed repetition, {offered} with an offer"
+    );
+    let exit_code = shortcuts.exit_code(exit_code);
+    if exit_code == EXERCISED_NOTHING {
+        println!(
+            "SHORTCUT-CHECK EXERCISED NOTHING: no game had a performed repetition or an offer"
+        );
+    }
+    exit_code
 }
 
 /// A violation of `--shortcut-check` and the game it happened in.
@@ -884,13 +904,52 @@ struct ShortcutFailure {
     violation: Violation,
 }
 
-/// The exit code of a `--shortcut-check` run: 4 when a run that otherwise completed has a failure,
-/// so an abort or a stall keeps its own code.
-fn checked_exit_code(exit_code: i32, failures: &[ShortcutFailure]) -> i32 {
-    if exit_code == 0 && !failures.is_empty() {
-        4
-    } else {
-        exit_code
+/// The exit code of a `--shortcut-check` run that watched no loop, so it is not read as a pass.
+const EXERCISED_NOTHING: i32 = 5;
+
+/// What the games of a run showed the shortcut check.
+#[derive(Default)]
+struct ShortcutRun {
+    failures: Vec<ShortcutFailure>,
+    games: usize,
+    /// Games with an assembled package.
+    assembled: usize,
+    /// Games with a performed repetition.
+    repeated: usize,
+    /// Games with an offer.
+    offered: usize,
+}
+
+impl ShortcutRun {
+    fn record(&mut self, seed: u64, table: u32, report: ShortcutReport) {
+        let any = |seen: fn(&PackageWatch) -> bool| usize::from(report.packages.iter().any(seen));
+        self.games += 1;
+        self.assembled += any(|package| package.assembled_turn.is_some());
+        self.repeated += any(|package| package.first_repetition.is_some());
+        self.offered += usize::from(!report.offers.is_empty());
+        self.failures.extend(
+            report
+                .violations
+                .into_iter()
+                .map(|violation| ShortcutFailure {
+                    seed,
+                    table,
+                    violation,
+                }),
+        );
+    }
+
+    /// An abort or a stall keeps its own code, because its game was cut short.
+    fn exit_code(&self, run: i32) -> i32 {
+        if run != 0 {
+            run
+        } else if !self.failures.is_empty() {
+            4
+        } else if self.repeated == 0 && self.offered == 0 {
+            EXERCISED_NOTHING
+        } else {
+            0
+        }
     }
 }
 
@@ -911,19 +970,12 @@ fn run_games<'a>(
     batch_games: Option<&[BatchGame]>,
     seat_coverage: &[SeatCoverage; 4],
     report_rows: &mut Vec<PodGameRow>,
-    failures: &mut Vec<ShortcutFailure>,
+    shortcuts: &mut ShortcutRun,
 ) -> i32 {
-    let mut record_violations = |seed: u64, table: u32, violations: Vec<Violation>| {
-        failures.extend(violations.into_iter().map(|violation| ShortcutFailure {
-            seed,
-            table,
-            violation,
-        }));
-    };
     match batch_games {
         None => {
             let played = play_one_game(&table_context(0), seed, difficulty);
-            record_violations(seed, 0, played.violations);
+            shortcuts.record(seed, 0, played.shortcuts);
             report_rows.push(PodGameRow {
                 seed,
                 measurement: finish_measurement(
@@ -956,7 +1008,7 @@ fn run_games<'a>(
                         .map_or_else(String::new, |table| format!(" table={table}"));
                     println!("--- GAME seed={seed} difficulty={seat_diff:?}{named_table} ---");
                     let played = play_one_game(&table_context(game.table()), seed, seat_diff);
-                    record_violations(seed, game.table(), played.violations);
+                    shortcuts.record(seed, game.table(), played.shortcuts);
                     report_rows.push(PodGameRow {
                         seed,
                         measurement: finish_measurement(
@@ -1310,10 +1362,10 @@ fn play_one_game(context: &GameRunContext<'_>, seed: u64, difficulty: AiDifficul
     if !watch_cards.is_empty() {
         println!("PODLAB-TELEM {}", watched_cards.to_json());
     }
-    let violations = shortcuts.map_or_else(Vec::new, |shortcuts| {
+    let shortcuts = shortcuts.map_or_else(ShortcutReport::default, |shortcuts| {
         let report = shortcuts.into_report();
         println!("PODLAB-SHORTCUT {}", serde_json::json!(report));
-        report.violations
+        report
     });
     println!();
 
@@ -1432,7 +1484,7 @@ fn play_one_game(context: &GameRunContext<'_>, seed: u64, difficulty: AiDifficul
         outcome: run_outcome,
         observation,
         touched_unimplemented: state.unimplemented_oracle_ids.clone(),
-        violations,
+        shortcuts,
     }
 }
 
@@ -1440,7 +1492,7 @@ struct PlayedGame {
     outcome: RunOutcome,
     observation: PodObservation,
     touched_unimplemented: BTreeSet<String>,
-    violations: Vec<Violation>,
+    shortcuts: ShortcutReport,
 }
 
 #[derive(Default)]
@@ -3878,22 +3930,75 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_shortcut_check_exits_four_unless_the_run_did_not_complete() {
-        let failure = [ShortcutFailure {
-            seed: 1,
-            table: 0,
-            violation: Violation::DeclinedOwnWin {
+    fn a_shortcut_check_exits_four_on_a_failure_and_five_when_no_loop_was_watched() {
+        let step = Step {
+            turn: 1,
+            phase: Phase::PreCombatMain,
+        };
+        let idle = || ShortcutReport {
+            packages: vec![PackageWatch {
                 seat: PlayerId(0),
-                step: Step {
-                    turn: 1,
-                    phase: Phase::PreCombatMain,
-                },
-            },
-        }];
-        assert_eq!(checked_exit_code(0, &[]), 0);
-        assert_eq!(checked_exit_code(0, &failure), 4);
-        assert_eq!(checked_exit_code(2, &failure), 2);
-        assert_eq!(checked_exit_code(3, &failure), 3);
+                cards: BTreeSet::new(),
+                assembled_turn: None,
+                first_repetition: None,
+                played: BTreeSet::new(),
+                repetitions: Repetitions::default(),
+            }],
+            ..ShortcutReport::default()
+        };
+        let assembled = || {
+            let mut report = idle();
+            report.packages[0].assembled_turn = Some(1);
+            report
+        };
+        let repeated = || {
+            let mut report = idle();
+            report.packages[0].first_repetition = Some(step);
+            report
+        };
+        let offered = || ShortcutReport {
+            offers: vec![Offer {
+                family: OfferFamily::Loop,
+                step,
+                proposer: PlayerId(0),
+                count: IterationCount::Fixed(1),
+                win_kind: None,
+                predicted_winner: None,
+                answer: None,
+                responses: Vec::new(),
+            }],
+            ..idle()
+        };
+        let failed = || ShortcutReport {
+            violations: vec![Violation::DeclinedOwnWin {
+                seat: PlayerId(0),
+                step,
+            }],
+            ..offered()
+        };
+        // Each row: the games' reports, the (games, assembled, repeated, offered) counts, and the
+        // exit code of a completed run.
+        for (reports, counts, code) in [
+            (vec![], (0, 0, 0, 0), 5),
+            (vec![idle(), assembled()], (2, 1, 0, 0), 5),
+            (vec![idle(), repeated()], (2, 0, 1, 0), 0),
+            (vec![idle(), offered()], (2, 0, 0, 1), 0),
+            (vec![failed(), idle()], (2, 0, 0, 1), 4),
+        ] {
+            let mut run = ShortcutRun::default();
+            for report in reports {
+                run.record(1, 0, report);
+            }
+            assert_eq!(
+                (run.games, run.assembled, run.repeated, run.offered),
+                counts
+            );
+            assert_eq!(
+                [0, 2, 3].map(|exit| run.exit_code(exit)),
+                [code, 2, 3],
+                "{counts:?}"
+            );
+        }
     }
 
     /// CR 903.5a + CR 903.5b: each deck of the generated feed holds 100 cards and no repeated
