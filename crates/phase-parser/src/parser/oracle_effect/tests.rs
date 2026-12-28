@@ -12310,10 +12310,9 @@ fn energy_vortex_per_counter_keeps_chosen_player_payer() {
 
 /// CR 608.2c + CR 118.12a + CR 608.2h: Cyclone puts the counter, then sacrifices
 /// unless {G} is paid per wind counter (read after the counter). The unless binds to
-/// the sacrifice, not the trigger root. The "If you pay, …" continuation has no
-/// connector arm, so it fails closed instead of dealing damage unconditionally.
+/// the sacrifice. Paying gates the damage to all creatures and players.
 #[test]
-fn cyclone_paid_continuation_fails_closed() {
+fn cyclone_payment_gates_damage_per_wind_counter() {
     let parsed = parse_card(CYCLONE_ORACLE, "Cyclone", &[], &["Enchantment"]);
     assert_eq!(parsed.triggers.len(), 1);
     let trigger = &parsed.triggers[0];
@@ -12365,19 +12364,23 @@ fn cyclone_paid_continuation_fails_closed() {
             payer: TargetFilter::OriginalController,
         })
     );
-    let Effect::Unimplemented { name, description } = &*defs[2].effect else {
-        panic!(
-            "the paid continuation must fail closed: {:?}",
-            defs[2].effect
-        );
-    };
-    assert_eq!(name, "unless_paid_continuation_dropped");
     assert_eq!(
-        description.as_deref(),
-        Some(
-            "If you pay, ~ deals damage equal to the number of wind counters on it to each \
-             creature and each player"
-        )
+        defs[2].condition,
+        Some(AbilityCondition::effect_performed())
+    );
+    assert_eq!(
+        *defs[2].effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(CounterType::Generic("wind".into())),
+                },
+            },
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            player_filter: Some(PlayerFilter::All),
+            damage_source: None,
+        }
     );
 }
 
@@ -32239,7 +32242,9 @@ fn effect_emblem_tamiyo_field_researcher_hand_free_cast() {
             "You get an emblem with \"You may cast spells from your hand without paying their mana costs.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty());
             assert_eq!(statics.len(), 1);
             assert!(
@@ -32271,7 +32276,9 @@ fn effect_emblem_statics_declare_command_zone() {
     let e =
         parse_effect("You get an emblem with \"Instant and sorcery spells you cast have storm.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             assert_eq!(statics.len(), 1);
             assert_eq!(
@@ -32318,7 +32325,9 @@ fn effect_emblem_statics_declare_command_zone() {
         "You get an emblem with \"As long as you control a Gideon planeswalker, you can't lose the game and your opponents can't win the game.\"",
     );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             let modes: Vec<&StaticMode> = statics.iter().map(|s| &s.mode).collect();
             assert_eq!(
@@ -32374,7 +32383,9 @@ fn effect_emblem_with_whenever_trigger_extracts_trigger_definition() {
             "You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(
                 statics.is_empty(),
                 "trigger-only emblem should not install statics, got {statics:?}"
@@ -32471,7 +32482,9 @@ fn effect_emblem_with_static_still_parses_as_static() {
     // even after the trigger-first dispatch.
     let e = parse_effect("You get an emblem with \"Ninjas you control get +1/+1.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert_eq!(statics.len(), 1);
             assert!(triggers.is_empty());
         }
@@ -32491,7 +32504,10 @@ fn effect_koth_emblem_grants_activated_ability_to_mountains() {
     let e = parse_effect(
             "You get an emblem with \"Mountains you control have '{T}: This land deals 1 damage to any target.'\"",
         );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -32545,7 +32561,10 @@ fn effect_teferi_who_slows_the_sunset_emblem_parses_two_sibling_statics() {
     let e = parse_effect(
         "You get an emblem with \"Untap all permanents you control during each opponent's untap step\" and \"You draw a card during each opponent's draw step.\"",
     );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -103039,7 +103058,10 @@ fn emblem_clause_with_any_color_concession_lowers_to_create_emblem() {
             .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
         "no gap anywhere in the chain: {effects:?}"
     );
-    let Effect::CreateEmblem { statics, triggers } = &*chain.effect else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = &*chain.effect
+    else {
         panic!("expected CreateEmblem, got {:?}", chain.effect);
     };
     assert!(triggers.is_empty(), "no emblem triggers: {triggers:?}");
@@ -123710,6 +123732,30 @@ fn parsed_static_grants(
     grants
 }
 
+fn grant_recipients(parsed: &ParsedAbilities) -> Vec<&Option<TargetFilter>> {
+    let mut nodes = Vec::new();
+    collect_parsed_roots(parsed, false, &mut nodes);
+    nodes
+        .into_iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::GenericEffect {
+                static_abilities, ..
+            } => Some(static_abilities),
+            _ => None,
+        })
+        .flatten()
+        .filter(|installer| {
+            installer.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantStaticAbility { .. }
+                )
+            })
+        })
+        .map(|installer| &installer.affected)
+        .collect()
+}
+
 #[test]
 fn promise_of_loyalty_grant_has_resolution_origin() {
     let parsed = parse_oracle_text(
@@ -123757,9 +123803,13 @@ fn will_scion_of_peace_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
+    assert_eq!(
+        grant_recipients(&parsed),
+        vec![&Some(TargetFilter::Controller)]
+    );
 }
 
 #[test]
@@ -123775,8 +123825,155 @@ fn legend_of_arena_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 2);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::LastCreated));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
+    }
+    assert_eq!(
+        grant_recipients(&parsed),
+        vec![&Some(TargetFilter::Controller); 2]
+    );
+}
+
+const ARMOR_WARS: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You may draw a card for each artifact you control. If you do, each opponent draws a card.\nII — Artifact spells you cast this turn cost {1} less to cast.\nIII — This Saga deals X damage to target opponent, where X is the greatest mana value among artifacts you control.";
+const SPELLBINDING_SOPRANO: &str = "Whenever this creature attacks, instant and sorcery spells you cast this turn cost {1} less to cast.\nEncore {3}{R} ({3}{R}, Exile this card from your graveyard: For each opponent, create a token copy that attacks that opponent this turn if able. They gain haste. Sacrifice them at the beginning of the next end step. Activate only as a sorcery.)";
+const GOBLIN_MASKMAKER: &str =
+    "Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast.";
+const URZA_PLANESWALKER: &str = "You may activate the loyalty abilities of Urza twice each turn rather than only once.\n[+2]: Artifact, instant, and sorcery spells you cast this turn cost {2} less to cast. You gain 2 life.\n[+1]: Draw two cards, then discard a card.\n[0]: Create two 1/1 colorless Soldier artifact creature tokens.\n[−3]: Exile target nonland permanent.\n[−10]: Artifacts and planeswalkers you control gain indestructible until end of turn. Destroy all nonland permanents.";
+const BALLAD_OF_THE_BLACK_FLAG: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Mill three cards. You may put a historic card from among them into your hand. (Artifacts, legendaries, and Sagas are historic.)\nIV — Historic spells you cast this turn cost {2} less to cast.";
+const IZZET_STEAM_MAZE: &str = "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.";
+const THE_PIECES_ARE_COMING_TOGETHER: &str = "When you set this scheme in motion, draw two cards. Artifact spells you cast this turn cost {2} less to cast.";
+
+/// CR 611.2a + CR 611.2c: "this turn" is the duration; the kind of spell stays
+/// in the filter, and the grant is the player's, not the source's.
+#[test]
+fn spells_you_cast_this_turn_keep_their_kind_and_bind_the_player() {
+    let kind = |t: TypeFilter| TargetFilter::Typed(TypedFilter::new(t));
+    let card = |p: FilterProp| TargetFilter::Typed(TypedFilter::card().properties(vec![p]));
+    let any_of = |types: &[TypeFilter]| TargetFilter::Or {
+        filters: types.iter().cloned().map(kind).collect(),
+    };
+    for (text, name, core_type, subtypes, clause, amount, expected) in [
+        (
+            ARMOR_WARS,
+            "Armor Wars",
+            "Enchantment",
+            vec!["Saga"],
+            "Artifact spells you cast this turn",
+            1,
+            kind(TypeFilter::Artifact),
+        ),
+        (
+            SPELLBINDING_SOPRANO,
+            "Spellbinding Soprano",
+            "Creature",
+            vec!["Human", "Bard"],
+            "instant and sorcery spells you cast this turn",
+            1,
+            any_of(&[TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            GOBLIN_MASKMAKER,
+            "Goblin Maskmaker",
+            "Creature",
+            vec!["Goblin", "Citizen"],
+            "face-down spells you cast this turn",
+            1,
+            card(FilterProp::FaceDown),
+        ),
+        (
+            URZA_PLANESWALKER,
+            "Urza, Planeswalker",
+            "Planeswalker",
+            vec!["Urza"],
+            "Artifact, instant, and sorcery spells you cast this turn",
+            2,
+            any_of(&[
+                TypeFilter::Artifact,
+                TypeFilter::Instant,
+                TypeFilter::Sorcery,
+            ]),
+        ),
+        (
+            BALLAD_OF_THE_BLACK_FLAG,
+            "Ballad of the Black Flag",
+            "Enchantment",
+            vec!["Saga"],
+            "Historic spells you cast this turn",
+            2,
+            card(FilterProp::Historic),
+        ),
+        (
+            IZZET_STEAM_MAZE,
+            "Izzet Steam Maze",
+            "Plane",
+            vec!["Ravnica"],
+            "instant and sorcery spells you cast this turn",
+            3,
+            any_of(&[TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            THE_PIECES_ARE_COMING_TOGETHER,
+            "The Pieces Are Coming Together",
+            "Scheme",
+            vec![],
+            "Artifact spells you cast this turn",
+            2,
+            kind(TypeFilter::Artifact),
+        ),
+    ] {
+        let subtypes: Vec<String> = subtypes.into_iter().map(str::to_string).collect();
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &subtypes);
+        let mut nodes = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut nodes);
+        let grants: Vec<_> = nodes
+            .into_iter()
+            .filter_map(|node| match node.effect.as_ref() {
+                Effect::GenericEffect {
+                    static_abilities,
+                    duration,
+                    target,
+                    ..
+                } => Some((static_abilities.as_slice(), duration, target)),
+                _ => None,
+            })
+            .filter_map(|(installers, duration, target)| match installers {
+                [installer] => match installer.modifications.as_slice() {
+                    [ContinuousModification::GrantStaticAbility { definition }] => {
+                        Some((definition, &installer.affected, duration, target))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let [(definition, affected, duration, target)] = grants[..] else {
+            panic!("{name}: expected one granted static, got {grants:?}");
+        };
+        let StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount: reduction,
+            spell_filter,
+            dynamic_count: None,
+            ..
+        } = &definition.mode
+        else {
+            panic!(
+                "{name}: expected a fixed reduction, got {:?}",
+                definition.mode
+            );
+        };
+        assert_eq!(spell_filter.as_ref(), Some(&expected), "{name}");
+        assert_eq!(*reduction, ManaCost::generic(amount), "{name}");
+        assert_eq!(*affected, Some(TargetFilter::Controller), "{name}");
+        assert_eq!(*target, None, "{name}");
+        assert_eq!(*duration, Some(Duration::UntilEndOfTurn), "{name}");
+        let description = definition.description.as_deref().unwrap_or_default();
+        assert!(
+            description
+                .to_ascii_lowercase()
+                .starts_with(&clause.to_ascii_lowercase()),
+            "{name}: the description must keep the printed words, got {description:?}"
+        );
     }
 }
 
@@ -132539,6 +132736,71 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
         .map(|def| &*def.effect)
         .collect();
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
+}
+
+/// The `spell_filter` of every temporary cost change `text` grants.
+fn temporary_cost_filters(name: &str, core_type: &str, text: &str) -> Vec<Option<TargetFilter>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    parsed_static_grants(&parsed)
+        .into_iter()
+        .filter_map(|(_, definition)| match &definition.mode {
+            StaticMode::ModifyCost { spell_filter, .. } => Some(spell_filter.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 601.2f + CR 105.2: a color clause after "this turn" stays in the filter.
+#[test]
+fn temporary_cost_change_reads_a_trailing_color_clause() {
+    let filters = temporary_cost_filters(
+        "Rowan, Scion of War",
+        "Creature",
+        "{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.",
+    );
+    assert_eq!(
+        filters,
+        [Some(TargetFilter::Typed(TypedFilter::card().properties(
+            vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Black,
+                    },
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                ],
+            }]
+        )))]
+    );
+}
+
+/// CR 601.2f: a quality the static authority cannot read leaves the sentence
+/// unimplemented. It must not become a change to every spell.
+/// "xyzzy" is made up: every printed quality in this wording is read. The
+/// nearest printed cards are Spellbinding Soprano and Rowan, Scion of War.
+#[test]
+fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
+    for text in [
+        "Whenever this creature attacks, xyzzy spells you cast this turn cost {1} less to cast.",
+        "{T}: Spells you cast this turn that are xyzzy cost {1} less to cast.",
+    ] {
+        let parsed = parse_oracle_text(text, "Probe", &[], &["Creature".to_string()], &[]);
+        let effects: Vec<&Effect> = all_card_defs(&parsed)
+            .into_iter()
+            .map(|def| &*def.effect)
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+            "{text}: {effects:#?}"
+        );
+        assert!(
+            temporary_cost_filters("Probe", "Creature", text).is_empty(),
+            "{text}"
+        );
+    }
 }
 
 /// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.
