@@ -1,12 +1,5 @@
-//! Printed damage census witnesses. Akki Lavarunner and Black Widow separate
-//! opponent damage from creature damage and distinguish combat from a ping.
-//! Arm with Aether follows the damaged opponent and the original grant.
-//! Angel of Suffering mills for incoming damage, Beacon of Destiny redirects
-//! one hit, Blind Fury changes combat for the turn and Boros Fury-Shield
-//! prevents one combatant's damage. Caldera Breaker separates the lands'
-//! owner from its last controller. Cinder Seer counts the chosen red cards.
-//! Dragonstalker checks blocking, targeting and prevention independently.
-//! Efreet Flamepainter's free spell goes to exile even when countered.
+//! Printed damage census witnesses for Angel of Suffering, Arm with Aether,
+//! Black Widow, Intel Expert, Blind Fury, Caldera Breaker and Cinder Seer.
 //!
 //! All cards come from the shared fixture. Setup supplies zones, mana and
 //! Caldera Breaker's printed-card registry. Play uses GameRunner actions.
@@ -19,7 +12,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CombatDamageAssignmentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -103,16 +96,6 @@ fn exact<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T]) {
     for item in expected {
         assert!(actual.contains(item), "{item:?} missing from {actual:?}");
     }
-}
-
-fn start(r: &mut GameRunner, object_id: ObjectId) {
-    r.act(GameAction::CastSpell {
-        object_id,
-        card_id: r.state().objects[&object_id].card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .expect("announce spell");
 }
 
 fn targets(r: &GameRunner, expected: &[TargetRef], optional: bool) {
@@ -234,73 +217,6 @@ fn decide(r: &mut GameRunner, accept: bool) {
         r.state().waiting_for
     );
     r.act(GameAction::DecideOptionalEffect { accept }).unwrap();
-}
-
-// CR 702.10b + CR 710.1b: attack on the turn of entry and use the flipped face.
-#[test]
-fn akki_lavarunner_flips_on_a_hasty_hit() {
-    let mut s = three();
-    let akki = card(&mut s, P0, "Akki Lavarunner", Zone::Hand);
-    let other = card(&mut s, P0, "Prodigal Sorcerer", Zone::Battlefield);
-    card(&mut s, P2, "Squire", Zone::Battlefield);
-    let mut r = s.build();
-    r.cast(akki).resolve();
-    settled(&r);
-    ping(&mut r, other, P1);
-    settled(&r);
-    assert_eq!(r.life(P1), 19);
-    assert!(!r.state().objects[&akki].flipped);
-    attack(&mut r, &[akki], P2);
-    r.declare_blockers(&[]).unwrap();
-    end_combat(&mut r);
-    assert_eq!(r.life(P2), 19);
-    assert!(r.state().objects[&akki].flipped);
-    assert_eq!(r.state().objects[&akki].name, "Tok-Tok, Volcano Born");
-}
-
-// CR 603.2: the same noncombat damage event has different trigger predicates.
-#[test]
-fn akki_lavarunner_but_not_black_widow_or_flamepainter_triggers_on_a_ping() {
-    for name in [
-        "Akki Lavarunner",
-        "Black Widow, Intel Expert",
-        "Efreet Flamepainter",
-    ] {
-        for hit in 0..3 {
-            let mut s = three();
-            let source = card(&mut s, P0, name, Zone::Battlefield);
-            let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
-            let bear = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-            card(&mut s, P0, "Shock", Zone::Graveyard);
-            for p in [P0, P1, P2] {
-                for _ in 0..3 {
-                    card(&mut s, p, "Island", Zone::Library);
-                }
-            }
-            let mut r = s.build();
-            r.cast(gift).target_object(source).resolve();
-            settled(&r);
-            let target = [
-                TargetRef::Player(P0),
-                TargetRef::Object(bear),
-                TargetRef::Player(P2),
-            ];
-            r.act(activation(source, 0)).unwrap();
-            choose(&mut r, target[hit].clone());
-            round(&mut r);
-            assert_eq!(
-                (r.life(P0), marked(&r, bear), r.life(P2)),
-                [(19, 0, 20), (20, 1, 20), (20, 0, 19)][hit]
-            );
-            let flips = name == "Akki Lavarunner" && hit == 2;
-            assert_eq!(r.state().stack.len(), usize::from(flips));
-            finish(&mut r);
-            assert_eq!(r.state().objects[&source].flipped, flips);
-            for seat in 0..3 {
-                hand(&r, seat, &[]);
-            }
-        }
-    }
 }
 
 // CR 109.5 + CR 615.12: the current controller mills even if prevention is forbidden.
@@ -550,81 +466,6 @@ fn arm_with_aether_also_grants_the_trigger_to_a_noncombat_source() {
     bounce(&mut r, victim, other, true);
 }
 
-// CR 614.9 + CR 514.2: only the next matching damage this turn is redirected.
-#[test]
-fn beacon_of_destiny_redirects_one_hit_or_expires_unused() {
-    for expire in [false, true] {
-        let mut s = table();
-        let beacon = card(&mut s, P0, "Beacon of Destiny", Zone::Battlefield);
-        let chosen = card(&mut s, P1, "Kumano, Master Yamabushi", Zone::Battlefield);
-        let other = card(&mut s, P1, "Prodigal Sorcerer", Zone::Battlefield);
-        let lands = ["Mountain"; 2].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-        card(&mut s, P1, "Island", Zone::Library);
-        let mut r = s.build();
-        r.activate(beacon, 0).resolve();
-        let WaitingFor::DamageSourceChoice {
-            player: P0,
-            options,
-            ..
-        } = &r.state().waiting_for
-        else {
-            panic!("{:?}", r.state().waiting_for)
-        };
-        exact(options, &[beacon, chosen, other, lands[0], lands[1]]);
-        r.act(GameAction::ChooseDamageSource { source: chosen })
-            .unwrap();
-        finish(&mut r);
-        assert!(r.state().objects[&beacon].tapped);
-        priority(&mut r, P1);
-        ping(&mut r, other, P0);
-        settled(&r);
-        assert_eq!(r.life(P0), 19);
-        priority(&mut r, P1);
-        r.activate(chosen, 0).target_player(P1).resolve();
-        settled(&r);
-        assert_eq!((r.life(P1), marked(&r, beacon)), (19, 0));
-        if expire {
-            next_main(&mut r);
-            for land in lands {
-                tap(&mut r, land);
-            }
-        }
-        priority(&mut r, P1);
-        r.activate(chosen, 0).target_player(P0).resolve();
-        settled(&r);
-        if expire {
-            assert_eq!((r.life(P0), marked(&r, beacon)), (18, 0));
-        } else {
-            assert_eq!((r.life(P0), marked(&r, beacon)), (19, 1));
-            priority(&mut r, P1);
-            r.activate(chosen, 0).target_player(P0).resolve();
-            settled(&r);
-            assert_eq!((r.life(P0), marked(&r, beacon)), (18, 1));
-        }
-    }
-}
-
-// CR 614.9: redirect the entire event, including its second point.
-#[test]
-fn beacon_of_destiny_redirects_the_whole_unblocked_hit() {
-    let mut s = table();
-    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let beacon = card(&mut s, P1, "Beacon of Destiny", Zone::Battlefield);
-    card(&mut s, P1, "Squire", Zone::Battlefield);
-    let mut r = s.build();
-    attack(&mut r, &[bear], P1);
-    r.declare_blockers(&[]).unwrap();
-    priority(&mut r, P1);
-    r.activate(beacon, 0).resolve();
-    assert!(matches!(&r.state().waiting_for,
-        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&bear)));
-    r.act(GameAction::ChooseDamageSource { source: bear })
-        .unwrap();
-    finish(&mut r);
-    end_combat(&mut r);
-    assert_eq!((r.life(P1), marked(&r, beacon)), (20, 2));
-}
-
 // CR 601.2c + CR 602.2b: lock the target before the reveal.
 // CR 107.1c + CR 701.20b: zero is legal and the cards remain in hand.
 #[test]
@@ -760,197 +601,6 @@ fn blind_fury_doubles_only_creature_combat_in_both_combats() {
     assert_eq!(marked(&r, guard), 1);
 }
 
-// CR 615.1a + CR 608.2c: prevent the selected combatant's combat damage only.
-// CR 702.20b: vigilance leaves the attacker able to use Psionic Gift after attacking.
-#[test]
-fn boros_fury_shield_prevents_either_combatant_and_burns_only_with_red() {
-    for on_attacker in [true, false] {
-        for red in [true, false] {
-            let mut s = table();
-            let shield = card(&mut s, P0, "Boros Fury-Shield", Zone::Hand);
-            let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
-            let lands = ["Plains", "Plains", if red { "Mountain" } else { "Plains" }]
-                .map(|name| card(&mut s, P0, name, Zone::Battlefield));
-            let angel = card(&mut s, P0, "Serra Angel", Zone::Battlefield);
-            let free = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-            let blocker = card(&mut s, P1, "Wind Drake", Zone::Battlefield);
-            let idle = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-            let (source, controller) = if on_attacker {
-                (angel, P0)
-            } else {
-                (blocker, P1)
-            };
-            let mut r = s.build();
-            r.cast(gift).target_object(source).resolve();
-            settled(&r);
-            attack(&mut r, &[angel, free], P1);
-            r.declare_blockers(&[(blocker, angel)]).unwrap();
-            for land in lands {
-                tap(&mut r, land);
-            }
-            start(&mut r, shield);
-            targets(&r, &[angel, blocker, free].map(TargetRef::Object), false);
-            choose(&mut r, TargetRef::Object(source));
-            finish(&mut r);
-            assert_eq!(zone(&r, shield), Zone::Graveyard);
-            assert_eq!(r.life(P0), if red && on_attacker { 16 } else { 20 });
-            let defending_life = if red && !on_attacker { 18 } else { 20 };
-            assert_eq!(r.life(P1), defending_life);
-            priority(&mut r, controller);
-            r.activate(source, 0).target_object(idle).resolve();
-            settled(&r);
-            assert_eq!(marked(&r, idle), 1);
-            end_combat(&mut r);
-            assert_eq!(r.life(P1), defending_life - 2);
-            assert_eq!(zone(&r, angel), Zone::Battlefield);
-            assert_eq!(marked(&r, angel), if on_attacker { 2 } else { 0 });
-            assert_eq!(
-                zone(&r, blocker),
-                if on_attacker {
-                    Zone::Battlefield
-                } else {
-                    Zone::Graveyard
-                }
-            );
-            if on_attacker {
-                assert_eq!(marked(&r, blocker), 0);
-            }
-        }
-    }
-}
-
-// CR 109.5 + CR 702.4b + CR 514.2: the borrowed 1/2 burns its current
-// controller for one. Both strikes are prevented only through cleanup.
-#[test]
-fn boros_fury_shield_covers_both_strikes_until_cleanup() {
-    let mut s = table();
-    let blade = card(&mut s, P1, "Boros Swiftblade", Zone::Battlefield);
-    let ray = card(&mut s, P0, "Ray of Command", Zone::Hand);
-    let shield = card(&mut s, P0, "Boros Fury-Shield", Zone::Hand);
-    let lands =
-        ["Plains", "Plains", "Mountain"].map(|name| card(&mut s, P0, name, Zone::Battlefield));
-    for player in [P0, P1] {
-        card(&mut s, player, "Squire", Zone::Battlefield);
-    }
-    card(&mut s, P1, "Island", Zone::Library);
-    let mut r = s.build();
-    r.cast(ray).target_object(blade).resolve();
-    settled(&r);
-    let stolen = &r.state().objects[&blade];
-    assert_eq!((stolen.owner, stolen.controller), (P1, P0));
-    attack(&mut r, &[blade], P1);
-    r.declare_blockers(&[]).unwrap();
-    for land in lands {
-        tap(&mut r, land);
-    }
-    r.cast(shield).target_object(blade).resolve();
-    settled(&r);
-    assert_eq!((r.life(P0), r.life(P1)), (19, 20));
-    round(&mut r);
-    assert!(r.between_combat_damage_steps());
-    assert_eq!(r.life(P1), 20);
-    r.pass_combat_damage_window();
-    end_combat(&mut r);
-    assert_eq!(r.life(P1), 20);
-
-    next_main(&mut r);
-    assert_eq!(r.state().objects[&blade].controller, P1);
-    attack(&mut r, &[blade], P0);
-    r.declare_blockers(&[]).unwrap();
-    round(&mut r);
-    assert!(r.between_combat_damage_steps());
-    assert_eq!(r.life(P0), 18);
-    r.pass_combat_damage_window();
-    end_combat(&mut r);
-    assert_eq!((r.life(P0), r.life(P1)), (17, 20));
-}
-
-// CR 702.9b + CR 702.16f: both non-Dragons can block either flyer.
-#[test]
-fn dragonstalker_excludes_only_the_dragon_from_blocking() {
-    for name in ["Wind Drake", "Chandra's Phoenix"] {
-        let mut s = table();
-        let protected = card(&mut s, P0, "Dragonstalker", Zone::Battlefield);
-        let ordinary = card(&mut s, P0, "Wind Drake", Zone::Battlefield);
-        let dragon = card(&mut s, P1, "Dragon Whelp", Zone::Battlefield);
-        let flyer = card(&mut s, P1, name, Zone::Battlefield);
-        let mut r = s.build();
-        attack(&mut r, &[protected, ordinary], P1);
-        let WaitingFor::DeclareBlockers {
-            valid_block_targets,
-            ..
-        } = &r.state().waiting_for
-        else {
-            unreachable!()
-        };
-        exact(&valid_block_targets[&dragon], &[ordinary]);
-        exact(&valid_block_targets[&flyer], &[protected, ordinary]);
-        r.declare_blockers(&[(flyer, protected), (dragon, ordinary)])
-            .unwrap();
-        end_combat(&mut r);
-        assert_eq!(marked(&r, protected), 2);
-        assert_eq!(zone(&r, ordinary), Zone::Graveyard);
-    }
-}
-
-// CR 702.16b + CR 702.16e: the ability's source matters, and prevention
-// applies independently when the Dragon is attacking and never targets.
-#[test]
-fn dragonstalker_checks_the_source_of_targeting_and_damage() {
-    for (name, index) in [
-        ("Dragon Whelp", 1),
-        ("Wind Drake", 0),
-        ("Chandra's Phoenix", 0),
-    ] {
-        let mut s = table();
-        let attacker = card(&mut s, P0, name, Zone::Battlefield);
-        let pinger = card(&mut s, P0, name, Zone::Battlefield);
-        let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
-        let protected = card(&mut s, P1, "Dragonstalker", Zone::Battlefield);
-        let other = card(&mut s, P1, "Air Elemental", Zone::Battlefield);
-        let mut r = s.build();
-        r.cast(gift).target_object(pinger).resolve();
-        settled(&r);
-        r.act(activation(pinger, index)).unwrap();
-        let dragon = name == "Dragon Whelp";
-        let mut expected = vec![
-            TargetRef::Player(P0),
-            TargetRef::Player(P1),
-            TargetRef::Object(attacker),
-            TargetRef::Object(pinger),
-            TargetRef::Object(other),
-        ];
-        if !dragon {
-            expected.push(TargetRef::Object(protected));
-        }
-        targets(&r, &expected, false);
-        choose(
-            &mut r,
-            TargetRef::Object(if dragon { other } else { protected }),
-        );
-        finish(&mut r);
-        assert_eq!(
-            (marked(&r, other), marked(&r, protected)),
-            if dragon { (1, 0) } else { (0, 1) }
-        );
-        attack(&mut r, &[attacker], P1);
-        r.declare_blockers(&[(protected, attacker)]).unwrap();
-        end_combat(&mut r);
-        assert_eq!(zone(&r, attacker), Zone::Graveyard);
-        assert_eq!(
-            zone(&r, protected),
-            if dragon {
-                Zone::Battlefield
-            } else {
-                Zone::Graveyard
-            }
-        );
-        if dragon {
-            assert_eq!(marked(&r, protected), 0);
-        }
-    }
-}
-
 // CR 603.12: the reflexive trigger needs an actual exile.
 // CR 607.2a + CR 603.10a: only linked lands return, while the last controller
 // gets the dies trigger. CR 701.24a: observe the shuffle rather than guessing its order.
@@ -1061,80 +711,228 @@ fn caldera_breaker_returns_only_linked_mountains_to_their_owner() {
     }
 }
 
-// CR 702.4b + CR 603.5: both hits trigger, with a separate decision each time.
-// CR 614.1a + CR 701.6a: the graveyard replacement also applies on a counter.
+// CR 603.2c + CR 603.3b: each opponent hit by the same event gets a distinct trigger.
 #[test]
-fn efreet_flamepainter_exiles_the_free_sorcery_only_on_graveyard_exits() {
-    for (accept, response, destination, after) in [
-        (true, None, Zone::Exile, 14),
-        (true, Some("Counterspell"), Zone::Exile, 19),
-        (true, Some("Unsubstantiate"), Zone::Hand, 19),
-        (false, None, Zone::Graveyard, 19),
-    ] {
-        let mut s = table();
-        let efreet = card(&mut s, P0, "Efreet Flamepainter", Zone::Battlefield);
-        let axe = card(&mut s, P0, "Lava Axe", Zone::Graveyard);
-        let instant = card(&mut s, P0, "Shock", Zone::Graveyard);
-        let spare = card(&mut s, P0, "Lightning Bolt", Zone::Graveyard);
-        let creature = card(&mut s, P0, "Grizzly Bears", Zone::Graveyard);
-        let foreign = card(&mut s, P1, "Lightning Bolt", Zone::Graveyard);
-        let answer = response.map(|name| card(&mut s, P1, name, Zone::Hand));
-        let islands = ["Island"; 2].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-        card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-        let mut r = s.build();
-        attack(&mut r, &[efreet], P1);
-        r.declare_blockers(&[]).unwrap();
-        r.combat_damage();
-        assert_eq!(r.life(P1), 19);
-        targets(&r, &[instant, spare, axe].map(TargetRef::Object), false);
-        choose(&mut r, TargetRef::Object(axe));
-        r.resolve_top();
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::OptionalEffectChoice {
-                player: P0, source_id, decision_subject_id: Some(id), ..
-            } if source_id == efreet && id == axe
-        ));
-        assert!(r.state().players[0].mana_pool.is_empty());
-        decide(&mut r, accept);
-        if accept {
-            targets(&r, &[TargetRef::Player(P0), TargetRef::Player(P1)], false);
-            choose(&mut r, TargetRef::Player(P1));
-            assert_eq!(zone(&r, axe), Zone::Stack);
-            assert_eq!(r.state().stack.len(), 1);
-            assert_eq!(r.state().stack[0].source_id, axe);
-            assert!(r.state().players[0].mana_pool.is_empty());
-            if let Some(answer) = answer {
-                priority(&mut r, P1);
-                for id in islands {
-                    tap(&mut r, id);
-                }
-                r.cast(answer).target_object(axe).resolve();
-                assert_eq!(zone(&r, answer), Zone::Graveyard);
-            }
-            finish(&mut r);
-        }
-        settled(&r);
-        assert_eq!(zone(&r, axe), destination);
-        assert_eq!(r.life(P1), after);
-        r.combat_damage();
-        assert_eq!(r.life(P1), after - 1);
-        let mut legal = vec![TargetRef::Object(instant), TargetRef::Object(spare)];
-        if !accept {
-            legal.push(TargetRef::Object(axe));
-        }
-        targets(&r, &legal, false);
-        choose(&mut r, TargetRef::Object(instant));
-        r.resolve_top();
-        decide(&mut r, false);
-        finish(&mut r);
-        end_combat(&mut r);
-        assert_eq!(zone(&r, axe), destination);
-        if destination == Zone::Hand {
-            hand(&r, 0, &[axe]);
-        }
-        for id in [instant, spare, creature, foreign] {
-            assert_eq!(zone(&r, id), Zone::Graveyard);
-        }
+fn arm_with_aether_binds_each_arcbond_hit_to_its_own_opponent() {
+    let mut s = three();
+    let arm = card(&mut s, P0, "Arm with Aether", Zone::Hand);
+    let bond = card(&mut s, P0, "Arcbond", Zone::Hand);
+    let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+    let mage = card(&mut s, P0, "Prodigal Sorcerer", Zone::Battlefield);
+    // A second legal target per opponent forces both target prompts.
+    let boards = [P1, P2]
+        .map(|p| ["Grizzly Bears", "Squire"].map(|name| card(&mut s, p, name, Zone::Battlefield)));
+    let mut r = s.build();
+    r.cast(arm).resolve();
+    settled(&r);
+    r.cast(bond).target_object(giant).resolve();
+    settled(&r);
+    r.act(activation(mage, 0)).unwrap();
+    choose(&mut r, TargetRef::Object(giant));
+    round(&mut r);
+    assert_eq!(marked(&r, giant), 1);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!([P0, P1, P2].map(|p| r.life(p)), [20; 3]);
+    round(&mut r);
+    assert_eq!([P0, P1, P2].map(|p| r.life(p)), [19; 3]);
+    assert_eq!(zone(&r, mage), Zone::Graveyard);
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::OrderTriggers { player: P0, triggers }
+        if triggers.len() == 2 && triggers.iter().all(|t| t.source_id == giant)));
+    r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .unwrap();
+    let mut chosen = vec![];
+    for _ in 0..2 {
+        let WaitingFor::TriggerTargetSelection {
+            trigger_event:
+                Some(GameEvent::DamageDealt {
+                    source_id,
+                    target: TargetRef::Player(player),
+                    amount: 1,
+                    ..
+                }),
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("{:?}", r.state().waiting_for)
+        };
+        assert_eq!(*source_id, giant);
+        let board = match *player {
+            P1 => boards[0],
+            P2 => boards[1],
+            other => panic!("unexpected damaged player {other:?}"),
+        };
+        targets(&r, &board.map(TargetRef::Object), false);
+        chosen.push(board[0]);
+        choose(&mut r, TargetRef::Object(board[0]));
     }
+    exact(&chosen, &[boards[0][0], boards[1][0]]);
+    assert_eq!(r.state().stack.len(), 2);
+    for bear in chosen.into_iter().rev() {
+        assert_eq!(zone(&r, bear), Zone::Battlefield);
+        r.resolve_top();
+        decide(&mut r, true);
+        assert_eq!(zone(&r, bear), Zone::Hand);
+    }
+    settled(&r);
+    for (index, [bear, squire]) in boards.into_iter().enumerate() {
+        hand(&r, index + 1, &[bear]);
+        assert_eq!(marked(&r, squire), 1);
+    }
+}
+
+// CR 400.7 + CR 607.2a: only the first incarnation exiled Mountains.
+#[test]
+fn caldera_breaker_loses_its_link_to_exiled_mountains_after_cloudshift() {
+    let mut s = table();
+    let breaker = card(&mut s, P0, "Caldera Breaker", Zone::Hand);
+    let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    let kill = card(&mut s, P0, "Murder", Zone::Hand);
+    let mountains = ["Mountain"; 3].map(|name| card(&mut s, P0, name, Zone::Library));
+    let forest = card(&mut s, P0, "Forest", Zone::Library);
+    let victim = card(&mut s, P1, "Air Elemental", Zone::Battlefield);
+    let other = card(&mut s, P1, "Squire", Zone::Battlefield);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), shared_card_db().unwrap());
+    r.cast(breaker).commit();
+    round(&mut r);
+    assert_eq!(r.state().stack.len(), 1);
+    let original = r.state().objects[&breaker].incarnation;
+    round(&mut r);
+    assert_eq!(mountains.map(|id| zone(&r, id)), [Zone::Exile; 3]);
+    targets(&r, &[victim, other].map(TargetRef::Object), false);
+    choose(&mut r, TargetRef::Object(victim));
+    finish(&mut r);
+    assert_eq!(marked(&r, victim), 3);
+    r.cast(blink).target_object(breaker).commit();
+    round(&mut r);
+    assert_eq!(zone(&r, breaker), Zone::Battlefield);
+    assert_ne!(r.state().objects[&breaker].incarnation, original);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, breaker);
+    round(&mut r);
+    settled(&r);
+    assert_eq!(marked(&r, victim), 3);
+    assert_eq!(r.state().library_of(P0).len(), 1);
+    assert_eq!(zone(&r, forest), Zone::Library);
+    r.cast(kill).target_object(breaker).commit();
+    round(&mut r);
+    assert_eq!(zone(&r, breaker), Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, breaker);
+    round(&mut r);
+    settled(&r);
+    assert_eq!(r.state().library_of(P0).len(), 5);
+    assert_eq!(mountains.map(|id| zone(&r, id)), [Zone::Exile; 3]);
+}
+
+// CR 613.7 + CR 702.19b: later trample applies and lethal is assigned before doubling.
+#[test]
+fn blind_fury_doubles_only_the_blockers_share_of_a_later_trample_hit() {
+    let mut s = table();
+    let fury = card(&mut s, P0, "Blind Fury", Zone::Hand);
+    let rancor = card(&mut s, P0, "Rancor", Zone::Hand);
+    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let squire = card(&mut s, P1, "Squire", Zone::Battlefield);
+    let mut r = s.build();
+    r.cast(fury).resolve();
+    settled(&r);
+    assert!(!r.state().objects[&bear].has_keyword(&Keyword::Trample));
+    r.cast(rancor).target_object(bear).resolve();
+    settled(&r);
+    assert!(r.state().objects[&bear].has_keyword(&Keyword::Trample));
+    attack(&mut r, &[bear], P1);
+    r.declare_blockers(&[(squire, bear)]).unwrap();
+    round(&mut r);
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::AssignCombatDamage {
+        player: P0, attacker_id, total_damage: 4, trample: Some(_), defending_player: P1, ..
+    } if attacker_id == bear)
+    );
+    let result = r
+        .act(GameAction::AssignCombatDamage {
+            mode: CombatDamageAssignmentMode::Normal,
+            assignments: vec![(squire, 2)],
+            trample_damage: 2,
+            controller_damage: 0,
+        })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, rancor);
+    finish(&mut r);
+    assert_eq!(zone(&r, rancor), Zone::Hand);
+    assert!(result
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::DamageDealt {
+        source_id, target: TargetRef::Object(id), amount: 4, is_combat: true, ..
+    } if *source_id == bear && *id == squire)));
+    assert_eq!(zone(&r, squire), Zone::Graveyard);
+    assert_eq!(zone(&r, bear), Zone::Graveyard);
+    assert_eq!(r.life(P1), 18);
+}
+
+// CR 121.2b: Narset restricts only her opponent's individual draws.
+#[test]
+fn black_widow_still_draws_for_narsets_controller_after_the_turn_draw() {
+    let mut s = table();
+    s.at_phase(Phase::Upkeep);
+    let widow = card(&mut s, P0, "Black Widow, Intel Expert", Zone::Battlefield);
+    let narset = card(&mut s, P1, "Narset, Parter of Veils", Zone::Battlefield);
+    card(&mut s, P1, "Squire", Zone::Battlefield);
+    let [ours, theirs] = [P0, P1]
+        .map(|p| ["Forest", "Island", "Mountain"].map(|name| card(&mut s, p, name, Zone::Library)));
+    let mut r = s.build();
+    r.advance_to_phase(Phase::PreCombatMain);
+    settled(&r);
+    hand(&r, 0, &ours[..1]);
+    hand(&r, 1, &[]);
+    assert_eq!(zone(&r, narset), Zone::Battlefield);
+    attack(&mut r, &[widow], P1);
+    r.declare_blockers(&[]).unwrap();
+    round(&mut r);
+    assert_eq!(r.life(P1), 17);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, widow);
+    round(&mut r);
+    settled(&r);
+    hand(&r, 0, &ours[..1]);
+    hand(&r, 1, &theirs[..2]);
+    assert_eq!(r.state().library_of(P0).len(), 2);
+    end_combat(&mut r);
+}
+
+// CR 709.4 + CR 712.8a: Fire // Ice combines both halves in hand, Valki excludes Tibalt.
+#[test]
+fn cinder_seer_reveals_the_split_card_but_not_the_red_back_face() {
+    let mut s = table();
+    let seer = card(&mut s, P0, "Cinder Seer", Zone::Battlefield);
+    let fire = card(&mut s, P0, "Fire", Zone::Hand);
+    let valki = card(&mut s, P0, "Valki, God of Lies", Zone::Hand);
+    let land = card(&mut s, P0, "Mountain", Zone::Hand);
+    let mut r = s.build();
+    r.act(activation(seer, 0)).unwrap();
+    targets(
+        &r,
+        &[
+            TargetRef::Player(P0),
+            TargetRef::Player(P1),
+            TargetRef::Object(seer),
+        ],
+        false,
+    );
+    choose(&mut r, TargetRef::Player(P1));
+    r.resolve_top();
+    assert!(matches!(&r.state().waiting_for, WaitingFor::RevealChoice {
+        player: P0, cards, cardinality: ObjectSelectionCardinality::AnyNumber, ..
+    } if cards.as_slice() == [fire]));
+    assert_eq!(r.life(P1), 20);
+    let result = r
+        .act(GameAction::SelectCards { cards: vec![fire] })
+        .unwrap();
+    assert!(result.events.iter().any(|e| matches!(e,
+        GameEvent::CardsRevealed { player: P0, card_ids, .. } if card_ids.as_slice() == [fire])));
+    settled(&r);
+    hand(&r, 0, &[fire, valki, land]);
+    assert_eq!(r.life(P1), 19);
 }

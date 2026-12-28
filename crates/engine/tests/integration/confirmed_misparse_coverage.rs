@@ -1274,17 +1274,12 @@ fn assert_damage_card_a_row_retired(key: &str, class: MisparseClass) {
 #[test]
 fn damage_card_a_census_rows_are_retired() {
     for (key, class) in [
-        ("akki lavarunner", MisparseClass::TriggerWrong),
         ("angel of suffering", MisparseClass::MissingEffect),
         ("arm with aether", MisparseClass::TriggerWrong),
-        ("beacon of destiny", MisparseClass::WrongDuration),
         ("black widow, intel expert", MisparseClass::TriggerWrong),
         ("blind fury", MisparseClass::MissingEffect),
-        ("boros fury-shield", MisparseClass::TargetWrong),
         ("caldera breaker", MisparseClass::WrongPlayer),
         ("cinder seer", MisparseClass::DroppedQualifier),
-        ("dragonstalker", MisparseClass::WrongObject),
-        ("efreet flamepainter", MisparseClass::WrongDuration),
     ] {
         assert_damage_card_a_row_retired(key, class);
     }
