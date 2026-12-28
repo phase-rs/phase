@@ -46308,6 +46308,10 @@ pub struct PostReplacementDrain {
     /// draws cards".
     pub event_source: Option<crate::types::identifiers::ObjectId>,
 
+    /// CR 400.7 + CR 608.2h: the incarnation of `event_source` that would have dealt the damage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_source_incarnation: Option<u64>,
+
     /// CR 615.5: target of the prevented event itself, for
     /// `TargetFilter::PostReplacementDamageTarget`.
     pub event_target: Option<crate::types::ability::TargetRef>,
@@ -46491,6 +46495,7 @@ impl PostReplacementDrain {
             source: None,
             applied: HashSet::new(),
             event_source: None,
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
             damage_offered: None,
@@ -46510,6 +46515,7 @@ impl PostReplacementDrain {
             source: None,
             applied: HashSet::new(),
             event_source: None,
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
             damage_offered: None,
@@ -55560,6 +55566,14 @@ impl GameState {
         self.active_post_replacement_drains()?
             .resident()
             .and_then(|drain| drain.event_source)
+    }
+
+    /// CR 400.7 + CR 608.2h: the incarnation of [`Self::post_replacement_event_source`] that
+    /// would have dealt the damage.
+    pub fn post_replacement_event_source_incarnation(&self) -> Option<u64> {
+        self.active_post_replacement_drains()?
+            .resident()
+            .and_then(|drain| drain.event_source_incarnation)
     }
 
     /// CR 615.5: the resident drain's prevented-event target.

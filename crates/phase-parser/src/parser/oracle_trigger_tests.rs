@@ -55141,6 +55141,251 @@ fn trailing_shares_quality_condition_is_not_hoisted() {
     assert!(format!("{:?}", defs[0].execute).contains("LastRevealed"));
 }
 
+/// The object references of a card's first trigger's effect chain, in AST order
+/// (`target`, `affected`, `damage_source`), for a card that parses in full.
+fn first_trigger_referents(name: &str, core_type: &str, text: &str) -> Vec<String> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map {
+                    if ["target", "affected", "damage_source"].contains(&key.as_str()) {
+                        // A tagged filter, or a bare enum such as `damage_source`.
+                        let kind = inner.get("type").unwrap_or(inner);
+                        if let Some(kind) = kind.as_str() {
+                            out.push(format!("{key}={kind}"));
+                        }
+                    }
+                    walk(inner, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let trigger = parsed.triggers.first().expect("a trigger");
+    let body = trigger.execute.as_deref().expect("a trigger body");
+    let value = serde_json::to_value(body).unwrap();
+    assert!(
+        !value.to_string().contains("\"Unimplemented\""),
+        "{name}: {value}"
+    );
+    let mut out = Vec::new();
+    walk(&value, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn pronoun_names_the_source_the_condition_names_after_the_event_object() {
+    const HEROIC: &str = "Heroic \u{2014} Whenever you cast a spell that targets this creature, put a +1/+1 counter on it.";
+    for (name, core_type, text, expected) in [
+        ("Fabled Hero", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Lagonna-Band Trailblazer", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Sage of Hours", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Bloodcrazed Hoplite", "Creature", HEROIC, vec!["target=SelfRef"]),
+        (
+            "Vamping Vampire",
+            "Creature",
+            "Whenever you cast a spell while this card is exiled, put a stall counter on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Romulan Bird-of-Prey",
+            "Artifact",
+            "Whenever you cast a noncreature spell, if this Spacecraft isn't a creature, put two charge counters on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Legolas, Counter of Kills",
+            "Creature",
+            "Whenever you scry, if Legolas is tapped, you may untap it. Do this only once each turn.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Opal Titan",
+            "Enchantment",
+            "When an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 4/4 Giant creature with protection from each of that spell's colors.",
+            vec!["affected=SelfRef"],
+        ),
+        (
+            "Lurking Skirge",
+            "Enchantment",
+            "When a creature is put into an opponent's graveyard from the battlefield, if this permanent is an enchantment, it becomes a 3/2 Phyrexian Imp creature with flying.",
+            vec!["affected=SelfRef"],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+
+    let stag = parse_oracle_text(
+        "Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.\nWhenever you play a land, if this permanent is a creature, it becomes an enchantment.",
+        "Hidden Stag",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert_eq!(stag.triggers.len(), 2);
+    for trigger in &stag.triggers {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = trigger.execute.as_deref().unwrap().effect.as_ref()
+        else {
+            panic!("expected an animation, got {trigger:?}");
+        };
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+    }
+}
+
+#[test]
+fn pronoun_still_names_the_event_object_where_the_card_means_it() {
+    for (name, core_type, text, expected) in [
+        (
+            "Lucky Clover",
+            "Artifact",
+            "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Fury Storm",
+            "Instant",
+            "When you cast this spell, copy it for each time you've cast your commander from the command zone this game. You may choose new targets for the copies.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Kalamax, the Stormsire",
+            "Creature",
+            "Whenever you cast your first instant spell each turn, if Kalamax is tapped, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Taigam, Ojutai Master",
+            "Creature",
+            "Whenever you cast an instant or sorcery spell from your hand, if Taigam attacked this turn, that spell gains rebound.",
+            vec!["affected=ParentTarget", "target=TriggeringSource"],
+        ),
+        (
+            "Fire Lord Azula",
+            "Creature",
+            "Whenever you cast a spell while Fire Lord Azula is attacking, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Speedball, New Warrior",
+            "Creature",
+            "Whenever a player casts a spell that targets Speedball, he gets +2/+2 until end of turn. You may choose new targets for that spell.",
+            vec!["target=SelfRef", "target=TriggeringSource"],
+        ),
+        (
+            "Barbflare Gremlin",
+            "Creature",
+            "Whenever a player taps a land for mana, if this creature is tapped, that player adds one mana of any type that land produced. Then that land deals 1 damage to that player.",
+            vec!["damage_source=TriggeringSource", "target=TriggeringPlayer"],
+        ),
+        (
+            "Dread Slaver",
+            "Creature",
+            "Whenever a creature dealt damage by this creature this turn dies, return it to the battlefield under your control. That creature is a black Zombie in addition to its other colors and types.",
+            vec![
+                "affected=ParentTarget",
+                "target=TriggeringSource",
+                "target=TriggeringSource",
+            ],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+// CR 205.1a + #9648: an animation here keeps the Enchantment type it should
+// replace, so these bodies keep their old binding until it does not.
+#[test]
+fn animations_that_would_repeat_on_a_kept_enchantment_type_are_held_back() {
+    // A size read from the cast spell would be reset by every later spell.
+    let sentry = "When an opponent casts a spell, if this permanent is an enchantment, it becomes an Illusion creature with power and toughness each equal to that spell's mana value.";
+    assert_eq!(
+        first_trigger_referents("Veiled Sentry", "Enchantment", sentry),
+        vec!["affected=TriggeringSource"],
+    );
+    let parsed = parse_oracle_text(sentry, "Veiled Sentry", &[], &["Enchantment".into()], &[]);
+    let body = format!("{:?}", parsed.triggers[0].execute);
+    assert!(body.contains("SetPowerDynamic"), "{body}");
+    assert!(body.contains("EventSource"), "{body}");
+
+    // CR 603.8: a state trigger would fire again without end.
+    for (name, text) in [
+        ("Hidden Predators", "When an opponent controls a creature with power 4 or greater, if this permanent is an enchantment, it becomes a 4/4 Beast creature."),
+        ("Lurking Jackals", "When an opponent has 10 or less life, if this permanent is an enchantment, it becomes a 3/2 Jackal creature."),
+        ("Opal Avenger", "When you have 10 or less life, if this permanent is an enchantment, it becomes a 3/5 Soldier creature."),
+        ("Veiled Crocodile", "When a player has no cards in hand, if this permanent is an enchantment, it becomes a 4/4 Crocodile creature."),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, "Enchantment", text),
+            vec!["affected=TriggeringSource"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn condition_names_source_reads_source_leaves_only() {
+    let source_leaves = [
+        TriggerCondition::SourceMatchesFilter {
+            filter: TargetFilter::Any,
+        },
+        TriggerCondition::SourceIsTapped,
+        TriggerCondition::SourceInZone { zone: Zone::Exile },
+        TriggerCondition::SourceIsAttacking { player: None },
+        TriggerCondition::SourceIsTransformed,
+        TriggerCondition::SourceIsFaceUp,
+        TriggerCondition::SourceIsFaceDown,
+        TriggerCondition::SourceIsHarnessed,
+        TriggerCondition::SourceEnteredThisTurn,
+        TriggerCondition::SourceAttackedThisCombat,
+        TriggerCondition::SourceBlockedThisCombat,
+    ];
+    for leaf in source_leaves {
+        let nested = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Or {
+                    conditions: vec![TriggerCondition::Not {
+                        condition: Box::new(TriggerCondition::EventTime {
+                            condition: Box::new(leaf.clone()),
+                        }),
+                    }],
+                },
+            ],
+        };
+        assert!(condition_names_source(&leaf), "{leaf:?}");
+        assert!(condition_names_source(&nested), "{nested:?}");
+    }
+    // These mention the source but describe the event's object.
+    for leaf in [
+        TriggerCondition::DealtDamageBySourceThisTurn,
+        TriggerCondition::DealtDamageThisTurnBySource {
+            source: TargetFilter::SelfRef,
+        },
+        TriggerCondition::PlacedByAbilitySource,
+        TriggerCondition::LostLife,
+    ] {
+        assert!(!condition_names_source(&leaf), "{leaf:?}");
+    }
+}
+
 /// The root and the move of a trigger whose controller picks one of its event's
 /// objects, or `None` for any other body.
 fn event_batch_pick(def: &TriggerDefinition) -> Option<(Zone, &AbilityDefinition)> {
