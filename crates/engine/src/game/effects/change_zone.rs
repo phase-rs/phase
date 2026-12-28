@@ -1155,24 +1155,6 @@ pub(super) fn publish_finalized_owner_library_subjects(
     objects: &[ObjectId],
 ) {
     let mut participants = super::prospective_subject_participants(state, ability, objects);
-    // CR 701.24d: even when the zone is empty, the owner must be a recorded
-    // participant so the terminal owner-library shuffle includes their
-    // (empty) library in the shuffle. `collect_filter_participants` does not
-    // add players for a bare `TargetFilter::Controller` target, so an empty
-    // zone would otherwise publish nobody and the owner's shuffle would be
-    // dropped.
-    if objects.is_empty() {
-        if let Effect::ChangeZoneAll {
-            destination: Zone::Library,
-            target,
-            ..
-        } = &ability.effect
-        {
-            if let Some(player) = change_zone_all_player_scope(state, ability, target) {
-                participants.push(player);
-            }
-        }
-    }
     // CR 701.24c + CR 400.3: a compound "this creature and target …" move can
     // resolve after the source has left. The source object is then absent from
     // the moved set, but its owner is still an affected owner and must be
