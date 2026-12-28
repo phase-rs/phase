@@ -555,7 +555,8 @@ enum ObjectLegDemand {
     /// other legs: the joint assignment reserves exactly the minimum. Once X is
     /// announced the leg is [`Self::Exactly`]. The activation overlap policy
     /// still fails closed when such a leg shares a candidate, since its prompt
-    /// isn't narrowed to a joint completion.
+    /// isn't narrowed to a joint completion. A "sacrifice all" leg also has a
+    /// minimum of zero: it takes whatever the other legs leave.
     ChosenAtLeast(usize),
     /// CR 701.59a: cards with total mana value at least this much (collect
     /// evidence). It takes no slot.
@@ -787,9 +788,10 @@ fn object_leg_demand_and_candidates(
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::AtLeast { count },
                 } => ObjectLegDemand::ChosenAtLeast(*count as usize),
-                SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
-                    ObjectLegDemand::Unmodeled
-                }
+                // CR 601.2h: costs can be paid in any order, so "sacrifice all"
+                // can be paid with whatever the other legs leave, even nothing.
+                SacrificeRequirement::All => ObjectLegDemand::ChosenAtLeast(0),
+                SacrificeRequirement::Aggregate { .. } => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
         }
@@ -3876,6 +3878,24 @@ mod tests {
             &[&one_or_more, &two],
             None
         ));
+        // Soulblast's "sacrifice all creatures you control" beside casualty takes
+        // the creatures the other sacrifice leaves, which may be none.
+        let all = sacrifice(SacrificeRequirement::All);
+        let three = sacrifice(SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count: 3 },
+        });
+        for (fixed, payable) in [(&one, true), (&two, true), (&three, false)] {
+            assert_eq!(
+                spell_costs_have_disjoint_object_assignment(
+                    &state,
+                    P0,
+                    source,
+                    &[&all, fixed],
+                    None
+                ),
+                payable
+            );
+        }
     }
 
     /// CR 118.3 + CR 601.2h + CR 701.59a: no printed spell pairs collect

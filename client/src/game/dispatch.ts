@@ -1,4 +1,4 @@
-import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, LocalMutationResult, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
+import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, LocalMutationResult, ObjectId, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
@@ -9,6 +9,7 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
@@ -343,6 +344,25 @@ const MAX_ANIMATED_BACKLOG = 4;
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
+}
+
+/** Bind surviving cues to the occurrences on the board this batch publishes. */
+function regeneratedObjects(events: readonly GameEvent[], state: GameState): RegenerationRingTarget[] {
+  const pending = new Set<ObjectId>();
+  for (const event of events) {
+    if (event.type === "Regenerated") {
+      pending.add(event.data.object_id);
+    } else if (event.type === "ZoneChanged" && event.data.from === "Battlefield" && event.data.to !== "Battlefield") {
+      // A later arrival can reuse the storage id. Only a fresh Regenerated can cue it.
+      pending.delete(event.data.object_id);
+    }
+  }
+  const targets: RegenerationRingTarget[] = [];
+  for (const objectId of pending) {
+    const object = state.objects[objectId];
+    if (object?.zone === "Battlefield") targets.push({ objectId, incarnation: object.incarnation ?? 0 });
+  }
+  return targets;
 }
 
 /**
@@ -924,7 +944,7 @@ async function runAction(
   let boardPresented = false;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
-  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean) => {
+  const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingTarget[]> => {
     boardPresented = true;
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
@@ -949,8 +969,8 @@ async function runAction(
 
     // 6. Normalize events into animation steps
     const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
-    const steps = skipPresentation
-      ? []
+    const normalized = skipPresentation
+      ? null
       : normalizeEvents(events, {
           pacingMultipliers,
           announcementState: newState,
@@ -961,6 +981,11 @@ async function runAction(
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
+    const steps = normalized ?? [];
+    // A stale reply's events are not this board's. A board the store already shows still wears its rings.
+    const pendingRegenerationRings = !normalized || result.stale
+      ? []
+      : regeneratedObjects(events, newState);
 
     // 7. Play animations through the Director, which owns the one clock. It
     //    applies speed × stack pressure once (so the snapshot cannot commit
@@ -991,6 +1016,7 @@ async function runAction(
       && targetsIllegalClearCount() === clears && lastSeq < snapshot.seq) {
       director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state: newState });
     }
+    return pendingRegenerationRings;
   };
   let publication: ReturnType<typeof watchLocalMutationPublication> | undefined;
   const finishTyped = async (completed: Extract<LocalMutationResult, { kind: "completed" }>, events: GameEvent[]): Promise<DispatchOutcome> => {
@@ -1010,7 +1036,12 @@ async function runAction(
     // A board the store published without this dispatch's presentation (a retried read).
     const shown = binding.delivered.get(completed)?.snapshot;
     if (shown && !boardPresented && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
-      await presentOwnBoard(events, shown, true);
+      const rings = await presentOwnBoard(events, shown, true);
+      // Rings only while the board the store published is still the one shown.
+      if (canPresentTyped() && useGameStore.getState().lastCommittedSeq === shown.seq) {
+        startRegenerationRings(rings, shown.seq);
+        commitPresentationTail(shown.seq);
+      }
     }
     if (canPresentTyped()) playGameOverStinger(events);
     else if (events.some((event) => event.type === "GameOver")) {
@@ -1244,7 +1275,7 @@ async function runAction(
   }
   if (!isDispatchContextCurrent(generation, session)) return lost();
 
-  await presentOwnBoard(events, snapshotResult, false);
+  const pendingRegenerationRings = await presentOwnBoard(events, snapshotResult, false);
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
   //
@@ -1258,12 +1289,15 @@ async function runAction(
   // (a remote update, an AI-loop advance),
   // THIS older pair is dropped rather than clobbering it.
   if (binding && receipt) {
+    const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
     if (canPresentTyped()) {
       publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
         result.delivery === undefined);
     }
     const outcome = await finishTyped(receipt, events);
-    if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq) {
+    if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq
+      && snapshotResult.seq > committedSeqBefore) {
+      startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       commitPresentationTail(snapshotResult.seq);
     } else discardPresentationTail(snapshotResult.seq);
     return outcome;
@@ -1289,6 +1323,7 @@ async function runAction(
         : result.delivery === "advanced"
           ? { status: "superseded", cause: "later-board" }
           : { status: "applied" };
+    const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
     // The disposition is recorded at the store's commit boundary, before any
     // subscriber hears of the new board, so work a subscriber starts on it
     // (even synchronously) cannot settle an accepted board as abandoned.
@@ -1311,8 +1346,12 @@ async function runAction(
       : decide({ status: "superseded", cause: "stale-commit" });
     // The legacy terminal audio follows the commit attempt, not its disposition.
     playGameOverStinger(events, newState);
-    if (committed) commitPresentationTail(snapshotResult.seq);
-    else discardPresentationTail(snapshotResult.seq);
+    if (committed) {
+      if (shown.status === "applied" && snapshotResult.seq > committedSeqBefore) {
+        startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
+      }
+      commitPresentationTail(snapshotResult.seq);
+    } else discardPresentationTail(snapshotResult.seq);
     return outcome;
   }
 }
@@ -1842,8 +1881,8 @@ async function processRemoteUpdateInner(
   // The store has not committed this update yet (step 5): its gameState is the
   // state before `events`, while `state` is the post-update snapshot.
   const { gameState: preEventState } = useGameStore.getState();
-  const steps = skipAnimation
-    ? []
+  const normalized = skipAnimation
+    ? null
     : normalizeEvents(events, {
         pacingMultipliers,
         announcementState: state,
@@ -1853,6 +1892,10 @@ async function processRemoteUpdateInner(
         skipBoardMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
+  const steps = normalized ?? [];
+  const pendingRegenerationRings = normalized
+    ? regeneratedObjects(events, state)
+    : [];
 
   // 4. Play animations through the Director (the one clock, paced by speed ×
   //    stack pressure on this remote path too). Trailing all-targets-illegal
@@ -1905,6 +1948,7 @@ async function processRemoteUpdateInner(
   }
   commitPresentationTail(snapshot.seq);
   if (!isCurrentDispatchGeneration(generation)) return;
+  if (snapshot.seq > committedSeqBefore) startRegenerationRings(pendingRegenerationRings, snapshot.seq);
 
   if (queued?.merged && !stale && !isDocumentHidden()) {
     // `runAction` already sounded this seat's own animated action. One it recorded

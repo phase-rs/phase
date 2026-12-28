@@ -1,11 +1,14 @@
 import { type Mesh, PerspectiveCamera, Scene, type ShaderMaterial, Texture, Vector3 } from "three";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
+import type { LandingSpec } from "../../../../animation/landingSpec.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS, boardFlightMs, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
 import {
   QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
   QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
@@ -37,6 +40,10 @@ import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
 const X = 7;
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
+afterEach(() => {
+  document.body.replaceChildren();
+  useGameStore.getState().reset();
+});
 
 const CARD_H = 88;
 const CARD_W = CARD_H * CARD_ASPECT;
@@ -66,6 +73,7 @@ function own(pose: CardPose): Aim {
 
 interface Harness {
   releases: FlightRelease[];
+  touchdowns: LandingSpec[];
   flight: ReturnType<typeof createCardFlight>;
   host: EffectHost;
   /** Runs one frame at `ms` and returns whether the flight still runs. */
@@ -90,6 +98,7 @@ function fly(
     board,
     tier = "full",
     onRelease,
+    onTouchdown,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
@@ -105,9 +114,11 @@ function fly(
     board?: CardFlightParams["board"];
     tier?: CardVfxTier;
     onRelease?: (reason: FlightRelease) => void;
+    onTouchdown?: (landing: LandingSpec) => void;
   },
 ): Harness {
   const releases: FlightRelease[] = [];
+  const touchdowns: LandingSpec[] = [];
   const effectHost = host();
   const flight = createCardFlight(effectHost, {
     objectId: X,
@@ -132,9 +143,14 @@ function fly(
       releases.push(reason);
       onRelease?.(reason);
     },
+    onTouchdown: (landing) => {
+      touchdowns.push(landing);
+      onTouchdown?.(landing);
+    },
   });
   return {
     releases,
+    touchdowns,
     flight,
     host: effectHost,
     frame: (ms) => flight.update(ms),
@@ -201,6 +217,176 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(harness.releases).toEqual(["land"]);
   expect(complete).toHaveBeenCalledTimes(1);
   harness.flight.dispose(true);
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it("fades a committed resolve-spell board flight to 0.7 scale with no press, touchdown or dust, releasing once at its duration", () => {
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Stack", to: "Graveyard", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-spell", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const duration = boardFlightMs("resolve-spell");
+  const mesh = card(harness.host);
+  harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  const quarter = 0.15625;
+  harness.frame(duration / 4);
+  expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(1 - quarter, 6);
+  expect(mesh.scale.x).toBeCloseTo((FROM.w + (TO.w - FROM.w) * quarter) * (1 - 0.3 * quarter), 4);
+  expect(mesh.scale.y).toBeCloseTo((FROM.h + (TO.h - FROM.h) * quarter) * (1 - 0.3 * quarter), 4);
+  harness.frame(duration / 2);
+  expect(harness.touchdowns).toEqual([]);
+  expect(harness.releases).toEqual([]);
+  expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.5, 6);
+  const w = FROM.w + (TO.w - FROM.w) * 0.5;
+  const h = FROM.h + (TO.h - FROM.h) * 0.5;
+  expect(mesh.scale.x).toBeCloseTo(w * 0.85, 4);
+  expect(mesh.scale.y).toBeCloseTo(h * 0.85, 4);
+  expect(harness.frame(duration - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(harness.frame(duration + 1)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(harness.touchdowns).toEqual([]);
+});
+
+it("flies a committed cast board flight on the smoothstep with its swell, no touchdown and one release at its duration", () => {
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Hand", to: "Stack", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "cast", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const duration = boardFlightMs("cast");
+  const mesh = card(harness.host);
+  harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  harness.frame(duration / 4);
+  expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625, 6);
+  harness.frame(duration / 2);
+  expect(harness.touchdowns).toEqual([]);
+  expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.5, 6);
+  expect(mesh.scale.x).toBeCloseTo((FROM.w + (TO.w - FROM.w) * 0.5) * 1.04, 4);
+  expect(mesh.scale.y).toBeCloseTo((FROM.h + (TO.h - FROM.h) * 0.5) * 1.04, 4);
+  expect(mesh.material.uniforms.uAlpha.value).toBe(1);
+  expect(harness.frame(duration - 1)).toBe(true);
+  expect(harness.frame(duration + 1)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(harness.touchdowns).toEqual([]);
+});
+
+it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, and not on an abort", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const resolve = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
+    },
+  );
+  resolve.frame(0);
+  resolve.frame(BOARD_LAND_MS - 1);
+  expect(resolve.touchdowns).toEqual([]);
+  resolve.frame(BOARD_LAND_MS);
+  expect(resolve.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  resolve.frame(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(resolve.touchdowns).toHaveLength(1);
+
+  const cast = fly(
+    { from: "Hand", to: "Stack", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "cast", complete: vi.fn(), signal: new AbortController().signal },
+    },
+  );
+  cast.frame(0);
+  cast.frame(CAST_FLIGHT_MS / 2);
+  cast.frame(CAST_FLIGHT_MS + BOARD_LAND_PRESS_MS);
+  expect(cast.touchdowns).toEqual([]);
+
+  const abort = new AbortController();
+  const aborted = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: abort.signal },
+    },
+  );
+  aborted.frame(0);
+  abort.abort();
+  aborted.frame(BOARD_LAND_MS);
+  expect(aborted.touchdowns).toEqual([]);
+});
+
+it("touches down once before releasing when a board flight's next frame skips the whole press", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const order: string[] = [];
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
+      onTouchdown: () => order.push("touchdown"),
+      onRelease: (reason) => order.push(reason),
+    },
+  );
+  harness.frame(0);
+  harness.frame(BOARD_LAND_MS - 1);
+  expect(order).toEqual([]);
+
+  // Past touchdown and the whole press in one jump: the touchdown must still
+  // be reported before the release ends the flight.
+  expect(harness.frame(BOARD_LAND_MS + BOARD_LAND_PRESS_MS + 1)).toBe(false);
+  expect(harness.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  expect(order).toEqual(["touchdown", "land"]);
+});
+
+it("paces a board landing's touchdown, press and release by the flight's pace", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const complete = vi.fn();
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      pace: 2,
+      board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },
+      onRelease: (reason) => {
+        if (reason === "land") complete();
+      },
+    },
+  );
+  const mesh = card(harness.host);
+  harness.frame(0);
+  // Half the paced 560 ms travel: no touchdown yet.
+  harness.frame(BOARD_LAND_MS);
+  expect(harness.touchdowns).toEqual([]);
+  // Touchdown at 280 ms × 2.
+  harness.frame(BOARD_LAND_MS * 2);
+  expect(harness.touchdowns).toEqual([{ power: 1.6, pressX: 1.04, pressY: 0.93, specks: 150, dust: true }]);
+  // Full press 30 ms × 2 after touchdown, against the 110 ms × 2 press.
+  harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_PEAK_MS * 2);
+  expect(mesh.scale.x).toBeCloseTo(TO.w * 1.04, 4);
+  expect(mesh.scale.y).toBeCloseTo(TO.h * 0.93, 4);
+  expect(harness.touchdowns).toHaveLength(1);
+  // The press runs to 560 + 110 × 2 = 780 ms.
+  expect(harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2 - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(complete).not.toHaveBeenCalled();
+  expect(harness.frame(BOARD_LAND_MS * 2 + BOARD_LAND_PRESS_MS * 2)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
   expect(complete).toHaveBeenCalledTimes(1);
 });
 

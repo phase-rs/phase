@@ -1091,6 +1091,9 @@ fn build_3p_onakke_oathkeeper_scenario(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker, second_attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![
             AttackTarget::Player(P1),
             AttackTarget::Planeswalker(protected),
@@ -1219,6 +1222,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1243,6 +1249,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1269,6 +1278,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1855,6 +1867,9 @@ fn build_3p_propaganda_scenario(propaganda_owner: PlayerId) -> (GameRunner, Obje
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P0), AttackTarget::Player(PlayerId(2))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2012,6 +2027,9 @@ fn park_3p_declare(runner: &mut GameRunner, attackers: &[ObjectId]) {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: attackers.to_vec(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2452,6 +2470,9 @@ fn valid_attack_targets_by_attacker_absent_is_none_present_empty_is_authoritativ
     let none_wf = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2476,6 +2497,9 @@ fn valid_attack_targets_by_attacker_absent_is_none_present_empty_is_authoritativ
     let empty_wf = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: Some(HashMap::new()),
         attacker_constraints: Default::default(),
@@ -2614,6 +2638,9 @@ fn multiple_goaders_score_independently() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(P1),
                 AttackTarget::Player(P2),
@@ -2700,6 +2727,9 @@ fn wide_goaded_coupled_board_declares_without_blowup() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: wide.clone(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -3063,6 +3093,9 @@ fn two_headed_giant_teammate_creature_can_attack_in_combined_declaration() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![own, teammate],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(P3)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
