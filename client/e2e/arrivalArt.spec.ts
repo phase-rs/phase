@@ -220,7 +220,7 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
   await page.evaluate(({ backend, objectId }) => {
     type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number }; rotation: { z: number };
       material: { uniforms: { uFrontCenter: { value: { y: number } } } } };
-    type Controller = { canvas?: HTMLCanvasElement; scene?: { flights: Map<number, { card: Mesh }> } };
+    type Controller = { canvas?: HTMLCanvasElement; scene?: { flights: Map<number, { card: Mesh; firstFrameDrawn: boolean }> } };
     type Hook = { memoizedState?: Controller; next?: Hook };
     type Fiber = { memoizedState?: Hook; return?: Fiber };
     const canvas = document.querySelector<HTMLCanvasElement>("[data-card-vfx-state=ready]");
@@ -270,8 +270,11 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
       const artNode = tile.querySelector("img[data-permanent-art]");
       const art = artNode?.getBoundingClientRect() ?? new DOMRect();
       const target = { x: art.x, y: art.y, w: art.width, h: art.height };
-      const mesh = flights?.flights.get(objectId)?.card;
-      if (mesh && canvas) {
+      const flight = flights?.flights.get(objectId);
+      // The scene registers the mesh before rAF gives it a pose. Its default
+      // position is the canvas origin, not a painted departure.
+      if (flight?.firstFrameDrawn && canvas) {
+        const mesh = flight.card;
         const origin = canvas.getBoundingClientRect();
         const w = mesh.scale.x, h = mesh.scale.y;
         return { released: false, sample: { art: target,
