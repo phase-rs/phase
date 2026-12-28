@@ -73,11 +73,11 @@
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
 //! A repetition returns the package's cards and the names of the seat's other nontoken permanents,
 //! with at least as many tokens and borrowed permanents, untapped permanents, counters on
-//! permanents, cards in each zone but the library, mana of each type, energy counters, and spells
-//! and abilities on the stack, so a loop that also taps lands is counted only once those are tapped.
-//! A run that uses up only something else, such as life, the library or the package's untapped
-//! cards, or that puts -1/-1 counters on the seat's creatures, is counted even though it cannot go
-//! on for ever.
+//! permanents, nontoken permanents without counters, cards in each zone but the library, mana of
+//! each type, energy counters, and spells and abilities on the stack, so a loop that also taps lands
+//! is counted only once those are tapped. A run that uses up only something else, such as life, the
+//! library or the package's untapped cards, or that puts -1/-1 counters on tokens or on creatures
+//! that already have a counter, is counted even though it cannot go on for ever.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
 
@@ -1690,6 +1690,9 @@ enum Supply {
     Temporary(String),
     Untapped(String),
     Counter(CounterType),
+    /// A nontoken permanent without counters: a counter can bar the next return, as Luminous
+    /// Broodmoth's flying counter does.
+    Bare(String),
     /// By name, because a drawn card refills a hand to the same size.
     Hand(String),
     /// Cards of the graveyard, exile or the command zone. Not by name, because a loop that mills
@@ -1740,7 +1743,11 @@ impl Snapshot {
                 if !object.tapped && !cards.contains(&object.name) {
                     supply(Supply::Untapped(name()), 1);
                 }
-                for (kind, count) in object.counters(Reader::Outside) {
+                let counters = object.counters(Reader::Outside);
+                if counters.is_empty() && !object.is_token {
+                    supply(Supply::Bare(name()), 1);
+                }
+                for (kind, count) in counters {
                     // A -1/-1 counter is spent by putting it on, not by taking it off.
                     if *kind != CounterType::Minus1Minus1 {
                         supply(Supply::Counter(kind.clone()), *count as usize);
@@ -4880,6 +4887,57 @@ mod tests {
                 script.altar(scourge);
             }
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Luminous Broodmoth returns each creature once, with a flying counter that bars a second time.
+        #[test]
+        fn creatures_returned_once_are_no_repetition() {
+            let package = ["Goblin Bombardment", "Luminous Broodmoth"];
+            let creatures = ["Memnite", "Grizzly Bears", "Llanowar Elves"];
+            let mut listed = package
+                .map(|card| (P0, card, Zone::Battlefield, 1))
+                .to_vec();
+            listed.extend(creatures.map(|card| (P0, card, Zone::Battlefield, 1)));
+            let state = board(2, LoopDetectionMode::Interactive, &listed);
+            let mut script = Script::new(state, &package);
+            let bombardment = named(&script.state, P0, "Goblin Bombardment");
+            for creature in creatures {
+                let fodder = permanent(&script.state, creature);
+                let shot = ability(&script.state, bombardment, "Sacrifice a creature");
+                let answers = [sacrifice(fodder), target(TargetRef::Player(P1))];
+                script.play(shot, &answers);
+                let returned = permanent(&script.state, creature);
+                let counters = script.state.objects[&returned].counters(Reader::Outside);
+                assert_eq!(counters.len(), 1, "reach guard: {creature}");
+            }
+            assert_eq!(script.life(P1), 17, "reach guard: three shots");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// The same with a package's own creatures.
+        #[test]
+        fn package_creatures_returned_once_are_no_repetition() {
+            let package = [
+                "Pitiless Plunderer",
+                "Reassembling Skeleton",
+                "Viscera Seer",
+                "Luminous Broodmoth",
+            ];
+            let listed = package.map(|card| (P0, card, Zone::Battlefield, 1));
+            let state = board(2, LoopDetectionMode::Interactive, &listed);
+            let mut script = Script::new(state, &package);
+            for creature in &package[..3] {
+                let seer = permanent(&script.state, "Viscera Seer");
+                let fodder = permanent(&script.state, creature);
+                script.act(ability(&script.state, seer, "Sacrifice a creature"));
+                script.play(sacrifice(fodder), &[]);
+                let returned = permanent(&script.state, creature);
+                let counters = script.state.objects[&returned].counters(Reader::Outside);
+                assert_eq!(counters.len(), 1, "reach guard: {creature}");
+            }
             assert_eq!(script.count(), 0);
             assert_eq!(script.violations(), []);
         }
