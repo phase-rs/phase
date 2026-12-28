@@ -287,6 +287,82 @@ pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
     walk(def, false);
 }
 
+/// The antecedent a chain of instructions has established so far.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Antecedent {
+    Unset,
+    Source,
+    Other,
+}
+
+/// "It", alone or beside its possessor as the acting player ("Its controller
+/// sacrifices it").
+fn names_parent_object(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::ParentTarget => true,
+        TargetFilter::And { filters } => {
+            filters.contains(&TargetFilter::ParentTarget)
+                && filters.iter().all(|leg| {
+                    *leg == TargetFilter::ParentTarget
+                        || matches!(leg, TargetFilter::Typed(typed)
+                            if typed.controller == Some(ControllerRef::ParentTargetController))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 603.7c: "This creature gets +1/+1 ... Sacrifice it at the
+/// beginning of the next end step." When every earlier instruction names only
+/// the source, the delayed payload's `ParentTarget` is the source. A delayed
+/// ability with no target and no event has nothing else to bind it to.
+///
+/// Any other instruction makes the antecedent `Other` for the rest of the chain,
+/// so a later grant to `SelfRef` cannot take it back (Anzrag's Rampage: "It
+/// gains haste. Return it ..." names the exiled card).
+///
+/// The caller skips printed triggers, whose event could be a second antecedent.
+/// The body of a delayed "whenever ... this turn" ability does reach here: its
+/// "it" is the event's object, which makes the antecedent `Other` (Consuming
+/// Rage).
+pub(super) fn bind_source_antecedent_in_delayed_payload(def: &mut AbilityDefinition) {
+    let mut antecedent = Antecedent::Unset;
+    let mut next = Some(def);
+    while let Some(node) = next {
+        match node.effect.as_mut() {
+            Effect::CreateDelayedTrigger {
+                condition:
+                    DelayedTriggerCondition::AtNextPhase { .. }
+                    | DelayedTriggerCondition::AtNextPhaseForPlayer { .. },
+                effect,
+                uses_tracked_set: false,
+            } if antecedent == Antecedent::Source => {
+                if let Some(target) = effect.effect.target_filter_mut() {
+                    if names_parent_object(target) {
+                        *target = TargetFilter::SelfRef;
+                    }
+                }
+            }
+            Effect::CreateDelayedTrigger { .. } => {}
+            effect => {
+                let names_source = matches!(
+                    effect,
+                    Effect::Pump {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ) || untargeted_grant_names_source(effect);
+                antecedent = if names_source && antecedent != Antecedent::Other {
+                    Antecedent::Source
+                } else {
+                    Antecedent::Other
+                };
+            }
+        }
+        next = node.sub_ability.as_deref_mut();
+    }
+}
+
 /// CR 608.2c: After a head that FREEZES a broadcast population, a chained
 /// "then untap them" continuation refers to that population (Lulu, Loyal
 /// Hollyphant; Jeskai Ascendancy, issue #6857). Phase-trigger bodies carry
@@ -844,6 +920,106 @@ mod self_ref_tap_anaphor_tests {
             panic!("chain must end in a tap, got {:?}", last.effect);
         };
         target.clone()
+    }
+
+    fn source_pump() -> Effect {
+        Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target: TargetFilter::SelfRef,
+        }
+    }
+
+    /// Run the delayed-payload patch over `head` followed by "sacrifice it at
+    /// the beginning of the next end step" and return the sacrifice's target.
+    fn patched_delayed_target(head: Vec<Effect>) -> TargetFilter {
+        patched_payload_target(head, TargetFilter::ParentTarget)
+    }
+
+    fn patched_payload_target(head: Vec<Effect>, sacrificed: TargetFilter) -> TargetFilter {
+        let payload = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Sacrifice {
+                target: sacrificed,
+                count: Default::default(),
+                min_count: 0,
+            },
+        );
+        let mut def = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(payload),
+                uses_tracked_set: false,
+            },
+        );
+        for effect in head.into_iter().rev() {
+            let mut parent = AbilityDefinition::new(AbilityKind::Activated, effect);
+            parent.sub_ability = Some(Box::new(def));
+            def = parent;
+        }
+        bind_source_antecedent_in_delayed_payload(&mut def);
+        let mut last = &def;
+        while let Some(sub) = last.sub_ability.as_deref() {
+            last = sub;
+        }
+        let Effect::CreateDelayedTrigger { effect, .. } = last.effect.as_ref() else {
+            panic!("chain must end in a delayed trigger, got {:?}", last.effect);
+        };
+        effect
+            .effect
+            .target_filter()
+            .expect("sacrifice has a target")
+            .clone()
+    }
+
+    // CR 608.2c: "Its controller sacrifices it" names the source through both legs;
+    // a leg that narrows by anything else is another object.
+    #[test]
+    fn delayed_payload_binds_a_possessor_who_acts_on_the_source() {
+        let sacrificed = |actor: ControllerRef| TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(TypedFilter::permanent().controller(actor)),
+            ],
+        };
+        assert_eq!(
+            patched_payload_target(
+                vec![source_pump()],
+                sacrificed(ControllerRef::ParentTargetController)
+            ),
+            TargetFilter::SelfRef
+        );
+        let other = sacrificed(ControllerRef::Opponent);
+        assert_eq!(
+            patched_payload_target(vec![source_pump()], other.clone()),
+            other
+        );
+    }
+
+    // CR 608.2c + CR 603.7c: only a source-only head binds the payload's "it".
+    #[test]
+    fn delayed_payload_binds_the_source_only_after_source_instructions() {
+        let grant_self = grant(&[TargetFilter::SelfRef], None);
+        for head in [
+            vec![source_pump()],
+            vec![grant_self.clone()],
+            vec![source_pump(), grant_self.clone()],
+        ] {
+            assert_eq!(patched_delayed_target(head), TargetFilter::SelfRef);
+        }
+        let destroy = Effect::Destroy {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            cant_regenerate: false,
+        };
+        for head in [
+            vec![],
+            vec![destroy.clone()],
+            vec![source_pump(), destroy.clone()],
+            vec![destroy, grant_self],
+        ] {
+            assert_eq!(patched_delayed_target(head), TargetFilter::ParentTarget);
+        }
     }
 
     #[test]
@@ -4650,6 +4826,29 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
     false
 }
 
+/// CR 113.10 + CR 602.1: True when a static's `SelfRef` is an EXPLICIT
+/// self-reference to the clause's own source rather than the bare-"it" anaphor
+/// [`sub_targets_moved_card`] looks for.
+///
+/// "<object> loses this ability" (CR 113.10 — "an effect that removes an ability
+/// will state that the object 'loses' that ability") names an ability printed on
+/// that object (CR 602.1). The card the parent instruction just moved has no such
+/// ability, so the clause does not anchor on it and its enclosing chain must not
+/// be stamped `forward_result`: that stamp rewrites a bare `SelfRef` to the moved
+/// object (`effects/mod.rs::bind_forwarded_generic_self_ref`) and re-sources the
+/// child there, which would silently apply the removal to the wrong permanent
+/// (Great Fang Chroniclers: "Conjure a card named Muraganda Petroglyphs onto the
+/// battlefield, then this creature loses this ability").
+///
+/// Asked PER STATIC, not per child: a sibling static in the same `GenericEffect`
+/// that genuinely does carry the bare-"it" anaphor still stamps the flag.
+fn static_names_its_own_printed_ability(static_def: &StaticDefinition) -> bool {
+    static_def
+        .modifications
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+}
+
 /// CR 400.7j + CR 608.2c: True when a sub-ability needs the just-moved
 /// object's forwarded referent, rather than the printed source's identity.
 ///
@@ -4661,6 +4860,9 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
 /// moved-card anaphor with embedded `SelfRef`; their specific binding rules
 /// handle that role separately from a primary source filter. Walk those
 /// operands, delayed-trigger bodies, and nested continuation/else links.
+///
+/// One `SelfRef` shape is EXCLUDED, per static — see
+/// [`static_names_its_own_printed_ability`].
 fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     if matches!(sub.effect.target_filter(), Some(TargetFilter::ParentTarget)) {
         return true;
@@ -4682,10 +4884,11 @@ fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     } = &*sub.effect
     {
         if static_abilities.iter().any(|s| {
-            matches!(
-                s.affected.as_ref(),
-                Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
-            )
+            !static_names_its_own_printed_ability(s)
+                && matches!(
+                    s.affected.as_ref(),
+                    Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
+                )
         }) {
             return true;
         }
@@ -16340,6 +16543,9 @@ fn apply_where_x_continuous_modification(
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -16509,6 +16715,9 @@ fn rebind_target_anaphor_continuous_modification(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }

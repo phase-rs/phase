@@ -1507,7 +1507,8 @@ fn completed_priority_recipient(state: &GameState) -> Option<PlayerId> {
 /// The zone-change occurrences a paused logical zone-change owner retains for
 /// its own final settlement (CR 603.2c: collected once, by that owner). Under a
 /// merged permanent's linked component child this includes the announcing owner
-/// beneath it (CR 730.3).
+/// beneath it (CR 730.3), and a `ChangeZone` owner counts beneath the prompt its
+/// own move raised.
 pub(crate) fn retained_logical_zone_events(state: &GameState) -> Vec<GameEvent> {
     state
         .resolution_stack
@@ -1714,8 +1715,9 @@ mod tests {
 
     fn minimal_pending_replacement(proposed: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -2021,6 +2023,7 @@ mod tests {
         // Guard 1: parked combat damage batch owns delayed triggers; pipeline must skip.
         let (mut combat_state, mut combat_events) = make_state(20);
         combat_state.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::new(),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,
@@ -2049,6 +2052,7 @@ mod tests {
         let (mut ended_state, mut ended_events) = make_state(21);
         ended_state.game_end = Some(GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         let wf = ended_state.waiting_for.clone();
         run_post_action_pipeline(&mut ended_state, &mut ended_events, &wf, true, false)

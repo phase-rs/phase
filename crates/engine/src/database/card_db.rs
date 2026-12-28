@@ -939,8 +939,10 @@ impl CardDatabase {
             .filter_map(|key| self.face_index.get(key).map(|face| (key.as_str(), face)))
     }
 
-    /// Coverage subtype lexicon: every subtype printed on a loaded face, the same
-    /// set `analyze_coverage` uses. Computed once per database and cached.
+    /// CR 205.3: Coverage subtype lexicon — every subtype printed on a loaded
+    /// face unioned with [`crate::game::coverage::default_valid_subtypes()`], the
+    /// same set `analyze_coverage` uses. Reads face headers only (types no face
+    /// on a lazily loaded database), computed once per database and cached.
     pub fn valid_subtypes(&self) -> &HashSet<String> {
         self.valid_subtypes
             .get_or_init(|| crate::game::coverage::collect_valid_subtypes(self))

@@ -25,7 +25,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::format::{FormatConfig, SideboardPolicy};
 use engine::types::game_state::{
-    GameEnd, GameState, LoopDetectionMode, PlayerDeckPool, WaitingFor,
+    GameEnd, GameEndCause, GameState, LoopDetectionMode, PlayerDeckPool, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -562,7 +562,13 @@ fn a_loop_crown_ends_player_control_and_reaches_sideboarding() {
         state.players[1].life > 0,
         "reach guard: the CR 732.2a crown ended it early, not a natural CR 704.5a death"
     );
-    assert_eq!(state.game_end, Some(GameEnd { winner: Some(P0) }));
+    assert_eq!(
+        state.game_end,
+        Some(GameEnd {
+            winner: Some(P0),
+            cause: GameEndCause::MandatoryLoop,
+        })
+    );
     let marked = state
         .unbounded_resources
         .get(&P0)

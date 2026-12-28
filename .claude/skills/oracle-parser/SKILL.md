@@ -698,7 +698,7 @@ Predicate hierarchy: `try_parse_subject_continuous_clause()` → `try_parse_subj
 | Matcher | Pattern | Effect |
 |---------|---------|--------|
 | `try_parse_damage_prevention_disabled()` | "damage can't be prevented" | GenericEffect + DamagePreventionDisabled |
-| `try_parse_still_a_type()` | "it's still a land" | GenericEffect + AddType |
+| `try_parse_still_a_type()` | "it's still a land" with no preceding instruction | GenericEffect + AddType on the source. After an animation, the effect-chain loop instead folds the types into that animation's static (`fold_retained_type_into_animation`); after any other instruction it is a named gap |
 | `try_parse_for_each_effect()` | "draw a card for each creature" | Numeric AST + for-each quantity |
 | `try_parse_equal_to_quantity_effect()` | "mill cards equal to hand size" | Effect with QuantityExpr |
 

@@ -294,6 +294,7 @@ mod tests {
         let events = vec![
             // damage to two distinct players (noncombat + combat paths).
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(9),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,

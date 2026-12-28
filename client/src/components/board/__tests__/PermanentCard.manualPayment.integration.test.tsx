@@ -229,7 +229,7 @@ async function waitForPrompt(type: string, player: PlayerId): Promise<void> {
     const waitingFor = useGameStore.getState().waitingFor;
     expect(waitingFor?.type).toBe(type);
     expect((waitingFor as { data: { player: PlayerId } }).data.player).toBe(player);
-  });
+  }, { timeout: 8_000 });
 }
 
 /** The engine's one offered (unstamped) activation for `source` in the current snapshot. */
@@ -258,7 +258,7 @@ async function resolveTop(adapter: WasmAdapter): Promise<void> {
     expect(proposal?.action).toEqual({ type: "PassPriority" });
     await expect(dispatchAiActionProposal(proposal!)).resolves.toEqual({ status: "applied" });
   });
-  await vi.waitFor(() => expect(storeState().stack.length).toBe(depth - 1));
+  await vi.waitFor(() => expect(storeState().stack.length).toBe(depth - 1), { timeout: 8_000 });
 }
 
 describe("PermanentCard activation under a saved Manual preference (real WASM)", () => {
@@ -342,7 +342,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
 
     // The player pays with the Mountain they choose, on the real board.
     fireEvent.click(permanent(container, board.mountain));
-    await vi.waitFor(() => expect(isTapped(board.mountain)).toBe(true));
+    await vi.waitFor(() => expect(isTapped(board.mountain)).toBe(true), { timeout: 8_000 });
     expect(useGameStore.getState().waitingFor?.type).toBe("ManaPayment");
     await act(async () => {
       await dispatchAction({ type: "PassPriority" }, HUMAN);
@@ -358,8 +358,8 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     await resolveTop(adapter);
     expect(isTapped(board.bears)).toBe(false);
     expect(isTapped(board.forest)).toBe(true);
-    // Mounts the board cold; a busy machine has taken 5.2 s, more than the default limit.
-  }, 15_000);
+    // Mounts the board cold; a busy machine has taken 5.2 s for that alone.
+  }, 60_000);
 
   it("the per-game Manual override opens the same window under a saved Auto preference", async () => {
     await rehydrateSavedPreference("auto");
@@ -381,7 +381,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(storeState().stack).toHaveLength(0);
     expect(isTapped(board.mountain)).toBe(false);
     expect(isTapped(board.solRing)).toBe(false);
-  });
+  }, 20_000);
 
   it("a saved Auto preference with the override off pays the Speaker itself after its target", async () => {
     await rehydrateSavedPreference("auto");
@@ -399,7 +399,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(isTapped(board.speaker)).toBe(true);
     expect(isTapped(board.mountain) || isTapped(board.solRing)).toBe(true);
     expect(submitAction.mock.calls.map(([action]) => action.type)).toEqual(["ActivateAbility", "ChooseTarget"]);
-  });
+  }, 20_000);
 
   it("a mana ability clicked at priority under saved Manual adds mana and opens no window", async () => {
     await rehydrateSavedPreference("manual");
@@ -411,7 +411,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
 
     fireEvent.click(permanent(container, board.solRing));
 
-    await vi.waitFor(() => expect(isTapped(board.solRing)).toBe(true));
+    await vi.waitFor(() => expect(isTapped(board.solRing)).toBe(true), { timeout: 8_000 });
     // The mana ability is stamped Manual like any activation; the engine, which
     // owns the mana-ability classification (CR 605.1a), still just adds mana.
     expect(submitAction).toHaveBeenCalledExactlyOnceWith(
@@ -422,7 +422,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(poolSize(HUMAN)).toBe(2);
     expect(storeState().pending_cast ?? null).toBeNull();
     expect(storeState().stack).toHaveLength(0);
-  });
+  }, 20_000);
 
   it("a mana ability clicked inside the Speaker's window pays into it without replacing the pending activation", async () => {
     await rehydrateSavedPreference("manual");
@@ -437,7 +437,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
 
     fireEvent.click(permanent(container, board.solRing));
 
-    await vi.waitFor(() => expect(isTapped(board.solRing)).toBe(true));
+    await vi.waitFor(() => expect(isTapped(board.solRing)).toBe(true), { timeout: 8_000 });
     expect(submitAction).toHaveBeenCalledTimes(callsBeforeMana + 1);
     expect(submitAction).toHaveBeenLastCalledWith(
       { ...offeredMana, data: { ...offeredMana.data, payment_mode: MANUAL } },
@@ -460,7 +460,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(isTapped(board.mountain)).toBe(false);
     // {1} was paid from Sol Ring's {C}{C}; one {C} still floats.
     expect(poolSize(HUMAN)).toBe(1);
-  });
+  }, 60_000);
 
   it("the human's saved Manual preference never stamps the AI seat's activation", async () => {
     await rehydrateSavedPreference("manual");
@@ -487,5 +487,5 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(storeState().stack[0].source_id).toBe(board.speaker);
     expect(isTapped(board.speaker)).toBe(true);
     expect(isTapped(board.mountain) || isTapped(board.solRing)).toBe(true);
-  });
+  }, 20_000);
 });

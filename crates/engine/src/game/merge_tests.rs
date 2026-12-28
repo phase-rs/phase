@@ -611,31 +611,16 @@ fn unrelated_target_context_is_not_a_departure_of_the_selected_survivor() {
 }
 
 /// CR 730.3c + CR 400.7e + CR 603.10a: a `TriggeringSource` reference finds the
-/// object a merged permanent became only when the trigger event is that
-/// referent's own departure from the battlefield. The same referent under an
-/// unrelated object's zone-change event is not a departure of it.
+/// object a merged permanent became from the trigger event's departure record,
+/// so it still finds the components after the survivor moves again.
 #[test]
-fn triggering_source_expands_only_for_the_referents_own_departure() {
-    let (mut state, host, rider, p0) = two_creatures();
+fn triggering_source_expands_from_the_recorded_departure() {
+    let (mut state, host, rider, _) = two_creatures();
     state.battlefield.retain(|&id| id != rider);
     let mut events = Vec::new();
     merge_object_onto(&mut state, rider, host, MergeSide::Top, &mut events);
-    let bystander = crate::game::zones::create_object(
-        &mut state,
-        crate::types::identifiers::CardId(9702),
-        p0,
-        "Bystander".to_string(),
-        Zone::Battlefield,
-    );
     let mut departure_events = Vec::new();
     crate::game::zones::move_to_zone(&mut state, host, Zone::Exile, &mut departure_events);
-    let mut unrelated_events = Vec::new();
-    crate::game::zones::move_to_zone(
-        &mut state,
-        bystander,
-        Zone::Graveyard,
-        &mut unrelated_events,
-    );
     let zone_change_of = |events: &[GameEvent], id: ObjectId| {
         events
             .iter()
@@ -644,18 +629,6 @@ fn triggering_source_expands_only_for_the_referents_own_departure() {
             .expect("the move publishes its zone change")
     };
     let ability = fresh_reference(host);
-
-    state.current_trigger_event = Some(zone_change_of(&unrelated_events, bystander));
-    assert_eq!(
-        expand_returned_merge_components(
-            &state,
-            &ability,
-            vec![host],
-            &TargetFilter::TriggeringSource
-        ),
-        vec![host],
-        "another object's departure is not evidence for this referent"
-    );
 
     state.current_trigger_event = Some(zone_change_of(&departure_events, host));
     assert_eq!(
@@ -667,6 +640,13 @@ fn triggering_source_expands_only_for_the_referents_own_departure() {
         ),
         vec![host, rider],
         "the referent's own battlefield departure finds every card it became"
+    );
+
+    crate::game::zones::move_to_zone(&mut state, host, Zone::Graveyard, &mut Vec::new());
+    assert_eq!(
+        expand_returned_merge_components(&state, &ability, vec![], &TargetFilter::TriggeringSource),
+        vec![rider],
+        "the recorded departure still finds the card the survivor left behind"
     );
 }
 

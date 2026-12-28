@@ -2804,7 +2804,7 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
-  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string }
+  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
       type: "PayKeywordCost";
       family:
@@ -2839,7 +2839,14 @@ export interface ChoiceSourceView {
   name: string;
 }
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
-export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
+export type ChoiceInstruction =
+  | { type: "Draw"; player: PlayerRef; count: number }
+  | { type: "GainLife"; player: PlayerRef; amount: number }
+  | { type: "UntapSource" }
+  | { type: "TransformSource" }
+  | { type: "CreateToken"; player: PlayerRef; count: number; kind: "Treasure" };
+export type LaterStep = Extract<ChoiceInstruction, { type: "Draw" }>;
+export type PaymentConsequence = { answer: AutoMayChoice; instruction: ChoiceInstruction };
 
 export interface ChoiceRulesText {
   before: string;
@@ -4529,12 +4536,13 @@ export type GameEvent =
   | { type: "GameOver"; data: { winner: PlayerId | null } }
   | { type: "ResolutionHalted"; data: { involved: ObjectId[] } }
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
-  | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
-  /** For display: `hits` is each source's share of `amount`, `is_combat` whether it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
-  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number }[]; is_combat?: boolean } }
+  | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number; damage_batch_id?: number } }
+  /** For display: `hits` is each source's share of `amount`, one entry per source and kind; its `ended` counts the portions this shield brought to 0 (0 = the rest is reported elsewhere). `is_combat` is whether all of it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
+  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: "Combat" | "Noncombat"; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
   // CR 707.10: a copy of a spell was put on the stack; it was not cast.
   | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
+  | { type: "EmblemCreated"; data: { player_id: PlayerId; object_id: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "ObjectIntensified"; data: { object_id: ObjectId; amount: number } }
@@ -4542,6 +4550,7 @@ export type GameEvent =
   | { type: "TokenCreated"; data: { object_id: ObjectId; name: string; source_id: ObjectId } }
   | { type: "CreatureDestroyed"; data: { object_id: ObjectId; source_id: ObjectId | null } }
   | { type: "PermanentSacrificed"; data: { object_id: ObjectId; player_id: PlayerId } }
+  | { type: "ControllerChanged"; data: { object_id: ObjectId; old_controller: PlayerId; new_controller: PlayerId } }
   | { type: "ArmyAmassed"; data: { object_id: ObjectId; source_id: ObjectId; controller: PlayerId } }
   | { type: "EffectResolved"; data: { kind: string; source_id: ObjectId } }
   // CR 701.22a: the engine records only public scry placement counts, never
@@ -4566,11 +4575,17 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 701.3a: an Aura, Equipment or Fortification became attached.
+  | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
+  // CR 701.3d: it came off; a move to another host reports both.
+  | { type: "Unattached"; data: { attachment_id: ObjectId; old_target: TargetRef } }
   | { type: "DayNightChanged"; data: { new_state: string; previous?: DayNight | null } }
   | { type: "TurnedFaceUp"; data: { object_id: ObjectId; incarnation?: number; zone?: Zone } }
   | { type: "TurnedFaceDown"; data: { object_id: ObjectId } }
   | { type: "CardsRevealed"; data: { player: PlayerId; card_ids?: ObjectId[]; card_names: string[] } }
   | { type: "Regenerated"; data: { object_id: ObjectId } }
+  | { type: "PermanentPhasedOut"; data: { object_id: ObjectId; indirect: boolean } }
+  | { type: "PermanentPhasedIn"; data: { object_id: ObjectId } }
   | {
       type: "CombatDamageDealtToPlayer";
       data: { player_id: PlayerId; source_amounts?: [ObjectId, number][]; total_damage: number };
@@ -6713,8 +6728,10 @@ export const AdapterErrorCode = {
    * string comparisons are unaffected.
    */
   ACTION_REJECTED: "ACTION_REJECTED",
-  /** The Action frame was definitely not handed to the WebSocket. */
+  /** The submission was definitely not sent. */
   ACTION_NOT_SENT: "ACTION_NOT_SENT",
+  /** The submission may have reached the authority, but no reply confirmed its outcome. */
+  ACTION_OUTCOME_UNKNOWN: "ACTION_OUTCOME_UNKNOWN",
   STALE_ACTION: "STALE_ACTION",
   /** The server refused one request; the connection stays open. */
   REQUEST_FAILED: "REQUEST_FAILED",

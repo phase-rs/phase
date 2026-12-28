@@ -1,6 +1,7 @@
 use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 
+use engine::game::combat::tapped_status_bars_block;
 use engine::game::commander::commander_tax;
 use engine::game::could_produce::decided_instead_production;
 use engine::game::filter::{matches_target_filter, FilterContext};
@@ -43,7 +44,7 @@ use super::stack_awareness::{
 pub(crate) const SINGLE_CARD_VALUE: f64 = 1.0;
 
 pub(crate) fn is_own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    engine::game::turn_control::turn_decision_maker(ctx.state) == ctx.ai_player
+    engine::game::turn_control::decides_turn(ctx.state, ctx.ai_player)
         && ctx.state.stack.is_empty()
         && matches!(
             ctx.state.phase,
@@ -112,16 +113,16 @@ pub(crate) fn visible_opponent_creature_value(state: &GameState, ai_player: Play
         .fold(0.0, f64::max)
 }
 
-/// Max value among untapped opponent creatures that could actually block.
+/// Max value among opponent creatures whose tapped status doesn't bar blocking.
 /// Use this instead of `visible_opponent_creature_value` when evaluating whether
-/// pre-combat removal "opens combat lanes" — tapped creatures can't block.
+/// pre-combat removal "opens combat lanes" — other tapped creatures can't block.
 pub(crate) fn untapped_opponent_blocker_value(state: &GameState, ai_player: PlayerId) -> f64 {
     state
         .battlefield
         .iter()
         .filter_map(|object_id| {
             let object = state.objects.get(object_id)?;
-            (!object.tapped)
+            (!tapped_status_bars_block(state, object))
                 .then(|| opponent_battlefield_creature_threat_value(state, ai_player, *object_id))
                 .flatten()
         })
@@ -381,14 +382,14 @@ pub(crate) fn battlefield_pressure_delta(state: &GameState, ai_player: PlayerId)
 pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> i32 {
     let opponents = players::opponents(state, ai_player);
 
-    // Collect AI's untapped creature IDs for blocking checks
+    // Collect the AI's creatures whose tapped status doesn't bar blocking
     let ai_blocker_ids: Vec<ObjectId> = state
         .battlefield
         .iter()
         .filter_map(|&id| {
             let obj = state.objects.get(&id)?;
             (obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature))
             .then_some(id)
         })
@@ -422,7 +423,7 @@ pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> 
     total
 }
 
-/// Whether any of ai_player's untapped creatures can legally block the given creature.
+/// Whether any of ai_player's creatures can legally block the given creature.
 /// Delegates to the precomputed `can_block_pair` for full blocking restriction checks.
 pub(crate) fn ai_can_block(
     state: &GameState,
@@ -433,7 +434,7 @@ pub(crate) fn ai_can_block(
     state.battlefield.iter().any(|&id| {
         state.objects.get(&id).is_some_and(|obj| {
             obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
                 && slices.can_block_pair(state, id, attacker_id)
         })

@@ -4218,8 +4218,9 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
     // it is excluded from the total instead. Unknown cards are surfaced to the
     // user separately, through `collect_unknown_cards`.
     let mut resolved_unique = 0usize;
-    // Same database-derived subtype lexicon `analyze_coverage` uses, so the
-    // deck verdict matches coverage-report for valid subtypes printed elsewhere.
+    // Same CR 205.3 + loaded-face subtype lexicon `analyze_coverage` uses, so
+    // the deck verdict matches coverage-report for both canonical CR 205.3
+    // subtypes and subtypes printed on loaded faces.
     let valid_subtypes = db.valid_subtypes();
 
     for (canonical, name) in &unique_names {
@@ -12920,18 +12921,34 @@ mod tests {
         );
     }
 
-    /// Deck coverage reads the database subtype lexicon, the same one the report
-    /// builds. Mishra's Factory "becomes a 2/2 Assembly-Worker artifact creature";
-    /// Assembly-Worker is a creature type (CR 205.3m) printed on no face of a
-    /// database holding only the Factory, so both the report and the deck flag
-    /// the animation. Loading Cogwork Assembler, an Assembly-Worker, clears the
-    /// gap in both (issue #9972).
+    /// Deck coverage reads the database subtype lexicon (`db.valid_subtypes()`),
+    /// the same CR 205.3 + loaded-face union `analyze_coverage` builds.
+    ///
+    /// 1. Mishra's Factory "becomes a 2/2 Assembly-Worker artifact creature":
+    ///    `Assembly-Worker` is a CR 205.3m creature type in
+    ///    `default_valid_subtypes()`, so a 1-card database holding only
+    ///    Mishra's Factory reports zero gaps in both report and deck verdict.
+    /// 2. To prove deck verdicts still read `db.valid_subtypes()` rather than
+    ///    `default_valid_subtypes()` alone, we test a synthetic face applying
+    ///    `AddSubtype { subtype: "Dominaria" }`. No printed card in
+    ///    `AtomicCards.json` applies `AddSubtype { subtype: "Dominaria" }`; the
+    ///    nearest printed cards are `Academy at Tolaria West` (`Plane — Dominaria`,
+    ///    present in the integration fixture) and `Mishra's Factory` (nearest
+    ///    printed animating card). Retaining the `face_headers()` union ensures
+    ///    CR 205.3n planar subtypes and newly printed subtypes work ahead of
+    ///    `oracle-subtypes.json` refreshes (issue #9972, #12553).
     #[test]
     fn deck_coverage_uses_database_subtype_lexicon() {
+        use crate::types::ability::{ContinuousModification, StaticDefinition};
+        use crate::types::card::CardFace;
+
         const FACTORY: &str = "Mishra's Factory";
-        const INVALID: &str = "ParserMisfire:InvalidSubtype(Assembly-Worker)";
+        const PLANE: &str = "Academy at Tolaria West";
+        const ADDER: &str = "Synthetic Dominaria Adder";
+        const INVALID_DOMINARIA: &str = "ParserMisfire:InvalidSubtype(Dominaria)";
+
         let shared = crate::test_support::shared_card_db();
-        let database = |names: &[&str]| {
+        let database = |names: &[&str], extra: Option<&CardFace>| {
             let mut cards = Map::new();
             for name in names {
                 let face = shared
@@ -12942,11 +12959,17 @@ mod tests {
                     serde_json::to_value(face).expect("printed face serializes"),
                 );
             }
+            if let Some(face) = extra {
+                cards.insert(
+                    face.name.to_lowercase(),
+                    serde_json::to_value(face).expect("extra face serializes"),
+                );
+            }
             CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap()
         };
-        let deck_gaps = |db: &CardDatabase| -> Vec<String> {
+        let deck_gaps = |db: &CardDatabase, card_name: &str| -> Vec<String> {
             let request = DeckCompatibilityRequest {
-                main_deck: vec![FACTORY.to_string()],
+                main_deck: vec![card_name.to_string()],
                 ..Default::default()
             };
             let coverage = evaluate_deck_compatibility(db, &request)
@@ -12956,33 +12979,63 @@ mod tests {
             coverage
                 .unsupported_cards
                 .into_iter()
-                .find(|card| card.name == FACTORY)
+                .find(|card| card.name == card_name)
                 .map(|card| card.gaps)
                 .unwrap_or_default()
         };
-        let report_gaps = |db: &CardDatabase| -> Vec<String> {
+        let report_gaps = |db: &CardDatabase, card_name: &str| -> Vec<String> {
             crate::game::coverage::analyze_coverage(db)
                 .cards
                 .into_iter()
-                .find(|card| card.card_name == FACTORY)
-                .expect("factory in report")
+                .find(|card| card.card_name == card_name)
+                .expect("card in report")
                 .gap_details
                 .into_iter()
                 .map(|gap| gap.handler)
                 .collect()
         };
 
-        // Reach guard: the default Oracle vocabulary lists Assembly-Worker, so a
-        // deck verdict built on it would pass the Factory alone.
+        // 1. CR 205.3m creature type in default_valid_subtypes() passes without
+        // needing an Assembly-Worker card in the database.
         assert!(crate::game::coverage::default_valid_subtypes().contains("Assembly-Worker"));
+        let factory_only = database(&[FACTORY], None);
+        assert!(report_gaps(&factory_only, FACTORY).is_empty());
+        assert!(deck_gaps(&factory_only, FACTORY).is_empty());
 
-        let factory_only = database(&[FACTORY]);
-        assert_eq!(report_gaps(&factory_only), vec![INVALID.to_string()]);
-        assert_eq!(deck_gaps(&factory_only), report_gaps(&factory_only));
+        // 2. Reach guard: CR 205.3n planar subtype "Dominaria" is absent from
+        // default_valid_subtypes(), so only db.valid_subtypes() (via loaded
+        // face headers) clears it when Academy at Tolaria West is present.
+        assert!(!crate::game::coverage::default_valid_subtypes().contains("Dominaria"));
+        let mut adder = CardFace {
+            name: ADDER.to_string(),
+            ..Default::default()
+        };
+        adder
+            .static_abilities
+            .push(StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::AddSubtype {
+                    subtype: "Dominaria".to_string(),
+                },
+            ]));
 
-        let with_worker = database(&[FACTORY, "Cogwork Assembler"]);
-        assert!(report_gaps(&with_worker).is_empty());
-        assert!(deck_gaps(&with_worker).is_empty());
+        let without_plane = database(&[], Some(&adder));
+        assert_eq!(
+            report_gaps(&without_plane, ADDER),
+            vec![INVALID_DOMINARIA.to_string()]
+        );
+        assert_eq!(
+            deck_gaps(&without_plane, ADDER),
+            vec![INVALID_DOMINARIA.to_string()]
+        );
+
+        let with_plane = database(&[PLANE], Some(&adder));
+        assert!(report_gaps(&with_plane, ADDER).is_empty());
+        assert!(deck_gaps(&with_plane, ADDER).is_empty());
+        assert_eq!(
+            crate::game::coverage::card_face_coverage(&adder).gap_handlers(),
+            vec![INVALID_DOMINARIA.to_string()],
+            "default-only coverage without the database lexicon still flags Dominaria"
+        );
     }
 
     /// A printed warning-only Scheme is unsupported for submitted-scheme

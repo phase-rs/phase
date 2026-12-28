@@ -42,9 +42,9 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoMayChoice, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, ManaChoice,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoMayChoice, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    ManaChoice, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -3682,7 +3682,10 @@ fn an_altar_period_taken_to_lethal_in_a_best_of_three_reaches_sideboarding() {
         let state = runner.state();
         assert_eq!(
             state.game_end,
-            Some(GameEnd { winner: Some(P0) }),
+            Some(GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::Rules,
+            }),
             "{payoff}"
         );
         assert_eq!(eliminated(state), [P1], "{payoff}");
@@ -5419,6 +5422,90 @@ fn a_counted_charger_period_keeps_the_defender_order_its_proposer_survives_longe
         WaitingFor::GameOver { winner: Some(P0) }
     );
     assert_eq!(lives(runner.state()), [1, 0, 0, 0]);
+}
+
+/// CR 732.2a: a charged defender run resumed at its stop holds the library record its run from
+/// the frame holds.
+#[test]
+fn a_charged_defender_run_resumed_at_its_stop_keeps_its_library_record() {
+    let db = shared_card_db().expect("card db");
+    let checks = engine::game::period_confirm::ResumedRunsChecked::enter();
+    let (runner, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        1,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[(P3, "Underworld Dreams", None)],
+        db,
+    );
+    assert!(
+        checks.checked() > 0,
+        "a charged candidate run resumes at a stop"
+    );
+    assert!(
+        checks.recorded() > 0,
+        "a resumed candidate run holds a library record"
+    );
+    let (count, winner, ..) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (6, Some(P0)));
+}
+
+/// CR 120.3a + CR 704.5a + CR 732.2a: the Charger period published from its defender walk is
+/// declared at the most repetitions its proposer survives, which leave it cards to draw.
+#[test]
+fn a_counted_charger_period_published_by_its_defender_declares_from_its_kept_run() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        2,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[],
+        db,
+    );
+    let state = runner.state();
+    assert_eq!(lives(state), [15, 20, 20, 20]);
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("an offer, got {:?}", state.waiting_for);
+    };
+    let signature = certificate.per_cycle.as_ref().expect("a stated repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-1));
+    assert_eq!(state.library_of(P0).len(), 24);
+    let (count, winner, _, declaration) = defender_offer_parts(state);
+    assert_eq!((count, winner), (3, None));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [(0, player(P1)), (1, player(P2))]
+    );
+    let declare = ai_declare(state);
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(lives(runner.state()), [3, 0, 10, 20]);
+    assert_eq!(runner.state().library_of(P0).len(), 21);
+
+    let (dreams, ..) = charger_defender_offer(
+        [19, 30, 20, 20],
+        2,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[(P3, "Underworld Dreams", None)],
+        db,
+    );
+    assert_eq!(defender_offer_parts(dreams.state()).0, 2);
+    assert!(matches!(
+        ai_declare(dreams.state()),
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(2),
+            ..
+        }
+    ));
 }
 
 /// CR 800.4a + CR 704.5i: five defenders at the first stop make a tree larger than the walk's
@@ -10099,6 +10186,44 @@ fn a_liliana_beside_altar_of_the_brood_is_offered_before_and_after_the_casters_l
 #[test]
 fn a_period_whose_cost_mills_is_counted_to_the_library() {
     let Some(db) = shared_card_db() else { return };
+    let mut runner = millikin_offer(db);
+    let state = runner.state();
+    let library = state.players[0].library.len();
+    let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("an offer: {:?}", latest_verdict(state));
+    };
+    assert!(library > 0, "reach: the offer's library holds cards");
+    assert_eq!(
+        schema.iteration_count,
+        IterationCount::Fixed(library as u32)
+    );
+    assert_eq!(schema.deliverable_capacity, library as u32);
+    assert!(
+        certificate.unbounded.is_empty(),
+        "{:?}",
+        certificate.unbounded
+    );
+    let counted = engine::game::perf_counters::period_batch_counters();
+    take(&mut runner, library as u32);
+    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
+    assert!(counted.applied > 0, "{counted:?}");
+    let state = runner.state();
+    assert_eq!(state.players[0].library.len(), 0);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "{}",
+        state.waiting_for.variant_name()
+    );
+}
+
+/// Millikin, Intruder Alarm, Gravecrawler, Walking Corpse and Phyrexian Altar with eight Swamps in
+/// each library, cycled to its first offer.
+fn millikin_offer(db: &CardDatabase) -> GameRunner {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
@@ -10138,38 +10263,68 @@ fn a_period_whose_cost_mills_is_counted_to_the_library() {
             }
         }
     }
-    let state = runner.state();
-    let library = state.players[0].library.len();
-    let WaitingFor::LoopShortcut {
-        schema,
-        certificate,
-        ..
-    } = &state.waiting_for
-    else {
-        panic!("an offer: {:?}", latest_verdict(state));
+    runner
+}
+
+/// The offer's counted signature, asserted `OneRepetition` with `P0`'s library moving by
+/// `library_delta`, P0 the turn player in its precombat main phase.
+fn assert_counted_draw_offer(state: &GameState, library_delta: i64) {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("an offer, got {:?}", state.waiting_for);
     };
-    assert!(library > 0, "reach: the offer's library holds cards");
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the counted offer states its first repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
     assert_eq!(
-        schema.iteration_count,
-        IterationCount::Fixed(library as u32)
+        signature.period.delta.library_delta.get(&P0),
+        Some(&library_delta)
     );
-    assert_eq!(schema.deliverable_capacity, library as u32);
-    assert!(
-        certificate.unbounded.is_empty(),
-        "{:?}",
-        certificate.unbounded
+    assert_eq!(
+        (state.phase, state.active_player),
+        (Phase::PreCombatMain, P0)
     );
-    let counted = engine::game::perf_counters::period_batch_counters();
-    take(&mut runner, library as u32);
-    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
-    assert!(counted.applied > 0, "{counted:?}");
-    let state = runner.state();
-    assert_eq!(state.players[0].library.len(), 0);
-    assert!(
-        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
-        "{}",
-        state.waiting_for.variant_name()
-    );
+}
+
+/// The AI's answers at the offer, asserted to be one declare beside the decline; that declare.
+fn ai_declare(state: &GameState) -> GameAction {
+    let actions = engine::ai_support::legal_actions(state);
+    let [declare @ GameAction::DeclareShortcut { .. }, GameAction::DeclineShortcut] =
+        actions.as_slice()
+    else {
+        panic!("one declare beside the decline, got {actions:?}");
+    };
+    declare.clone()
+}
+
+/// Dispatches `declare` with every opponent accepting.
+fn take_declared(runner: &mut GameRunner, declare: GameAction) {
+    act_events(runner, declare);
+    accept(runner);
+    assert!(!eliminated(runner.state()).contains(&P0));
+}
+
+/// CR 118.3 + CR 504.1 + CR 704.5b: a period whose cost mills a card is declared at the most
+/// repetitions after which the proposer keeps the card its next draw step takes, read from the
+/// counting replay's record, its closed-form repetitions included.
+#[test]
+fn a_counted_mill_whose_rest_is_applied_declares_the_count_that_keeps_its_next_draw() {
+    let db = shared_card_db().expect("card db");
+    let mut runner = millikin_offer(db);
+    assert_counted_draw_offer(runner.state(), -1);
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(7));
+    assert_eq!(runner.state().library_of(P0).len(), 7);
+    let declare = ai_declare(runner.state());
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(6),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(runner.state().library_of(P0).len(), 1);
 }
 
 /// CR 111.10a + CR 602.2: Temur Sabertooth ("{1}{G}: You may return another creature you control
@@ -20266,6 +20421,29 @@ fn a_syr_konrad_opposing_a_liliana_period_is_offered_what_its_hidden_cards_allow
     assert_eq!(lives(runner.state()), [13, 20], "the Swamps fire nothing");
 }
 
+/// CR 121.4 + CR 732.2a: every count the offer states leaves the proposer cards to draw, so its
+/// declare is the suggestion, read through the repetitions the counting replay applied.
+#[test]
+fn a_counted_mill_applied_in_its_middle_declares_its_suggestion() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, pair, _) = board_l(db, &[], &["Syr Konrad, the Grim"], &[]);
+    assert!(drive_board_l(&mut runner, pair));
+    assert_counted_draw_offer(runner.state(), -2);
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6));
+    assert_eq!(runner.state().library_of(P0).len(), 38);
+    let declare = ai_declare(runner.state());
+    assert!(matches!(
+        declare,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(6),
+            ..
+        }
+    ));
+    take_declared(&mut runner, declare);
+    assert_eq!(lives(runner.state())[0], 13);
+    assert_eq!(runner.state().library_of(P0).len(), 26);
+}
+
 /// Board L with three Zulaport Cutthroat under P0 at 40 life and Syr Konrad, the Grim under P1 at
 /// 21, P0's library holding `library`.
 fn zulaport_konrad_board(
@@ -21409,4 +21587,67 @@ fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces()
         trigger.one_shot = false;
     }
     assert!(!frames_certify(&lasting));
+}
+
+/// Passes and answers, targeting Basking Broodscale and accepting its "may", until the next
+/// priority after one more Eldrazi Spawn is made.
+fn broodscale_repetition(runner: &mut GameRunner, broodscale: ObjectId) -> GameState {
+    let spawns = |state: &GameState| {
+        tokens(state, P0)
+            .into_iter()
+            .filter(|id| state.objects[id].name != "Food")
+            .count()
+    };
+    let before = spawns(runner.state());
+    for _ in 0..40 {
+        let state = runner.state();
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } if spawns(state) > before => return state.clone(),
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            _ => answer(runner, &|action| {
+                2 * names(&[broodscale])(action)
+                    + i32::from(matches!(
+                        action,
+                        GameAction::DecideOptionalEffect { accept: true }
+                    ))
+            }),
+        }
+    }
+    panic!("no Eldrazi Spawn was made");
+}
+
+/// CR 732.2a: Rosie Cotton of South Lane's "Whenever you create a token, put a +1/+1 counter on
+/// target creature you control other than Rosie Cotton" on Basking Broodscale, whose "Whenever one
+/// or more +1/+1 counters are put on this creature, you may create a 0/1 colorless Eldrazi Spawn
+/// creature token" makes one Spawn a repetition, so its two pairs show the growth constant; pairs
+/// making one Spawn and then two do not, and the grown Spawn's refusal stands.
+#[test]
+fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
+    let Some(db) = shared_card_db() else { return };
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let broodscale = sc.add_real_card(P0, "Basking Broodscale", Zone::Battlefield, db);
+    let rosie = sc.add_real_card(P0, "Rosie Cotton of South Lane", Zone::Hand, db);
+    for _ in 0..3 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = sc.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    cast(&mut runner, rosie, vec![], CastPaymentMode::Auto);
+    let [s1, s2, s3, s4] = [(); 4].map(|_| broodscale_repetition(&mut runner, broodscale));
+    let constant = certify_object_growth_frames_for_tests([&s1, &s2, &s3], &[], P0);
+    assert_eq!(
+        constant,
+        ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]),
+        "one Spawn a repetition"
+    );
+    let ObjectGrowthVerdict::FodderGrowth([first, _]) =
+        certify_object_growth_frames_for_tests([&s1, &s2, &s4], &[], P0)
+    else {
+        panic!("a fodder verdict");
+    };
+    assert!(
+        first.contains(&FodderCoverRefusal::GrownNotInert),
+        "{first:?}"
+    );
 }

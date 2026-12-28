@@ -748,9 +748,11 @@ pub(crate) fn restore_pre_merge_tokenness_for_leave(state: &mut GameState, merge
 /// returns only the survivor and strands the other components in exile.
 ///
 /// Given the objects a *continuity* reference (`ParentTarget`,
-/// `TriggeringSource`, `ExiledBySource`) resolved to, append each survivor's
-/// co-departed sibling components that are still co-located in the same zone, in
-/// deterministic id order. The caller (the `ChangeZone` return loop, or
+/// `ExiledBySource`) resolved to, append each survivor's co-departed sibling
+/// components that are still co-located in the same zone, in deterministic id
+/// order. A trigger referent (`TriggeringSource`) instead expands from the
+/// trigger's recorded departure, so it finds the components even after the
+/// survivor has left their zone. The caller (the `ChangeZone` return loop, or
 /// `ChangeZoneAll`'s linked-exile return) then applies its move to the whole
 /// pile; the components return as separate, non-merged objects (CR 730.3 —
 /// merging is not re-established) and their back-links clear on battlefield
@@ -806,22 +808,19 @@ pub(crate) fn expand_returned_merge_components(
     ) {
         return expand_tracked_set_referents(state, ability, resolved, target_filter);
     }
-    if let (TargetFilter::TriggeringSource, Some(watched), Some(event)) = (
-        target_filter,
-        ability.context.delayed_watch_incarnation,
-        state.current_trigger_event.as_ref(),
-    ) {
-        if super::triggers::recorded_battlefield_departure_pin(event) == Some(watched) {
-            // CR 400.7e + CR 730.3c + CR 609.3: the pinned watcher's return
-            // follows each component even if the survivor has since moved.
-            let mut expanded = resolved;
-            for component in departed_identity_components(state, event, watched) {
+    if matches!(target_filter, TargetFilter::TriggeringSource) {
+        // CR 400.7e + CR 730.3c + CR 609.3: the trigger's recorded departure
+        // lists every card the merged permanent became, even after its top card
+        // has moved again.
+        let mut expanded = resolved;
+        if let Some(event) = state.current_trigger_event.as_ref() {
+            for component in departure_event_components(state, event) {
                 if !expanded.contains(&component) {
                     expanded.push(component);
                 }
             }
-            return expanded;
         }
+        return expanded;
     }
     let mut expanded = resolved.clone();
     for &survivor_id in &resolved {
@@ -970,14 +969,12 @@ fn is_terminal_shuffle_move(effect: &Effect) -> bool {
 ///   is exactly one past the incarnation announced for it (`target_pins`: an
 ///   earlier instruction of this resolution moved it). A pin or result for any
 ///   other object is not evidence for this one.
-/// * `TriggeringSource`: the trigger event is this referent's own departure
-///   from the battlefield.
 /// * `ExiledBySource` is formed by an earlier move in the chain and records a
 ///   departure.
 ///
-/// Tracked-set filters never reach this function:
-/// [`expand_tracked_set_referents`] answers them from the set's recorded
-/// departures.
+/// Tracked-set filters and `TriggeringSource` never reach this function:
+/// [`expand_tracked_set_referents`] and [`departure_event_components`] answer
+/// them from recorded departures.
 ///
 /// `SelfRef` is answered separately by [`recorded_departure_components`],
 /// which requires the trigger's own departure event.
@@ -1014,14 +1011,6 @@ fn referent_records_departure(
                 })
         }
         TargetFilter::ExiledBySource => true,
-        TargetFilter::TriggeringSource => matches!(
-            state.current_trigger_event.as_ref(),
-            Some(GameEvent::ZoneChanged {
-                object_id,
-                from: Some(Zone::Battlefield),
-                ..
-            }) if *object_id == referent
-        ),
         _ => false,
     }
 }

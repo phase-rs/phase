@@ -3463,6 +3463,18 @@ fn a_wither_fight_leg_paused_on_its_counters_completes_once() {
                     vec![11],
                     "{label}"
                 );
+                let batch_id = |index| match &events[index] {
+                    GameEvent::DamageDealt {
+                        damage_batch_id, ..
+                    } => *damage_batch_id.get(),
+                    _ => unreachable!("damage event index"),
+                };
+                let ripper_batch = batch_id(ripper_leg[0].0);
+                assert!(
+                    ripper_batch.is_some(),
+                    "{label}: the resumed hit has a batch"
+                );
+                assert_eq!(ripper_batch, batch_id(colossus_leg[0].0), "{label}");
                 if colossus_side == P0 {
                     assert!(
                         ripper_leg[0].0 < colossus_leg[0].0,

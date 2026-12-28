@@ -1403,6 +1403,46 @@ mod tests {
             false,
         ));
 
+        // CR 701.27a + CR 701.27c: copying characteristics does not
+        // supply a physical reverse to a single-faced permanent.
+        let values =
+            crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&prowler]);
+        for token in [false, true] {
+            let copy = with_face(&mut state, "Copy", Some(LayoutKind::Transform));
+            let object = state.objects.get_mut(&copy).unwrap();
+            object.is_token = token;
+            if !token {
+                object.back_face = None;
+            }
+            crate::game::printed_cards::apply_copiable_values(
+                object,
+                &values,
+                crate::types::ability::CopyEffectInstanceRef {
+                    continuous_effect_id: 1,
+                    modification_index: 0,
+                },
+            );
+            assert_eq!(object.name, values.name);
+            rows.push(("copied face", copy, token));
+        }
+
+        let flip = with_face(&mut state, "Flip", Some(LayoutKind::Flip));
+        rows.push(("flip alternative", flip, false));
+        let meld = with_face(&mut state, "Meld", Some(LayoutKind::Meld));
+        state.objects.get_mut(&meld).unwrap().merge_kind = Some(MergeKind::Meld);
+        rows.push(("melded permanent", meld, false));
+        let instant = with_face(&mut state, "Instant", Some(LayoutKind::Transform));
+        state
+            .objects
+            .get_mut(&instant)
+            .unwrap()
+            .back_face
+            .as_mut()
+            .unwrap()
+            .card_types
+            .core_types = vec![CoreType::Instant];
+        rows.push(("instant destination", instant, false));
+
         // (o) a Transform-layout stored face that is a sorcery.
         let sorcery_face = with_face(&mut state, "Sorcery Face", Some(LayoutKind::Transform));
         state

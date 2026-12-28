@@ -914,6 +914,250 @@ fn face_yourself_stale_census_row_is_retired() {
     assert!(after[FACE_YOURSELF_KEY].gap_details.is_empty());
 }
 
+/// A printed face that is not in the committed fixture, as MTGJSON states it.
+struct PrintedFace {
+    name: &'static str,
+    mana_cost: &'static str,
+    mana_value: f64,
+    colors: &'static [&'static str],
+    type_line: &'static str,
+    supertypes: &'static [&'static str],
+    types: &'static [&'static str],
+    subtypes: &'static [&'static str],
+    power_toughness: Option<(&'static str, &'static str)>,
+    layout: &'static str,
+    keywords: Option<&'static [&'static str]>,
+    text: &'static str,
+}
+
+/// Build the face through the production MTGJSON -> Oracle path from its verbatim
+/// Oracle text, printed characteristics and MTGJSON keyword names.
+fn printed_face(card: &PrintedFace) -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    let atomic = AtomicCard {
+        name: card.name.to_string(),
+        mana_cost: Some(card.mana_cost.to_string()),
+        colors: strings(card.colors),
+        color_identity: strings(card.colors),
+        power: card.power_toughness.map(|(power, _)| power.to_string()),
+        toughness: card
+            .power_toughness
+            .map(|(_, toughness)| toughness.to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(card.text.to_string()),
+        layout: card.layout.to_string(),
+        type_line: Some(card.type_line.to_string()),
+        types: strings(card.types),
+        subtypes: strings(card.subtypes),
+        supertypes: strings(card.supertypes),
+        keywords: card.keywords.map(strings),
+        side: None,
+        face_name: None,
+        mana_value: card.mana_value,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&atomic, None)
+}
+
+const RADHA_HEART_OF_KELD: PrintedFace = PrintedFace {
+    name: "Radha, Heart of Keld",
+    mana_cost: "{1}{R}{G}",
+    mana_value: 3.0,
+    colors: &["G", "R"],
+    type_line: "Legendary Creature — Elf Warrior",
+    supertypes: &["Legendary"],
+    types: &["Creature"],
+    subtypes: &["Elf", "Warrior"],
+    power_toughness: Some(("3", "3")),
+    layout: "normal",
+    keywords: None,
+    text: "During your turn, Radha has first strike.\nYou may look at the top card of your library any time, and you may play lands from the top of your library.\n{4}{R}{G}: Radha gets +X/+X until end of turn, where X is the number of lands you control.",
+};
+
+const CASE_OF_THE_LOCKED_HOTHOUSE: PrintedFace = PrintedFace {
+    name: "Case of the Locked Hothouse",
+    mana_cost: "{3}{G}",
+    mana_value: 4.0,
+    colors: &["G"],
+    type_line: "Enchantment — Case",
+    supertypes: &[],
+    types: &["Enchantment"],
+    subtypes: &["Case"],
+    power_toughness: None,
+    layout: "case",
+    keywords: Some(&["Solved"]),
+    text: "You may play an additional land on each of your turns.\nTo solve — You control seven or more lands. (If unsolved, solve at the beginning of your end step.)\nSolved — You may look at the top card of your library any time, and you may play lands and cast creature and enchantment spells from the top of your library.",
+};
+
+const CASE_OF_THE_LOST_WITNESS: PrintedFace = PrintedFace {
+    name: "Case of the Lost Witness",
+    mana_cost: "{1}{U}",
+    mana_value: 2.0,
+    colors: &["U"],
+    type_line: "Enchantment — Case",
+    supertypes: &[],
+    types: &["Enchantment"],
+    subtypes: &["Case"],
+    power_toughness: None,
+    layout: "case",
+    keywords: Some(&["Conjure", "Solved"]),
+    text: "When this Case enters, conjure four cards named Fblthp, the Lost into your library, then shuffle. Draw a card.\nTo solve — You control a legendary Homunculus.\nSolved — You may look at the top card of your library any time and you may play lands and cast spells from the top of your library.",
+};
+
+fn has_look_and_library_permission(face: &CardFace) -> bool {
+    let has =
+        |wanted: fn(&StaticMode) -> bool| face.static_abilities.iter().any(|s| wanted(&s.mode));
+    has(|mode| matches!(mode, StaticMode::MayLookAtTopOfLibrary { .. }))
+        && has(|mode| matches!(mode, StaticMode::TopOfLibraryCastPermission { .. }))
+}
+
+/// The `missing_effect` row of `card` (the dropped "and you may play ... from the
+/// top of your library." conjunct) is retired: the sentence lowers to the look
+/// static and the play permission, the committed registry leaves the exported
+/// face unmarked, and coverage reports it supported with no gap.
+fn assert_look_and_permission_row_retired(card: &PrintedFace) {
+    let key = card.name.to_lowercase();
+    let key = key.as_str();
+    let face = printed_face(card);
+    // Reach guard: the verdict below is on the parse that carries both permissions.
+    assert!(
+        has_look_and_library_permission(&face),
+        "{key}: {:?}",
+        face.static_abilities
+    );
+    let raw: Map<String, Value> = [(key.to_string(), serde_json::to_value(face).unwrap())]
+        .into_iter()
+        .collect();
+
+    let old = one_row(key, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[key].supported, "{key}");
+    assert_eq!(handlers(&before[key]), ["Misparse:missing_effect"], "{key}");
+
+    assert!(
+        ConfirmedMisparses::committed().get(key).is_none(),
+        "{key}: the row is deleted with the fix"
+    );
+    let committed = stamped_export(&marked, ConfirmedMisparses::committed());
+    let after = report(&database(&committed));
+    assert!(after[key].supported, "{key}: {:?}", after[key].gap_details);
+    assert!(after[key].gap_details.is_empty(), "{key}");
+}
+
+/// Radha, Heart of Keld: "You may look at the top card of your library any time,
+/// and you may play lands from the top of your library."
+/// Runtime witness: `top_of_library_look_and_play_permission.rs`.
+#[test]
+fn radha_heart_of_keld_census_row_is_retired() {
+    assert_look_and_permission_row_retired(&RADHA_HEART_OF_KELD);
+}
+
+/// Case of the Locked Hothouse and Case of the Lost Witness print the same sentence
+/// behind "Solved — ". Both permissions now parse, gated on the Case being solved
+/// (CR 702.169b), so the dropped conjunct their rows cited is gone. Each keeps a
+/// census row, restated to its "To solve" sentence: CR 719.3a reads "At the
+/// beginning of your end step, ...", and the synthesized solve trigger is not
+/// limited to its controller's end step. Coverage therefore keeps both faces
+/// unsupported, under that row and nothing else. Runtime witnesses for the Solved
+/// line: `top_of_library_look_and_play_permission.rs`
+/// (`case_of_the_locked_hothouse_grants_library_plays_only_once_solved`,
+/// `case_of_the_lost_witness_grants_library_plays_only_once_solved`).
+#[test]
+fn solved_look_and_permission_cases_keep_their_to_solve_rows() {
+    use engine::types::ability::StaticCondition;
+
+    for (card, to_solve) in [
+        (
+            &CASE_OF_THE_LOCKED_HOTHOUSE,
+            "To solve — You control seven or more lands.",
+        ),
+        (
+            &CASE_OF_THE_LOST_WITNESS,
+            "To solve — You control a legendary Homunculus.",
+        ),
+    ] {
+        let key = card.name.to_lowercase();
+        let key = key.as_str();
+        let face = printed_face(card);
+        // Reach guard: the Solved line lowers to both permissions, and the printed
+        // gate is on both.
+        assert!(
+            has_look_and_library_permission(&face),
+            "{key}: {:?}",
+            face.static_abilities
+        );
+        for static_ability in &face.static_abilities {
+            if matches!(
+                static_ability.mode,
+                StaticMode::MayLookAtTopOfLibrary { .. }
+                    | StaticMode::TopOfLibraryCastPermission { .. }
+            ) {
+                assert_eq!(
+                    static_ability.condition,
+                    Some(StaticCondition::SourceIsSolved),
+                    "{key}: {static_ability:?}"
+                );
+            }
+        }
+
+        // The row stays, citing the printed "To solve" clause.
+        let row = ConfirmedMisparses::committed()
+            .get(key)
+            .unwrap_or_else(|| panic!("{key}: the census row stays"));
+        assert_eq!(row.class, MisparseClass::TriggerWrong, "{key}");
+        assert_eq!(row.clauses, [to_solve], "{key}");
+        assert!(
+            card.text.contains(to_solve),
+            "{key}: the cited clause is printed Oracle text"
+        );
+
+        let raw: Map<String, Value> = [(key.to_string(), serde_json::to_value(face).unwrap())]
+            .into_iter()
+            .collect();
+
+        // Unmarked, the face has no gap: the Solved line leaves none of its own.
+        let unmarked = report(&database(&stamped_export(
+            &raw,
+            &ConfirmedMisparses::empty(),
+        )));
+        assert!(
+            unmarked[key].supported,
+            "{key}: {:?}",
+            unmarked[key].gap_details
+        );
+        assert!(unmarked[key].gap_details.is_empty(), "{key}");
+
+        // Under the committed registry the face is unsupported, by that row alone.
+        let committed = stamped_export(&raw, ConfirmedMisparses::committed());
+        let after = report(&database(&committed));
+        assert!(!after[key].supported, "{key}");
+        assert_eq!(handlers(&after[key]), ["Misparse:trigger_wrong"], "{key}");
+        assert_eq!(
+            after[key].gap_details[0].source_text.as_deref(),
+            Some(to_solve),
+            "{key}: the gap names the row's clause"
+        );
+    }
+}
+
 /// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
 /// Equipment, attach it to this creature.") is retired: both clauses now parse
 /// and behave per Oracle (`thieving_skydiver_kicked_steal`).
@@ -1346,7 +1590,7 @@ fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
 }
 
-fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
+fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     let committed = ConfirmedMisparses::committed();
     assert_eq!(
         committed.class_of(key),
@@ -1393,7 +1637,27 @@ fn counter_card_census_rows_are_retired() {
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
     ] {
-        assert_counter_card_row_retired(key, class);
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_cost_cards.rs`.
+#[test]
+fn cost_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bigger on the inside", MisparseClass::WrongDuration),
+        ("boommobile", MisparseClass::Other),
+        ("firecat blitz", MisparseClass::CostWrong),
+        ("gargantuan leech", MisparseClass::WrongZone),
+        ("immoral bargain", MisparseClass::CostWrong),
+        ("origin of thor", MisparseClass::TargetWrong),
+        ("panoptic projektor", MisparseClass::DroppedQualifier),
+        ("quicken", MisparseClass::WrongDuration),
+        ("storm, force of nature", MisparseClass::WrongDuration),
+        ("tardis", MisparseClass::WrongDuration),
+        ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
     }
 }
 

@@ -40,6 +40,7 @@ use crate::types::ability::{
 use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, PreventedHit};
+use crate::types::game_state::add_prevented_share;
 use crate::types::game_state::{
     CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
@@ -1071,6 +1072,8 @@ pub(crate) enum DamageRiderDrain {
 /// (`replaced_event_amount`; "that many", `PostReplacementDrain::event_amount`).
 struct ReplacedEventContext {
     source: Option<ObjectId>,
+    /// CR 400.7: the incarnation of `source` that would have dealt the damage.
+    source_incarnation: Option<u64>,
     target: Option<TargetRef>,
     amount: Option<u32>,
     damage_offered: Option<u32>,
@@ -1242,6 +1245,7 @@ fn mandatory_post_drain(
 ) -> PostReplacementDrain {
     let ReplacedEventContext {
         source: event_source,
+        source_incarnation: event_source_incarnation,
         target: event_target,
         amount: event_amount,
         damage_offered,
@@ -1251,6 +1255,7 @@ fn mandatory_post_drain(
         source: Some(source),
         applied,
         event_source,
+        event_source_incarnation,
         event_target,
         // CR 614.6 + CR 615.5: the amount this replacement replaced or prevented, latched as it
         // applied (`replaced_event_amount`).
@@ -1270,6 +1275,7 @@ fn mandatory_post_drain(
         controller,
         enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
+        interrupted_draw: None,
     }
 }
 
@@ -1541,6 +1547,7 @@ pub(crate) fn departed_choice_sits_in_surviving_work(
     }
     let surviving_draw = state
         .active_multi_draw_frame()
+        .or_else(|| state.resolution_stack.interrupted_draw())
         .is_some_and(|frame| frame.draw_sequences.has_sequence_outside(leaving));
     match &state.resolving_stack_entry {
         // CR 109.4 + CR 112.2: a stolen spell is its new controller's, and its caster's
@@ -3865,11 +3872,7 @@ fn shield_has_inline_runtime_rider(
 /// CR 615.5 + CR 120.1: True when a prevention `runtime_execute` rider reflects
 /// against the PER-EVENT prevented damage source — a `PostReplacementDamageSource`
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
-/// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
-/// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_shield` and routes them through the per-event stash where
-/// each prevented event supplies its own damage source. Walks the whole rider
-/// chain.
+/// gate (Comeuppance). Walks the whole rider chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
     if matches!(
         &rider.condition,
@@ -3895,13 +3898,22 @@ fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
         .is_some_and(rider_reflects_per_event_damage_source)
 }
 
-/// CR 615.5 + CR 120.1: True when the shield identified by `rid` carries a
-/// per-event-source-reflecting `runtime_execute` rider (Comeuppance). Such a
-/// rider cannot ride the aggregate batch path (which pins a single chosen
-/// source) — it keeps its per-event stash + inline drain so each reflection
-/// binds its own damage source and prevented amount. The shield's PUBLIC
-/// prevented amount still aggregates into the combat batch tally (CR 615.13);
-/// `fire_batch_prevention_riders` emits the aggregate event but does not
+/// CR 615.5 + CR 609.7a: a rider that reads its damage source cannot ride the aggregate
+/// batch path while the shield can meet several sources (Comeuppance). Against one chosen
+/// source the batch has one dealer, so the aggregate path owns the rider and it happens
+/// once for the whole prevented instance (Shadowbane).
+fn shield_needs_per_event_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    def.chosen_damage_source.is_none()
+        && state
+            .replacement_rider(def)
+            .is_some_and(rider_reflects_per_event_damage_source)
+}
+
+/// CR 615.5 + CR 120.1: True when the shield identified by `rid` keeps its
+/// `runtime_execute` rider per event (`shield_needs_per_event_rider`) — its per-event
+/// stash + inline drain binds each reflection's own damage source and prevented amount.
+/// The shield's PUBLIC prevented amount still aggregates into the combat batch tally
+/// (CR 615.13); `fire_batch_prevention_riders` emits the aggregate event but does not
 /// re-fire the rider.
 pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: ReplacementId) -> bool {
     let repl = if rid.source == ObjectId(0) {
@@ -3913,8 +3925,7 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.and_then(|r| state.replacement_rider(r))
-        .is_some_and(rider_reflects_per_event_damage_source)
+    repl.is_some_and(|r| shield_needs_per_event_rider(state, r))
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: accumulate one prevention application
@@ -3923,6 +3934,8 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
 /// predicate that can match several recipients in a single CR 510.2 batch —
 /// the post-batch aggregate must name each of them rather than re-derive one
 /// from the filter.
+///
+/// `rest` is what the hit still has after this debit; only the display shares read it.
 ///
 /// Returns whether the amount was accumulated (tally active and nonzero).
 /// Callers store that in `accumulated_in_batch` so the shared emit block
@@ -3940,6 +3953,7 @@ pub(crate) fn accumulate_batch_prevention(
     source: ObjectId,
     recipient: &TargetRef,
     prevented_amount: u32,
+    rest: u32,
     is_combat: bool,
 ) -> bool {
     if prevented_amount == 0 {
@@ -3948,15 +3962,17 @@ pub(crate) fn accumulate_batch_prevention(
     let Some(tally) = state.combat_prevention_tally.as_mut() else {
         return false;
     };
+    // Clamped like `amount` below, so the two always agree.
+    let mut hits = PreventedShares::new();
+    add_prevented_share(
+        &mut hits,
+        PreventedHit::of(source, prevented_amount, rest, is_combat),
+    );
     let prevented = PreventedDamage {
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
         runtime_execute: None,
-        // Clamped like `amount` above, so the two always agree.
-        hits: DisplayOnly::new(PreventedShares::unit(
-            source,
-            prevented_amount.min(i32::MAX as u32),
-        )),
+        hits: DisplayOnly::new(hits),
         is_combat: DisplayOnly::new(Some(is_combat)),
     };
     match tally.entry((applied_key, recipient.clone())) {
@@ -4020,6 +4036,7 @@ fn debit_next_prevention(
     target: &TargetRef,
     capacity: u32,
     prevented: u32,
+    rest: u32,
     is_combat: bool,
 ) -> bool {
     let remaining = capacity
@@ -4030,7 +4047,7 @@ fn debit_next_prevention(
         key.as_replacement_id(),
         (remaining > 0).then_some(PreventionAmount::Next(remaining)),
     );
-    if !accumulate_batch_prevention(state, key, source, target, prevented, is_combat) {
+    if !accumulate_batch_prevention(state, key, source, target, prevented, rest, is_combat) {
         return false;
     }
     if let Some(handle) = rider {
@@ -4598,6 +4615,7 @@ fn damage_done_applier(
                             source_id,
                             &target,
                             prevented,
+                            new_amount,
                             is_combat,
                         );
                     }
@@ -4606,10 +4624,13 @@ fn damage_done_applier(
                     if !accumulated_in_batch || per_event_execute_followup {
                         if !accumulated_in_batch {
                             events.push(GameEvent::DamagePrevented {
+                                damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                                 source_id,
                                 target: target.clone(),
                                 amount: prevented,
-                                hits: PreventedHit::alone(source_id, prevented),
+                                hits: PreventedHit::alone(
+                                    source_id, prevented, new_amount, is_combat,
+                                ),
                                 is_combat: DisplayOnly::new(Some(is_combat)),
                             });
                         }
@@ -4816,6 +4837,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        0,
                         is_combat,
                     ) {
                         accumulated_in_batch = true;
@@ -4849,6 +4871,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        dmg - prevented_amount,
                         is_combat,
                     ) {
                         accumulated_in_batch = true;
@@ -4863,6 +4886,7 @@ fn damage_done_applier(
                         &target,
                         n,
                         prevented_amount,
+                        dmg - prevented_amount,
                         is_combat,
                     );
                     result = if dmg <= n {
@@ -4920,10 +4944,16 @@ fn damage_done_applier(
             if prevented_amount > 0 && (!accumulated_in_batch || per_event_execute_followup) {
                 if !accumulated_in_batch {
                     events.push(GameEvent::DamagePrevented {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         source_id,
                         target,
                         amount: prevented_amount,
-                        hits: PreventedHit::alone(source_id, prevented_amount),
+                        hits: PreventedHit::alone(
+                            source_id,
+                            prevented_amount,
+                            dmg - prevented_amount,
+                            is_combat,
+                        ),
                         is_combat: DisplayOnly::new(Some(is_combat)),
                     });
                 }
@@ -4946,8 +4976,8 @@ fn damage_done_applier(
     // entire next instance, including every simultaneous combat recipient.
     // The generic `consume_on_apply` arms consume immediately; the batch ledger
     // keeps only this source's remaining portions eligible. CR 615.5: Aggregate
-    // the runtime rider's amount, while template/source-reflecting riders retain
-    // their existing per-event continuation path.
+    // the runtime rider's amount, while template riders, and source-reading riders
+    // of a shield with no chosen source, keep their per-event continuation path.
     //
     // CR 120.8: A 0-damage event is not damage at all — it has no event to
     // replace. The shield must not "prevent" it (no DamagePrevented, no
@@ -4988,8 +5018,15 @@ fn damage_done_applier(
             // bare-key inline tally upstream's fork uses.
             // CR 615.13: a per-source-reflecting shield aggregates its public
             // amount too, as in the `Prevention` arms; only its rider is per event.
-            let accumulated_in_batch =
-                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg, is_combat);
+            let accumulated_in_batch = accumulate_batch_prevention(
+                state,
+                applied_key,
+                source_id,
+                &target,
+                dmg,
+                0,
+                is_combat,
+            );
             // CR 615.13 (Matt R15): inside a batch, the aggregate publisher
             // owns the public event — one per (shield, recipient) — so a
             // per-portion emit here would fragment the application into one
@@ -4997,10 +5034,11 @@ fn damage_done_applier(
             // (no aggregate publisher runs there), exactly like Branch 2.
             if !accumulated_in_batch {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target: target.clone(),
                     amount: dmg,
-                    hits: PreventedHit::alone(source_id, dmg),
+                    hits: PreventedHit::alone(source_id, dmg, 0, is_combat),
                     is_combat: DisplayOnly::new(Some(is_combat)),
                 });
             }
@@ -5139,16 +5177,75 @@ pub(crate) fn with_damage_batch<T>(
     ability: &ResolvedAbility,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
+    with_resumed_damage_batch(state, ability, *ability.context.damage_batch_id.get(), body)
+}
+
+pub(crate) fn with_resumed_damage_batch<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let display_id = display_id.unwrap_or_else(|| state.allocate_damage_batch_id());
+    with_damage_batch_context(state, ability, Some(display_id), body)
+}
+
+pub(super) fn with_damage_batch_context<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
     let settled_guards = match ability.context.settled_damage_guards.as_slice() {
         [] => read_damage_guards(state),
         guards => guards.to_vec(),
     };
     let joined_damage_run = ability.context.joined_damage_run.clone();
-    with_settled_damage_guards(state, settled_guards, |state| {
+    with_settled_damage_guards(state, settled_guards, display_id, |state| {
         if let Some(ledger) = state.damage_batch_ledger.as_mut() {
             ledger.joined_damage_run = joined_damage_run;
         }
         body(state)
+    })
+}
+
+/// Restore presentation identity around delivery of a single parked result.
+pub(super) fn with_damage_result_batch<T>(
+    state: &mut GameState,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let Some(display_id) = display_id else {
+        return body(state);
+    };
+    if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        let previous = ledger.display_id.replace(display_id);
+        let output = body(state);
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.display_id = previous;
+        }
+        output
+    } else {
+        let previous = state
+            .resolution_stack
+            .damage_result_batch_id
+            .get_mut()
+            .replace(display_id);
+        let output = body(state);
+        *state.resolution_stack.damage_result_batch_id.get_mut() = previous;
+        output
+    }
+}
+
+fn damage_replacement_batch_id(
+    state: &GameState,
+    proposed: &ProposedEvent,
+) -> DisplayOnly<Option<u32>> {
+    DisplayOnly::new(match proposed {
+        ProposedEvent::Damage {
+            is_combat: false, ..
+        } => state.current_damage_batch_id(),
+        _ => None,
     })
 }
 
@@ -5157,11 +5254,13 @@ pub(crate) fn with_damage_batch<T>(
 fn with_settled_damage_guards<T>(
     state: &mut GameState,
     settled_guards: Vec<SettledDamageGuard>,
+    display_id: Option<u32>,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
     let restore = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id,
             consult: None,
             applications: Vec::new(),
             settled_guards,
@@ -5714,6 +5813,7 @@ fn apply_shield_counter_replacement(
                 source_id,
                 &target,
                 amount,
+                0,
                 is_combat,
             ) {
                 return Err(ApplyResult::Prevented);
@@ -5721,10 +5821,11 @@ fn apply_shield_counter_replacement(
 
             if consume_shield_counter(state, rid.source, events) {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target,
                     amount,
-                    hits: PreventedHit::alone(source_id, amount),
+                    hits: PreventedHit::alone(source_id, amount, 0, is_combat),
                     is_combat: DisplayOnly::new(Some(is_combat)),
                 });
                 Err(ApplyResult::Prevented)
@@ -8367,6 +8468,17 @@ fn chosen_damage_source_admits(
     }
 }
 
+/// CR 400.7c + CR 609.7a: the incarnation a chosen source deals its damage as: the chosen
+/// one, or the permanent a chosen permanent spell became.
+pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
+    let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);
+    if is_permanent_spell_successor(state, chosen, became) {
+        became.incarnation
+    } else {
+        chosen.incarnation
+    }
+}
+
 fn is_permanent_spell_successor(
     state: &GameState,
     chosen: ObjectIncarnationRef,
@@ -9634,6 +9746,7 @@ fn commit_prevention_point(
         &leg.target,
         capacity,
         1,
+        remaining,
         leg.is_combat,
     );
     debug_assert!(accumulated);
@@ -9819,13 +9932,15 @@ fn commit_damage_amount(
             if substitute {
                 return apply(event, rid, state, events);
             }
-            for &share in prevention.iter().flatten() {
+            // One share per member, in member order (`prevention_shares`).
+            for (member, &share) in offer.members.iter().zip(prevention.iter().flatten()) {
                 accumulate_batch_prevention(
                     state,
                     key,
                     anchor.source,
                     &anchor.target,
                     share,
+                    member.leg.amount - share,
                     anchor.is_combat,
                 );
             }
@@ -12123,6 +12238,7 @@ fn hold_unpreventable_counter_removal(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12147,6 +12263,7 @@ fn hold_unpreventable_counter_removal(
         });
     let replaced = ReplacedEventContext {
         source: Some(*source_id),
+        source_incarnation: *source_incarnation,
         target: Some(target.clone()),
         amount: Some(if legacy_amount { *amount } else { 0 }),
         damage_offered: Some(*amount),
@@ -12290,6 +12407,7 @@ fn queue_unpreventable_prevention_rider(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12312,6 +12430,7 @@ fn queue_unpreventable_prevention_rider(
         event.applied_set().clone(),
         ReplacedEventContext {
             source: Some(*source_id),
+            source_incarnation: *source_incarnation,
             target: Some(target.clone()),
             amount: Some(0),
             damage_offered: Some(*amount),
@@ -12357,7 +12476,10 @@ fn queue_batch_prevention_rider(
     // key only when the printed application is source-led.
     let prevention_application = application.map(|(key, scope)| {
         match scope {
-            PreventionApplicationScope::PerRecipient => drain.event_source = None,
+            PreventionApplicationScope::PerRecipient => {
+                drain.event_source = None;
+                drain.event_source_incarnation = None;
+            }
             PreventionApplicationScope::PerSource => {}
         }
         key
@@ -16835,17 +16957,26 @@ fn record_proposed_event(event: &ProposedEvent) {
 /// make the untap impossible and is not reported. Like
 /// [`begin_turn_would_be_prevented`], this never calls `replace_event`.
 pub(crate) fn untap_would_be_prevented(state: &GameState, object_id: ObjectId) -> bool {
-    let proposed = ProposedEvent::Untap {
-        object_id,
-        applied: HashSet::new(),
-    };
-    find_applicable_replacements(state, &proposed, replacement_registry())
+    applicable_untap_replacements(state, object_id)
         .into_iter()
         .any(|rid| {
             replacement_definition_for_id(state, rid).is_some_and(|def| {
                 def.execute.is_none() && !replacement_mode_is_optional(&def.mode)
             })
         })
+}
+
+/// CR 614.6: A replacement substitutes a modified event for the original.
+/// Include optional substitutions even when the player could decline them.
+pub(crate) fn applicable_untap_replacements(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Vec<ReplacementId> {
+    let proposed = ProposedEvent::Untap {
+        object_id,
+        applied: HashSet::new(),
+    };
+    find_applicable_replacements(state, &proposed, replacement_registry())
 }
 
 /// CR 614.1b + CR 614.10: Read-only probe for whether a turn-start skip
@@ -18379,9 +18510,7 @@ fn apply_replacement_with(
                 let batched_combat_shield = !unpreventable_prevention
                     && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
-                    && !state
-                        .replacement_rider(repl_def)
-                        .is_some_and(rider_reflects_per_event_damage_source)
+                    && !shield_needs_per_event_rider(state, repl_def)
                     && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {
@@ -18811,6 +18940,14 @@ fn apply_replacement_with(
     // source's controller draws cards" follow-ups (Swans of Bryn Argoll class).
     let proposed_damage_source = match &proposed {
         ProposedEvent::Damage { source_id, .. } => Some(*source_id),
+        _ => None,
+    };
+    // CR 400.7 + CR 608.2h: the incarnation of that source, for riders that read it
+    // after it has left.
+    let proposed_damage_source_incarnation = match &proposed {
+        ProposedEvent::Damage {
+            source_incarnation, ..
+        } => *source_incarnation,
         _ => None,
     };
     let proposed_event_target = match &proposed {
@@ -19253,6 +19390,11 @@ fn apply_replacement_with(
                             } else {
                                 None
                             },
+                            source_incarnation: if grouped_prevention {
+                                proposed_damage_source_incarnation
+                            } else {
+                                None
+                            },
                             // CR 614.6 + CR 608.2d: carry the replaced Draw's
                             // affected player (the drawing player) so an "any
                             // other player may" execute (Zur's Weirding) can
@@ -19344,6 +19486,7 @@ fn apply_replacement_with(
                         replacement_applied.clone(),
                         ReplacedEventContext {
                             source: proposed_damage_source,
+                            source_incarnation: proposed_damage_source_incarnation,
                             target: proposed_event_target.clone(),
                             damage_offered: prevention_offered_amount(
                                 state,
@@ -21860,8 +22003,9 @@ fn park_entry_controller_choice(
     candidates: Vec<PlayerId>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22054,8 +22198,9 @@ fn park_as_enters_named_choice(
 ) -> ReplacementResult {
     let object_id = rid.source;
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22271,8 +22416,9 @@ fn park_as_enters_copy_choice(
     choice: AsEntersCopyChoice,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22620,8 +22766,9 @@ fn park_as_enters_pay_choice(
     events: &mut Vec<GameEvent>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -23445,6 +23592,7 @@ fn park_replacement_order(
     let search_found_candidates = snapshot_search_found_candidates(state, &proposed, &candidates);
     let recorded_chooser = proposed.has_appended_token_batches().then_some(actor);
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: damage_replacement_batch_id(state, &proposed),
         damage_delivery_owner: matches!(
             proposed,
             ProposedEvent::Damage {
@@ -23454,7 +23602,7 @@ fn park_replacement_order(
         )
         .then(super::effects::current_damage_delivery_owner)
         .flatten(),
-        settled_damage_guards: settled_damage_guards(state),
+        settled_damage_guards: settled_damage_guards(state).into(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -23641,6 +23789,7 @@ fn pipeline_loop(
                 let search_found_candidates =
                     snapshot_search_found_candidates(state, &proposed, &candidates);
                 state.pending_replacement = Some(PendingReplacement {
+                    damage_batch_id: damage_replacement_batch_id(state, &proposed),
                     damage_delivery_owner: matches!(
                         proposed,
                         ProposedEvent::Damage {
@@ -23650,7 +23799,7 @@ fn pipeline_loop(
                     )
                     .then(super::effects::current_damage_delivery_owner)
                     .flatten(),
-                    settled_damage_guards: settled_damage_guards(state),
+                    settled_damage_guards: settled_damage_guards(state).into(),
                     proposed,
                     sacrifice_provenance: None,
                     destroy_provenance: None,
@@ -24159,6 +24308,7 @@ fn run_combat_damage_pass(
     let restore_ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: pass.redirect.as_ref().map(|_| DamageIntercept::Collect),
             applications: std::mem::take(&mut pass.one_shot_applications),
             settled_guards: std::mem::take(&mut pass.settled_guards),
@@ -25230,6 +25380,7 @@ pub(super) fn inspect_combat_decision<T>(
     let ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: Some(DamageIntercept::Collect),
             applications: parked.one_shot_applications.clone(),
             settled_guards: parked.settled_guards.clone(),
@@ -26377,8 +26528,9 @@ fn continue_replacement_impl(
                 // `may_cost_remaining`. The carried `Execute` payload is inert — the
                 // flag short-circuits the caller before it is read.
                 let outer_replacement = crate::types::game_state::PendingReplacement {
+                    damage_batch_id: Default::default(),
                     damage_delivery_owner: None,
-                    settled_damage_guards: Vec::new(),
+                    settled_damage_guards: Default::default(),
                     proposed: proposed.clone(),
                     sacrifice_provenance: reparked_sacrifice_provenance,
                     destroy_provenance: reparked_destroy_provenance,
@@ -26604,10 +26756,14 @@ fn continue_replacement_impl(
             (
                 ReplacementBranch::Execute,
                 ProposedEvent::Damage {
-                    source_id, target, ..
+                    source_id,
+                    source_incarnation,
+                    target,
+                    ..
                 },
             ) => ReplacedEventContext {
                 source: Some(*source_id),
+                source_incarnation: *source_incarnation,
                 target: Some(target.clone()),
                 damage_offered: prevention_offered_amount(state, rid, event_quantity(&proposed)),
                 amount: replaced_event_amount(
@@ -26619,6 +26775,7 @@ fn continue_replacement_impl(
             },
             _ => ReplacedEventContext {
                 source: None,
+                source_incarnation: None,
                 target: None,
                 amount: None,
                 damage_offered: None,
@@ -26656,6 +26813,7 @@ fn continue_replacement_impl(
                     source: Some(rid.source),
                     applied: applied_after,
                     event_source: replaced.source,
+                    event_source_incarnation: replaced.source_incarnation,
                     event_target: replaced.target,
                     event_amount: replaced.amount,
                     damage_offered: replaced.damage_offered,
@@ -26665,6 +26823,7 @@ fn continue_replacement_impl(
                     controller: branch_controller,
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 };
                 // CR 616.1: a damage batch settling its original choices holds the branch's
                 // action as it holds a mandatory one (`hold_damage_rider`).
@@ -27201,15 +27360,23 @@ fn resume_pending_replacement(
         .map(|pending| pending.unrepresentable_life_change);
     // CR 608.2f + CR 700.1: the answer re-scans the parked portion under the guards its
     // batch read. An open combat batch (CR 510.2) already holds them.
-    let parked_guards = state
+    let (parked_guards, display_id) = state
         .pending_replacement
         .as_ref()
         .filter(|_| state.damage_batch_ledger.is_none())
-        .map(|pending| pending.settled_damage_guards.clone())
-        .filter(|guards| !guards.is_empty());
-    let result = match parked_guards {
-        Some(guards) => with_settled_damage_guards(state, guards, |state| operation(state, events)),
-        None => operation(state, events),
+        .map(|pending| {
+            (
+                pending.settled_damage_guards.as_slice().to_vec(),
+                *pending.damage_batch_id.get(),
+            )
+        })
+        .unwrap_or_default();
+    let result = if parked_guards.is_empty() {
+        with_damage_result_batch(state, display_id, |state| operation(state, events))
+    } else {
+        with_settled_damage_guards(state, parked_guards, display_id, |state| {
+            operation(state, events)
+        })
     };
     // CR 616.1f: backstop for the stamp — a record re-parked while a stamped
     // record is answered stays stamped (a fresh park already reads the open
@@ -27395,6 +27562,7 @@ mod tests {
                 HashSet::new(),
                 ReplacedEventContext {
                     source: Some(source),
+                    source_incarnation: None,
                     target: Some(TargetRef::Player(recipient)),
                     amount: Some(prevented),
                     damage_offered: Some(offered),
@@ -27424,6 +27592,7 @@ mod tests {
     fn an_optional_replacement_candidate_is_resolved_through_the_authority() {
         let state = GameState::new_two_player(7);
         let mut pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
@@ -27449,7 +27618,7 @@ mod tests {
             delivery_boundary: None,
             unrepresentable_life_change: state.ingress_life_policy(),
             source_incarnation: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             token_substitute: None,
         };
         assert_eq!(pending_replacement_option_count(&state, &pending), 2);
@@ -27484,7 +27653,7 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
-        DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
+        prevented_hits, DamageKind, DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
@@ -30798,8 +30967,9 @@ mod tests {
         // single optional replacement produces): candidate 0 is the real Riot
         // replacement, decline is synthetic. This isolates the label builder.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,
@@ -30866,8 +31036,9 @@ mod tests {
         ] {
             let mut state = test_state_with_object(commander, Zone::Battlefield, vec![]);
             state.pending_replacement = Some(PendingReplacement {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
-                settled_damage_guards: Vec::new(),
+                settled_damage_guards: Default::default(),
                 proposed: ProposedEvent::zone_change(
                     commander,
                     Zone::Battlefield,
@@ -30953,8 +31124,9 @@ mod tests {
                 description: "Retain green mana".to_string(),
             }];
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::EmptyManaPool {
                 player_id: PlayerId(0),
                 units: vec![],
@@ -32230,6 +32402,7 @@ mod tests {
             state.last_effect_count = Some(ambient);
             state.last_effect_amount = Some(ambient);
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(11),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: ambient as u32,
@@ -32293,6 +32466,7 @@ mod tests {
             }]
         );
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: Vec::new(),
             settled_guards: guards,
@@ -32364,6 +32538,7 @@ mod tests {
             applied: HashSet::new(),
         };
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: vec![(
                 AppliedReplacementKey::for_event(&combat_portion, rid),
@@ -34136,12 +34311,14 @@ mod tests {
                     source: None,
                     applied: HashSet::new(),
                     event_source: None,
+                    event_source_incarnation: None,
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     damage_offered: None,
                     controller: Some(PlayerId(0)),
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 },
                 ResidentDrainPolicy::KeepResident,
             );
@@ -34703,6 +34880,7 @@ mod tests {
             MatchedProtectionQuality::Color(ManaColor::Red),
         ];
         let pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Damage {
                 source_id: ObjectId(9),
@@ -34732,7 +34910,7 @@ mod tests {
             may_cost_remaining: None,
             delivery_boundary: None,
             unrepresentable_life_change: Default::default(),
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
         };
         let json = serde_json::to_string(&pending).expect("pending choice serializes");
         assert!(
@@ -38500,7 +38678,7 @@ mod tests {
         assert!(
             events.iter().any(|e| matches!(e,
                 GameEvent::DamagePrevented { amount: 2, hits, is_combat, .. }
-                    if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(ObjectId(50), 2)])
+                    if hits.get().iter().copied().eq([PreventedHit::of(ObjectId(50), 2, 3, false)])
                         && *is_combat.get() == Some(false))),
             "prevention provenance must emit DamagePrevented for the prevented 2"
         );
@@ -38803,6 +38981,16 @@ mod tests {
             .any(|event| matches!(event, GameEvent::DamagePrevented { amount: 3, .. })));
     }
 
+    /// Source, amount, kind and ended portions of one share.
+    type ShownHit = (u64, u32, Option<DamageKind>, Option<u32>);
+
+    fn shown_hits(shares: &PreventedShares) -> Vec<ShownHit> {
+        prevented_hits(shares)
+            .iter()
+            .map(|hit| (hit.source_id.0, hit.amount, hit.kind, hit.ended))
+            .collect()
+    }
+
     /// CR 510.2 + CR 615.13: inside a combat-damage batch, `PreventionMinus`
     /// must defer BOTH the `DamagePrevented` emission and the
     /// `last_effect_count` stamp to the post-batch aggregate — it accumulates
@@ -38856,7 +39044,7 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
-                    hits: DisplayOnly::new(PreventedShares::unit(ObjectId(50), 2)),
+                    hits: DisplayOnly::default(),
                     is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
@@ -38865,7 +39053,10 @@ mod tests {
         );
         // Display-only values always compare equal, so read them.
         let shown = tally.values().next().unwrap();
-        assert_eq!(shown.hits.get(), &PreventedShares::unit(ObjectId(50), 2));
+        assert_eq!(
+            shown_hits(shown.hits.get()),
+            [(50, 2, Some(DamageKind::Noncombat), Some(0))]
+        );
         assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
@@ -38883,6 +39074,7 @@ mod tests {
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
             u32::MAX,
+            0,
             true,
         ));
         assert_eq!(
@@ -38904,6 +39096,7 @@ mod tests {
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
             3,
+            0,
             true,
         ));
         assert_eq!(
@@ -39537,8 +39730,9 @@ mod tests {
         // ReplacementChoice — covering the non-None branch of the guard.
         let mut state = GameState::new_two_player(42);
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,

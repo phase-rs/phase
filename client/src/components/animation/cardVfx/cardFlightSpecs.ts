@@ -1,5 +1,6 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import type { CardPose } from "./cardAnchors.ts";
+import type { ArrivalArtAim } from "../../../animation/arrivalArt.ts";
 import type { BoardFlightMode, BoardFlightTiming } from "../../../animation/boardMotion.ts";
 import { isBoardFlightEvent } from "../../../animation/boardMotion.ts";
 import { pendingCastObjectId } from "../../../viewmodel/pendingCast.ts";
@@ -147,6 +148,7 @@ export interface RemovalFlightLifetime extends QuietRemovalVeilOptions {
 /** Board travel offered to WebGL only after the snapshot and, on the
  * battlefield, the stamped landing surface commit. Poses are viewport-local. */
 export interface CommittedBoardFlight {
+  artAim?: ArrivalArtAim;
   mode: BoardFlightMode;
   from: CardPose;
   timing?: BoardFlightTiming;
@@ -214,6 +216,8 @@ export interface CardFlightSpecContext {
   draw?: DrawPresentation;
   quietRemoval?: QuietRemovalTiming | null;
   reportedBattlefieldExit?: Zone | null;
+  /** The amounts of the shields a hit shows (`StepEffect.prevented`). */
+  prevented?: readonly number[];
   quietRemovalPacing?: number;
   removalSignal?: AbortSignal;
   removalBounds?: PresentingBounds;

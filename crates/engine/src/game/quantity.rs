@@ -2798,6 +2798,8 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         // magnitude — its `execute` (ChangeZone→Exile) has no dynamic value.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: carries a printed-slot index, not a `QuantityExpr`.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -7929,19 +7931,49 @@ fn resolve_ref_exact(
             }
         }
         // CR 606.1 + CR 603.4: Per-player loyalty-ability activation count for
-        // the current turn. Reads from `GameState::loyalty_abilities_activated_this_turn`,
-        // a player-id-keyed counter populated in
-        // `planeswalker::record_loyalty_activation`.
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player: scope } => {
-            resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
+        // the current turn. Without a source filter it is the counter
+        // `planeswalker::record_loyalty_activation` increments.
+        // CR 603.4 + CR 608.2h: "of a planeswalker" is a fact about the
+        // activation, so it is read from the source as it was then, in the
+        // activation journal. A save from an older release can hold a counted
+        // activation with no journal row; those are added. Every release before
+        // this one let only planeswalkers activate loyalty abilities, so an
+        // activation without a row was a planeswalker's.
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+            player: scope,
+            source,
+        } => resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
+            let counted = state
+                .loyalty_abilities_activated_this_turn
+                .get(&p.id)
+                .copied()
+                .unwrap_or(0);
+            let Some(filter) = source else {
+                return u32_to_i32_saturating(counted);
+            };
+            let loyalty_rows = || {
                 state
-                    .loyalty_abilities_activated_this_turn
+                    .abilities_activated_this_turn_by_player
                     .get(&p.id)
-                    .copied()
-                    .map(u32_to_i32_saturating)
-                    .unwrap_or(0)
-            })
-        }
+                    .into_iter()
+                    .flatten()
+                    .filter(|record| record.is_loyalty_ability)
+            };
+            let matching = loyalty_rows()
+                .filter(|record| {
+                    crate::game::filter::matches_target_filter_on_lki_snapshot(
+                        state,
+                        record.source,
+                        &record.source_lki,
+                        filter,
+                        &filter_ctx,
+                    )
+                })
+                .count();
+            let journaled = u32::try_from(loyalty_rows().count()).unwrap_or(u32::MAX);
+            usize_to_i32_saturating(matching)
+                .saturating_add(u32_to_i32_saturating(counted.saturating_sub(journaled)))
+        }),
         QuantityRef::CardsCycled {
             scope,
             window,
@@ -9641,6 +9673,25 @@ fn resolve_counters_on_scope(
     read_counters_on_scope(state, scope, ctx, targets, ability, |counters| {
         counter_count_from_map(counters, counter_type)
     })
+    .unwrap_or(0)
+}
+
+/// CR 122.1 + CR 608.2h: the exact number of `counter` counters on `ability`'s
+/// source, from the same live-or-last-known read as [`resolve_counters_on_scope`]
+/// without its i32 ceiling.
+pub(crate) fn source_counter_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    counter: &CounterType,
+) -> u32 {
+    read_counters_on_scope(
+        state,
+        ObjectScope::Source,
+        ability_quantity_context(ability),
+        &ability.targets,
+        Some(ability),
+        |counters| counters.get(counter).copied().unwrap_or(0),
+    )
     .unwrap_or(0)
 }
 
@@ -12020,11 +12071,15 @@ pub(crate) fn player_count_matching_ids(
                             },
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single-authority predicate in
                     // `matches_player_scope`.
@@ -12198,28 +12253,21 @@ fn resolve_event_context_player_count(
     controller: PlayerId,
     source_id: ObjectId,
 ) -> i32 {
-    let mut players = HashSet::new();
-    let mut record_player = |event: &crate::types::events::GameEvent| {
-        if let Some(player) = crate::game::targeting::extract_player_from_event(event, state) {
-            if crate::game::effects::matches_player_scope(
-                state, player, filter, controller, source_id,
-            ) {
-                players.insert(player);
-            }
-        }
-    };
-
-    if state.current_trigger_events.is_empty() {
-        if let Some(event) = &state.current_trigger_event {
-            record_player(event);
-        }
+    let events = if state.current_trigger_events.is_empty() {
+        state.current_trigger_event.as_slice()
     } else {
-        for event in &state.current_trigger_events {
-            record_player(event);
-        }
-    }
+        state.current_trigger_events.as_slice()
+    };
+    let players = crate::game::targeting::distinct_event_players(state, events)
+        .into_iter()
+        .filter(|player| {
+            crate::game::effects::matches_player_scope(
+                state, *player, filter, controller, source_id,
+            )
+        })
+        .count();
 
-    usize_to_i32_saturating(players.len())
+    usize_to_i32_saturating(players)
 }
 
 #[cfg(test)]
@@ -13197,6 +13245,92 @@ mod tests {
             nth_in_step: 1,
         });
         assert_eq!(resolve_quantity(&state, &qty, PlayerId(0), p0_ring), 1);
+    }
+
+    /// CR 606.1 + CR 608.2h: a source filter counts the scoped player's loyalty
+    /// activations from the journal; no filter reads the per-player counter.
+    #[test]
+    fn resolve_loyalty_activations_this_turn_limits_by_source() {
+        let mut state = GameState::new_two_player(42);
+        let source = |state: &mut GameState, player, core_type| {
+            let id = create_object(
+                state,
+                CardId(state.next_object_id),
+                player,
+                "Source".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(core_type);
+            id
+        };
+        let loyalty = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(crate::types::ability::AbilityCost::Loyalty { amount: 1 });
+        let other = AbilityDefinition::new(AbilityKind::Activated, (*loyalty.effect).clone());
+        let walker = source(&mut state, P0, CoreType::Planeswalker);
+        let artifact = source(&mut state, P0, CoreType::Artifact);
+        let theirs = source(&mut state, P1, CoreType::Planeswalker);
+        for (player, id, def) in [
+            (P0, walker, &loyalty),
+            (P0, artifact, &loyalty),
+            (P0, walker, &other),
+            (P1, theirs, &loyalty),
+        ] {
+            let record = crate::game::casting::capture_activation_record_from(
+                &state,
+                player,
+                id,
+                Some(def),
+                &[],
+            )
+            .unwrap();
+            state
+                .abilities_activated_this_turn_by_player
+                .entry(player)
+                .or_default()
+                .push_back(record);
+        }
+        state.loyalty_abilities_activated_this_turn.insert(P0, 2);
+
+        let count = |source| {
+            let expr = QuantityExpr::Ref {
+                qty: QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                    player: PlayerScope::Controller,
+                    source,
+                },
+            };
+            resolve_quantity(&state, &expr, P0, walker)
+        };
+        assert_eq!(
+            count(Some(TargetFilter::Typed(TypedFilter::new(
+                TypeFilter::Planeswalker
+            )))),
+            1
+        );
+        assert_eq!(count(None), 2);
+
+        // A save written before the field reads as the unlimited count.
+        let unfiltered = QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+            player: PlayerScope::Controller,
+            source: None,
+        };
+        let wire = serde_json::to_value(&unfiltered).unwrap();
+        assert!(wire.get("source").is_none(), "{wire}");
+        assert_eq!(
+            serde_json::from_value::<QuantityRef>(wire).unwrap(),
+            unfiltered
+        );
     }
 
     #[test]
@@ -14857,6 +14991,7 @@ mod tests {
             },
             QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
                 player: recipient.clone(),
+                source: None,
             },
             QuantityRef::SacrificedThisTurn {
                 player: recipient.clone(),
@@ -16737,6 +16872,7 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 4;
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -20668,6 +20804,57 @@ mod tests {
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1)), 2);
+    }
+
+    /// CR 603.2c + CR 608.2c: `PlayerCount { TriggeringPlayer }` counts every player
+    /// of the triggering event batch. `EventContextPlayerCount` reads the same batch,
+    /// and still reads it when no representative event is bound, where
+    /// `TriggeringPlayer` names nobody.
+    ///
+    /// The events are hand-built. Malcolm, Keen-Eyed Navigator reaches
+    /// `EventContextPlayerCount` with a several-player batch; no printed card
+    /// reaches `PlayerCount { TriggeringPlayer }` with one, and Malcolm is the
+    /// nearest.
+    #[test]
+    fn triggering_player_counts_cover_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let counts = |state: &GameState| {
+            [
+                QuantityRef::PlayerCount {
+                    filter: PlayerFilter::TriggeringPlayer,
+                },
+                QuantityRef::EventContextPlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            ]
+            .map(|qty| {
+                resolve_quantity(state, &QuantityExpr::Ref { qty }, PlayerId(0), ObjectId(1))
+            })
+        };
+        let mut state = GameState::new(FormatConfig::commander(), 4, 42);
+        state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+
+        state.current_trigger_event = Some(occurrence(1));
+        assert_eq!(counts(&state), [2, 2], "both damaged opponents");
+
+        state.current_trigger_event = Some(occurrence(3));
+        assert_eq!(
+            counts(&state),
+            [1, 2],
+            "a representative outside the batch is the one triggering player"
+        );
+
+        state.current_trigger_event = None;
+        assert_eq!(counts(&state), [0, 2], "no representative event");
+
+        state.current_trigger_event = Some(occurrence(1));
+        state.current_trigger_events.clear();
+        assert_eq!(counts(&state), [1, 1], "the representative alone");
     }
 
     /// CR 120.1 + CR 510.1: Resolving `PlayerCount { OpponentDealtDamage }`
@@ -27285,6 +27472,7 @@ mod tests {
     fn resolve_event_context_amount_from_damage() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27368,6 +27556,7 @@ mod tests {
             PlayerId(0),
         );
         let damage_dealt = |amount: u32| crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -27480,6 +27669,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27503,6 +27693,7 @@ mod tests {
         let scoped_player = PlayerId(1);
         state.last_effect_counts_by_player = HashMap::from([(scoped_player, 9)]);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(scoped_player),
             amount: 2,
@@ -27539,6 +27730,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = Some(7);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -27563,6 +27755,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = Some(17);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27588,6 +27781,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27721,6 +27915,7 @@ mod tests {
         state.die_result_this_resolution = Some(17);
         state.current_trigger_match_count = Some(3);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27856,6 +28051,7 @@ mod tests {
             .unwrap()
             .set_toughness(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,
@@ -28097,6 +28293,7 @@ mod tests {
             .unwrap()
             .set_power(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -28193,6 +28390,7 @@ mod tests {
             source.mana_cost = ManaCost::generic(8);
         }
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -31946,6 +32144,7 @@ mod tests {
         // CR 120.1: the dealer is the event's `source_id`, the recipient its
         // `target` — the whole point of the distinction under test.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Object(recipient),
             amount: 3,

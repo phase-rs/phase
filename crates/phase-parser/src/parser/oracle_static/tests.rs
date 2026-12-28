@@ -206,6 +206,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -10061,6 +10062,41 @@ fn static_block_shadow_does_not_match_plain_shadow_grant() {
         ),
         "plain shadow grant must not become CanBlockShadow: {parsed:?}"
     );
+}
+
+#[test]
+fn static_tapped_creatures_can_block_keeps_subject_scope() {
+    // CR 509.1a + CR 609.4: Masako the Humorless, then Siege Elemental.
+    for (line, affected) in [
+        (
+            "Tapped creatures you control can block as though they were untapped.",
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::Tapped]),
+        ),
+        (
+            "Tapped creatures can block.",
+            TypedFilter::creature().properties(vec![FilterProp::Tapped]),
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap();
+        assert_eq!(def.mode, StaticMode::CanBlockWhileTapped, "{line}");
+        assert_eq!(def.affected, Some(TargetFilter::Typed(affected)), "{line}");
+        assert!(def.condition.is_none(), "{line}");
+    }
+}
+
+#[test]
+fn static_other_block_lines_do_not_lift_tapped_status() {
+    for (line, mode) in [
+        ("Untapped creatures can't block.", StaticMode::CantBlock),
+        (
+            "~ can block creatures with shadow as though it had shadow.",
+            StaticMode::CanBlockShadow,
+        ),
+    ] {
+        assert_eq!(parse_static_line(line).unwrap().mode, mode, "{line}");
+    }
 }
 
 #[test]
@@ -35675,6 +35711,131 @@ fn top_of_library_cast_permission_locked_hothouse_mixed_disjunctive() {
     );
 }
 
+/// SHAPE. CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: one static sentence that coordinates the
+/// look permission with a top-of-library play permission states two permissions, so
+/// it lowers to two statics — the one the look sentence yields on its own line
+/// (Augur of Autumn, first line) and the one the permission sentence yields on its
+/// own line (Courser of Kruphix, second line). The three printed sentences of the
+/// class: Radha, Heart of Keld (land filter); the Solved line of Case of the Locked
+/// Hothouse (disjunctive filter); the Solved line of Case of the Lost Witness (lands
+/// and spells, no comma). The Case sentences are given as the Solved recognizer hands
+/// them to the static parser, without their label; that recognizer adds the
+/// CR 702.169b gate to every definition returned here
+/// (`solved_look_and_permission_cases_gate_both_statics`).
+#[test]
+fn top_of_library_look_and_permission_sentence_emits_both_statics() {
+    let look_alone = parse_static_line("You may look at the top card of your library any time.")
+        .expect("the look sentence parses on its own");
+    assert!(
+        matches!(
+            look_alone.mode,
+            StaticMode::MayLookAtTopOfLibrary {
+                library: ControllerRef::You
+            }
+        ),
+        "expected MayLookAtTopOfLibrary, got {look_alone:?}"
+    );
+
+    let sentences: [(&str, &str); 3] = [
+        (
+            "You may look at the top card of your library any time, and you may play lands from the top of your library.",
+            "You may play lands from the top of your library.",
+        ),
+        (
+            "You may look at the top card of your library any time, and you may play lands and cast creature and enchantment spells from the top of your library.",
+            "You may play lands and cast creature and enchantment spells from the top of your library.",
+        ),
+        (
+            "You may look at the top card of your library any time and you may play lands and cast spells from the top of your library.",
+            "You may play lands and cast spells from the top of your library.",
+        ),
+    ];
+    for (line, permission_sentence) in sentences {
+        let defs = parse_static_line_multi(line);
+        let [look, permission] = defs.as_slice() else {
+            panic!("{line}: expected the look static and the permission, got {defs:?}");
+        };
+
+        assert_eq!(look.mode, look_alone.mode, "{line}");
+        assert_eq!(look.affected, look_alone.affected, "{line}");
+        assert_eq!(look.condition, None, "{line}");
+
+        let standalone = try_parse_top_of_library_cast_permission(
+            permission_sentence,
+            &permission_sentence.to_lowercase(),
+        )
+        .expect("the permission sentence parses on its own");
+        assert!(
+            matches!(
+                permission.mode,
+                StaticMode::TopOfLibraryCastPermission {
+                    library: ControllerRef::You,
+                    play_mode: CardPlayMode::Play,
+                    frequency: CastFrequency::Unlimited,
+                    alt_cost: None,
+                    ..
+                }
+            ),
+            "{line}: got {permission:?}"
+        );
+        assert_eq!(permission.mode, standalone.mode, "{line}");
+        assert_eq!(permission.affected, standalone.affected, "{line}");
+        assert_eq!(permission.condition, None, "{line}");
+
+        for def in [look, permission] {
+            assert_eq!(def.description.as_deref(), Some(line));
+        }
+    }
+
+    // Radha, Heart of Keld: "lands" is the whole eligibility filter.
+    let radha = parse_static_line_multi(sentences[0].0);
+    assert!(
+        matches!(
+            &radha[1].affected,
+            Some(TargetFilter::Typed(tf))
+                if tf.type_filters.as_slice() == [TypeFilter::Land] && tf.properties.is_empty()
+        ),
+        "expected a land-only filter, got {:?}",
+        radha[1].affected
+    );
+    // Case of the Lost Witness: "lands and ... spells" admits every card.
+    let lost_witness = parse_static_line_multi(sentences[2].0);
+    assert_eq!(lost_witness[1].affected, Some(TargetFilter::Any));
+}
+
+/// The look-and-permission production claims only its own sentence shape. Each row
+/// is a printed sentence it must leave to another authority; the reach-guard is the
+/// Radha, Heart of Keld sentence, which the same function accepts.
+#[test]
+fn top_of_library_look_and_permission_declines_adjacent_sentences() {
+    assert!(
+        parse_top_of_library_look_and_permission_statics(
+            "You may look at the top card of your library any time, and you may play lands from the top of your library."
+        )
+        .is_some(),
+        "reach guard: the Radha, Heart of Keld sentence is claimed"
+    );
+
+    for sentence in [
+        // Augur of Autumn, first line: no coordinated permission.
+        "You may look at the top card of your library any time.",
+        // Lens of Clarity: a second look object, not a play permission.
+        "You may look at the top card of your library and at face-down creatures you don't control any time.",
+        // Colfenor's Plans, second line: another look object and another card pool.
+        "You may look at the cards exiled with this enchantment, and you may play lands and cast spells from among those cards.",
+        // The Belligerent, second sentence of its attack trigger: a one-shot grant
+        // with a duration, parsed by the effect chain.
+        "Until end of turn, you may look at the top card of your library any time, and you may play lands and cast spells from the top of your library.",
+        // Stroopwafel Cafe, first line: every player, each for their own library.
+        "Players may look at the top card of their library at any time and may play cards from the top of their library.",
+    ] {
+        assert!(
+            parse_top_of_library_look_and_permission_statics(sentence).is_none(),
+            "must not be claimed: {sentence}"
+        );
+    }
+}
+
 #[test]
 fn top_of_library_cast_permission_keeps_as_long_as_condition() {
     let text = "You may cast creature spells from the top of your library as long as you control three or more creatures with different powers.";
@@ -39911,6 +40072,65 @@ fn scan_loss_enumeration_recognizes_land_types() {
         modifications.contains(&ContinuousModification::RemoveAllAbilities),
         "must remove all abilities, got {modifications:?}"
     );
+}
+
+/// CR 613.1f + CR 602.1: "lose(s) this ability" is the singular object of the
+/// same lose-verb head, and lowers to `RemoveSourceAbility` with the printed
+/// slot left unbound for the post-assembly stamp.
+///
+/// Cards: the thirteen Licids, where it heads the compound predicate. Great
+/// Fang Chroniclers prints "…, then this creature loses this ability", whose
+/// intra-sentence tail is not yet chunked, so it does not reach this arm.
+#[test]
+fn lose_this_ability_lowers_to_a_single_printed_ability_removal() {
+    assert_eq!(
+        scan_loss_enumeration("lose this ability"),
+        vec![LossMember::ThisAbility]
+    );
+    assert_eq!(
+        parse_continuous_modifications("lose this ability"),
+        vec![ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }],
+    );
+    // Licid shape: the removal heads the compound, the animation follows.
+    let licid = parse_continuous_modifications(
+        "lose this ability and becomes an Aura enchantment with enchant creature",
+    );
+    assert!(
+        licid.contains(&ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }),
+        "the removal conjunct must survive the compound, got {licid:?}"
+    );
+    assert!(
+        licid.len() > 1,
+        "reach: the animation conjuncts are still produced, got {licid:?}"
+    );
+}
+
+/// The singular arm must not swallow the total one, nor the keyword one.
+/// Paired negatives for `lose_this_ability_lowers_to_a_single_printed_ability_removal`.
+#[test]
+fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
+    // CR 613.1f: "loses all abilities" stays the total wipe.
+    let all = parse_continuous_modifications("loses all abilities");
+    assert_eq!(all, vec![ContinuousModification::RemoveAllAbilities]);
+    assert!(!all
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })));
+    // CR 702: "loses flying" stays a keyword removal.
+    let keyword = parse_continuous_modifications("loses flying");
+    assert_eq!(
+        keyword,
+        vec![ContinuousModification::RemoveKeyword {
+            keyword: crate::types::keywords::Keyword::Flying
+        }]
+    );
+    // A bare "this ability" with no lose verb is not a removal.
+    assert!(scan_loss_enumeration("has this ability").is_empty());
 }
 
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and
@@ -48245,6 +48465,125 @@ fn cost_mod_cast_origin_not_hand_is_the_negation_of_your_hand_origin() {
     }
 }
 
+/// CR 109.5 + CR 400.3: "your graveyard" is the cards you own there.
+fn in_your_graveyard() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::InZone {
+            zone: Zone::Graveyard,
+        },
+    ]
+}
+
+fn cost_mod_spell_filter(line: &str) -> Option<TargetFilter> {
+    let def = parse_static_line(line).unwrap_or_else(|| panic!("{line} should parse"));
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost for {line}");
+    };
+    spell_filter
+}
+
+fn card_filter(properties: Vec<FilterProp>) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::card().properties(properties))
+}
+
+/// Printed: Emet-Selch of the Third Seat, Green Goblin ({2}); Gravebreaker
+/// Lamia, Patrician Geist ({1}).
+#[test]
+fn cost_mod_cast_origin_your_graveyard_names_the_owner() {
+    for line in [
+        "Spells you cast from your graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard cost {2} less to cast.",
+    ] {
+        assert_eq!(
+            cost_mod_spell_filter(line),
+            Some(card_filter(in_your_graveyard())),
+            "{line}"
+        );
+    }
+}
+
+/// Printed: Doc Aurlock, Grizzled Genius. The exile zone is shared, so "your"
+/// covers only the graveyard half.
+///
+/// The typed subject line is parser-shape-only: no printed card types the subject
+/// of this clause. Nearest printed card: Doc Aurlock.
+#[test]
+fn cost_mod_cast_origin_graveyard_or_exile_owns_only_the_graveyard_half() {
+    let origins = TargetFilter::Or {
+        filters: vec![
+            card_filter(in_your_graveyard()),
+            card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]),
+        ],
+    };
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(origins.clone())
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Creature spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(TargetFilter::And {
+            filters: vec![TargetFilter::Typed(TypedFilter::creature()), origins],
+        })
+    );
+}
+
+/// Origins that name no owner keep their filters.
+#[test]
+fn cost_mod_cast_origin_without_a_possessive_is_unchanged() {
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells your opponents cast from graveyards or from exile cost {2} more to cast."
+        ),
+        Some(card_filter(vec![FilterProp::InAnyZone {
+            zones: vec![Zone::Graveyard, Zone::Exile],
+        }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from exile cost {1} less to cast."),
+        Some(card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from anywhere other than your hand cost {1} less to cast."
+        ),
+        Some(card_filter(vec![outside_your_hand()]))
+    );
+    // Captain Eberhart: a "from" phrase that names no zone.
+    for line in [
+        "Spells cast from among cards you drew this turn cost {1} less to cast.",
+        "Spells cast from among cards your opponents drew this turn cost {1} more to cast.",
+    ] {
+        assert_eq!(cost_mod_spell_filter(line), None, "{line}");
+    }
+}
+
+/// CR 601.2f: a zone the grammar can't read declines the line instead of
+/// dropping its qualifier.
+///
+/// Declined lines are parser-shape-only: no printed card carries them.
+/// Nearest printed card: Gravebreaker Lamia.
+#[test]
+fn cost_mod_unreadable_cast_origin_declines() {
+    // Positive reach guard: the printed wording of the same sentence parses.
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from your graveyard cost {1} less to cast."),
+        Some(card_filter(in_your_graveyard()))
+    );
+    for line in [
+        "Spells you cast from their graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard or hand cost {1} less to cast.",
+    ] {
+        assert_eq!(parse_static_line(line), None, "{line}");
+    }
+}
+
 /// The exclusion composes with a type restriction instead of replacing it, and
 /// the positive-zone form keeps its own reading (printed: Gravebreaker Lamia,
 /// "Spells you cast from your graveyard cost {1} less to cast.").
@@ -48274,12 +48613,7 @@ fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
     let Some(TargetFilter::Typed(tf)) = spell_filter else {
         panic!("expected a Typed filter, got {spell_filter:?}");
     };
-    assert_eq!(
-        tf.properties,
-        vec![FilterProp::InZone {
-            zone: Zone::Graveyard
-        }]
-    );
+    assert_eq!(tf.properties, in_your_graveyard());
 }
 
 /// An origin exclusion other than the "your hand" form is not modelled: the

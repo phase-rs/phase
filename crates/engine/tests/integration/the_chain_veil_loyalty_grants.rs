@@ -10,7 +10,8 @@
 //! These tests pin the end-to-end mechanics layered on top of the new
 //! infrastructure:
 //!   - `GameState::loyalty_abilities_activated_this_turn` — per-player
-//!     activation history, read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn`.
+//!     activation count, read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn`
+//!     when it has no source filter.
 //!   - `GameState::extra_loyalty_activations_this_turn` — per-player grant
 //!     budget, written by `Effect::GrantExtraLoyaltyActivations` and consumed
 //!     by `planeswalker::can_activate_loyalty_ability`.
@@ -25,6 +26,7 @@ use engine::game::effects;
 use engine::game::engine::apply;
 use engine::game::object_reads::Reader;
 use engine::game::planeswalker;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CopyCountStatus, Effect, QuantityExpr,
@@ -34,7 +36,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -618,4 +620,165 @@ fn turn_start_clears_loyalty_history_and_extra_grants() {
     assert_eq!(state.objects[&pw].loyalty_activations_this_turn, 0);
     assert!(state.loyalty_abilities_activated_this_turn.is_empty());
     assert!(state.extra_loyalty_activations_this_turn.is_empty());
+}
+
+const CHAIN_VEIL: &str = "At the beginning of your end step, if you didn't activate a loyalty \
+ability of a planeswalker this turn, you lose 2 life.\n{4}, {T}: For each planeswalker you \
+control, you may activate one of its loyalty abilities once this turn as though none of its \
+loyalty abilities have been activated this turn.";
+
+const OB_NIXILIS: &str = "[+1]: You draw a card and you lose 1 life.\n[\u{2212}3]: Destroy \
+target creature.\n[\u{2212}8]: Target opponent gets an emblem with \"Whenever a player draws a \
+card, you lose 2 life.\"";
+
+/// Three players, The Chain Veil and Ob Nixilis Reignited under P0, and a
+/// creature of P1's for the `[-3]`, in P0's precombat main phase.
+fn veil_board(loyalty: u32) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_artifact_from_oracle(P0, "The Chain Veil", CHAIN_VEIL);
+    let walker = scenario
+        .add_planeswalker_from_oracle(P0, "Ob Nixilis Reignited", "Nixilis", loyalty, OB_NIXILIS)
+        .id();
+    let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    // A second legal target, so `[-3]` stops for the choice.
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    scenario.add_card_to_library_top(P0, "Forest");
+    (scenario.build(), walker, creature)
+}
+
+/// Advance to P0's end step, resolve what triggered there, and return each
+/// player's life change since the call.
+fn life_change_through_end_step(runner: &mut GameRunner) -> [i32; 3] {
+    let players = [P0, P1, PlayerId(2)];
+    let before = players.map(|p| runner.life(p));
+    runner.advance_to_end_step();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().phase, Phase::End, "reached the end step");
+    assert_eq!(runner.state().active_player, P0, "it is P0's end step");
+    assert!(runner.state().stack.is_empty(), "the trigger resolved");
+    let after = players.map(|p| runner.life(p));
+    [0, 1, 2].map(|i| after[i] - before[i])
+}
+
+fn activate(runner: &mut GameRunner, source: ObjectId, ability_index: usize) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the loyalty ability is activated");
+}
+
+/// CR 603.4: with no loyalty ability activated, the end-step trigger takes 2 life
+/// from The Chain Veil's controller only.
+#[test]
+fn chain_veil_end_step_takes_two_life_when_nothing_was_activated() {
+    let (mut runner, _, _) = veil_board(5);
+    assert_eq!(life_change_through_end_step(&mut runner), [-2, 0, 0]);
+}
+
+/// CR 606.1 + CR 603.4: activating a planeswalker's loyalty ability satisfies
+/// "if you didn't activate a loyalty ability of a planeswalker this turn".
+#[test]
+fn chain_veil_end_step_is_quiet_after_a_planeswalker_activation() {
+    let (mut runner, walker, _) = veil_board(5);
+    activate(&mut runner, walker, 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
+        6
+    );
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
+}
+
+/// CR 603.4 + CR 608.2h + CR 704.5d: the planeswalker, a token copy, died
+/// paying `[-3]` and ceased to exist. It was a planeswalker when the ability was
+/// activated, so no life is lost.
+#[test]
+fn chain_veil_end_step_counts_a_planeswalker_that_died_paying_its_cost() {
+    let (mut runner, walker, creature) = veil_board(3);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&walker)
+        .expect("Ob Nixilis is on the battlefield")
+        .is_token = true;
+    activate(&mut runner, walker, 1);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(creature)],
+            })
+            .expect("the creature is a legal target");
+    }
+    runner.advance_until_stack_empty();
+    assert!(
+        !runner.state().battlefield.contains(&walker)
+            && !runner.state().objects.contains_key(&walker),
+        "the token planeswalker ceased to exist"
+    );
+    assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
+}
+
+/// A save made before the activation journal existed holds only the counter.
+/// Loyalty abilities were then activatable on planeswalkers only, so it counts.
+#[test]
+fn chain_veil_end_step_counts_an_activation_with_no_journal() {
+    let (mut runner, walker, _) = veil_board(5);
+    activate(&mut runner, walker, 0);
+    runner.advance_until_stack_empty();
+    runner
+        .state_mut()
+        .abilities_activated_this_turn_by_player
+        .clear();
+    assert_eq!(
+        runner
+            .state()
+            .loyalty_abilities_activated_this_turn
+            .get(&P0),
+        Some(&1)
+    );
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
+}
+
+/// A loyalty activation saved at its target choice without a usage key is
+/// completed and counted, but gets no journal row. No life is lost.
+#[test]
+fn chain_veil_end_step_counts_a_pending_activation_saved_without_its_usage_key() {
+    let (mut runner, walker, creature) = veil_board(5);
+    activate(&mut runner, walker, 1);
+    match &mut runner.state_mut().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => {
+            assert!(pending_cast.ability.announced_usage_key.take().is_some())
+        }
+        other => panic!("expected the `[-3]` target choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(creature)],
+        })
+        .expect("the creature is a legal target");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
+    assert!(
+        runner
+            .state()
+            .abilities_activated_this_turn_by_player
+            .is_empty(),
+        "without a usage key the activation is not journaled"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .loyalty_abilities_activated_this_turn
+            .get(&P0),
+        Some(&1)
+    );
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
 }

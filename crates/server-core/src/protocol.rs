@@ -65,6 +65,8 @@ pub enum ServerMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireFormat {
     GzipEnvelopeV1,
+    /// Text frames over a bound arrive split, every frame but the last prefixed U+001E.
+    ChunkedTextV1,
     /// Future capability advertised by a newer peer. Unknown entries must not
     /// make an otherwise compatible additive handshake fail.
     #[serde(other)]
@@ -3030,6 +3032,21 @@ mod tests {
             ClientMessage::ClientHello { wire_formats, .. }
                 if wire_formats == vec![WireFormat::Unknown]
         ));
+
+        let chunked = r#"{"type":"ClientHello","data":{"client_version":"0.1.0","build_commit":"abc","protocol_version":1,"wire_formats":["ChunkedTextV1","FutureEnvelopeV2"]}}"#;
+        let ClientMessage::ClientHello { wire_formats, .. } =
+            serde_json::from_str::<ClientMessage>(chunked).unwrap()
+        else {
+            panic!("hello expected")
+        };
+        assert_eq!(
+            wire_formats,
+            vec![WireFormat::ChunkedTextV1, WireFormat::Unknown]
+        );
+        assert_eq!(
+            serde_json::to_value(WireFormat::ChunkedTextV1).unwrap(),
+            "ChunkedTextV1"
+        );
     }
 
     #[test]

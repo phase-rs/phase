@@ -1685,7 +1685,8 @@ fn hidden_view(
 ///   sacrifice or mill payment, collected evidence, or a loyalty tail);
 /// - a deferred life-cost payment (`pending_deferred_life_cost_resume`);
 /// - every activated ability on the stack or departed from it
-///   (`departed_activated_abilities`; a second line of defense).
+///   (`departed_activated_abilities`; a second line of defense);
+/// - the usage-keyed entries of `ability_resolutions_this_turn`.
 ///
 /// The two resume carriers are also dropped wholesale later in this
 /// projection; clearing their records here keeps the redaction local to one
@@ -1693,7 +1694,8 @@ fn hidden_view(
 /// no record at all (they are not journaled).
 fn redact_activation_records(filtered: &mut GameState) {
     use crate::types::game_state::{
-        CollectEvidenceResume, DeferredLifeCostResume, PendingCast, PendingCostMoveResume,
+        AbilityResolutionKey, CollectEvidenceResume, DeferredLifeCostResume, PendingCast,
+        PendingCostMoveResume,
     };
     fn clear(pending: &mut PendingCast) {
         // CR 602.2a + CR 602.5c: engine authority — never shown to a viewer.
@@ -1713,6 +1715,13 @@ fn redact_activation_records(filtered: &mut GameState) {
     // only the projection clears them).
     filtered.departed_activated_abilities_this_turn.clear();
     filtered.departed_activated_abilities_this_game.clear();
+    // Activated entries are keyed by usage keys, engine authority like the journals above.
+    filtered
+        .ability_resolutions_this_turn
+        .retain(|key, _| match key {
+            AbilityResolutionKey::Activated(_) => false,
+            AbilityResolutionKey::Indexed { .. } => true,
+        });
     if let Some(pending) = filtered.pending_cast.as_deref_mut() {
         clear(pending);
     }
@@ -2665,14 +2674,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        pending.damage_batch_id = Default::default();
         pending.redact_terminal_spell_report();
         pending.redact_copied_faces();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
+        post.damage_batch_id = Default::default();
     }
     if let Some(post) = &mut filtered.pending_damage_post_counter {
         post.damage_delivery_owner = None;
+        post.damage_batch_id = Default::default();
     }
 
     filtered.active_library_searches.retain(|_, search| {
@@ -2907,6 +2919,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 }),
         )
     {
+        event.clear_damage_batch_id();
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
         redact_observed_face_down_entry_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
@@ -3724,6 +3737,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref prior_kept,
         ref constraint,
         explore_completion,
+        entry_withheld: _,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -3780,6 +3794,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // branch, no characteristics; `source_id` above is copied
                     // the same way.
                     explore_completion,
+                    // This projection blanks every pile id, so the withheld ids go too.
+                    entry_withheld: None,
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3823,6 +3839,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // branch, no characteristics; `source_id` above is copied
                     // the same way.
                     explore_completion,
+                    // CR 701.20e: which cards the entry check withheld is the chooser's alone.
+                    entry_withheld: None,
                 };
             }
         }
@@ -4706,6 +4724,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref duration,
         performed_by,
         ref privacy_zones,
+        entry_withheld: _,
     } = state.waiting_for
     {
         // A private-zone choice reveals exactly which cards can be selected,
@@ -4822,6 +4841,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // The prompt keeps its own classification after projection;
                 // only the viewer-visible members are replaced.
                 privacy_zones: privacy_zones.clone(),
+                // CR 402.3: withheld candidates are as private as the offered ones.
+                entry_withheld: None,
             };
         }
     }
@@ -5097,6 +5118,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let no_hidden_ids = HashSet::new();
     let mut redact_retained_event = |event: &mut GameEvent| {
+        event.clear_damage_batch_id();
         project_retained_pile_event(event, viewer);
         redact_retained_conjure_event(event, &can_view_private_for_player);
         redact_spell_cast_event(event, state, viewer);
@@ -5827,6 +5849,7 @@ fn event_visible_to_viewer(
         GameEvent::ObjectConjured { audience, .. } => {
             conjured_card_visible_to(*audience, can_view_private_for_player)
         }
+        GameEvent::EmblemCreated { .. } => true,
         // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
         // everyone (CR 601.2a); the event carries only ids and a zone, no card
         // identity.
@@ -10301,7 +10324,9 @@ mod tests {
         }
         let mut out = Vec::new();
         walk(
-            &serde_json::to_value(state).expect("state serializes"),
+            &state
+                .to_value_with_client_unread_journals()
+                .expect("state serializes"),
             key,
             "",
             &mut out,
@@ -13945,6 +13970,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         for revealed in [false, true] {
             if revealed {
@@ -16101,6 +16127,7 @@ mod tests {
     #[test]
     fn trigger_target_selection_event_context_redacts_by_trigger_controller() {
         let trigger_event = crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(10),
             target: crate::types::ability::TargetRef::Object(ObjectId(20)),
             amount: 3,
@@ -17760,6 +17787,7 @@ mod tests {
         );
         state.pending_combat_lifelink =
             Some(Box::new(crate::types::game_state::PendingCombatLifelink {
+                damage_batch_id: Default::default(),
                 remaining: std::collections::VecDeque::from(vec![
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),

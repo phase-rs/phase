@@ -1066,6 +1066,9 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -3185,6 +3188,56 @@ fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
     }
 }
 
+/// nom: the look conjunct of a coordinated top-of-library permission sentence and
+/// the conjunction that follows it — "you may look at the top card of your library
+/// any time[,] and ". Yields the look conjunct alone; the remainder is the
+/// permission conjunct.
+fn parse_top_of_library_look_conjunct(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        tag("you may look at the top card of your library any time"),
+        alt((tag(", and "), tag(" and "))),
+    )
+    .parse(input)
+}
+
+/// CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your library
+/// any time[,] and you may <play|cast> … from the top of your library." One static
+/// sentence states two permissions and each is simply true (CR 604.1): the private
+/// look (CR 401.5; shown only to that player, CR 701.20e) and a top-of-library play
+/// permission (CR 611.3d for a land or a permanent spell; CR 601.3 for any other
+/// spell, which is cast only because an effect allows it; a land is played from the
+/// zone it is in, CR 116.2a).
+/// Printed on Radha, Heart of Keld ("…, and you may play lands from the top of your
+/// library.") and, behind "Solved — ", on Case of the Locked Hothouse and Case of
+/// the Lost Witness, whose CR 702.169b gate the Solved recognizer adds to every
+/// definition returned here.
+///
+/// Each conjunct is a sentence other cards print on its own line, so each is lowered
+/// by that sentence's authority: the look conjunct by `parse_static_line` (Augur of
+/// Autumn's first line), the permission conjunct by
+/// `try_parse_top_of_library_cast_permission` (Courser of Kruphix's second line).
+/// Atomic: unless both conjuncts lower, the line is left to the fallback.
+pub(crate) fn parse_top_of_library_look_and_permission_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (permission_lower, look_lower) = parse_top_of_library_look_conjunct(tp.lower).ok()?;
+    let (look_tp, _) = tp.split_at(look_lower.len());
+    let (_, permission_tp) = tp.split_at(tp.lower.len() - permission_lower.len());
+
+    let mut look = parse_static_line(look_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::MayLookAtTopOfLibrary { .. }))?;
+    let mut permission = super::restriction::try_parse_top_of_library_cast_permission(
+        permission_tp.original,
+        permission_tp.lower,
+    )?;
+
+    look.description = Some(text.to_string());
+    permission.description = Some(text.to_string());
+    Some(vec![look, permission])
+}
+
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     let stripped = strip_reminder_text(text);
     let lower = stripped.to_lowercase();
@@ -3326,6 +3379,15 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // predicates: the cost half, losing the flash grant (Radagast), or "can't
     // be countered", losing the discount (Thryx, Cunning Nightbonder).
     if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
+        return defs;
+    }
+
+    // CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your
+    // library any time[,] and you may <play|cast> … from the top of your library"
+    // (Radha, Heart of Keld) — the look permission and a top-of-library play
+    // permission stated by one sentence. Must precede the single-return fallback,
+    // whose look arms match the leading phrase and drop the coordinated permission.
+    if let Some(defs) = parse_top_of_library_look_and_permission_statics(&stripped) {
         return defs;
     }
 
