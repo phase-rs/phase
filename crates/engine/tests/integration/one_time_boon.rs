@@ -43,6 +43,8 @@ const DRAGONBORN: &str = "{2}{R}: This creature gets +1/+0 until end of turn.\nG
 const MEPHITS: &str = "This sorcery deals 4 damage to target creature or planeswalker. If excess damage was dealt this way, note that excess damage, then you get a one-time boon with \"When you cast a creature spell, it perpetually gets +X/+0, where X is the noted number.\"";
 const MOLTEN: &str = "This sorcery deals 4 damage to target creature or planeswalker. If excess damage was dealt this way, note that excess damage, then you get a one-time boon with \"When you cast an instant or sorcery spell, this boon deals damage equal to the noted number to target creature or planeswalker an opponent controls.\"";
 const ROTHGA: &str = "Trample\nWhen Rothga, Bonded Engulfer enters, you get a one-time boon with \"When you cast a creature spell, it perpetually gets +X/+X, where X is its power.\"";
+const ROTHGA_CURRENT: &str = "Trample\nWhen Rothga enters, you get a one-time boon with \"When you cast a creature spell, it perpetually gets +X/+X, where X is its power.\"";
+const CHAR_RUMBLER: &str = "Double strike\n{R}: This creature gets +1/+0 until end of turn.";
 // Jaheira, Stirring Harper's boon body on a drivable ETB grantor: Jaheira
 // herself grants on specialize, which has no scenario driver, so the runtime
 // pins the shared inner shape while `boon_jaheira_stirring_harper` pins her
@@ -877,6 +879,43 @@ fn rothga_perpetual_reads_spell_power_not_granter() {
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(2, 2)]);
     assert_no_dynamic_perpetual(&runner, bear);
     assert!(held_boons(&runner).is_empty());
+}
+
+/// CR 107.1b: "gets +X/+X" does not set power or toughness, so a creature spell
+/// with -1 power makes X zero instead of shrinking itself.
+#[test]
+fn rothga_boon_on_a_negative_power_spell_grants_zero() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let rothga = scenario
+        .add_creature_to_hand(P0, "Rothga, Bonded Engulfer", 4, 4)
+        .as_legendary()
+        .from_oracle_text_with_keywords(&["Trample"], ROTHGA_CURRENT)
+        .id();
+    let rumbler = scenario
+        .add_creature_to_hand(P0, "Char-Rumbler", -1, 3)
+        .from_oracle_text_with_keywords(&["Double strike"], CHAR_RUMBLER)
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(rothga).resolve();
+    drain_stack(&mut runner);
+    assert_eq!(held_boons(&runner), vec![P0]);
+
+    runner.cast(rumbler).resolve();
+    drain_stack(&mut runner);
+    // Reach-guard: the boon fired and left its one record.
+    assert!(held_boons(&runner).is_empty());
+    let entered = &runner.state().objects[&rumbler];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        (
+            frozen_perpetual_pt(&runner, rumbler),
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (vec![(0, 0)], Some(-1), Some(3))
+    );
 }
 
 #[test]

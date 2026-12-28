@@ -1709,7 +1709,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
     }
 }
 
-/// CR 719.2: Synthesize the intrinsic Case auto-solve trigger.
+/// CR 719.3a: Synthesize the intrinsic Case auto-solve trigger.
 /// Every Case with a solve condition has: "At the beginning of your end step,
 /// if this Case is not solved and its requirement is met, it becomes solved."
 pub fn synthesize_case_solve(face: &mut CardFace) {
@@ -1741,7 +1741,12 @@ pub fn synthesize_case_solve(face: &mut CardFace) {
                 Effect::SolveCase,
             ))
             .condition(TriggerCondition::SolveConditionMet)
-            .description("CR 719.2: Case auto-solve at end step".to_string()),
+            // CR 719.3a: "your end step" - only on its controller's turn.
+            .constraint(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
+            .description(
+                "CR 719.3a: At the beginning of your end step, if this Case's \"To solve\" condition is met and this Case is not solved, it becomes solved."
+                    .to_string(),
+            ),
     );
 }
 
@@ -18836,6 +18841,9 @@ mod myriad_runtime_tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -21411,6 +21419,11 @@ mod idempotency_tests {
             face.triggers.len(),
             1,
             "case-solve trigger should only register once"
+        );
+        // CR 719.3a: it triggers at the beginning of your end step only.
+        assert_eq!(
+            face.triggers[0].constraint,
+            Some(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
         );
     }
 

@@ -5,7 +5,7 @@ use crate::game::combat::AttackTarget;
 use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
@@ -199,6 +199,12 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     true
                 })
         }
+        // The resolver emits the grant immediately before its completion.
+        // A continuous-effect carrier emits only the completion.
+        Some(GameEvent::EffectResolved {
+            kind: EffectKind::CreateEmblem,
+            ..
+        }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -629,6 +635,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DayNightChanged { .. }
         | GameEvent::CrimeCommitted { .. }
         | GameEvent::CascadeMissed { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::DieRolled { result: Some(_), .. }
@@ -772,6 +779,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CardCopyCreated { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::InitiativeTaken { .. } => LogTone::Positive,
         GameEvent::DamageDealt { .. }
@@ -1489,7 +1497,8 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::DebugPermissionGranted { .. }
         | GameEvent::DebugPermissionRevoked { .. } => LogCategory::Debug,
 
-        GameEvent::MonarchChanged { .. }
+        GameEvent::EmblemCreated { .. }
+        | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
         | GameEvent::DieRolled { .. }
@@ -1861,6 +1870,7 @@ fn format_segments_inner(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             let mut segments = vec![
                 card_seg(state, *attachment_id),
@@ -2081,6 +2091,7 @@ fn format_segments_inner(
         }
 
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target,
             amount,
@@ -2590,6 +2601,9 @@ fn format_segments_inner(
             num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
         ],
 
+        GameEvent::EmblemCreated { player_id, .. } => {
+            vec![player_seg(state, *player_id), text(" gets an emblem")]
+        }
         GameEvent::MonarchChanged { player_id } => {
             vec![player_seg(state, *player_id), text(" is the monarch")]
         }
@@ -3294,6 +3308,7 @@ mod tests {
             countered_by_controller: PlayerId(1),
         };
         let prevented = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -3684,6 +3699,7 @@ mod tests {
     #[test]
     fn damage_dealt_non_combat_is_life_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3698,6 +3714,7 @@ mod tests {
     #[test]
     fn damage_dealt_combat_is_combat_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3953,6 +3970,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3970,6 +3988,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: -3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3989,6 +4008,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4004,6 +4024,7 @@ mod tests {
                     delta: 1,
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4045,6 +4066,7 @@ mod tests {
     fn an_earlier_identical_damage_row_does_not_hide_an_incomplete_later_summary() {
         let events = [
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(7),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,
@@ -4079,6 +4101,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let entries = resolve_log_entries(
             &[GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -5,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -4101,6 +4124,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4112,12 +4136,14 @@ mod tests {
                     subject: None,
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4313,12 +4339,14 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 3,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -3,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4358,6 +4386,7 @@ mod tests {
             ),
             (
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 1,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4368,6 +4397,7 @@ mod tests {
             ),
             (
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(1),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -5006,8 +5036,10 @@ mod tests {
 
         let tapped = || GameEvent::PermanentTapped {
             object_id: card,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         let rename = |later: &[GameEvent]| rename_for(tapped(), later);
 
@@ -5971,6 +6003,7 @@ mod counter_count_log_tests {
         let mut state = GameState::new_two_player(7);
         let source = relic(&mut state);
         let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target,
             amount,
@@ -5980,6 +6013,7 @@ mod counter_count_log_tests {
             target_incarnation: None,
         };
         let prevented = |amount: u32| GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -6092,12 +6126,14 @@ mod counter_count_log_tests {
         let pair = |amount: i32| {
             [
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -amount,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: amount.unsigned_abs(),

@@ -28,8 +28,8 @@ use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -13414,10 +13414,10 @@ fn match_reading(state: &GameState) -> MatchReading {
     )
 }
 
-/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner`; a best-of-one is complete,
-/// and a best-of-three asks P0 to sideboard for game 2.
-fn ended(match_type: MatchType, winner: Option<PlayerId>) -> MatchReading {
-    let record = Some(GameEnd { winner });
+/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner` by `cause`; a best-of-one is
+/// complete, and a best-of-three asks P0 to sideboard for game 2.
+fn ended(match_type: MatchType, winner: Option<PlayerId>, cause: GameEndCause) -> MatchReading {
+    let record = Some(GameEnd { winner, cause });
     match match_type {
         MatchType::Bo1 => (record, MatchPhase::Completed, 1, "GameOver", None),
         MatchType::Bo3 => (
@@ -13472,7 +13472,11 @@ fn a_crowned_mandatory_drain_is_recorded_and_reaches_its_match() {
             "{mode:?} {match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((mode, match_type, match_reading(runner.state())));
-        want.push((mode, match_type, ended(match_type, Some(P0))));
+        want.push((
+            mode,
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13488,7 +13492,7 @@ fn a_natural_drain_death_in_a_best_of_three_reaches_sideboarding() {
     assert!(is_eliminated(&runner, P1) && life(&runner, P1) == 0);
     assert_eq!(
         match_reading(runner.state()),
-        ended(MatchType::Bo3, Some(P0))
+        ended(MatchType::Bo3, Some(P0), GameEndCause::Rules)
     );
 }
 
@@ -13505,7 +13509,10 @@ fn a_mandatory_no_loss_loop_draw_in_a_best_of_three_reaches_sideboarding() {
     let state = runner.state();
     assert_eq!(state.match_score.draws, 1, "reach: the game was drawn");
     assert!(state.players.iter().all(|p| !p.is_eliminated));
-    assert_eq!(match_reading(state), ended(MatchType::Bo3, None));
+    assert_eq!(
+        match_reading(state),
+        ended(MatchType::Bo3, None, GameEndCause::MandatoryLoop)
+    );
 }
 
 /// CR 704.5a + CR 104.2a: a take whose own driven cycle takes the opponent to 0 ends the game
@@ -13544,7 +13551,7 @@ fn a_take_whose_drive_ends_the_game_commits_that_ending() {
         ));
         want.push((
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             0,
             true,
             vec![GameEvent::GameOver { winner: Some(P0) }],
@@ -13604,7 +13611,10 @@ fn a_drain_crowned_after_an_auto_pass_advance_reaches_its_match() {
             "{match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((match_type, match_reading(runner.state())));
-        want.push((match_type, ended(match_type, Some(P0))));
+        want.push((
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13669,7 +13679,7 @@ fn a_take_ending_at_an_answer_beat_ends_where_play_by_hand_does() {
         want.push((
             count,
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             by_hand_life,
             vec![GameEvent::GameOver { winner: Some(P0) }],
         ));

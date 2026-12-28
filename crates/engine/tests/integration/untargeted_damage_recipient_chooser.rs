@@ -746,10 +746,12 @@ fn a_single_candidate_is_chosen_without_a_prompt() {
     assert_eq!(marked_damage(&runner, only), 2, "the only candidate is hit");
     assert_eq!(life(&runner, P0), 21, "the following clause ran once");
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(relic, index)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Activated(Box::new(
+                engine::game::restrictions::ability_usage_key(runner.state(), relic, index)
+                    .expect("reach-guard: the ability resolves to a usage key"),
+            ))
+        ),
         Some(&1),
         "binding the forced choice does not count a second resolution"
     );
@@ -781,10 +783,12 @@ fn many_candidates_prompt_among_exactly_the_described_population() {
     assert_eq!(marked_damage(&runner, second), 0);
     assert_eq!(life(&runner, P0), 21, "the following clause ran");
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(relic, index)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Activated(Box::new(
+                engine::game::restrictions::ability_usage_key(runner.state(), relic, index)
+                    .expect("reach-guard: the ability resolves to a usage key"),
+            ))
+        ),
         Some(&1),
         "resuming after the prompt does not count a second resolution"
     );
