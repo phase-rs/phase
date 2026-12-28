@@ -6897,6 +6897,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
     start: usize,
 ) -> bool {
     unclaimed_mana_frame_events(state, events, start)
+        .delayed
         .events
         .iter()
         .filter(|event| {
@@ -7085,9 +7086,9 @@ pub(super) fn resolve_tap_mana_triggers_inline(
 fn collect_mana_frame_triggers(
     state: &mut GameState,
     events: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
 ) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
-    let ordinary_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
+    let ordinary_events = unclaimed.map_or(events, |frame| frame.ordinary.as_slice());
     let seed = collect_triggers_for_batch(state, ordinary_events);
     let (collected, _) = collect_pending_and_delayed_triggers_reporting_terminalized(
         state,
@@ -7095,9 +7096,16 @@ fn collect_mana_frame_triggers(
         events,
         DelayedTriggerEventScope::Any,
         None,
-        unclaimed,
+        unclaimed.map(|frame| &frame.delayed),
     );
     partition_collected_mana_frame_contexts(state, collected.contexts)
+}
+
+/// The unclaimed suffix of one mana frame, per collector: a claim can hide an
+/// occurrence from ordinary triggers alone.
+struct UnclaimedManaFrame {
+    ordinary: Vec<GameEvent>,
+    delayed: UnclaimedTriggerEvents,
 }
 
 /// CR 603.2c: the logical owner already observed claimed deaths for pinned
@@ -7106,18 +7114,22 @@ fn unclaimed_mana_frame_events(
     state: &GameState,
     events: &[GameEvent],
     events_before: usize,
-) -> UnclaimedTriggerEvents {
-    let mut unclaimed = unclaimed_trigger_events_from(
-        events,
-        events_before,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
+) -> UnclaimedManaFrame {
+    let unclaimed_by = |requester| {
+        unclaimed_trigger_events_from(
+            events,
+            events_before,
+            requester,
+            &state.consumed_before_priority_trigger_events,
+        )
+    };
+    let ordinary = unclaimed_by(TriggerCollectionRequester::Ordinary).events;
+    let mut delayed = unclaimed_by(TriggerCollectionRequester::Delayed);
     // Claims were matched against the full buffer. The matcher uses the suffix.
-    for position in &mut unclaimed.positions {
+    for position in &mut delayed.positions {
         *position -= events_before;
     }
-    unclaimed
+    UnclaimedManaFrame { ordinary, delayed }
 }
 
 /// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
@@ -18606,7 +18618,7 @@ pub(crate) fn collect_mana_action_trigger_batch(
 fn settle_collected_mana_action_triggers(
     state: &mut GameState,
     raw_batch: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
     // The dispatch buffer is frame-local, exactly as baseline `process_triggers`

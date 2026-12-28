@@ -8,9 +8,9 @@
 //! duration. CR 603.7c: it does not affect an object that is no longer in the
 //! zone it is expected to be in.
 //!
-//! The rows after the departures pin the watchers that claim hid as well: a
-//! delayed "is put into a graveyard" (Duskmantle Guildmage) and "enters" (First
-//! Day of Class) watcher.
+//! The rows after the departures pin other delayed watchers that the same
+//! over-wide claim hid: a delayed "is put into a graveyard" (Duskmantle
+//! Guildmage) and "enters" (First Day of Class) watcher.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -770,4 +770,60 @@ fn draws_when_wrath_kills_the_watched_creature(with_hushbringer: bool) -> usize 
 fn a_co_departing_hushbringer_suppresses_the_delayed_death_trigger() {
     assert_eq!(draws_when_wrath_kills_the_watched_creature(false), 1);
     assert_eq!(draws_when_wrath_kills_the_watched_creature(true), 0);
+}
+
+// ---------------------------------------------------------------- Mill inside a payment
+
+/// Verbatim Oracle text; the card is not in the integration card fixture.
+const ANGEL_OF_SUFFERING: &str =
+    "Flying\nIf damage would be dealt to you, prevent that damage and mill twice that many cards.";
+/// Verbatim Oracle text; the card is not in the integration card fixture.
+const UNDERGROUND_RIVER: &str =
+    "{T}: Add {C}.\n{T}: Add {U} or {B}. This land deals 1 damage to you.";
+
+/// CR 603.2c: two creature cards milled by one payment's auto-tap are each seen
+/// once: twice by Dreadhound, once by Sidisi, Brood Tyrant.
+#[test]
+fn a_mill_during_automatic_payment_is_observed_once() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        card(&mut scenario, P0, "Grizzly Bears", Zone::Library);
+    }
+    scenario.add_creature_from_oracle(P0, "Angel of Suffering", 5, 3, ANGEL_OF_SUFFERING);
+    let dreadhound = card(&mut scenario, P0, "Dreadhound", Zone::Battlefield);
+    let sidisi = card(&mut scenario, P0, "Sidisi, Brood Tyrant", Zone::Battlefield);
+    let river = scenario
+        .add_land_from_oracle(P0, "Underground River", UNDERGROUND_RIVER)
+        .id();
+    let ritual = card(&mut scenario, P0, "Dark Ritual", Zone::Hand);
+    let mut runner = scenario.build();
+
+    // Two triggers ask for an order during the cast, which the cast driver
+    // does not answer, so the spell is announced directly.
+    let card_id = runner.state().objects[&ritual].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ritual,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .expect("cast Dark Ritual");
+    let mut run = Run::default();
+    drive(&mut runner, &Answers::default(), &mut run);
+
+    let state = runner.state();
+    assert!(state.objects[&river].tapped, "reach-guard: the river paid");
+    assert_eq!(state.players[0].library.len(), 2, "reach-guard: two milled");
+    assert_eq!(state.players[0].life, 20, "reach-guard: damage prevented");
+    assert_eq!(run.triggers_from(dreadhound), 2);
+    assert_eq!(state.players[1].life, 18);
+    assert_eq!(run.triggers_from(sidisi), 1);
+    let zombies = state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].name == "Zombie")
+        .count();
+    assert_eq!(zombies, 1);
 }
