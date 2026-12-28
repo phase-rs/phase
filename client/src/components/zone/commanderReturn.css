@@ -1,0 +1,52 @@
+/* The picture animates under the live command-zone tint and chrome. */
+/* A failed source can be replaced by the name tile during either phase. */
+[data-commander-return-art][data-commander-phase="waiting"]:has(img) { opacity: 0; }
+
+[data-commander-return-art][data-commander-phase="line"]:has(img) {
+  animation: commander-return-wipe var(--commander-return-duration) linear both;
+}
+
+:has(> [data-commander-return-art][data-commander-phase="line"] img)::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  z-index: 1;
+  height: 3px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background: #e0f2fe;
+  box-shadow: 0 0 5px 2px #38bdf8, 0 0 12px 3px #2563eb;
+  animation: commander-return-line var(--commander-return-duration) linear both;
+}
+
+@keyframes commander-return-wipe {
+  from { clip-path: inset(0 0 100%); }
+  to { clip-path: inset(0); }
+}
+
+@keyframes commander-return-line {
+  from { top: 0; }
+  90% { opacity: 1; }
+  to { top: 100%; opacity: 0; }
+}
+
+@keyframes commander-return-glow {
+  0% { box-shadow: 0 0 0 1px #fbbf24, 0 0 4px #fbbf24; }
+  20%, 70% { box-shadow: 0 0 0 2px #fbbf24, 0 0 14px #fbbf24; }
+}
+
+[data-commander-return-glow] { animation: commander-return-glow var(--commander-return-duration) ease-in-out; }
+[data-commander-return-place][data-commander-return-glow] { border-radius: 0.5rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes commander-return-pop {
+    0%, 100% { scale: 1; }
+    45% { scale: 1.06; }
+  }
+
+  [data-commander-return-tax][data-commander-return-glow="pop"] {
+    animation: commander-return-glow var(--commander-return-duration) ease-in-out,
+      commander-return-pop calc(var(--commander-return-duration) * 0.14) ease-in-out;
+    animation-composition: replace, add;
+  }
+}

@@ -9,10 +9,7 @@ import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
-import {
-  SET_AUTO_PASS,
-  snapshotShortcutEnvironment,
-} from "../../test/helpers/shortcutBoundaryHarness.tsx";
+import { snapshotShortcutEnvironment } from "../../test/helpers/shortcutBoundaryHarness.tsx";
 import { GamePage } from "../GamePage.tsx";
 
 const { dispatchMock, dispatchActionMock } = vi.hoisted(() => ({
@@ -172,15 +169,24 @@ describe("MulliganPanel global activation boundary", () => {
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
-  // The panel never takes focus, so a key pressed with focus outside it still
-  // reaches the game's shortcuts.
-  it("keeps Enter's auto-pass toggle for focus outside the panel", async () => {
+  it("sends nothing on page Enter during either opening-hand decision", async () => {
     renderGamePage();
     await screen.findByRole("button", { name: "Keep Hand" });
 
     fireEvent.keyDown(document.body, { key: "Enter" });
+    fireEvent.keyUp(document.body, { key: "Enter" });
+    const waitingFor: WaitingFor = {
+      type: "OpeningHandBottomCards",
+      data: { pending: [{ player: 0, count: 1 }], reason: { type: "TinyLeadersMultiCommander" } },
+    };
+    act(() => useGameStore.setState({
+      gameState: gameStateFactory.withPlayers(0, 1).waitingFor(waitingFor).build(),
+      waitingFor,
+      legalActions: [],
+    }));
+    fireEvent.keyDown(document.body, { key: "Enter" });
 
-    expect(dispatchActionMock.mock.calls).toEqual([[SET_AUTO_PASS]]);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 });

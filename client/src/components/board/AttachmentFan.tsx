@@ -1,15 +1,17 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { type CSSProperties, useCallback, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { InteractionSubmission } from "../../adapter/generated/interaction/index.ts";
 import type { ObjectId } from "../../adapter/types.ts";
+import { useFacePhasing } from "../../animation/phasingCues.ts";
 import { dispatchAction, dispatchInteraction } from "../../game/dispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import {
   collectObjectActions,
@@ -18,6 +20,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+import { PhasingDecoration } from "./PhasingDecoration.tsx";
 
 // Card sizing for the centered fan. Cards render at near card-preview size so
 // oracle text / P-T are readable at rest (no separate preview needed), and scale
@@ -271,6 +274,8 @@ function FanCard({
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const sleeve = useObjectBack(objectId);
+  const effectPace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
+  const { isPhasedOut, phaseCue, showPhasedOpacity } = useFacePhasing(obj, !useReducedMotion() && effectPace > 0);
   if (!obj) return null;
 
   const lookup = cardImageLookup(obj);
@@ -294,10 +299,10 @@ function FanCard({
       }}
       aria-label={obj.name}
       data-object-id={objectId}
-      className={`relative leading-[0] select-none ${selectable ? "cursor-pointer" : "cursor-default"}`}
+      className={`attachment-fan-card relative leading-[0] select-none ${selectable ? "cursor-pointer" : "cursor-default"}`}
       style={{ marginLeft, zIndex }}
     >
-      <div className={`relative overflow-hidden rounded-lg ${ring} ${selectable ? "" : "opacity-60"}`}>
+      <div className={`relative overflow-hidden rounded-lg ${ring} ${!selectable ? "opacity-60" : showPhasedOpacity ? "opacity-70" : ""}`}>
         <CardImage
           cardName={lookup.name}
           faceIndex={lookup.faceIndex}
@@ -313,6 +318,7 @@ function FanCard({
           faceDownCause={obj.face_down ? obj.face_down_cause : undefined}
           className="!w-[var(--fan-card-w)] !h-[var(--fan-card-h)]"
         />
+        <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
       </div>
       {selectable && (
         <span className="pointer-events-none absolute left-1 top-1 z-10 rounded bg-cyan-400 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal text-cyan-950 ring-1 ring-cyan-950/50 shadow">
