@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { capturePositionSnapshot } from "../cardVfx/cardAnchors.ts";
+import { capturePositionSnapshot, type CardPose } from "../cardVfx/cardAnchors.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
@@ -961,7 +961,7 @@ describe("commit-owned cast and arrival", () => {
       ["a fifth Forest with no surface before timeout", "Library", "late"],
     ] as const).map(([label, from, kind]) => ({
       label, from, kind,
-      // New leaves a joined pile or a lone folded face on the ordinary flight; Classic keeps its burst.
+      // New flies a commit-owned board flight onto a joined pile's representative or a lone folded face; Classic keeps its burst.
       expectsFlight: style === "webgl" && (kind === "covered" || kind === "representative" || kind === "folded"),
     })))("$label", ({ from, kind, expectsFlight }) => {
       vi.useFakeTimers();
@@ -1001,7 +1001,13 @@ describe("commit-owned cast and arrival", () => {
         pile.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
         container.append(pile);
       }
-      if (kind !== "folded") pile.dataset.groupedIds = ids.join(" ");
+      const representative = after.find((obj) => obj.id === ids[0])!;
+      pile.dataset.objectId = String(representative.id);
+      pile.dataset.objectIncarnation = String(representative.incarnation ?? 0);
+      if (kind !== "folded") {
+        pile.dataset.groupedIds = ids.join(" ");
+        pile.dataset.groupedOccurrences = after.map((obj) => `${obj.id}:${obj.incarnation ?? 0}`).join(" ");
+      }
       const claim = (tile: HTMLElement) => takeCardLanding(arriving[0], 2, useGameStore.getState().gameSessionGeneration, 1, tile);
       if (kind === "representative") act(() => claim(pile));
       if (kind === "folded") {
@@ -1036,6 +1042,13 @@ describe("commit-owned cast and arrival", () => {
           });
           expect(offer.pace > 0).toBe(true);
           expect(offer.board).toBeDefined();
+          // A real renderer exits on hold; every flight must resolve its grouped
+          // representative or lone folded face before it can land.
+          expect(offer.board?.aim()).toMatchObject({ x: 320, y: 228, w: 40, h: 56 });
+        }
+        for (const offer of offers) act(() => { offer.board?.complete(); });
+        for (const id of arriving) {
+          expect(flightVeilCovers(useAnimationStore.getState(), id, "Battlefield")).toBe(false);
         }
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
@@ -1188,7 +1201,8 @@ describe("commit-owned cast and arrival", () => {
     representative.dataset.objectIncarnation = "1";
     representative.dataset.groupedIds = ids.join(" ");
     representative.dataset.groupedOccurrences = ids.map((id) => `${id}:${id === 11 ? 2 : 1}`).join(" ");
-    act(() => takeCardLanding(11, 2, useGameStore.getState().gameSessionGeneration, 1, representative));
+    // No claim: the covered fifth Forest must resolve from the timeout's representative.
+    act(() => { vi.advanceTimersByTime(161); });
     const offer = layer.present.mock.calls
       .map(([spec]) => spec)
       .find((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight" && spec.objectId === 11);
@@ -1232,7 +1246,7 @@ describe("commit-owned cast and arrival", () => {
   });
 
   it.each(["summary", "drawer"] as const)(
-    "gives a launched grouped arrival one valid fallback cue on the visible %s when no entrant tile remains",
+    "settles a launched grouped arrival on one visible %s cue when its representative is replaced mid-flight",
     async (anchorKind) => {
       const { container, representative, offer } = launchGroupedFifthForestFlight();
       representative.remove();
@@ -1262,20 +1276,24 @@ describe("commit-owned cast and arrival", () => {
         fallbackAnchor = drawer;
         expected = { x: 520, y: 128 };
       }
-      await act(async () => { await vi.advanceTimersByTimeAsync(161); });
-      const aim = offer?.board?.aim() ?? null;
-      await act(async () => { await vi.advanceTimersByTimeAsync(161); });
+      let liveAim: CardPose | null = null;
+      await act(async () => {
+        liveAim = offer?.board?.aim() ?? null;
+        await vi.advanceTimersByTimeAsync(161);
+      });
       const flashes = [...fallbackAnchor.querySelectorAll("[data-arrival-flash]")];
       const bursts = particles.summonBurst.mock.calls;
       const reveals = vi.mocked(CardRevealBurst).mock.calls;
-      const landedOnAnchor = aim !== null
-        && Math.round(aim.x) === expected.x && Math.round(aim.y) === expected.y;
-      const paintedOnAnchor = flashes.length === 1
-        || bursts.some(([x, y]) => x === expected.x && y === expected.y)
-        || reveals.some(([props]) => props.position.x === expected.x && props.position.y === expected.y);
-      expect(landedOnAnchor || paintedOnAnchor).toBe(true);
+      // The drawer and summary are not board-flight destinations: the live aim
+      // must fall back instead of pointing beneath the drawer or at summary chrome.
+      expect(liveAim).toBeNull();
+      expect(Math.max(flashes.length, bursts.length, reveals.length)).toBe(1);
       expect(flashes.length === 0 || (bursts.length === 0 && reveals.length === 0)).toBe(true);
-      expect(Math.max(flashes.length, bursts.length, reveals.length)).toBeLessThanOrEqual(1);
+      const onAnchor = flashes.every((flash) => fallbackAnchor.contains(flash))
+        && bursts.every(([x, y]) => x === expected.x && y === expected.y)
+        && reveals.every(([props]) => props.position.x === expected.x && props.position.y === expected.y);
+      expect(onAnchor).toBe(true);
+      // A renderer disposes a hold flight; its disposal calls board.complete().
       act(() => { offer?.board?.complete(); });
       expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(false);
       act(() => discardPresentationTail(1));

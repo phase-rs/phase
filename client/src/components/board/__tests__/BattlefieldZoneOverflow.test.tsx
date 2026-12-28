@@ -4,15 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { forgetPassPresses } from "../../../game/passPressState.ts";
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import { presentEffect } from "../../../animation/choreography/index.ts";
+import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts";
+import type { ChoreographyContext, ClassicPresenter } from "../../../animation/presenters/types.ts";
+import type { StepEffect } from "../../../animation/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
-  buildGameState, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
+  buildGameState, buildLegalActionsResult, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
   buildTargetSelectionProgress, buildTargetSelectionSlot, buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
@@ -520,6 +525,104 @@ describe("BattlefieldZoneOverflow", () => {
       expect(container.querySelector('[data-grouped-ids~="13"]')).not.toBeNull();
       expect(screen.queryByText(/click to view all/i)).not.toBeInTheDocument();
     });
+
+    it.each(["reduced motion", "minimal"] as const)(
+      "puts the one still arrival ring on the real creature launcher at %s, bounded by the button", (mode) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        let lane = new DOMRect(0, 0, 1600, 600);
+        const resize: ResizeObserverCallback[] = [];
+        globalThis.ResizeObserver = class {
+          constructor(callback: ResizeObserverCallback) { resize.push(callback); }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        } as unknown as typeof ResizeObserver;
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => lane);
+        vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => lane.height);
+        vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => lane.width);
+        usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+        const groups = makeGroups(13);
+        groups[12] = { ...groups[12], ids: [13, 14], count: 2 };
+        const objects = groups.flatMap((group) => group.ids).map((id) => makeCreature(id));
+        const allIds = objects.map((object) => object.id);
+        const pre = buildGameState({
+          players: buildPlayers([0]),
+          objects: buildObjectMap(...objects.map((object) => object.id === 14
+            ? { ...object, zone: "Graveyard", incarnation: 1 } : object)),
+          battlefield: allIds.filter((id) => id !== 14),
+          waiting_for: buildPriorityWaitingFor(),
+        });
+        const post = buildGameState({
+          players: buildPlayers([0]),
+          objects: buildObjectMap(...objects.map((object) => object.id === 14
+            ? { ...object, zone: "Battlefield", incarnation: 2 } : object)),
+          battlefield: allIds,
+          waiting_for: buildPriorityWaitingFor(),
+        });
+        renderOverflow({ groups, objects: buildObjectMap(...objects), zone: "creatures", opponentCards: true });
+        lane = new DOMRect(0, 0, 120, 90);
+        act(() => resize.forEach((callback) => callback([], {} as ResizeObserver)));
+        act(() => useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for }));
+
+        const launcher = screen.getByRole("button", { name: /open creatures drawer/i });
+        expect(launcher).toHaveAttribute("data-creature-pile-launcher");
+        // BattlefieldRow's overflow host is a contents span inside the positioned controls wrapper.
+        const overflowHost = launcher.parentElement!;
+        const controls = overflowHost.parentElement!;
+        expect(overflowHost).toHaveClass("contents");
+        expect(controls).toHaveClass("relative");
+        Object.defineProperties(launcher, {
+          offsetWidth: { configurable: true, value: 80 },
+          offsetHeight: { configurable: true, value: 30 },
+        });
+        launcher.getBoundingClientRect = () => new DOMRect(300, 400, 80, 30);
+
+        const event = { type: "ZoneChanged", data: {
+          object_id: 14, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+        } } as const;
+        const effect: StepEffect = {
+          event, duration: 500,
+          pileArrival: { from: { x: 40, y: 700, w: 80, h: 112, angleDeg: 0 }, index: 0, size: 1 },
+          boardFlightPacing: 1,
+        };
+        const spawnCastArc = vi.fn();
+        const spawnReveal = vi.fn();
+        const summonBurst = vi.fn();
+        const classic = {
+          spawnCastArc, spawnReveal, particles: { summonBurst },
+        } as unknown as ClassicPresenter;
+        const context: ChoreographyContext = {
+          stepEffects: [effect], owningStepMs: 500, snapshotSeq: 1, pace: 1,
+          vfxQuality: mode === "minimal" ? "minimal" : "full",
+          reduceMotion: mode === "reduced motion",
+          classic,
+          cardVfx: createCardVfxPresenter(() => null),
+        };
+        act(() => useAnimationStore.getState().setAnimationNewState(post));
+        presentEffect(effect, context);
+        act(() => {
+          useGameStore.getState().commitEngineSnapshot(
+            { state: post, seq: 1, legalResult: buildLegalActionsResult() },
+            { events: [event], presentedEvents: [event] },
+          );
+        });
+        act(() => { vi.advanceTimersByTime(161); });
+
+        const rings = launcher.querySelectorAll<HTMLElement>("[data-arrival-flash]");
+        expect(rings).toHaveLength(1);
+        expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+        expect(rings[0]?.parentElement).toBe(launcher);
+        expect(controls.querySelector("[data-arrival-flash]")?.parentElement).toBe(launcher);
+        expect(rings[0]?.style.position).toBe("absolute");
+        // The ring is an inset:0 child; the launcher itself must be its containing block, not the wrapper.
+        expect(launcher.classList.contains("relative") || launcher.style.position === "relative").toBe(true);
+        expect(spawnCastArc).not.toHaveBeenCalled();
+        expect(spawnReveal).not.toHaveBeenCalled();
+        expect(summonBurst).not.toHaveBeenCalled();
+        act(() => { vi.advanceTimersByTime(500); });
+        act(() => useAnimationStore.getState().setAnimationNewState(null));
+      },
+    );
 
     it("keeps your own creatures on the table, attackers first and scrolling, when no size fits them", () => {
       let lane = new DOMRect(0, 0, 1600, 600);
