@@ -41530,25 +41530,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_counter_kind_this_resolution: Option<CounterType>,
 
-    /// CR 608.2d: the colour a PERSISTING chooser bound during the current
-    /// resolution. Separate from `last_named_choice` (set for every named choice,
-    /// persisting or not, and not resolution-scoped) and from the source's
-    /// `ChosenAttribute::Color` history (which CR 607.2d readers own).
-    ///
-    /// Written only on the exact-object binding path, so a `persist: false`
-    /// printed `Choose a color.` — the F1 class — still writes nothing and
-    /// still resolves to a no-op. That gate is what keeps F1 out of this change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_color_this_resolution: Option<crate::types::mana::ManaColor>,
-
     /// CR 105.4 + CR 608.2c: the colour the current resolution's most recent
     /// colour choice named, persisting or not ("Choose a color. … a creature
     /// of that color"). Unlike last_named_choice, a later choice of another
     /// kind (a number, a player) doesn't overwrite it, and a parked
-    /// continuation doesn't clear it; unlike chosen_color_this_resolution,
-    /// a non-persisting chooser writes it, so its readers are only those that
-    /// name "that color" within the same resolution. Cleared at every
-    /// top-level resolution.
+    /// continuation doesn't clear it. Its readers are those that name "that
+    /// color" within the same resolution and `choose::resolution_chosen_color`.
+    /// Cleared at every top-level resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_color_this_resolution: Option<crate::types::mana::ManaColor>,
 
@@ -53863,7 +53851,6 @@ impl GameState {
             resolving_begin_game_abilities: false,
             last_named_choice: None,
             chosen_counter_kind_this_resolution: None,
-            chosen_color_this_resolution: None,
             named_color_this_resolution: None,
             named_label_this_resolution: None,
             named_card_name_this_resolution: None,
@@ -55560,7 +55547,6 @@ impl GameState {
         // following PutChosenCounter, so distinct live values must not share a
         // loop pre-filter fingerprint.
         self.chosen_counter_kind_this_resolution.hash(&mut h);
-        self.chosen_color_this_resolution.hash(&mut h);
         self.named_color_this_resolution.hash(&mut h);
         self.named_label_this_resolution.hash(&mut h);
         self.named_card_name_this_resolution.hash(&mut h);
@@ -58756,7 +58742,6 @@ impl GameState {
             resolving_begin_game_abilities: _,
             last_named_choice: _,
             chosen_counter_kind_this_resolution: _,
-            chosen_color_this_resolution: _,
             named_color_this_resolution: _,
             named_label_this_resolution: _,
             named_card_name_this_resolution: _,
@@ -60283,7 +60268,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolving_begin_game_abilities: _,
         last_named_choice: _,
         chosen_counter_kind_this_resolution: _,
-        chosen_color_this_resolution: _,
         named_color_this_resolution: _,
         named_label_this_resolution: _,
         named_card_name_this_resolution: _,
@@ -61076,7 +61060,6 @@ impl PartialEq for GameState {
             && self.last_named_choice == other.last_named_choice
             && self.chosen_counter_kind_this_resolution
                 == other.chosen_counter_kind_this_resolution
-            && self.chosen_color_this_resolution == other.chosen_color_this_resolution
             && self.named_color_this_resolution == other.named_color_this_resolution
             && self.named_label_this_resolution == other.named_label_this_resolution
             && self.named_card_name_this_resolution == other.named_card_name_this_resolution

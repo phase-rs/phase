@@ -51916,18 +51916,16 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 }
 
 /// CR 105.4 + CR 702.11d + CR 702.16: A grant of "protection/hexproof from the
-/// color of your choice" needs a color choice at resolution so the granting
-/// source carries a `ChosenAttribute::Color` for the layer applier to bake into
-/// the granted keyword (see the `chosen_color` pre-read in `game/layers.rs`,
-/// which resolves `Protection(ChosenColor)` / `HexproofFrom(ChosenColor)` from
-/// the source's chosen color). Cards in this class (Mother of Runes, Blessed
+/// color of your choice" needs a color choice at resolution, whose answer the
+/// grant latches when it is applied (`choose::resolution_chosen_color`, read by
+/// `effect::snapshot_transient_modifications`). Cards in this class (Mother of Runes, Blessed
 /// Breath, Aven Liberator) print the grant as a single clause with no separate
 /// "choose a color" sentence, so the parser must inject the choice.
 ///
 /// This mirrors `try_parse_become_choice`, which already emits
 /// `Choose(Color) -> sub_ability(AddChosenColor)` for "becomes the color of your
-/// choice": the `Choose` resolves first (storing the color on the source via
-/// `effects/choose.rs`), then the grant sub-ability bakes it in.
+/// choice": the `Choose` resolves first (`effects/choose.rs` records the
+/// answer), then the grant sub-ability uses it.
 ///
 /// Wraps a `GenericEffect` whose static modifications grant the chosen-color
 /// keyword into `Choose(Color) -> sub_ability(grant)`. Skips clauses already
@@ -51993,13 +51991,10 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
             // carries exact source authority into `WaitingFor::NamedChoice`;
             // answering it then routes through `bind_named_choice`, which writes
             // `ChosenAttribute::Color` onto the granting source and re-runs
-            // layers. The layer applier reads that color off the source
-            // (`game/layers.rs` `chosen_color` pre-read) to bake the grant's
-            // `Protection`/`HexproofFrom(ChosenColor)` into a concrete color.
-            // With `persist: false` no exact object persistence is granted, the source
-            // never gets a chosen color, and the grant resolves to a no-op
-            // (issue #4371). Matches `try_parse_become_choice`'s persisted
-            // `AddChosenColor` choice. The same `persist: true` is what makes
+            // layers. The grant itself latches this resolution's answer
+            // (`choose::resolution_chosen_color`) and does not depend on
+            // persistence; `FilterProp::IsChosenColor` readers do. The same
+            // `persist: true` is what makes
             // `FilterProp::IsChosenColor` — a fail-closed read of the source's
             // `ChosenAttribute::Color` — able to match anything at all.
             persist: true,
@@ -52277,8 +52272,8 @@ fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment
 }
 
 /// CR 105.4 + CR 702.16 + CR 702.11d: supply the colour choice a
-/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the source carries a
-/// chosen colour for the layer applier to bake in.
+/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the grant has an
+/// answer to latch when it is applied (`choose::resolution_chosen_color`).
 ///
 /// CR 607.2d: linkage is OBJECT-scoped, not chain-scoped. `parent_is_color_choice`
 /// answers "a colour choice already stands in THIS chain"; `injected` answers the

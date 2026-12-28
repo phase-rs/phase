@@ -23538,9 +23538,9 @@ fn effect_target_creature_gains_keyword_uses_continuous_effect() {
 }
 
 /// Issue #4371 + CR 105.4 + CR 702.16: "gains protection from the color of
-/// your choice" must inject a color `Choose` ahead of the grant so the
-/// granting source carries a `ChosenAttribute::Color` for the layer applier
-/// to bake into `Protection(ChosenColor)`. Without the injected choice the
+/// your choice" must inject a color `Choose` ahead of the grant so the grant
+/// has an answer to latch into `Protection(ChosenColor)` when it is applied.
+/// Without the injected choice the
 /// grant reads a `None` chosen color and protects from nothing (the reported
 /// "doesn't resolve" bug). Mirrors the `try_parse_become_choice` structure.
 #[test]

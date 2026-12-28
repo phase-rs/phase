@@ -1814,6 +1814,23 @@ pub fn bind_block_restriction_source(
     }
 }
 
+/// CR 608.2d + CR 608.2h: a granted static mode that reads "that color", with
+/// the colour fixed. `None` when the mode reads no chosen colour or none was chosen.
+fn latch_chosen_color_static_mode(
+    state: &GameState,
+    source_id: ObjectId,
+    mode: &StaticMode,
+) -> Option<StaticMode> {
+    if !crate::game::layers::static_mode_uses_chosen_color(mode) {
+        return None;
+    }
+    let color = crate::game::effects::choose::resolution_chosen_color(state, source_id)?;
+    Some(crate::game::layers::resolve_static_mode_chosen_color(
+        mode,
+        Some(color),
+    ))
+}
+
 /// CR 608.2h + CR 611.2d: the modifications a resolution-created transient effect
 /// installs, with resolution-time values fixed. The single authority shared by
 /// `register_transient_effect` and the CR 611.2e with-entry carrier
@@ -2037,12 +2054,8 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::ProtectionTarget::Color(color),
                     ),
                 },
-                // CR 609.3 + follow-up F1: no colour was chosen, because a
-                // PRINTED `Choose a color.` still lowers `persist: false` in the
-                // in-chain imperative route. Measured: a minority of the seam-reaching
-                // pool cards take this arm (census `<SP>/census-base.out`). Leave the
-                // payload untouched so `game/layers.rs`'s existing unresolved handling
-                // stays byte-identical. This is what keeps F1 out of scope.
+                // CR 609.3: neither this resolution nor the source's linked ability
+                // chose a colour; leave the payload for the live layer read.
                 None => modification.clone(),
             },
             ContinuousModification::AddKeyword {
@@ -2059,15 +2072,19 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::HexproofFilter::Color(color),
                     ),
                 },
-                // Symmetric with the Protection arm above: CR 609.3 + F1.
+                // CR 609.3: as in the Protection arm above.
                 None => modification.clone(),
             },
             // CR 113.7 + CR 608.2h: "can't block this creature" names this ability's
             // source, fixed before the mode is grafted onto the blocker. The
             // incarnation captured at activation answers for a source that has left.
+            // CR 608.2d + CR 608.2h: "can't be blocked by creatures of that color"
+            // (Skrelv, Defector Mite; Sungold Sentinel) fixes the colour this
+            // resolution announced, exactly as the keyword arms above do.
             ContinuousModification::AddStaticMode { mode } => ability
                 .effect_source_ref(state)
                 .and_then(|source| bind_block_restriction_source(mode, source))
+                .or_else(|| latch_chosen_color_static_mode(state, ability.source_id, mode))
                 .map_or_else(
                     || modification.clone(),
                     |mode| ContinuousModification::AddStaticMode { mode },
@@ -2430,6 +2447,53 @@ mod tests {
         ] {
             assert_eq!(bind_block_restriction_source(&mode, source), None);
         }
+    }
+
+    /// CR 608.2d + CR 608.2h: every grant that reads "that color" is fixed to the
+    /// color this resolution named; with no color anywhere it is left unchanged
+    /// (CR 609.3), and a mode that reads no chosen color is never touched.
+    #[test]
+    fn chosen_color_grants_latch_the_color_this_resolution_named() {
+        use crate::types::ability::FilterProp;
+        use crate::types::keywords::HexproofFilter;
+        use crate::types::mana::ManaColor;
+
+        let keyword = |keyword| ContinuousModification::AddKeyword { keyword };
+        let unblockable_by = |properties: Vec<FilterProp>| ContinuousModification::AddStaticMode {
+            mode: StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature().properties(properties)),
+            },
+        };
+        let unresolved = [
+            keyword(Keyword::Protection(ProtectionTarget::ChosenColor)),
+            keyword(Keyword::HexproofFrom(HexproofFilter::ChosenColor)),
+            unblockable_by(vec![FilterProp::CHOSEN_COLOR]),
+            unblockable_by(vec![]),
+        ];
+        let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+
+        let mut state = GameState::new_two_player(42);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            unresolved
+        );
+
+        state.named_color_this_resolution = Some(ManaColor::Blue);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            [
+                keyword(Keyword::Protection(ProtectionTarget::Color(
+                    ManaColor::Blue
+                ))),
+                keyword(Keyword::HexproofFrom(HexproofFilter::Color(
+                    ManaColor::Blue
+                ))),
+                unblockable_by(vec![FilterProp::HasColor {
+                    color: ManaColor::Blue
+                }]),
+                unblockable_by(vec![]),
+            ]
+        );
     }
 
     /// CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
