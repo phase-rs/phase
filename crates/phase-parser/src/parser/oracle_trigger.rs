@@ -94,6 +94,7 @@ use super::oracle_util::{
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::CopyRetargetPermission;
 use crate::types::ability::ManaProduction;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
@@ -4315,6 +4316,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
+    bind_copy_population_exclusion(&mut def);
     let history = match (transport, def.execute.take()) {
         (Some(transport), Some(execute)) => {
             let lowered = transport.finish(*execute);
@@ -4329,6 +4331,64 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     crate::parser::oracle_ir::history_provenance::Lowered {
         value: def,
         history,
+    }
+}
+
+/// CR 115.9c: Every alternative must name the same kind of sole target.
+fn targets_only_population(filter: &TargetFilter, types: &[TypeFilter]) -> bool {
+    match filter {
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(|f| targets_only_population(f, types))
+        }
+        TargetFilter::Typed(spell) => spell.properties.iter().any(|prop| {
+            matches!(prop, FilterProp::TargetsOnly { filter }
+                if matches!(filter.as_ref(), TargetFilter::Typed(target)
+                    if target.type_filters == types && target.properties.is_empty()
+                        && target.controller.is_none()))
+        }),
+        _ => false,
+    }
+}
+
+/// CR 608.2k: “Other” refers to the object named in the trigger condition.
+fn bind_copy_population_exclusion(def: &mut TriggerDefinition) {
+    let (TriggerMode::SpellCast, Some(spell), Some(execute)) = (
+        &def.mode,
+        def.valid_card.as_ref(),
+        def.execute.as_deref_mut(),
+    ) else {
+        return;
+    };
+    let Effect::CopySpell {
+        target: TargetFilter::TriggeringSource,
+        retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+        ..
+    } = *execute.effect
+    else {
+        return;
+    };
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    }) = &mut execute.repeat_for
+    else {
+        return;
+    };
+    if !population.type_filters.is_empty()
+        && population
+            .properties
+            .contains(&FilterProp::CouldBeTargetedByTriggeringSpell)
+        && targets_only_population(spell, &population.type_filters)
+    {
+        for prop in &mut population.properties {
+            if matches!(prop, FilterProp::Another) {
+                *prop = FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::EventTarget),
+                };
+            }
+        }
     }
 }
 

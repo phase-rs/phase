@@ -57302,3 +57302,70 @@ fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
         "signed power != 0 can be negative and must not bind EventContextAmount"
     );
 }
+
+// CR 608.2k + CR 707.10d: The cast target supplies the exclusion.
+#[test]
+fn precursor_full_oracle_binds_the_only_golem() {
+    let text =
+        "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\n\
+        Whenever a player casts an instant or sorcery spell that targets only a single Golem, \
+        that player copies that spell for each other Golem that spell could target. \
+        Each copy targets a different one of those Golems.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            "Precursor Golem",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &["Golem".into()],
+        )
+    };
+    let parsed = parse(text);
+    assert_eq!(parsed.triggers.len(), 2);
+    let trigger = &parsed.triggers[1];
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    let execute = trigger.execute.as_deref().unwrap();
+    assert!(execute.sub_ability.is_none());
+    assert!(matches!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: Some(ControllerRef::TriggeringPlayer),
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    }) = &execute.repeat_for
+    else {
+        panic!("missing copy population")
+    };
+    assert_eq!(
+        population.type_filters,
+        [TypeFilter::Subtype("Golem".into())]
+    );
+    assert_eq!(population.controller, None);
+    assert_eq!(
+        population.properties,
+        [
+            FilterProp::CouldBeTargetedByTriggeringSpell,
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::EventTarget)
+            },
+        ]
+    );
+
+    // Unprinted grammar negative based on Precursor Golem.
+    let mismatch = parse(&text.replace("those Golems", "those Elves"));
+    let head = mismatch.triggers[1].execute.as_deref().unwrap();
+    assert_eq!(head.effect, execute.effect);
+    assert_eq!(head.repeat_for, execute.repeat_for);
+    assert!(matches!(
+        *head.sub_ability.as_deref().unwrap().effect,
+        Effect::Unimplemented { .. }
+    ));
+}
