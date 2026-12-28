@@ -592,7 +592,7 @@ test.describe("an already-open lands drawer", () => {
     });
     await expect(page.locator("[data-card-vfx-state=ready]")).toBeAttached();
     await expect(page.locator('[data-library-pile="0"]:visible').first()).toBeVisible();
-    await page.getByRole("button", { name: /Open lands drawer/ }).click();
+    await page.getByRole("button", { name: "Open lands drawer (4 lands)", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: /Lands/ });
     await expect(drawer.locator("[data-permanent-card]")).toHaveCount(4);
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
