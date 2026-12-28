@@ -27,6 +27,7 @@ import { presentBatchOnce } from "./batchPresentation";
 import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
+import { refusePileLoss } from "../stores/pileLossStore";
 import {
   canUndo,
   captureLocalMutation,
@@ -591,7 +592,7 @@ export function waitingForActorMatches(
   if (typeof data !== "object" || data === null) return false;
 
   // `waitingPlayer` is the one authority for which field names the seat asked.
-  // CR 723: under a turn-control effect (Emrakul, the Promised End;
+  // CR 724: under a turn-control effect (Emrakul, the Promised End;
   // Mindslaver; etc.) that seat can differ from the authenticated actor
   // actually submitting (the controller). The engine keeps
   // `gameState.priority_player` synced to the authorized submitter for every
@@ -863,6 +864,13 @@ export function reportActionError(err: unknown, action?: GameAction, stopRun?: S
     title,
     description: actionErrorMessage(err),
   });
+}
+
+/** Ends what a batch still shows when its snapshot will not become the board.
+ *  The piles get their count back first, so that a cue ending here cannot lower it again. */
+function refusePresentation(seq: number): void {
+  refusePileLoss(seq);
+  discardPresentationTail(seq);
 }
 
 /**
@@ -1370,16 +1378,16 @@ async function runAction(
       && snapshotResult.seq > committedSeqBefore) {
       startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       commitPresentationTail(snapshotResult.seq);
-    } else discardPresentationTail(snapshotResult.seq);
+    } else refusePresentation(snapshotResult.seq);
     return outcome;
   } else {
     if (!isDispatchContextCurrent(generation, session)) {
-      discardPresentationTail(snapshotResult.seq);
+      refusePresentation(snapshotResult.seq);
       return lost();
     }
     const checkpoint = checkpointPromise ? await checkpointPromise : null;
     if (!isDispatchContextCurrent(generation, session)) {
-      discardPresentationTail(snapshotResult.seq);
+      refusePresentation(snapshotResult.seq);
       return lost();
     }
     // The engine applied this command, but this client was handed no board for
@@ -1429,7 +1437,7 @@ async function runAction(
         startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       }
       commitPresentationTail(snapshotResult.seq);
-    } else discardPresentationTail(snapshotResult.seq);
+    } else refusePresentation(snapshotResult.seq);
     return outcome;
   }
 }
@@ -1999,7 +2007,7 @@ async function processRemoteUpdateInner(
   // A recovery restoring a save owns the board: this update was queued or
   // animated for the one it is replacing.
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) {
-    discardPresentationTail(snapshot.seq);
+    refusePresentation(snapshot.seq);
     return;
   }
   const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
@@ -2027,7 +2035,7 @@ async function processRemoteUpdateInner(
     useGameStore.getState().setRewindTargets(rewindPublication.targets);
   }
   if (!committed) {
-    discardPresentationTail(snapshot.seq);
+    refusePresentation(snapshot.seq);
     return;
   }
   if (isCurrentDispatchGeneration(generation)) startPhasing?.();

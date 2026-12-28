@@ -121,7 +121,7 @@ fn conversions(events: &[GameEvent], prime: ObjectId) -> usize {
         .count()
 }
 
-/// CR 510.4 + CR 603.7b + CR 701.28e: both hits trigger, only the first converts.
+/// CR 510.4 + CR 603.7b + CR 701.28f: both hits trigger, only the first converts.
 #[test]
 fn unique_minimum_double_strike_converts_once() {
     let db = shared_card_db().unwrap();
@@ -333,7 +333,7 @@ fn split_combat_damage_triggers_twice_in_one_step() {
             StackEntryKind::TriggeredAbility { .. }
         ));
     }
-    // CR 701.28e: the first conversion prevents the second.
+    // CR 701.28f: the first conversion prevents the second.
     let end = runner.combat_damage();
     assert_eq!(runner.state().phase, Phase::EndCombat);
     assert_eq!(conversions(end.events(), prime), 1);

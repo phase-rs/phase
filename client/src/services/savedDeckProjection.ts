@@ -32,7 +32,7 @@ export function serializeSavedDeck(
  * The saved-deck form of a deck whose sideboard still holds the designated
  * companion's own copy (a draft pool remainder). A commander-family
  * designation is a card outside the deck that no sideboard carries
- * (CR 903.5e), so one copy leaves the sideboard; a Limited designation stays a
+ * (CR 903.5f), so one copy leaves the sideboard; a Limited designation stays a
  * sideboard card (CR 100.4b) and keeps it.
  */
 export function netCompanionFromPoolSideboard(deck: ParsedDeck, format: GameFormat): ParsedDeck {

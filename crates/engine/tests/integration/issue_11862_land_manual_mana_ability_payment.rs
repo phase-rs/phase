@@ -922,7 +922,7 @@ fn wild_growth_still_adds_its_mana_to_a_manually_paid_basin() {
     }
 }
 
-/// CR 733.1: withdrawing the manual Basin at its window reverses the
+/// CR 734.1: withdrawing the manual Basin at its window reverses the
 /// activation: the Basin is untapped and the pool is as it was.
 #[test]
 fn a_withdrawn_manual_basin_leaves_the_land_and_pool_as_they_were() {

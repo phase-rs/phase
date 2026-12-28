@@ -25,7 +25,7 @@ import {
  *
  * The projection is keyed on the RENDERED perspective (the seat drawn at the
  * bottom); the armed auto-pass mode is keyed on the REAL seat, because the
- * engine stores it under the client that armed it. Under CR 723 turn control
+ * engine stores it under the client that armed it. Under CR 724 turn control
  * those are different players.
  */
 export function useStateDisplay(): StateDisplay {

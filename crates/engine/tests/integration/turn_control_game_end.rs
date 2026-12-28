@@ -1,8 +1,8 @@
-//! CR 104.1 + CR 723.1: a game that ends takes no further turn and no further
+//! CR 104.1 + CR 724.1: a game that ends takes no further turn and no further
 //! combat phase, so every player-control effect over it is over too. Driven from
 //! the CR 104.4b mandatory-loop draw, a game end that eliminates nobody and
 //! therefore never reaches CR 800.4a's leave-game teardown, and from the
-//! CR 732.2a loop crown.
+//! CR 733.2a loop crown.
 
 use std::sync::Arc;
 
@@ -96,7 +96,7 @@ fn submit_whole_pool() -> GameAction {
     }
 }
 
-/// `controller` casts Worst Fears at `target` (CR 723.1), the game advances into
+/// `controller` casts Worst Fears at `target` (CR 724.1), the game advances into
 /// the controlled turn, and the controller's draw from an empty library ends the
 /// game as a CR 104.4b draw with nobody eliminated. Returns the post-draw state.
 fn game_ended_by_a_loop_draw_under_control(
@@ -127,7 +127,7 @@ fn game_ended_by_a_loop_draw_under_control(
 
     runner.cast(worst_fears).target_player(target).resolve();
 
-    // CR 723.1: control activates when the affected player's turn begins. Stop at
+    // CR 724.1: control activates when the affected player's turn begins. Stop at
     // a main phase, the first window of that turn a spell can be cast in.
     let mut events = Vec::new();
     for _ in 0..60 {
@@ -140,7 +140,7 @@ fn game_ended_by_a_loop_draw_under_control(
     assert_eq!(
         turn_decision_maker(runner.state()),
         controller,
-        "reach guard: CR 723.1 control is active over the turn the draw ends"
+        "reach guard: CR 724.1 control is active over the turn the draw ends"
     );
     assert_eq!(
         runner.state().scheduled_turn_controls.len(),
@@ -167,7 +167,7 @@ fn game_ended_by_a_loop_draw_under_control(
     state
 }
 
-/// CR 104.1 + CR 723.1: no player-control effect survives the game, in any of the
+/// CR 104.1 + CR 724.1: no player-control effect survives the game, in any of the
 /// places one is recorded. `clause` names the ending or teardown clause the
 /// calling row pins.
 fn assert_no_control_survives(state: &GameState, clause: &str) {
@@ -290,7 +290,7 @@ fn the_former_controller_cannot_answer_the_owners_prompt() {
             apply(&mut by_controller, P1, submit_whole_pool()),
             Err(EngineError::WrongPlayer)
         ),
-        "the CR 723 controller has no say once the game is over"
+        "the CR 724 controller has no say once the game is over"
     );
 
     let bound = with_interaction_session(&state);
@@ -371,7 +371,7 @@ fn a_format_without_a_sideboard_still_routes_to_the_owner() {
     apply(&mut submitted, P0, submit_whole_pool()).expect("the owner submits the pinned pool");
 }
 
-/// CR 805.8 + CR 723.5: control over one seat of a shared-turn team delegates
+/// CR 805.8 + CR 724.5: control over one seat of a shared-turn team delegates
 /// every teammate's decisions, so a multi-seat match has more prompts to strand
 /// than a duel does. The teardown names no seat, so each answers its own.
 #[test]
@@ -483,7 +483,7 @@ fn worst_fears_board(seats: u8) -> (GameScenario, ObjectId) {
     (scenario, worst_fears)
 }
 
-/// CR 723.1: P1 casts Worst Fears at P0 in its own main phase, and play passes into P0's next
+/// CR 724.1: P1 casts Worst Fears at P0 in its own main phase, and play passes into P0's next
 /// turn, which P1 controls.
 fn into_worst_fears_turn(runner: &mut GameRunner, worst_fears: ObjectId) {
     pass_until(runner, main_phase_of(P1));
@@ -494,7 +494,7 @@ fn into_worst_fears_turn(runner: &mut GameRunner, worst_fears: ObjectId) {
     assert_eq!(
         authorized_submitters(runner.state()),
         vec![P1],
-        "reach guard: CR 723.1 control is live and routes away from the active seat"
+        "reach guard: CR 724.1 control is live and routes away from the active seat"
     );
 }
 
@@ -533,11 +533,11 @@ fn drive(runner: &mut GameRunner, aim: Option<PlayerId>) {
     }
 }
 
-/// CR 104.1 + CR 723.1 + CR 723.5 + CR 100.4 through the production entry point: P1 casts
+/// CR 104.1 + CR 724.1 + CR 724.5 + CR 100.4 through the production entry point: P1 casts
 /// Worst Fears at P0 and, on P0's controlled turn, casts P0's Revitalize beside Marauding
 /// Blight-Priest ("Whenever you gain life, each opponent loses 1 life.") and Exquisite Blood
 /// ("Whenever an opponent loses life, you gain that much life."). The mandatory drain is decided
-/// by the loop detector, whose replay submits P0's choices as P1, so the CR 732.2a crown ends
+/// by the loop detector, whose replay submits P0's choices as P1, so the CR 733.2a crown ends
 /// the game — and player control with it — and the best-of-three goes on to sideboarding.
 #[test]
 fn a_loop_crown_ends_player_control_and_reaches_sideboarding() {
@@ -560,7 +560,7 @@ fn a_loop_crown_ends_player_control_and_reaches_sideboarding() {
     let state = runner.state();
     assert!(
         state.players[1].life > 0,
-        "reach guard: the CR 732.2a crown ended it early, not a natural CR 704.5a death"
+        "reach guard: the CR 733.2a crown ended it early, not a natural CR 704.5a death"
     );
     assert_eq!(
         state.game_end,
@@ -599,7 +599,7 @@ fn a_loop_crown_ends_player_control_and_reaches_sideboarding() {
         "{:?}",
         state.waiting_for
     );
-    assert_no_control_survives(state, "a CR 732.2a loop crown");
+    assert_no_control_survives(state, "a CR 733.2a loop crown");
 
     runner
         .act(submit_whole_pool())
@@ -614,7 +614,7 @@ fn a_loop_crown_ends_player_control_and_reaches_sideboarding() {
     );
 }
 
-/// CR 723.5 + CR 732.2a: on P0's turn under P1's Worst Fears, P1 casts P0's Revitalize beside
+/// CR 724.5 + CR 733.2a: on P0's turn under P1's Worst Fears, P1 casts P0's Revitalize beside
 /// Sanguine Bond ("Whenever you gain life, target opponent loses that much life.") and Exquisite
 /// Blood, aiming the drain at P2. The loop is offered to P0 as its controller is the one who
 /// may break it: each repetition takes 3, so P2 at 17 falls in 6 and P1 at 20 in 7 more, 13.
@@ -650,7 +650,7 @@ fn a_breakable_loop_during_a_controlled_turn_is_offered() {
     );
 }
 
-/// CR 723.5 + CR 605.3a: on P0's turn under P1's Worst Fears, P0's Bedevil off two Swamps and
+/// CR 724.5 + CR 605.3a: on P0's turn under P1's Worst Fears, P0's Bedevil off two Swamps and
 /// Graven Cairns ("{T}: Add {C}. / {B/R}, {T}: Add {B}{B}, {B}{R}, or {R}{R}.") is listed for P1
 /// and castable: the filter-land payment witness submits P0's mana abilities as P1.
 #[test]
@@ -673,7 +673,7 @@ fn a_filter_land_cast_is_listed_on_an_uncontrolled_turn() {
     assert_bedevil_listed(runner.state(), P0, bedevil);
 }
 
-/// CR 723.6: on P0's turn under P1's Worst Fears, P0's concession routed through the seat's
+/// CR 724.6: on P0's turn under P1's Worst Fears, P0's concession routed through the seat's
 /// submitter is submitted by P0, not by its controller.
 #[test]
 fn a_controlled_player_concedes_as_itself() {
@@ -681,7 +681,7 @@ fn a_controlled_player_concedes_as_itself() {
     let mut runner = scenario.build();
     into_worst_fears_turn(&mut runner, worst_fears);
     apply_as_current(runner.state_mut(), GameAction::Concede { player_id: P0 })
-        .expect("CR 723.6: the controlled player's concession is its own");
+        .expect("CR 724.6: the controlled player's concession is its own");
     assert!(runner.state().eliminated_players.contains(&P0));
     assert!(!runner.state().eliminated_players.contains(&P1));
 }

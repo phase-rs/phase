@@ -89,7 +89,7 @@ fn cast_prohibition_count(state: &GameState, id: ObjectId) -> usize {
 
 fn cast_prohibition_assert_proxy(state: &GameState, id: ObjectId, prototype: bool) {
     let object = &state.objects[&id];
-    // CR 718.3b + CR 718.4: the chosen form changes live characteristics,
+    // CR 719.3b + CR 719.4: the chosen form changes live characteristics,
     // while the printed baseline remains the normal form.
     assert_eq!(object.prototype_form.is_some(), prototype);
     assert_eq!(
@@ -652,7 +652,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             .casting_variant(CastingVariant::Prototype)
             .resolve()
             .assert_zone(&[proxy], Zone::Battlefield);
-        // CR 718.3b reach guard: the resolved permanent really carries the form.
+        // CR 719.3b reach guard: the resolved permanent really carries the form.
         cast_prohibition_assert_proxy(runner.state(), proxy, true);
         let permanent = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
         let pre_state = runner.state().clone();
@@ -678,7 +678,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
         } else {
             assert!(replay.players[0].graveyard.contains(&proxy));
         }
-        // CR 718.4 + CR 400.7: the replayed departure ends the form exactly
+        // CR 719.4 + CR 400.7: the replayed departure ends the form exactly
         // as the live one did; the new object has only printed values.
         cast_prohibition_assert_proxy(&replay, proxy, false);
         assert_eq!(object.prototype_form, live.objects[&proxy].prototype_form);
@@ -704,7 +704,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             // Bounded legacy-state supplement: a state saved after the
             // predecessor's replay applier still carries the expired form and
             // its live values on the departed card. Restoring it must yield
-            // the card's normal characteristics (CR 718.4).
+            // the card's normal characteristics (CR 719.4).
             let mut legacy = replay.clone();
             {
                 let departed = legacy.objects.get_mut(&proxy).unwrap();
@@ -724,7 +724,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             cast_prohibition_assert_proxy(&restored_legacy, proxy, false);
 
             if to == Zone::Hand {
-                // CR 718.4: a later normal cast of that card is a normal
+                // CR 719.4: a later normal cast of that card is a normal
                 // spell and permanent; the expired form cannot resurface.
                 let mut later = GameRunner::from_state(restored_legacy);
                 cast_prohibition_priority(&mut later, P0);
@@ -791,7 +791,7 @@ fn cast_prohibition_restore_paused_prototype_cast_keeps_its_form() {
             )));
         cast_prohibition_assert_proxy(runner.state(), proxy, true);
 
-        // CR 718.3a + CR 718.3b: the restored paused cast keeps the form.
+        // CR 719.3a + CR 719.3b: the restored paused cast keeps the form.
         let restored = cast_prohibition_restore(runner.state(), trusted);
         assert_eq!(restored.objects[&proxy].zone, Zone::Hand);
         cast_prohibition_assert_proxy(&restored, proxy, true);
@@ -883,7 +883,7 @@ fn put_sticker_through_resolver(
     );
 }
 
-/// CR 702.33h + CR 123.6b + CR 123.7 + CR 718.3b: a sticker put on a spell
+/// CR 702.33h + CR 123.6b + CR 123.7 + CR 719.3b: a sticker put on a spell
 /// (sticker kicker's "put a sticker on this spell") modifies the spell as it
 /// is. Arcane Proxy, cast prototyped with Cavern of Souls mana, keeps its
 /// prototype mana cost, colour and P/T and the cast-bound effect of Cavern's
@@ -2790,7 +2790,7 @@ fn cast_copy_of_a_stickered_card_has_none_of_its_stickers() {
     assert_eq!(runner.state().objects[&divination].stickers.len(), 3);
 }
 
-/// CR 718.3b: the prototyped Arcane Proxy spell's alternative characteristics.
+/// CR 719.3b: the prototyped Arcane Proxy spell's alternative characteristics.
 fn cast_prohibition_assert_spell_form(state: &GameState, id: ObjectId) {
     let object = &state.objects[&id];
     assert!(object.prototype_form.is_some());
@@ -2945,7 +2945,7 @@ fn cast_prohibition_restore_actual_resolution_unsummon_normal_recast_countered()
         assert_eq!(runner.state().objects[&proxy].zone, Zone::Battlefield);
         assert!(runner.state().battlefield.contains(&proxy));
         // CR 112.1 + CR 400.7: resolution ends this spell's prohibition, while
-        // CR 718.3b retains the chosen prototype characteristics on its permanent.
+        // CR 719.3b retains the chosen prototype characteristics on its permanent.
         let permanent = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
         assert_ne!(permanent, spell);
         assert_eq!(cast_prohibition_count(runner.state(), proxy), 0);
@@ -3817,7 +3817,7 @@ fn painters_servant_leaving_returns_a_hand_card_to_its_own_colour() {
     assert_eq!(runner.state().objects[&card].color, vec![ManaColor::Blue]);
 }
 
-/// I12 (CR 718.3b): a really prototype-cast creature spell keeps its prototype
+/// I12 (CR 719.3b): a really prototype-cast creature spell keeps its prototype
 /// colours and power/toughness across layer passes under Painter's Servant.
 #[test]
 fn prototype_cast_spell_keeps_its_prototype_characteristics_under_painters_servant() {
@@ -4592,7 +4592,7 @@ fn assert_same_stack_spell(state: &GameState, id: ObjectId, occurrence: ObjectIn
         && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)));
 }
 
-/// P9 - CR 718.3b + CR 123.8 + CR 112.1 + CR 611.2c + CR 701.6a: a prototype
+/// P9 - CR 719.3b + CR 123.8 + CR 112.1 + CR 611.2c + CR 701.6a: a prototype
 /// spell cast with Cavern's Wizard mana uses its prototype P/T as the baseline
 /// beneath a newer P/T sticker, keeps the cast-bound prohibition, and returns
 /// to the prototype 2/1 once it stops being a creature.
@@ -4608,7 +4608,7 @@ fn real_prototype_spell_uses_prototype_pt_baseline_under_newer_sticker() {
     );
     let (painter, normal) = (extra[0], extra[1]);
     let occurrence = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
-    // CR 718.4: the normal card elsewhere has its normal characteristics.
+    // CR 719.4: the normal card elsewhere has its normal characteristics.
     assert_eq!(pt(runner.state(), normal), (Some(4), Some(3)));
 
     // Fixture staging of Painter's chosen colour; Painter's own enters-choice

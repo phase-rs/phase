@@ -2105,12 +2105,12 @@ fn parse_turn_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     .parse(input)
 }
 
-/// CR 725.1 / CR 702.131a: Parse player-state conditions.
+/// CR 726.1 / CR 702.131a: Parse player-state conditions.
 ///
 /// Handles "you're the monarch", "you have the initiative", and "you have the city's blessing".
 fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
-        // CR 725.1 + CR 109.5: monarch identity, decomposed into
+        // CR 726.1 + CR 109.5: monarch identity, decomposed into
         // subject × predicate. The subject is one `alt()`; the predicate tag is
         // matched once. Do NOT enumerate (subject × predicate) full-phrase tags.
         map(
@@ -2126,7 +2126,7 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             terminated(parse_player_identity_subject, tag("the defending player")),
             |player| StaticCondition::IsDefendingPlayer { player },
         ),
-        // CR 725.1: "if an opponent is the monarch" — a monarch exists and it
+        // CR 726.1: "if an opponent is the monarch" — a monarch exists and it
         // is not the controller. Distinct from `Not(IsMonarch)` (also true when
         // no monarch exists) and from `NoMonarch` (true only when vacant).
         map(tag("an opponent is the monarch"), |_| {
@@ -2151,12 +2151,12 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             },
             tag("you have a boon"),
         ),
-        // CR 726.3: Initiative status
+        // CR 727.3: Initiative status
         value(
             StaticCondition::IsInitiative,
             tag("you have the initiative"),
         ),
-        // CR 725.1: "there is no monarch" — no player holds the designation.
+        // CR 726.1: "there is no monarch" — no player holds the designation.
         value(
             StaticCondition::NoMonarch,
             alt((
@@ -2949,7 +2949,7 @@ fn parse_source_is_saddled(input: &str) -> OracleResult<'_, StaticCondition> {
     Ok((rest, condition))
 }
 
-/// CR 722.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
+/// CR 723.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
 /// → SourceMatchesFilter over the property-only prepared filter, wrapping the
 /// negated idiom in `Not { SourceMatchesFilter }`. The polarity is a single
 /// `alt()` axis over the affirmative ("is prepared") and the two negated
@@ -3140,7 +3140,7 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // CR 702.171b: "~ is saddled" / "this creature isn't saddled" / etc.
         // (negation composes Not { SourceIsSaddled }).
         parse_source_is_saddled,
-        // CR 722.3a: "~ is prepared" / "this creature isn't prepared" / etc.
+        // CR 723.3a: "~ is prepared" / "this creature isn't prepared" / etc.
         // (negation composes Not { SourceMatchesFilter { Typed([Prepared]) } }).
         parse_source_is_prepared,
         // CR 301.5 + CR 303.4: "~ is attached to a creature" / "this equipment is attached to a creature".
@@ -21723,7 +21723,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
+    /// CR 726.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
     /// parses to the generic `ScopedPlayer` anchor. Revert-failing: all three
     /// inputs return `Err` without the subject axis, which is what dropped
     /// M'Baku's intervening-if entirely.

@@ -265,7 +265,7 @@ const MAX_SETTLED_ANSWERS: usize = 100;
 /// cleanup discard (CR 514.1).
 ///
 /// Another player's prompt stays a search node, and so does the AI's own while
-/// someone else controls it (CR 723.5): the shared answers stand for what the
+/// someone else controls it (CR 724.5): the shared answers stand for what the
 /// AI itself would submit.
 fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
     state.waiting_for.acting_player() == Some(ai_player)
@@ -1408,7 +1408,7 @@ impl<'a> PlannerServices<'a> {
             // Mulligan as the complete legal set; neither can fail apply_as_current.
             // Skipping the clone+simulate eliminates ~2 state clones per mulligan step.
             engine::types::actions::GameAction::MulliganDecision { .. } => true,
-            // CR 608.2d + CR 614.12a + CR 701.23a + CR 732.2a + CR 732.2b: a named-choice
+            // CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: a named-choice
             // answer from the prompt's enumerated domain, a library search selection, or a
             // loop-shortcut declaration or responder's answer is admitted by its submission guard
             // without mutating the game; the engine decides that through the same authority
@@ -4365,7 +4365,7 @@ pub(crate) mod tests {
         action: GameAction,
         route: Route,
         derived: bool,
-        /// CR 723.5: the submitter a multi-authority board must derive.
+        /// CR 724.5: the submitter a multi-authority board must derive.
         submitter: Option<PlayerId>,
     }
 
@@ -4614,7 +4614,7 @@ pub(crate) mod tests {
     }
 
     /// T3. The prompt-answer arm agrees with the planner's own simulation on
-    /// every row: answers the engine authority admits (including CR 723.5
+    /// every row: answers the engine authority admits (including CR 724.5
     /// controlled-player and latched-search-controller boards, where someone
     /// other than the prompted player submits) and hostile shapes it must
     /// decline. Each row's simulation verdict also equals the reading derived
@@ -4713,7 +4713,7 @@ pub(crate) mod tests {
             true,
         ));
 
-        // CR 723.5: under player control the controller submits; legality is
+        // CR 724.5: under player control the controller submits; legality is
         // unchanged.
         let mut controlled_2p = melody.clone();
         controlled_2p.turn_decision_controller = Some(P1);
@@ -4745,7 +4745,7 @@ pub(crate) mod tests {
             });
         }
 
-        // CR 723.5: the controller makes the controlled player's choices; here
+        // CR 724.5: the controller makes the controlled player's choices; here
         // the search's latched controller (P1), not live turn control (P2),
         // submits. Legality is unchanged.
         let mut latched_3p = demonic_tutor_prompt(GameScenario::new_n_player(3, 42));
@@ -9166,7 +9166,7 @@ pub(crate) mod tests {
 
     /// `player`'s cleanup discard (CR 514.1) at eight cards in hand. With a `controller`, that
     /// turn is one the controller took over by activating a real Mindslaver the turn before
-    /// (CR 723.5).
+    /// (CR 724.5).
     fn cleanup_discard(player: PlayerId, controller: Option<PlayerId>) -> GameState {
         let db = shared_integration_card_db();
         let mut scenario = stocked_scenario(&[], &[]);

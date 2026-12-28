@@ -3376,7 +3376,7 @@ mod tests {
         })
     }
 
-    /// CR 712.4 + CR 712.4b: a meld pair exports as two `meld` double-faced
+    /// CR 713.1 + CR 713.1b: a meld pair exports as two `meld` card
     /// fronts, each grouped (by its own oracle id) with a copy of the combined
     /// back under a hidden per-front key, while the combined back's standalone
     /// entry — its own printed identity — keeps the visible name key.

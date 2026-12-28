@@ -359,7 +359,7 @@ fn population_members(state: &GameState, population: CouldProducePopulation<'_>)
             // controller even when its source has left play (a self-sacrifice
             // cost) or in a synthetic context.
             let filter_context = FilterContext::from_source_with_controller(source, controller);
-            // CR 730.2: the independent-permanent list, so an absorbed merge
+            // CR 731.2: the independent-permanent list, so an absorbed merge
             // component is never surveyed separately.
             state
                 .battlefield

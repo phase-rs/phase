@@ -5,6 +5,7 @@
 //! `DisplayOnly` values always compare equal, so every stamp is read from the event's JSON.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -12,7 +13,7 @@ use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -99,6 +100,61 @@ fn cast(
         .resolve()
         .events()
         .to_vec()
+}
+
+#[test]
+fn elvish_vanguard_etb_trigger_only_counts_on_the_original_permanent() {
+    for bounce in [false, true] {
+        let mut scenario = main_phase();
+        let vanguard = scenario.add_real_card(P0, "Elvish Vanguard", Zone::Battlefield, db());
+        let elf = scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db());
+        let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
+        let mut runner = scenario.build();
+        let original = incarnation(&runner, vanguard);
+        add_mana(&mut runner, &[ManaType::Green, ManaType::Blue]);
+        runner.cast(elf).commit();
+        for _ in 0..2 {
+            runner.pass_holding_team().unwrap();
+        }
+        assert_eq!(runner.state().objects[&elf].zone, Zone::Battlefield);
+        assert_eq!(runner.state().stack.len(), 1);
+        assert!(matches!(
+            runner.state().stack[0].kind,
+            StackEntryKind::TriggeredAbility { source_id, .. } if source_id == vanguard
+        ));
+
+        // CR 113.7a + CR 400.7: the trigger resolves in both cases, but
+        // only the original Vanguard can receive its counter.
+        if bounce {
+            runner.cast(unsummon).target_object(vanguard).resolve();
+            assert_eq!(runner.state().objects[&unsummon].zone, Zone::Graveyard);
+            assert_ne!(incarnation(&runner, vanguard), original);
+        } else {
+            runner.resolve_top();
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        let object = &runner.state().objects[&vanguard];
+        assert_eq!(
+            object.zone,
+            if bounce {
+                Zone::Hand
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert_eq!(
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            if bounce { 0 } else { 1 }
+        );
+    }
 }
 
 #[test]
@@ -368,7 +424,7 @@ fn a_moved_counter_names_each_end() {
     assert!(removed(&events, destination).is_empty());
 }
 
-/// CR 708.5 + CR 723.4: every seat, a player controlling the manifesting player's turn, and a
+/// CR 708.5 + CR 724.4: every seat, a player controlling the manifesting player's turn, and a
 /// viewer without a seat get the same numbers, and only those who may look get the card's name.
 #[test]
 fn every_viewer_gets_the_same_numbers_and_no_hidden_name() {

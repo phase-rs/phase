@@ -1,4 +1,4 @@
-//! CR 732.2a: a loop whose mana source is a token it sacrifices and makes again every cycle
+//! CR 733.2a: a loop whose mana source is a token it sacrifices and makes again every cycle
 //! (CR 111.7, CR 111.1) is offered at its first recurrence, and its take performs the cycles.
 //!
 //! Every board is driven through `apply()` in each mode that offers. A reference is the same
@@ -477,7 +477,7 @@ fn pass_to_the_next_step(state: &mut GameState, answers: &Answers) {
 /// The top-level fields in which `taken`, read with detection off, and `reference` differ once
 /// each is serialized whole.
 ///
-/// CR 732.1b: a take retires its repetitions' action-scoped journal entries, which the hand game
+/// CR 733.1b: a take retires its repetitions' action-scoped journal entries, which the hand game
 /// keeps, so both journals are read with every action-scoped entry retired. Everything else in
 /// them (node slots and metadata, mana provenance, the turn-retained commands and both
 /// allocators) is still compared exactly.
@@ -516,7 +516,7 @@ pub(crate) fn differing_fields(taken: &GameState, reference: &GameState) -> BTre
         .collect()
 }
 
-/// CR 732.2a: a take of each of `counts` from the offer leaves, on the whole serialized state,
+/// CR 733.2a: a take of each of `counts` from the offer leaves, on the whole serialized state,
 /// what that many hand-driven `period`s leave from the frame the offer is declined at; returns
 /// each count with its taken state and its reference.
 fn taken_and_hand_driven(
@@ -738,7 +738,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
         [ResourceAxis::Mana(P0, ManaType::Red)],
         "{mode:?}"
     );
-    // CR 111.10a + CR 732.2a: one repetition adds one red mana and nothing else, every time.
+    // CR 111.10a + CR 733.2a: one repetition adds one red mana and nothing else, every time.
     let signature = certificate
         .per_cycle
         .as_ref()
@@ -810,7 +810,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     );
 }
 
-/// CR 732.2a: the Smaug offer states one repetition. The Treasure ("{T}, Sacrifice this token: Add
+/// CR 733.2a: the Smaug offer states one repetition. The Treasure ("{T}, Sacrifice this token: Add
 /// one mana of any color.") adds the recorded red (CR 111.10a); its sacrifice triggers Mayhem Devil,
 /// which deals Smaug 1 damage that stays marked on the indestructible dragon (CR 702.12b +
 /// CR 120.3e); Smaug makes a Treasure, so the one spent is remade (CR 111.7 + CR 111.1).
@@ -932,7 +932,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
             ),
         ]
     );
-    // CR 111.10a + CR 732.2a: the color the shortcut repeats is the recorded choice, read only.
+    // CR 111.10a + CR 733.2a: the color the shortcut repeats is the recorded choice, read only.
     let color = points
         .iter()
         .find(|point| point.kind == InteractionShortcutPointKind::ManaColor)
@@ -962,7 +962,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
     assert_eq!(symbols, [vec!["R".to_string()]]);
 }
 
-/// CR 702.12b + CR 704.5g + CR 732.2a: the damage Mayhem Devil ("Whenever a player sacrifices a
+/// CR 702.12b + CR 704.5g + CR 733.2a: the damage Mayhem Devil ("Whenever a player sacrifices a
 /// permanent, this creature deals 1 damage to any target.") marks on Smaug the Impenetrable
 /// ("Flying, indestructible, haste\nWhenever Smaug is dealt noncombat damage, create that many
 /// Treasure tokens.") is no breakpoint of the certified repetition.
@@ -998,7 +998,7 @@ fn damage_marked_on_indestructible_smaug_is_no_breakpoint() {
     assert_eq!(foreign_breakpoint_for_tests([s0, s1, s2], P0, 998), None);
 }
 
-/// CR 732.1b + CR 732.2c: a take of the Smaug loop keeps its first and last repetition, each opened
+/// CR 733.1b + CR 733.2c: a take of the Smaug loop keeps its first and last repetition, each opened
 /// by a marker the game log's default view lists. One repetition: P0 sacrifices a Treasure for
 /// mana (CR 111.10a); Mayhem Devil ("Whenever a player sacrifices a permanent, this creature deals
 /// 1 damage to any target.") targets Smaug (CR 115.4 + CR 115.1d) and deals it 1 damage (CR
@@ -1229,7 +1229,7 @@ fn bats_capture() -> (GameState, ObjectId) {
     (state, smaug)
 }
 
-/// CR 704.5a + CR 732.2a: each cycle of the capture costs every living opponent 2 life, so the
+/// CR 704.5a + CR 733.2a: each cycle of the capture costs every living opponent 2 life, so the
 /// offer is bounded by the last of them; `pick` names the Treasure of the stock each cycle
 /// sacrifices.
 fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
@@ -1269,7 +1269,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
         ),
         "{mode:?}"
     );
-    // CR 704.5a + CR 732.2a: the threshold authority's period, n repetitions of it n times over.
+    // CR 704.5a + CR 733.2a: the threshold authority's period, n repetitions of it n times over.
     assert_eq!(
         certificate
             .per_cycle
@@ -1300,7 +1300,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
             "count {n}"
         );
     }
-    // CR 732.2a: one repetition's statement is the count-1 element, and its Treasure is the one
+    // CR 733.2a: one repetition's statement is the count-1 element, and its Treasure is the one
     // the live cycle made, which the next repetition spends.
     let period = p0_period(&live).expect("the offer states its period");
     assert_eq!(
@@ -1627,7 +1627,7 @@ fn spawn_period_under_the_may(
     spawn
 }
 
-/// CR 702.6a + CR 701.46a + CR 603.5 + CR 732.2a: with its Forests tapped, the Blade equipped
+/// CR 702.6a + CR 701.46a + CR 603.5 + CR 733.2a: with its Forests tapped, the Blade equipped
 /// and Adapt paid under detection, the Spawn sacrificed for {C} dies, the Blade's counter puts
 /// Broodscale's "may" trigger on the stack, and the cycle is offered there, before the "may" is
 /// asked, with it as its one decision.
@@ -1978,7 +1978,7 @@ fn sacrifice_treasure(state: &mut GameState, answers: &Answers) {
     answer_prompts(state, answers);
 }
 
-/// CR 111.7 + CR 732.2a: the Treasure made again is sacrificed while the first sacrifice's
+/// CR 111.7 + CR 733.2a: the Treasure made again is sacrificed while the first sacrifice's
 /// triggers are still on the stack, the ceased Treasures leave only last-known information
 /// (CR 608.2h), and the period is offered under Mirkwood Bats' and Smaug's triggers; played one
 /// Treasure at a time, the same board keeps its offer at the empty stack.
@@ -2316,7 +2316,7 @@ fn netted_sliver_scenario(db: &CardDatabase) -> (GameScenario, ObjectId, ObjectI
     (scenario, queen, altar, forests)
 }
 
-/// CR 111.7 + CR 732.2a: each period nets one Sliver while the sacrificed one ceases to exist,
+/// CR 111.7 + CR 733.2a: each period nets one Sliver while the sacrificed one ceases to exist,
 /// the growing board is offered at its first sacrifice, and a take performs its periods and shows
 /// the certificate's axes as ∞.
 #[test]
@@ -2367,7 +2367,7 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
     }
 }
 
-/// CR 111.7 + CR 732.2a: under Training Grounds ("Activated abilities of creatures you control
+/// CR 111.7 + CR 733.2a: under Training Grounds ("Activated abilities of creatures you control
 /// cost {2} less to activate. This effect can't reduce the mana in that cost to less than one
 /// mana.") Sliver Queen's ability costs {1}, and Ashnod's Altar adds {C}{C} for the Sliver, which
 /// ceases to exist, so each period nets one mana and leaves no Sliver; it is offered at its first
@@ -2497,7 +2497,7 @@ fn newest_sliver_fights(
     settle(state, &untargeted());
 }
 
-/// CR 701.14a + CR 111.7 + CR 732.2a: a Sliver that Ulvenwald Tracker makes fight before Ashnod's
+/// CR 701.14a + CR 111.7 + CR 733.2a: a Sliver that Ulvenwald Tracker makes fight before Ashnod's
 /// Altar sacrifices it leaves only a spent fight entry, so the loop Intruder Alarm ("Whenever a
 /// creature enters, untap all creatures.") untaps is offered and taken like hand-driven play.
 #[test]
@@ -2954,7 +2954,7 @@ impl SliverBoard {
     }
 }
 
-/// CR 732.2a: in each mode the board's whole period is offered after its first sacrifice and
+/// CR 733.2a: in each mode the board's whole period is offered after its first sacrifice and
 /// not before, at the empty stack with no Sliver, as costing the opponent `per_cycle` life a
 /// cycle; takes of 1 and 3 equal the hand-driven periods, and `stored` is what the floating
 /// effects are after that many taken periods.
@@ -3238,7 +3238,7 @@ fn a_shield_made_by_a_departed_token_keeps_the_period_refused() {
     );
 }
 
-/// CR 732.2a: at a count the offer published no element for, a draft naming nothing is completed
+/// CR 733.2a: at a count the offer published no element for, a draft naming nothing is completed
 /// with Smaug as its one subject, and with no seat to split over it states that partition alone.
 #[test]
 fn an_unsampled_smaug_draft_states_its_partition_only() {
@@ -3384,7 +3384,7 @@ fn assert_counters_name_their_own_finks(events: &[GameEvent], state: &GameState,
     assert_eq!(delivered, 8, "every counter event belongs to a repetition");
 }
 
-/// CR 732.2c: an accepted take of 8 performs three repetitions and applies five.
+/// CR 733.2c: an accepted take of 8 performs three repetitions and applies five.
 #[test]
 fn a_taken_loops_counter_events_name_the_finks_of_their_own_repetition() {
     let (mut state, finks) = finks_offer();
@@ -3404,7 +3404,7 @@ fn a_taken_loops_counter_events_name_the_finks_of_their_own_repetition() {
     assert_counters_name_their_own_finks(&events, &state, finks);
 }
 
-/// CR 732.2b + CR 732.2c: P1, who can activate Relic of Progenitus, shortens a take of 9 to 8. The
+/// CR 733.2b + CR 733.2c: P1, who can activate Relic of Progenitus, shortens a take of 9 to 8. The
 /// engine performed the loop to that place to check the answer, and the take publishes that run's
 /// recorded events instead of performing again. The run's damage count comes with it.
 #[test]
