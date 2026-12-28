@@ -9726,10 +9726,12 @@ fn team_attacker_eligible(
 
 /// CR 508.1d + CR 701.15b/c: every requirement effects place on one creature to
 /// attack, against `all_targets`, the declaration's attackable-defender universe. The
-/// single authority for "what requires this creature to attack": the declaration
-/// solver scores these, and CR 506.7's "had to attack" record asks whether there are
-/// any. Requirements only. A restriction does not remove one, and a requirement on the
-/// PLAYER (Trove of Temptation) is not one of the creature's.
+/// declaration solver scores these, and CR 506.7's "had to attack" record asks whether
+/// there are any. The must-attack query for display and the AI
+/// (`creature_must_attack_with_attackable_targets_gated`) reads the same sources on its
+/// own, so a new source goes in both. Requirements only. A restriction does not remove
+/// one, and a requirement on the PLAYER (Trove of Temptation) is not one of the
+/// creature's.
 fn attack_requirements_for_creature(
     state: &GameState,
     obj: &GameObject,
