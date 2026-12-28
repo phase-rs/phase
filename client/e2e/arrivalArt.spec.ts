@@ -463,7 +463,7 @@ for (const backend of ["classic", "webgl"] as const) {
               className: node.className.slice(0, 160),
             });
           }
-          const flights = [...document.querySelectorAll<HTMLElement>("[data-board-card-flight]")].map((node) => ({
+          const flights = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"), (node) => ({
             mode: node.getAttribute("data-board-card-flight"),
             still: node.hasAttribute("data-board-card-still"),
             visibility: getComputedStyle(node).visibility,
@@ -481,7 +481,7 @@ for (const backend of ["classic", "webgl"] as const) {
                   rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
                 }
               : null,
-            permanentCards: [...document.querySelectorAll("[data-permanent-card]")].map((node) =>
+            permanentCards: Array.from(document.querySelectorAll("[data-permanent-card]"), (node) =>
               node.getAttribute("data-permanent-card")),
             ancestors,
             flights,
