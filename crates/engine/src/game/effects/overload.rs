@@ -115,6 +115,19 @@ fn carry_overload_population_to_inherited_restriction(
     }
 }
 
+/// CR 115.10a: Whether a `ChangeZone` filter stands for a printed "target" (and
+/// so becomes "each") rather than an object bound earlier in the resolution.
+///
+/// - Context references: Mizzix's Mastery's trailing "Exile Mizzix's Mastery"
+///   (`SelfRef`). `ChangeZoneAll` would scan the battlefield, miss the resolving
+///   spell on the stack, and let the card fall to the graveyard.
+/// - `Any`: the put step after a search (CR 701.23a), Winds of Abandon's "put
+///   those cards onto the battlefield". It receives the found cards from the
+///   search; `ChangeZoneAll` would instead move every card in every library.
+fn move_names_declared_target(target: &TargetFilter) -> bool {
+    !matches!(target, TargetFilter::Any) && !target.is_context_ref()
+}
+
 /// CR 702.96b: Rewrite a single `Effect` in place. Leaves non-target-bearing
 /// variants untouched.
 fn transform_effect_in_place(effect: &mut Effect) {
@@ -125,20 +138,13 @@ fn transform_effect_in_place(effect: &mut Effect) {
         name: String::new(),
         description: None,
     };
-    // CR 702.96a + CR 702.96c: Overload's text change replaces only the word
-    // "target". A targetless, self-referential move — Mizzix's Mastery's trailing
-    // "Exile Mizzix's Mastery" (`ChangeZone { target: SelfRef }`) — carries no
-    // "target" to rewrite, so it must NOT be promoted to `ChangeZoneAll`. Doing so
-    // would break the self-exile: `ChangeZoneAll` scans origin zones (defaulting to
-    // the battlefield) for filter matches, but the resolving spell is on the stack,
-    // so a `ChangeZoneAll { SelfRef }` finds nothing and the card falls to the
-    // graveyard instead of exile. Leave the single-target self-move untouched.
-    if let Effect::ChangeZone {
-        target: crate::types::ability::TargetFilter::SelfRef,
-        ..
-    } = effect
-    {
-        return;
+    // CR 702.96a + CR 115.10a: Overload's text change replaces only the word
+    // "target", so a move whose object is not announced as a target keeps its
+    // single-object form.
+    if let Effect::ChangeZone { target, .. } = effect {
+        if !move_names_declared_target(target) {
+            return;
+        }
     }
 
     let owned = std::mem::replace(effect, placeholder);
@@ -494,6 +500,23 @@ mod tests {
             "targetless self-exile must stay ChangeZone, got {:?}",
             def.effect
         );
+    }
+
+    /// CR 702.96a + CR 115.10a: only a printed "target" becomes "each"; every
+    /// filter bound earlier in the resolution keeps its single-object move.
+    #[test]
+    fn only_declared_move_targets_are_promoted() {
+        assert!(move_names_declared_target(&creature_filter()));
+        for bound in [
+            TargetFilter::Any,
+            TargetFilter::SelfRef,
+            TargetFilter::ParentTarget,
+            TargetFilter::TrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0),
+            },
+        ] {
+            assert!(!move_names_declared_target(&bound), "{bound:?}");
+        }
     }
 
     /// CR 707.12 + CR 702.96a: Mizzix's Mastery overloaded — the top-level exile
