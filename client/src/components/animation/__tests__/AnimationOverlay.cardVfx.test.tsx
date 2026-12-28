@@ -32,6 +32,7 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
+import { CardRevealBurst } from "../CardRevealBurst.tsx";
 import { CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import { COUNTER_RIPPLE_MS, COUNTER_WASH_MS } from "../cardVfx/cardFlightSpecs.ts";
@@ -650,6 +651,64 @@ describe("commit-owned cast and arrival", () => {
     expect(castArcs()).toEqual([]);
   });
 
+  it.each(["minimal", "reduced motion"] as const)(
+    "gives an advanced delivery one authorized arrival cue at %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
+      else {
+        motion.reduced = true;
+        vi.stubGlobal("matchMedia", (query: string) => ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          addEventListener() {},
+          removeEventListener() {},
+        }));
+      }
+      const { container } = render(<div />);
+      mountAnchor(container, "data-library-pile", 0, 10, 20);
+      const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
+      tile.dataset.objectId = String(X);
+      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
+      const pre = buildGameState({ objects: buildObjectMap(hidden) });
+      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+      const arrival = { type: "ZoneChanged", data: {
+        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      const adapter = buildEngineAdapterMock(pre, {
+        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
+        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+      });
+      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      renderOverlay();
+      let run!: Promise<void>;
+      await act(async () => {
+        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+      });
+      // Stop at the commit, inside the still arrival's 160 ms claim window.
+      for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      }
+      expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().presentedEvents).toBeNull();
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+      await run;
+      const ring = tile.querySelector("[data-arrival-flash]") !== null;
+      const reveal = vi.mocked(CardRevealBurst).mock.calls.length > 0;
+      expect(Number(ring) + Number(reveal)).toBe(1);
+      if (reveal) {
+        expect(vi.mocked(CardRevealBurst).mock.calls[0]?.[0]).toMatchObject({ position: { x: 220, y: 178 } });
+      }
+      expect(particles.summonBurst).toHaveBeenCalledTimes(mode === "reduced motion" && reveal ? 1 : 0);
+      if (mode === "reduced motion" && reveal) {
+        expect(particles.summonBurst.mock.calls[0]?.slice(0, 2)).toEqual([220, 178]);
+      }
+      expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+      expect(castArcs()).toEqual([]);
+      act(() => discardPresentationTail(1));
+    },
+  );
+
   it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
     const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Graveyard" } } as const;
     const pre = {
@@ -836,11 +895,18 @@ describe("commit-owned cast and arrival", () => {
       act(() => { vi.advanceTimersByTime(161); });
       act(() => claim(pile));
       if (expectsFlight) {
-        const offer = layer.present.mock.calls.map(([spec]) => spec).find((spec) => spec.kind === "flight");
-        expect(offer).toMatchObject({
-          kind: "flight", objectId: arriving[0], route: { from, to: "Battlefield" },
-        });
-        expect(offer?.kind === "flight" && offer.pace > 0).toBe(true);
+        const offers = layer.present.mock.calls
+          .map(([spec]) => spec)
+          .filter((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight");
+        expect(offers.map((offer) => offer.objectId).sort((a, b) => a - b))
+          .toEqual([...arriving].sort((a, b) => a - b));
+        for (const offer of offers) {
+          expect(offer).toMatchObject({
+            kind: "flight", route: { from, to: "Battlefield" },
+          });
+          expect(offer.pace > 0).toBe(true);
+          expect(offer.board).toBeDefined();
+        }
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
       } else {
@@ -849,6 +915,117 @@ describe("commit-owned cast and arrival", () => {
         expect(layer.present).not.toHaveBeenCalled();
       }
     });
+  });
+
+  it.each([
+    ["present with the same incarnation", "present", true],
+    ["replaced by another incarnation", "replaced", false],
+    ["left the battlefield", "left", false],
+  ] as const)("keeps the collapsed fifth Forest's arrival cue after a second commit when %s", (_label, fate, expectsCue) => {
+    vi.useFakeTimers();
+    layer.supported = true;
+    const { container } = render(<div />);
+    const source = mountAnchor(container, "data-library-pile", 0, 10, 20);
+    const ids = [7, 8, 9, 10, 11];
+    const forest = gameObjectFactory.named("Forest").land();
+    const before = ids.map((id) => forest.withId(id).params({
+      zone: id === 11 ? "Library" : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+    }).build());
+    const after = before.map((obj): GameObject => obj.id === 11
+      ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
+    const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter((id) => id !== 11) });
+    const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+    const event = { type: "ZoneChanged", data: {
+      object_id: 11, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    useGameStore.setState({ gameState: pre });
+    currentSnapshot.set(11, source.getBoundingClientRect());
+    useAnimationStore.getState().setAnimationNewState(post);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents([event], {
+      preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+    }), 1);
+    renderOverlay();
+    commitPresentedState([event]);
+    const pile = mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
+    pile.dataset.objectId = String(ids[0]);
+    pile.dataset.groupedIds = ids.join(" ");
+    act(() => { vi.advanceTimersByTime(80); });
+    const nextObjects = after.map((obj): GameObject => {
+      if (obj.id !== 11) return { ...obj };
+      if (fate === "replaced") return { ...obj, incarnation: 3 };
+      if (fate === "left") return { ...obj, zone: "Graveyard" };
+      return { ...obj };
+    });
+    const nextState = buildGameState({
+      objects: buildObjectMap(...nextObjects),
+      battlefield: fate === "left" ? ids.filter((id) => id !== 11) : ids,
+    });
+    act(() => useGameStore.getState().commitEngineSnapshot(
+      { state: nextState, seq: 2, legalResult: buildLegalActionsResult() },
+      { events: [], presentedEvents: [] },
+    ));
+    act(() => { vi.advanceTimersByTime(81); });
+    const flights = layer.present.mock.calls
+      .map(([spec]) => spec)
+      .filter((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight");
+    const bursts = particles.summonBurst.mock.calls;
+    if (expectsCue) {
+      expect(flights.length + bursts.length).toBe(1);
+      if (flights.length > 0) {
+        expect(flights).toHaveLength(1);
+        expect(flights[0]).toMatchObject({
+          kind: "flight", objectId: 11, route: { from: "Library", to: "Battlefield" },
+        });
+        expect(flights[0].board).toBeDefined();
+      } else {
+        expect(bursts.map(([x, y]) => [x, y])).toEqual([[320, 228]]);
+      }
+    } else {
+      expect(flights).toEqual([]);
+      expect(bursts).toEqual([]);
+    }
+    expect(castArcs()).toEqual([]);
+  });
+
+  it("shares the open drawer destination with a covered entrant's inline representative", () => {
+    vi.useFakeTimers();
+    layer.supported = true;
+    const { container } = render(<div />);
+    const source = mountAnchor(container, "data-library-pile", 0, 10, 20);
+    const ids = [7, 8, 9, 10, 11];
+    const forest = gameObjectFactory.named("Forest").land();
+    const before = ids.map((id) => forest.withId(id).params({
+      zone: id === 11 ? "Library" : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+    }).build());
+    const after = before.map((obj): GameObject => obj.id === 11
+      ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
+    const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter((id) => id !== 11) });
+    const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+    const event = { type: "ZoneChanged", data: {
+      object_id: 11, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    useGameStore.setState({ gameState: pre });
+    currentSnapshot.set(11, source.getBoundingClientRect());
+    useAnimationStore.getState().setAnimationNewState(post);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents([event], {
+      preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+    }), 1);
+    renderOverlay();
+    commitPresentedState([event]);
+    const inline = mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
+    inline.dataset.objectId = String(ids[0]);
+    inline.dataset.groupedIds = ids.join(" ");
+    const drawer = document.createElement("div");
+    drawer.setAttribute("role", "dialog");
+    drawer.dataset.battlefieldDrawer = "right";
+    container.append(drawer);
+    const drawerCopy = mountAnchor(drawer, "data-permanent-card", ids[0], 500, 100);
+    drawerCopy.dataset.objectId = String(ids[0]);
+    drawerCopy.dataset.groupedIds = ids.join(" ");
+    act(() => { vi.advanceTimersByTime(161); });
+    expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual([[320, 228]]);
+    expect(layer.present).not.toHaveBeenCalled();
+    expect(castArcs()).toEqual([]);
   });
 
   it("shifts a late commit's counter clock for both flights and its Classic fallback", () => {
