@@ -216,7 +216,7 @@ export function useKeyboardShortcuts({
         pendingUndoId,
         viewerInteraction,
       } = useGameStore.getState();
-      // CR 723.5: the engine publishes whether this viewer's CancelAutoPass
+      // CR 724.5: the engine publishes whether this viewer's CancelAutoPass
       // would withdraw a turn-boundary request (its own, or one it installed
       // for a seat it controls). The viewer's filtered `auto_pass` carries only
       // its own entry, so it cannot answer that for a controller.
@@ -231,7 +231,7 @@ export function useKeyboardShortcuts({
       // `SetAutoPass` is not a preference action: the engine accepts it only
       // from an authorized submitter of the window. The viewer's interaction
       // carries that fact (`canSubmit` + `authorizedSubmitters`, as the pass
-      // admission reads it); a viewer a controller replaced (CR 723.5) cannot
+      // admission reads it); a viewer a controller replaced (CR 724.5) cannot
       // arm one, so Enter does nothing for it. With no interaction published
       // there is nothing to refuse on, and the engine decides as before.
       const mayArmPassTurn = viewerInteraction
@@ -302,7 +302,7 @@ export function useKeyboardShortcuts({
 
         case "Enter": {
           e.preventDefault();
-          if (e.repeat) break;
+          if (e.repeat || waitingFor?.type === "MulliganDecision" || waitingFor?.type === "OpeningHandBottomCards") break;
           // Toggle auto-pass: if the engine says a request can be cancelled,
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.

@@ -851,7 +851,7 @@ fn pay_turn_face_up_cost_object(
 ) -> Result<Option<PlayerId>, EngineError> {
     match move_kind {
         TurnFaceUpMoveKind::ReturnToHand => {
-            match crate::game::zone_pipeline::move_object(
+            match crate::game::zone_pipeline::move_object_with_prepared_exit_layers(
                 state,
                 crate::game::zone_pipeline::ZoneMoveRequest::cost(id, Zone::Hand, source.object_id),
                 events,
@@ -1086,6 +1086,10 @@ pub(crate) fn move_turn_face_up_cost_objects(
         start_at_index,
         remaining_cost,
     } = request;
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_at_index).copied(),
+    );
     if start_at_index == 0 {
         ledger.capture_departures(state, &chosen);
     }

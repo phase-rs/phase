@@ -574,7 +574,7 @@ fn live_dealer<'a>(state: &'a GameState, dealer: DamageDealer<'_>) -> Option<&'a
     if !on_battlefield && !resolving_spell {
         return None;
     }
-    // CR 730.2a: the top component supplies the face, but the pile is not one card.
+    // CR 731.2a: the top component supplies the face, but the pile is not one card.
     if !object.merged_components.is_empty() {
         return None;
     }
@@ -762,7 +762,7 @@ fn public_source(state: &GameState, dealer: ObjectIncarnationRef) -> Option<Publ
 }
 
 fn live_face_is_public(state: &GameState, object: ObjectId) -> bool {
-    // CR 730.2a + CR 730.2e: a pile has the top card's face and face-down status.
+    // CR 731.2a + CR 731.2e: a pile has the top card's face and face-down status.
     matches!(
         visibility::unseated_identity(state, object),
         None | Some(IdentityProjection::FaceDownComponentRedacted)
@@ -770,7 +770,7 @@ fn live_face_is_public(state: &GameState, object: ObjectId) -> bool {
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
-/// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
+/// what it was then. For a merged permanent (CR 731.3) that can be another card of the pile.
 /// The last one: a token made this turn also has a record of its creation, under the same
 /// incarnation, which `GameState::incarnation_departure_record` finds first.
 pub(super) fn departure_of(
@@ -785,7 +785,7 @@ pub(super) fn departure_of(
         .find(|(_, context)| context.identity.reference == source)
 }
 
-/// CR 730.3: whether `departure` may be that of a merged permanent. The pile is taken apart
+/// CR 731.3: whether `departure` may be that of a merged permanent. The pile is taken apart
 /// before its last known information is recorded, so that can name the wrong card.
 fn may_have_left_as_a_pile(
     state: &GameState,

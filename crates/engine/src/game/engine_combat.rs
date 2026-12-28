@@ -23,7 +23,7 @@ pub(super) fn handle_declare_attackers(
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 805.10b + CR 723.5: the share is keyed to the decision owner the
+    // CR 805.10b + CR 724.5: the share is keyed to the decision owner the
     // boundary already authorized — the submitter's own seat, or the
     // controlled seat under turn-decision control. It is never re-derived
     // from the connection here: re-deriving returned WrongPlayer whenever
@@ -595,7 +595,7 @@ pub(super) fn handle_declare_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: why a staged block split is voided.
+/// CR 509.1c + CR 734.1 + CR 805.10d: why a staged block split is voided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockSplitVoidCause {
     /// A defender declined a block tax no tax-free declaration can advance.
@@ -643,7 +643,7 @@ fn restore_block_declaration_backup(
     }
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: void a staged block split. The
+/// CR 509.1c + CR 734.1 + CR 805.10d: void a staged block split. The
 /// descriptor (every provisional declaration and payment) is dropped, so
 /// nothing staged is retained for the abandoned split; the survivors then
 /// re-declare from the authoritative base via the ordinary drive.
@@ -908,7 +908,7 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 509.1d + CR 733.1 + CR 805.10d: a taxed block accept on a shared
+    // CR 509.1d + CR 734.1 + CR 805.10d: a taxed block accept on a shared
     // team turn stages the whole split through the payment-transaction
     // authority instead of committing seat by seat, so a later decline that
     // strands the split reopens with every provisional payment canceled —
@@ -1032,7 +1032,7 @@ fn accept_combat_tax(
             // with the declaration (CR 509.1f forbids partial payments). In a
             // shared-turn combined declaration a teammate's payment stays
             // provisional until the combined declaration completes; voiding
-            // the split cancels it (CR 733.1). An empty survivor list lands
+            // the split cancels it (CR 734.1). An empty survivor list lands
             // as an empty declaration — never back through validation, where
             // a live floor (e.g. menace gained mid-payment) would see the
             // frozen pair and strand the paid tax.

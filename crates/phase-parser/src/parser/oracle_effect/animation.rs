@@ -479,10 +479,9 @@ fn parse_base_pt_trailing_grants(input: &str) -> OracleResult<'_, Vec<AnimationG
     Ok((rest, grants))
 }
 
-fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
-    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
-    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
-    let (rest, _) = alt((
+/// The words that introduce a power and toughness read from a quantity.
+fn parse_dynamic_pt_intro(input: &str) -> OracleResult<'_, &str> {
+    alt((
         tag("power and toughness each equal to "),
         tag("power and toughness are each equal to "),
         tag("base power and base toughness each equal to "),
@@ -490,7 +489,19 @@ fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)
         tag("base power and toughness each equal to "),
         tag("base power and toughness are each equal to "),
     ))
-    .parse(rest)?;
+    .parse(input)
+}
+
+/// Whether an effect body (lowercase) sizes an animation from a quantity
+/// ("... creature with power and toughness each equal to <quantity>").
+pub(crate) fn sizes_animation_by_quantity(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, parse_dynamic_pt_intro).is_some()
+}
+
+fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
+    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
+    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
+    let (rest, _) = parse_dynamic_pt_intro(rest)?;
     let (rest, qty) = alt((
         nom::combinator::map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
             qty,

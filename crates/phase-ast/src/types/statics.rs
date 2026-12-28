@@ -1532,7 +1532,7 @@ pub enum StaticMode {
         who: ProhibitionScope,
         count: u32,
     },
-    /// CR 723.1a + CR 723.5: The newest applicable player-controlling effect
+    /// CR 724.1a + CR 724.5: The newest applicable player-controlling effect
     /// makes decisions for scoped players while they search their own
     /// libraries. This is a non-layer static consumed when a library search is
     /// prepared, before hidden information and decision authority are latched.
@@ -2802,6 +2802,10 @@ pub enum StaticMode {
     /// modification `IgnoreLandwalkForBlocking` uses). Enforced inside the shadow
     /// block-legality seam in `combat.rs`, not as a layer-6 keyword grant.
     CanBlockShadow,
+    /// CR 509.1a + CR 609.4: Affected creatures can be declared as blockers while
+    /// tapped (Masako the Humorless, Siege Elemental). Lifts only the untapped
+    /// requirement for blocking; the creatures stay tapped for every other purpose.
+    CanBlockWhileTapped,
     /// CR 510.1a: This creature assigns no combat damage.
     /// Used for creatures like Ornithopter of Paradise and various Walls that can
     /// attack/block but deal 0 combat damage.
@@ -3032,6 +3036,7 @@ pub enum StaticModeKind {
     IgnoreLandwalkForBlocking,
     CanActivateAbilitiesAsThoughHaste,
     CanBlockShadow,
+    CanBlockWhileTapped,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
     DrawsDuringEachOtherPlayersDrawStep,
@@ -3218,6 +3223,7 @@ impl StaticMode {
                 StaticModeKind::CanActivateAbilitiesAsThoughHaste
             }
             StaticMode::CanBlockShadow => StaticModeKind::CanBlockShadow,
+            StaticMode::CanBlockWhileTapped => StaticModeKind::CanBlockWhileTapped,
             StaticMode::AssignNoCombatDamage => StaticModeKind::AssignNoCombatDamage,
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
@@ -3370,6 +3376,7 @@ impl StaticMode {
             | StaticMode::IgnoreLandwalkForBlocking { .. }
             | StaticMode::CanActivateAbilitiesAsThoughHaste
             | StaticMode::CanBlockShadow
+            | StaticMode::CanBlockWhileTapped
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
             | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -3792,6 +3799,7 @@ impl StaticMode {
             | StaticMode::IgnoreLandwalkForBlocking { .. }
             | StaticMode::CanActivateAbilitiesAsThoughHaste
             | StaticMode::CanBlockShadow
+            | StaticMode::CanBlockWhileTapped
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
             | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -4307,6 +4315,7 @@ impl fmt::Display for StaticMode {
                 write!(f, "CanActivateAbilitiesAsThoughHaste")
             }
             StaticMode::CanBlockShadow => write!(f, "CanBlockShadow"),
+            StaticMode::CanBlockWhileTapped => write!(f, "CanBlockWhileTapped"),
             StaticMode::AssignNoCombatDamage => write!(f, "AssignNoCombatDamage"),
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
@@ -4874,6 +4883,7 @@ impl FromStr for StaticMode {
             }
             "CanActivateAbilitiesAsThoughHaste" => StaticMode::CanActivateAbilitiesAsThoughHaste,
             "CanBlockShadow" => StaticMode::CanBlockShadow,
+            "CanBlockWhileTapped" => StaticMode::CanBlockWhileTapped,
             s if s.starts_with("StepEndUnspentMana(") => StaticMode::Other(s.to_string()),
             "UnspentManaLossCausesLifeLoss" => StaticMode::UnspentManaLossCausesLifeLoss,
             "WinFirstCoinFlipSetEachTurn" => StaticMode::WinFirstCoinFlipSetEachTurn,
@@ -4984,7 +4994,7 @@ impl FromStr for StaticMode {
                     .strip_prefix("ControlPlayersDuringOwnLibrarySearch(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    // CR 723.5: Round-trip of the controlled-player scope.
+                    // CR 724.5: Round-trip of the controlled-player scope.
                     if let Ok(who) = ProhibitionScope::from_str(inner) {
                         return Ok(StaticMode::ControlPlayersDuringOwnLibrarySearch { who });
                     }
@@ -5806,6 +5816,7 @@ mod tests {
             StaticMode::Deathtouch,
             StaticMode::Lifelink,
             // Tier 2: rule-mod statics
+            StaticMode::CanBlockWhileTapped,
             StaticMode::CantTap,
             StaticMode::CantUntap,
             StaticMode::MustBeBlocked { by: None },

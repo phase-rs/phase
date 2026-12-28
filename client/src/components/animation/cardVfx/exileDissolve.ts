@@ -23,6 +23,7 @@ import type { CardPose } from "./cardAnchors.ts";
 import type { CardVfxTier } from "./cardFlight.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
 import { ROUNDED_BOX_GLSL, VALUE_NOISE_GLSL } from "./glslChunks.ts";
+import { type KeepClear, keepPassesClear, keptClearPasses } from "./keepClear.ts";
 
 /** The lift off the board, in seconds before pace. */
 export const DISSOLVE_LIFT_S = 0.22;
@@ -213,6 +214,12 @@ export interface ExileDissolveParams {
   pixelRatio: number;
   delayMs?: number;
   cancelled?: () => boolean;
+  /** Runs with the first frame drawn, when a copy of the card may go. */
+  onFirstFrame?(): void;
+  /** Runs when the effect is dropped before its end, as with a lost context. */
+  onLost?(): void;
+  /** What the card, its shadow and its flakes may not paint over. */
+  keepClear?: KeepClear;
   /** Runs once, when the card may show where it went: a held card's ghost as
    *  its flakes arrive, a card out of the game when its last flake is gone.
    *  A silent dispose does not run it. */
@@ -300,20 +307,23 @@ function createFlakeMaterial(surface: Texture, w: number, h: number, first: Vect
   });
 }
 
+// The card, its shadow, one flake and the vortex.
+function warmUpPasses(host: EffectHost) {
+  const first = new Vector2(0, -1);
+  const card = new Mesh(new PlaneGeometry(1, 1), createCardMaterial(host.placeholderTexture, 4, 4, 0, first));
+  card.name = "exile-dissolve-warmup";
+  const shadow = new Mesh(card.geometry, createShadowMaterial(4, 4, 0));
+  shadow.name = "exile-dissolve-shadow-warmup";
+  const flakes = new Points(flakeGeometry(1, 1), createFlakeMaterial(host.placeholderTexture, 4, 4, first, 1));
+  flakes.name = "exile-dissolve-flakes-warmup";
+  const vortex = new Mesh(card.geometry, createVortexMaterial());
+  vortex.name = "sacrifice-vortex-warmup";
+  return [card, shadow, flakes, vortex];
+}
+
 export const exileDissolveKind: SceneEffectKind = {
-  // The card, its shadow and one flake, so init compiles each program.
-  warmUp(host: EffectHost) {
-    const first = new Vector2(0, -1);
-    const card = new Mesh(new PlaneGeometry(1, 1), createCardMaterial(host.placeholderTexture, 4, 4, 0, first));
-    card.name = "exile-dissolve-warmup";
-    const shadow = new Mesh(card.geometry, createShadowMaterial(4, 4, 0));
-    shadow.name = "exile-dissolve-shadow-warmup";
-    const flakes = new Points(flakeGeometry(1, 1), createFlakeMaterial(host.placeholderTexture, 4, 4, first, 1));
-    flakes.name = "exile-dissolve-flakes-warmup";
-    const vortex = new Mesh(card.geometry, createVortexMaterial());
-    vortex.name = "sacrifice-vortex-warmup";
-    return [card, shadow, flakes, vortex];
-  },
+  // Every program an effect can use, those that keep clear of plates too.
+  warmUp: (host: EffectHost) => [...warmUpPasses(host), ...keptClearPasses(warmUpPasses(host))],
 };
 
 class ExileDissolve implements SceneEffect {
@@ -324,6 +334,8 @@ class ExileDissolve implements SceneEffect {
   private readonly vortex: Mesh<PlaneGeometry, ShaderMaterial> | null = null;
   private startMs: number | null = null;
   private arrived = false;
+  private drawn = false;
+  private readonly writeKeepClear?: ReturnType<typeof keepPassesClear>;
 
   constructor(
     private readonly host: EffectHost,
@@ -376,10 +388,16 @@ class ExileDissolve implements SceneEffect {
     this.flakes.frustumCulled = false;
     this.flakes.renderOrder = 3;
     host.scene.add(this.flakes);
+    if (params.keepClear) {
+      this.writeKeepClear = keepPassesClear([this.card, this.shadow, this.flakes, this.vortex]
+        .flatMap((pass) => (pass ? [pass.material] : [])));
+    }
   }
 
   update(nowMs: number): boolean {
     if (this.params.cancelled?.()) return false;
+    const { keepClear } = this.params;
+    if (keepClear) this.writeKeepClear?.(keepClear, this.host.canvasOrigin());
     this.startMs ??= nowMs + (this.params.delayMs ?? 0);
     const { pose, pace, link } = this.params;
     const t = Math.max(0, (nowMs - this.startMs) / 1000 / pace);
@@ -436,6 +454,12 @@ class ExileDissolve implements SceneEffect {
     this.params.onArrive();
   }
 
+  rendered() {
+    if (this.drawn) return;
+    this.drawn = true;
+    this.params.onFirstFrame?.();
+  }
+
   dispose(silent: boolean) {
     this.host.scene.remove(this.card, this.flakes);
     if (this.vortex) {
@@ -451,7 +475,8 @@ class ExileDissolve implements SceneEffect {
     this.flakes.geometry.dispose();
     this.flakes.material.dispose();
     this.params.surface.dispose();
-    if (!silent && !this.arrived) this.arrive();
+    if (silent) this.params.onLost?.();
+    else if (!this.arrived) this.arrive();
   }
 }
 

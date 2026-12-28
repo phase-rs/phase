@@ -2,7 +2,7 @@ use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CardIdentityRules, GameState};
 
-/// CR 716.2a: Set the class level on the source Class enchantment.
+/// CR 717.2a: Set the class level on the source Class enchantment.
 /// Setting the new level happens as part of the level ability's resolution.
 pub fn resolve(
     state: &mut GameState,
@@ -24,14 +24,14 @@ pub fn resolve(
         .filter(|_| source_is_current)
     {
         obj.class_level = Some(level);
-        // CR 716.2b: everyone saw this permanent's ability on the stack, so the level is public
+        // CR 717.2b: everyone saw this permanent's ability on the stack, so the level is public
         // even if the permanent is face down by now. An older save may not say whose it was.
         obj.class_level_public |= ability.source_incarnation.is_some() || !obj.face_down;
         events.push(GameEvent::ClassLevelGained {
             object_id: source_id,
             level,
         });
-        // CR 716.2a: New abilities become active at the new level — recompute layers.
+        // CR 717.2a: New abilities become active at the new level — recompute layers.
         crate::game::layers::mark_layers_full(state);
     }
 
@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn class_enters_at_level_1() {
-        // CR 716.3: Each Class enchantment enters the battlefield at level 1.
+        // CR 717.3: Each Class enchantment enters the battlefield at level 1.
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(
             &mut state,
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn set_class_level_updates_level_and_marks_dirty() {
-        // CR 716.2a: SetClassLevel sets the level and marks layers dirty.
+        // CR 717.2a: SetClassLevel sets the level and marks layers dirty.
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(
             &mut state,
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn class_level_is_restriction_permits_correct_level() {
-        // CR 716.2a: ClassLevelIs restriction permits at exactly the specified level.
+        // CR 717.2a: ClassLevelIs restriction permits at exactly the specified level.
         let restriction_level_1 = ActivationRestriction::ClassLevelIs { level: 1 };
         let restriction_level_2 = ActivationRestriction::ClassLevelIs { level: 2 };
 
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn class_level_ge_condition_evaluates_correctly() {
-        // CR 716.2a: ClassLevelGE evaluates >= for level-gated abilities.
+        // CR 717.2a: ClassLevelGE evaluates >= for level-gated abilities.
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(
             &mut state,
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn class_resets_to_level_1_on_zone_reentry() {
-        // CR 400.7 + CR 716.3: A Class that leaves and re-enters the battlefield
+        // CR 400.7 + CR 717.3: A Class that leaves and re-enters the battlefield
         // is a new object at level 1.
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(

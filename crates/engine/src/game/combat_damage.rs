@@ -4267,6 +4267,16 @@ impl BatchPrevention<'_> {
             .as_ref()
             .and_then(shield_specific_source)
     }
+
+    /// CR 400.7 + CR 608.2h: the incarnation of `event_source`, for a rider that reads it
+    /// after it has left.
+    fn event_source_incarnation(&self, state: &GameState) -> Option<u64> {
+        let chosen = self
+            .registered?
+            .chosen_damage_source
+            .filter(|chosen| Some(chosen.object_id) == self.event_source())?;
+        Some(replacement::chosen_source_incarnation(state, chosen))
+    }
 }
 
 /// CR 400.7 + CR 608.2c: rank and dispatch the same bound continuation.
@@ -4392,6 +4402,7 @@ pub(crate) fn fire_batch_prevention_riders(
         };
         // CR 615.5: rank and execute against the same unpaid amount.
         let event_source = application.event_source();
+        let event_source_incarnation = application.event_source_incarnation(state);
         let rider_amount = application.rider_amount(group);
         state.last_effect_count = Some(rider_amount);
         // Policy is `Replace`: this path has always overwritten a resident
@@ -4416,6 +4427,7 @@ pub(crate) fn fire_batch_prevention_riders(
             drain.damage_offered = drain.event_amount;
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
+                drain.event_source_incarnation = event_source_incarnation;
             }
         }
         // CR 608.2c (Matt C2): a rider that left its prompt standing ends the
