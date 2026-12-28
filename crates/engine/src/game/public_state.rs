@@ -282,6 +282,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // these events can have stale display fields.
     for event in events {
         match event {
+            GameEvent::EmblemCreated { object_id, .. } => {
+                mark_public_state_object_dirty(state, *object_id);
+            }
             GameEvent::ZoneChanged {
                 object_id, to, from, ..
             } => {

@@ -7031,6 +7031,7 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 caused_by,
                 incarnation,
+                origin: _,
             } => {
                 if let Some(incarnation) = incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));
@@ -7207,6 +7208,12 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
             }
             // CR 733.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {

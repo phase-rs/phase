@@ -113,6 +113,7 @@ kept:inspects	crates/engine/src/game/casting.rs	resolution_trial_mana_lower_boun
 kept:inspects	crates/engine/src/game/casting_costs.rs	changes_own_type_in_graveyard	base_static_definitions	1
 kept:inspects	crates/engine/src/game/coverage.rs	unimplemented_mechanics	static_definitions	1
 kept:inspects	crates/engine/src/game/derived.rs	derive_display_state	static_definitions	1
+kept:inspects	crates/engine/src/game/effects/create_emblem.rs	resolve	static_definitions	1
 kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_static_history_reader	base_static_definitions	1
 kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_static_history_reader	static_definitions	1
 kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_trigger_history_reader	base_static_definitions	1

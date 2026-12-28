@@ -346,6 +346,8 @@ pub(crate) fn try_parse_core_type_descriptor(descriptor_lower: &str) -> Option<T
 /// Build a TypedFilter for a subtype, using the correct core type.
 /// Uses `infer_core_type_for_subtype` to map artifact/land/enchantment subtypes
 /// to their parent type instead of defaulting everything to Creature.
+/// "Historic" is a quality (CR 700.6), and creature types named back to back
+/// ("Eldrazi Spawn") are separate requirements (CR 205.3b).
 pub(crate) fn typed_filter_for_subtype(subtype: &str) -> TypedFilter {
     use crate::types::ability::TypeFilter;
     // CR 205.4a + CR 205.3m: a compound "<supertype> <subtype>" descriptor
@@ -368,6 +370,23 @@ pub(crate) fn typed_filter_for_subtype(subtype: &str) -> TypedFilter {
     // instead of fabricating a zero-match `Subtype("Untapped")` (Builder's
     // Blessing / Castle "Untapped creatures you control get +0/+2").
     if let Some(filter) = bare_status_creature_filter(subtype) {
+        return filter;
+    }
+    // CR 700.6: "Historic" names a quality of the object, not a subtype (On the
+    // Shoulders of Giants: "Historic creatures you control").
+    // `parse_type_phrase_folding` reads the word only before a type word, which the
+    // caller has cut off.
+    if all_consuming(tag_no_case::<_, _, OracleError<'_>>("historic"))
+        .parse(subtype)
+        .is_ok()
+    {
+        return TypedFilter::creature().properties(vec![FilterProp::Historic]);
+    }
+    // CR 205.3b + CR 205.3m: creature types named back to back are separate
+    // types (Broodwarden: "Eldrazi Spawn creatures you control").
+    if let Some(types) = adjacent_creature_types(subtype) {
+        let mut filter = TypedFilter::creature();
+        filter.type_filters.extend(types);
         return filter;
     }
     if let Some(core_type) = infer_core_type_for_subtype(subtype) {
@@ -416,6 +435,25 @@ fn split_leading_supertype(descriptor: &str) -> Option<(Supertype, &str)> {
     .ok()?;
     let rest = descriptor[descriptor.len() - rest_lower.len()..].trim();
     (!rest.is_empty()).then_some((supertype, rest))
+}
+
+/// CR 205.3b + CR 205.3m: the creature types a descriptor names back to back
+/// ("Eldrazi Spawn"). `parse_type_phrase_folding` owns that reading and keeps
+/// the two-word "Time Lord" whole. `None` for a single subtype.
+fn adjacent_creature_types(descriptor: &str) -> Option<Vec<TypeFilter>> {
+    let (filter, rest) = parse_type_phrase_folding(descriptor);
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    (rest.trim().is_empty()
+        && typed.controller.is_none()
+        && typed.properties.is_empty()
+        && typed.type_filters.len() > 1
+        && typed
+            .type_filters
+            .iter()
+            .all(|filter| matches!(filter, TypeFilter::Subtype(_))))
+    .then_some(typed.type_filters)
 }
 
 pub(crate) fn is_capitalized_words(s: &str) -> bool {
