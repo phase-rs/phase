@@ -970,6 +970,7 @@ impl EventObjectSnapshot {
             // a nontoken object is a copy, so card representation cannot be reconstructed.
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::BlockingSource
             | FilterProp::HasHasteOrControlledSinceTurnBegan

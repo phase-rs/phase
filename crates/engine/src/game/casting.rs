@@ -1331,6 +1331,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -17498,6 +17499,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::NonToken
                 | FilterProp::RepresentedByCard
                 | FilterProp::ControllerChoseLabel { .. }
+                | FilterProp::TopmostInGraveyard { .. }
                 | FilterProp::ControllerMatches { .. }
                 | FilterProp::WasPlayed
                 | FilterProp::CastFromZone { .. }
@@ -44578,6 +44580,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking

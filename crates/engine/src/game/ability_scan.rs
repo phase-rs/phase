@@ -7232,6 +7232,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // reads `player_last_chose_label`; the backing field is NOT proven to be
         // outside `project_out_resources`'s cleared set, so fail closed.
         FilterProp::ControllerChoseLabel { .. } => Axes::CONSERVATIVE,
+        // CR 404.2: the verdict depends on other cards in the pile; fail closed.
+        FilterProp::TopmostInGraveyard { .. } => Axes::CONSERVATIVE,
     }
 }
 

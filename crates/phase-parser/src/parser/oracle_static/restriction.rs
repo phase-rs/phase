@@ -4363,6 +4363,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Owned { .. }
         | FilterProp::Another

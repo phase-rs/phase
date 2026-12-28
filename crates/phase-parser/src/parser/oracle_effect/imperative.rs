@@ -11952,10 +11952,10 @@ pub(super) fn parse_put_ast(
 
     if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("put the top ").parse(lower) {
         // CR 404.1 + CR 404.2: "put the top card of <possessive> graveyard …"
-        // takes its card FROM a graveyard. The graveyard-top selection has no
-        // engine representation, so it must not fall into the library→graveyard
-        // Mill below (the opposite direction) nor the generic library-position
-        // reposition, which would move an arbitrary card.
+        // takes its card FROM a graveyard. This "put" form is not lowered to
+        // `FilterProp::TopmostInGraveyard` yet, so it must not fall into the
+        // library→graveyard Mill below (the opposite direction) nor the generic
+        // library-position reposition, which would move an arbitrary card.
         if parse_graveyard_top_source(after).is_some() {
             return Some(PutImperativeAst::Unimplemented {
                 gap: "put_top_of_graveyard",
@@ -12303,8 +12303,9 @@ fn parse_beneath_top_depth(lower: &str) -> Option<QuantityExpr> {
 
 pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
     match ast {
-        // CR 404.1: no representation for "the top card of a graveyard" yet;
-        // fail closed rather than mis-route it as a library mill.
+        // CR 404.1: "put the top card of a graveyard" is not lowered to
+        // `FilterProp::TopmostInGraveyard` yet; fail closed rather than
+        // mis-route it as a library mill.
         PutImperativeAst::Unimplemented { gap, fragment } => Effect::unimplemented(gap, fragment),
         PutImperativeAst::Mill {
             count,
