@@ -1,6 +1,4 @@
-use crate::game::ability_utils::{
-    build_resolved_from_def, chain_retarget_slots, reseat_changed_fanout_targets,
-};
+use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -14,7 +12,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CastingVariant, DepartedStackSpell, GameState, StackEntry, StackEntryKind, StagedSpellCopy,
 };
-use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
+use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -354,7 +352,7 @@ fn stage_copy(
     } else {
         copy_source_entry(state, ability)
     };
-    let top_entry = match source {
+    let mut top_entry = match source {
         CopySourceLookup::Source(source) => source,
         CopySourceLookup::Gone => {
             return Ok(None);
@@ -365,6 +363,35 @@ fn stage_copy(
             ));
         }
     };
+    if matches!(
+        ability.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ) {
+        // CR 707.10d + CR 115.7f: Install the original's assignment, including
+        // its shares, before rebinding source and controller on the copy.
+        let Some(member) = ability
+            .live_object_targets(state)
+            .into_iter()
+            .find_map(|target| match target {
+                TargetRef::Object(id) => Some(id),
+                TargetRef::Player(_) => None,
+            })
+        else {
+            return Ok(None);
+        };
+        let assigned = crate::game::targeting::with_triggering_spell_entry(state, |view, entry| {
+            specified_assignment(view, entry, member)
+        })
+        .transpose()?
+        .flatten();
+        let (Some(assigned), Some(copied)) = (assigned, top_entry.entry.ability_mut()) else {
+            return Ok(None);
+        };
+        *copied = assigned;
+    }
     prepare_from_source(state, ability, *top_entry, None)
 }
 
@@ -631,60 +658,12 @@ fn prepare_from_source(
     // CR 707.10 / CR 707.10b: spell copies source themselves; ability copies
     // have the same source as the original ability.
     let copy_source_id = stack_entry_source_id_for_copy(&copy_kind, copy_id);
-    let mut entry = StackEntry {
+    let entry = StackEntry {
         id: copy_id,
         source_id: copy_source_id,
         controller: copy_controller,
         kind: copy_kind,
     };
-
-    if matches!(
-        ability.effect,
-        Effect::CopySpell {
-            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
-            ..
-        }
-    ) {
-        // CR 707.10d: Zada — each copy is put on the stack targeting the current
-        // iteration member; no controller choice to change targets.
-        // CR 400.7 + CR 603.7c: sits below the all-stale guard above, so this
-        // substitution handles the PARTIAL-stale case the guard does not.
-        if let Some(member) = ability
-            .live_object_targets(state)
-            .iter()
-            .find_map(|target| match target {
-                TargetRef::Object(id) => Some(*id),
-                TargetRef::Player(_) => None,
-            })
-        {
-            let member_pin = state
-                .objects
-                .get(&member)
-                .map(ObjectIncarnationRef::from_object);
-            if let Some(copy_ability) = entry.ability_mut() {
-                rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
-                // CR 707.10d + CR 102.3: a per-player fanout judges the member under
-                // the player it belongs to. When it is a legal target for none of
-                // them, or would be the target for two, no copy is created.
-                let positions: Vec<_> = chain_retarget_slots(copy_ability)
-                    .into_iter()
-                    .map(|binding| binding.address)
-                    .collect();
-                if !reseat_changed_fanout_targets(
-                    state,
-                    copy_ability,
-                    positions.iter(),
-                    copy_controller,
-                    Some(crate::game::targeting::StackTriggerContext::for_entry(
-                        state,
-                        &top_entry.entry,
-                    )),
-                ) {
-                    return Ok(None);
-                }
-            }
-        }
-    }
 
     if let (Some(sources), Some(object), StackEntryKind::Spell { .. }) =
         (batch_sources, source_object, &top_entry.entry.kind)
@@ -1658,28 +1637,6 @@ fn preserve_ability_copy_source_recursive(ability: &mut ResolvedAbility) {
     let source_id = ability.source_id;
     set_resolved_source_recursive(ability, source_id);
     ability.clear_noted_mana_payment_recursive();
-}
-
-/// CR 707.10d: Replace every object target on a copied spell with `new_target`
-/// and pin each rewritten occurrence to the target's current incarnation.
-fn rewrite_copy_spell_object_targets(
-    ability: &mut ResolvedAbility,
-    new_target: ObjectId,
-    new_target_pin: Option<ObjectIncarnationRef>,
-) {
-    // Every rewritten position is refreshed; players keep their position.
-    let occurrences = ability
-        .target_occurrences()
-        .into_iter()
-        .map(|(target, pin)| match target {
-            TargetRef::Object(_) => (TargetRef::Object(new_target), new_target_pin),
-            TargetRef::Player(_) => (target, pin),
-        })
-        .collect();
-    ability.replace_target_occurrences(occurrences);
-    for (_, child) in ability.child_links_mut() {
-        rewrite_copy_spell_object_targets(child, new_target, new_target_pin);
-    }
 }
 
 fn stack_entry_source_id_for_copy(kind: &StackEntryKind, copy_id: ObjectId) -> ObjectId {
@@ -4889,6 +4846,9 @@ mod tests {
         state
             .objects
             .insert(iteration_member, iteration_member_object);
+        state
+            .battlefield
+            .extend([original_target, iteration_member]);
 
         let mut original_spell = ResolvedAbility::new(
             Effect::Destroy {
@@ -4941,6 +4901,7 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &copy, &mut events).expect("automatic copy must resolve");
 
+        assert_eq!(state.stack.len(), 2);
         let copied_ability = state
             .stack
             .back()

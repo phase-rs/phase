@@ -936,33 +936,59 @@ pub fn check_fizzle(original_targets: &[TargetRef], legal_targets: &[TargetRef])
     legal_targets.is_empty()
 }
 
-/// CR 115.1 + CR 707.10: True when `candidate_id` could be chosen as a target of
-/// the spell that triggered the current `SpellCast` event (Zada copy-count filter).
+/// CR 608.2h + CR 400.7: Restore only the departed spell in a private view.
+/// The battlefield still supplies the current candidates.
+fn departed_spell_view(state: &GameState, record: &DepartedStackSpell) -> Box<GameState> {
+    let mut view = Box::new(state.clone());
+    let id = record.entry.id;
+    // A recast card can be on the stack again under the same id.
+    if let Some(live) = view.stack.iter().position(|entry| entry.id == id) {
+        view.stack.remove(live);
+    }
+    view.objects.insert(id, (*record.object).clone());
+    view.stack.push_back(record.entry.clone());
+    view
+}
+
+/// CR 608.2h + CR 707.10d: One view of a departed original for a whole population scan.
+pub(crate) fn original_spell_view(
+    state: &GameState,
+    filter: &TargetFilter,
+) -> Option<Box<GameState>> {
+    let TriggeringSpell::Departed(record) = triggering_spell(state)? else {
+        return None;
+    };
+    crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+        matches!(prop, FilterProp::CouldBeTargetedByTriggeringSpell)
+    })
+    .then(|| departed_spell_view(state, record))
+}
+
+/// CR 608.2h + CR 707.10d: Read the original spell's entry, a departed one
+/// from a private view. `None` when no spell-cast trigger's spell remains.
+pub(crate) fn with_triggering_spell_entry<T>(
+    state: &GameState,
+    read: impl FnOnce(&GameState, &StackEntry) -> T,
+) -> Option<T> {
+    match triggering_spell(state)? {
+        TriggeringSpell::OnStack(entry) => Some(read(state, entry)),
+        TriggeringSpell::Departed(record) => {
+            Some(read(&departed_spell_view(state, record), &record.entry))
+        }
+        TriggeringSpell::Gone => None,
+    }
+}
+
+/// CR 707.10d: True when the triggering spell could take `candidate_id` at
+/// every declared target.
 pub(crate) fn object_could_be_targeted_by_triggering_spell(
     state: &GameState,
     candidate_id: ObjectId,
 ) -> bool {
-    let Some(event) = state.current_trigger_event.as_ref() else {
-        return false;
-    };
-    let Some(spell_id) = extract_source_from_event(event) else {
-        return false;
-    };
-    let spell_controller = match event {
-        GameEvent::SpellCast { controller, .. } => *controller,
-        _ => return false,
-    };
-    let Some(spell_ability) = triggering_spell_resolved_ability(state, spell_id, spell_controller)
-    else {
-        return false;
-    };
-    let Ok(slots) = crate::game::ability_utils::build_target_slots(state, &spell_ability) else {
-        return false;
-    };
-    slots.iter().any(|slot| {
-        slot.legal_targets
-            .contains(&TargetRef::Object(candidate_id))
+    with_triggering_spell_entry(state, |state, entry| {
+        super::engine::mandatory_object_assignment(state, entry, candidate_id).is_ok()
     })
+    .unwrap_or(false)
 }
 
 /// CR 608.2h + CR 400.7: What a spell-cast trigger's "that spell" / self-cast
@@ -1012,10 +1038,9 @@ pub(crate) fn triggering_spell_identity_for_event(
 /// CR 608.2h + CR 400.7 + CR 601.2i: What a spell-cast trigger's "that spell"
 /// / self-cast "this spell" now names. `None` unless
 /// `state.current_trigger_event` is `GameEvent::SpellCast`; every consumer
-/// falls back to its own non-spell-cast path in that case. Layered like
-/// `triggering_spell_resolved_ability` beside it: live stack entry (at the
-/// pinned incarnation, when a pin exists) → the pinned or newest departed
-/// record → `Gone`.
+/// falls back to its own non-spell-cast path in that case. Prefer the live entry at
+/// the pinned incarnation, then its departed record. Without a pin, use
+/// the live entry or the newest departed record.
 pub(crate) fn triggering_spell(state: &GameState) -> Option<TriggeringSpell<'_>> {
     triggering_spell_for_event(state, state.current_trigger_event.as_ref()?)
 }
@@ -1135,41 +1160,6 @@ pub(crate) fn triggering_observed_ability(
         TriggeringObservedAbility::Gone,
         TriggeringObservedAbility::Departed,
     ))
-}
-
-/// CR 707.10a: Resolve the triggering spell's `ResolvedAbility` for legality
-/// checks. Prefer the live stack entry; fall back to `resolving_stack_entry`
-/// (spell mid-resolution) or reconstruct from the spell object when the stack
-/// entry is gone (e.g. countered before a `SpellCast` trigger resolves).
-fn triggering_spell_resolved_ability(
-    state: &GameState,
-    spell_id: ObjectId,
-    controller: PlayerId,
-) -> Option<ResolvedAbility> {
-    if let Some(ability) = state
-        .stack
-        .iter()
-        .rev()
-        .find(|entry| entry.id == spell_id)
-        .and_then(|entry| entry.ability())
-    {
-        return Some(ability.clone());
-    }
-    if let Some(entry) = state.resolving_stack_entry.as_ref() {
-        if entry.id == spell_id {
-            if let Some(ability) = entry.ability() {
-                return Some(ability.clone());
-            }
-        }
-    }
-    let obj = state.objects.get(&spell_id)?;
-    let def = crate::game::casting::combined_spell_ability_def(obj)?;
-    let mut resolved =
-        crate::game::ability_utils::build_resolved_from_def(&def, spell_id, controller);
-    if let Some(targets) = super::restrictions::triggering_spell_targets(state, spell_id) {
-        resolved.set_unpinned_targets(targets);
-    }
-    Some(resolved)
 }
 
 /// Resolve event-context TargetFilter variants using the current trigger event.
