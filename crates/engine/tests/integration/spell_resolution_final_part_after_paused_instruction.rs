@@ -20,7 +20,7 @@
 //!   rebound (exile, with its upkeep cast), an Adventure (exile, with the
 //!   creature castable), buyback (its owner's hand), and a CR 616.1 ordering of
 //!   two graveyard replacements.
-//! * CR 724.1b / CR 724.2b: a spell whose own end procedure exiles it is exiled
+//! * CR 725.1b / CR 725.2b: a spell whose own end procedure exiles it is exiled
 //!   at that step, and finishes resolving from exile (CR 608.2m) when a later
 //!   instruction pauses.
 //! * CR 800.4a: a player who leaves the game while their spell is paused takes
@@ -485,7 +485,7 @@ fn a_rebound_spell_paused_on_its_search_is_exiled_with_its_upkeep_cast() {
     assert_settled(state);
 }
 
-/// CR 715.3d + CR 608.2n: an Adventure spell is exiled instead of going to the
+/// CR 716.3d + CR 608.2n: an Adventure spell is exiled instead of going to the
 /// graveyard as it resolves, and its creature may then be cast from exile —
 /// also when the Adventure's own search paused the resolution.
 #[test]
@@ -509,14 +509,14 @@ fn an_adventure_paused_on_its_search_is_exiled_with_its_creature_castable() {
     assert_eq!(
         state.objects[&giant].zone,
         Zone::Exile,
-        "CR 715.3d: the Adventure spell is exiled as it resolves"
+        "CR 716.3d: the Adventure spell is exiled as it resolves"
     );
     assert!(
         state.objects[&giant]
             .casting_permissions
             .iter()
             .any(|permission| matches!(permission, CastingPermission::AdventureCreature)),
-        "CR 715.3d: its controller may cast the creature from exile"
+        "CR 716.3d: its controller may cast the creature from exile"
     );
     assert_eq!(stack_resolved_count(&events, giant), 1);
     assert_settled(state);
@@ -631,7 +631,7 @@ fn a_replacement_ordering_choice_on_the_deferred_move_is_asked_and_completed() {
     assert_settled(runner.state());
 }
 
-/// CR 724.2b + CR 608.2m: "end the combat phase" exiles every object on the
+/// CR 725.2b + CR 608.2m: "end the combat phase" exiles every object on the
 /// stack, including the resolving one — when the procedure ran during combat.
 /// The spell is exiled at that step, so when its later discard pauses the
 /// resolution after combat has ended it is already in exile and its final part
@@ -661,7 +661,7 @@ fn an_end_the_combat_phase_spell_paused_after_combat_ended_is_still_exiled() {
             assert_eq!(
                 state.objects[&interrupt].zone,
                 Zone::Exile,
-                "CR 724.2b: exiled by its own procedure before its discard"
+                "CR 725.2b: exiled by its own procedure before its discard"
             );
         }
         None
@@ -675,7 +675,7 @@ fn an_end_the_combat_phase_spell_paused_after_combat_ended_is_still_exiled() {
     assert_eq!(
         state.objects[&interrupt].zone,
         Zone::Exile,
-        "CR 724.2b: the resolving object is exiled by the end-of-combat procedure"
+        "CR 725.2b: the resolving object is exiled by the end-of-combat procedure"
     );
     assert_eq!(graveyard(state, P0).len(), 2, "only the discards");
     assert_eq!(stack_resolved_count(&events, interrupt), 1);
@@ -1510,7 +1510,7 @@ fn a_spell_that_exiled_itself_and_is_not_cast_again_stays_in_exile() {
     assert_eq!(stack_resolved_count(&events, spell), 1);
 }
 
-/// CR 400.7 + CR 601.2a + CR 715.3d: a spell cast as an Adventure that exiled
+/// CR 400.7 + CR 601.2a + CR 716.3d: a spell cast as an Adventure that exiled
 /// itself and whose card was cast again. The first resolution's final part
 /// must not run the Adventure's stack-exit bookkeeping on the new spell: the
 /// permission to cast the creature lasts only "for as long as that card
@@ -1593,7 +1593,7 @@ fn an_adventure_cast_again_after_exiling_itself_gains_no_adventure_permission_fr
             WaitingFor::CastOffer { player, kind: CastOfferKind::Adventure { .. } }
                 if *player == P0
         ),
-        "reach guard: CR 715.3 asks which half to cast, got {:?}",
+        "reach guard: CR 716.3 asks which half to cast, got {:?}",
         runner.state().waiting_for
     );
     events.extend(
@@ -1645,7 +1645,7 @@ fn an_adventure_cast_again_after_exiling_itself_gains_no_adventure_permission_fr
     assert_eq!(stack_resolved_count(&accept_events, card), 1);
     assert!(
         !has_adventure_permission(state),
-        "CR 715.3d + CR 400.7: the new spell gains no permission from the first resolution"
+        "CR 716.3d + CR 400.7: the new spell gains no permission from the first resolution"
     );
 }
 
@@ -3345,7 +3345,7 @@ fn cast_into_the_cleanup_mana_order(
     (runner, spell)
 }
 
-/// CR 724.1b + CR 724.1d: Time Stop ("End the turn.") exiles every object on
+/// CR 725.1b + CR 725.1d: Time Stop ("End the turn.") exiles every object on
 /// the stack, including the resolving Time Stop, before the turn skips to the
 /// cleanup step; the ordering prompt belongs to that transition, so Time Stop
 /// is already in exile when it is asked, not on the stack beside it.
@@ -3362,7 +3362,7 @@ fn time_stop_is_exiled_before_the_cleanup_mana_order_prompt() {
     assert_eq!(
         runner.state().objects[&stop].zone,
         Zone::Exile,
-        "CR 724.1b: Time Stop was exiled by its own procedure before the prompt"
+        "CR 725.1b: Time Stop was exiled by its own procedure before the prompt"
     );
 
     runner
@@ -3379,7 +3379,7 @@ including this card. The player whose turn it is discards down to their maximum 
 Damage wears off, and \"this turn\" and \"until end of turn\" effects end.)\n\
 At the beginning of your next end step, you lose the game.";
 
-/// CR 724.1b + CR 608.2m: Glorious End ("End the turn. ... At the beginning of
+/// CR 725.1b + CR 608.2m: Glorious End ("End the turn. ... At the beginning of
 /// your next end step, you lose the game.") is exiled by its own end procedure
 /// before the cleanup ordering prompt, even though an instruction follows it;
 /// it then finishes resolving from exile and creates its delayed trigger once.
@@ -3397,7 +3397,7 @@ fn glorious_end_is_exiled_before_the_cleanup_mana_order_prompt() {
     assert_eq!(
         state.objects[&glorious].zone,
         Zone::Exile,
-        "CR 724.1b: Glorious End was exiled by its own procedure before the prompt"
+        "CR 725.1b: Glorious End was exiled by its own procedure before the prompt"
     );
 
     runner
@@ -3438,7 +3438,7 @@ const LEYLINE_OF_ANTICIPATION: &str = "If this card is in your opening hand, you
 game with it on the battlefield.\nYou may cast spells as though they had flash.";
 const LIBRARY: [&str; 9] = ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9"];
 
-/// CR 724.1b + CR 608.2m: Day's Undoing's end procedure, reached only after its
+/// CR 725.1b + CR 608.2m: Day's Undoing's end procedure, reached only after its
 /// shuffle-and-draw instruction, exiles the resolving Day's Undoing before the
 /// cleanup ordering prompt, and it finishes resolving from exile.
 #[test]
@@ -3456,7 +3456,7 @@ fn days_undoing_on_its_controllers_turn_is_exiled_by_its_own_end_procedure() {
     assert_eq!(
         runner.state().objects[&undoing].zone,
         Zone::Exile,
-        "CR 724.1b: Day's Undoing was exiled by its own procedure before the prompt"
+        "CR 725.1b: Day's Undoing was exiled by its own procedure before the prompt"
     );
 
     let mut events = runner
@@ -3472,7 +3472,7 @@ fn days_undoing_on_its_controllers_turn_is_exiled_by_its_own_end_procedure() {
     assert_settled(state);
 }
 
-/// CR 724.1b: an "end the turn" spell whose resolution never pauses is exiled
+/// CR 725.1b: an "end the turn" spell whose resolution never pauses is exiled
 /// by its own procedure, not put into the graveyard.
 #[test]
 fn an_end_the_turn_spell_with_no_pause_is_exiled() {
@@ -3506,14 +3506,14 @@ fn an_end_the_turn_spell_with_no_pause_is_exiled() {
         assert_eq!(
             state.objects[&spell].zone,
             Zone::Exile,
-            "CR 724.1b: {name} is exiled by its own procedure"
+            "CR 725.1b: {name} is exiled by its own procedure"
         );
         assert_eq!(stack_resolved_count(&events, spell), 1);
         assert_settled(state);
     }
 }
 
-/// CR 724.2b: Mandate of Peace, cast during combat, is exiled by its own
+/// CR 725.2b: Mandate of Peace, cast during combat, is exiled by its own
 /// "end the combat phase" procedure.
 #[test]
 fn mandate_of_peace_is_exiled_by_ending_the_combat_phase() {
@@ -3570,7 +3570,7 @@ fn days_undoing_on_an_opponents_turn_is_not_exiled() {
     assert!(graveyard(state, P1).contains(&undoing));
 }
 
-/// CR 724.2g: "end the combat phase" outside combat does nothing, so the
+/// CR 725.2g: "end the combat phase" outside combat does nothing, so the
 /// resolving spell is not exiled and goes to the graveyard.
 #[test]
 fn ending_the_combat_phase_outside_combat_does_nothing() {

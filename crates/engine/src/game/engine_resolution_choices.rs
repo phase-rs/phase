@@ -4078,10 +4078,8 @@ impl VoteRoundState {
 /// [`advance_vote_round`], which either advances to the same voter's next vote
 /// (CR 701.38d), the next voter still in the game (CR 101.4), or — once every
 /// voter has voted — fans out the per-choice sub-effects via
-/// `vote::resolve_tally_step` ([`finalize_vote`]). When an outcome parked a player's choice (the
-/// tally is `Waiting`), the choice still live after dispatch is returned (a
-/// later outcome in the same tally can still replace an earlier outcome's
-/// unanswered prompt, as with Capital Punishment); otherwise priority is granted
+/// `vote::resolve_tally_step` ([`finalize_vote`]). A waiting per-vote outcome
+/// parks the remaining tally behind its choice. Otherwise priority is granted
 /// and the post-vote continuation drains. On either arm the tally action's
 /// observer triggers are parked once when the action does not end at priority.
 ///
@@ -5843,7 +5841,7 @@ pub(super) fn handle_resolution_choice(
             // face to elect is played as a land as this ability resolves
             // (CR 305.2a; refused under CR 305.2b / CR 305.3), never cast; the
             // window then re-opens. A modal card (spell//land or land//land,
-            // CR 712.12) goes through the face election below.
+            // CR 712.9) goes through the face election below.
             if window.face_policy.play_mode.is_play()
                 && state.objects.get(&chosen).is_some_and(|object| {
                     object
@@ -5860,7 +5858,7 @@ pub(super) fn handle_resolution_choice(
                 ));
             }
             let request = window.resolution_request();
-            // CR 701.18b + CR 712.12: a Play policy may elect a modal card's
+            // CR 701.18b + CR 712.9: a Play policy may elect a modal card's
             // land face, which `initiate_cast_during_resolution` refuses as a
             // mis-built Cast request; route Play windows through the shared
             // election so a land face is played as a land.
@@ -7922,7 +7920,7 @@ pub(super) fn handle_resolution_choice(
                     selections.len()
                 )));
             }
-            // CR 723.4: Defense-in-depth — a player controlling another player
+            // CR 724.4: Defense-in-depth — a player controlling another player
             // cannot choose cards from outside the game (sideboard, Limited
             // basic-land supply, or companion). Public in-game face-up exile
             // (CR 406.3) and already-revealed booster packs remain legal.
@@ -7939,7 +7937,7 @@ pub(super) fn handle_resolution_choice(
                     };
                     if forbidden {
                         return Err(EngineError::InvalidAction(
-                            "A player controlling another player can't choose cards from outside the game (CR 723.4)".to_string(),
+                            "A player controlling another player can't choose cards from outside the game (CR 724.4)".to_string(),
                         ));
                     }
                 }
@@ -10474,7 +10472,7 @@ pub(super) fn handle_resolution_choice(
                             // CR 303.4f: no restricted instruction raises a card choice.
                             host_restriction: None,
                             library_placement: library_position.clone(),
-                            // CR 701.24a + CR 730.3: the parked choice carries
+                            // CR 701.24a + CR 731.3: the parked choice carries
                             // whether its position is a terminal shuffle's.
                             library_shuffle,
                             enter_attached_to,
@@ -10782,7 +10780,7 @@ pub(super) fn handle_resolution_choice(
                 // CR 401.4 + CR 101.4: for an owner arrangement, `chosen` is the
                 // whole collected multi-owner arrangement, moved here at once.
                 EffectKind::PutAtLibraryPosition => {
-                    // CR 730.3a: every owner batch folds physical cards to one
+                    // CR 731.3a: every owner batch folds physical cards to one
                     // permanent departure, even outside the seeded position domain.
                     let departures = owner_arranged_batches.as_ref().map(|batches| {
                         effects::change_zone::fold_physical_order_to_departures(batches)
@@ -10922,7 +10920,7 @@ pub(super) fn handle_resolution_choice(
                         // continues to resolve, before the cast spell does. It is
                         // parked unperformed before the cast starts; the cast's
                         // commit point marks it performed (CR 601.2i), so a cast
-                        // that is undone (CR 733.1) leaves it declined.
+                        // that is undone (CR 734.1) leaves it declined.
                         let if_you_do =
                             effects::cast_from_zone::stash_accepted_cast_if_you_do(state, &ability);
                         let used_during_resolution =
@@ -12173,9 +12171,9 @@ pub(super) fn handle_resolution_choice(
                 }
             }
         }
-        // CR 702.140c + CR 730.2a: The mutate spell's controller chose whether the
+        // CR 702.140c + CR 731.2a: The mutate spell's controller chose whether the
         // spell merges on top of or under the target creature. `merge::handle_mutate_
-        // merge_choice` validates the actor, performs the merge (CR 730.2), and
+        // merge_choice` validates the actor, performs the merge (CR 731.2), and
         // returns to priority so the `Mutated` event's triggers/SBAs are processed.
         (
             WaitingFor::MutateMergeChoice { player, .. },
@@ -13166,7 +13164,7 @@ pub(crate) fn abort_resolution_cast(
         reject_action,
         success_action,
         delayed_trigger_receipts: _,
-        // CR 733.1: an offered cast that is not cast was never taken — no CR 603.2h spend.
+        // CR 734.1: an offered cast that is not cast was never taken — no CR 603.2h spend.
         indicated_action: _,
     } = cleanup;
 
@@ -13254,7 +13252,7 @@ pub(crate) fn abort_resolution_cast(
     }
 }
 
-/// CR 701.18b + CR 712.12 + CR 305.2a: play the land face of a spell//land
+/// CR 701.18b + CR 712.9 + CR 305.2a: play the land face of a spell//land
 /// modal double-faced card elected by a resolution-owned Play election. The
 /// cleanup has already been taken from (or never installed as) the temporary
 /// cast permission, so no residual permission remains. A land play is not the
@@ -13262,7 +13260,7 @@ pub(crate) fn abort_resolution_cast(
 /// free Play route carries no receipts. Like the plain resolution land play
 /// (`cast_from_zone::play_land_during_resolution_instruction`), the land
 /// route gives `exiled_misses` no disposition: a single-card Play instruction
-/// never has misses. `face` names the land face elected (CR 712.12): the
+/// never has misses. `face` names the land face elected (CR 712.9): the
 /// back face of a modal card, or the front face — a land card's, or a
 /// land//land card's front. `Ok(None)` is CR 305.2b / CR 305.3's "ignore":
 /// nothing was played or counted.
@@ -13286,7 +13284,7 @@ pub(crate) fn play_resolution_land_face(
     })
 }
 
-/// CR 712.12 + CR 701.18b: finish a `ModalFaceChoice` whose player elected a
+/// CR 712.9 + CR 701.18b: finish a `ModalFaceChoice` whose player elected a
 /// land face under a Play election — `face` names which. The land face's
 /// admission is re-checked against the exact indexed permission's policy
 /// before anything changes, so a forged or stale choice is an error with no
@@ -13325,7 +13323,7 @@ pub(crate) fn complete_resolution_land_face_choice(
         });
     if !admitted {
         return Err(EngineError::ActionNotAllowed(
-            "The land face may not be played now (CR 712.12 + CR 305.2)".to_string(),
+            "The land face may not be played now (CR 712.9 + CR 305.2)".to_string(),
         ));
     }
     let cleanup =
@@ -13762,7 +13760,9 @@ pub(crate) fn paused_payment_x_announcement(
             ..
         } => match mode {
             TapCreaturesSelectionMode::VariableX => Some(ContinuationXAnnouncement::TappedCount),
-            TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::Aggregate(_) => None,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::AnyNumber
+            | TapCreaturesSelectionMode::Aggregate(_) => None,
         },
         WaitingFor::PayAmountChoice {
             resource,
@@ -19619,7 +19619,6 @@ mod tests {
 
         // A kind that names no "<verb>ed this way" action records nothing.
         for kind in [
-            EffectKind::Tap,
             EffectKind::Untap,
             EffectKind::PutAtLibraryPosition,
             EffectKind::CastFromZone,
@@ -19641,6 +19640,12 @@ mod tests {
             causes.is_empty(),
             "a library destination names no \"this way\" action"
         );
+
+        // CR 701.26a: a tap names its own action without a destination (Devout
+        // Invocation's "for each creature tapped this way").
+        let (members, causes) = publish(EffectKind::Tap, None);
+        assert_eq!(members.len(), 1, "a tap must publish its selection");
+        assert_eq!(causes, vec![ThisWayCause::Tapped]);
 
         // CR 701.13a: the same call with a destination whose action exists
         // records it — the live control, so no leg above can pass by the
@@ -20000,7 +20005,7 @@ mod tests {
         // reds instead of passing on an empty population. Raise it when a file joins.
         const ENROLLED_FLOOR: usize = 7;
 
-        // `CR 732.2a` has no colon; `std::vec` no digit; `field:1` and `{"Life":1}` have a name or
+        // `CR 733.2a` has no colon; `std::vec` no digit; `field:1` and `{"Life":1}` have a name or
         // a quote before the colon. A bare back-reference is recognized only after whitespace, a
         // backtick or `(`, which is how every one of them was actually written.
         fn line_anchored(line: &str) -> bool {

@@ -1,6 +1,6 @@
 //! Issue #11207: a rider on the creature an instruction just exiled ("Exile
 //! target creature. It gains ...") reached only the merged permanent's surviving
-//! object. CR 730.3c: an effect that can find the new object a merged permanent
+//! object. CR 731.3c: an effect that can find the new object a merged permanent
 //! becomes as it leaves the battlefield finds all of those objects, and the same
 //! actions are taken upon each of them.
 //!
@@ -196,11 +196,11 @@ fn suspend_suspends_every_card_of_a_merged_creature() {
             assert_eq!(
                 board.counters(id, CounterType::Time),
                 2,
-                "{side:?}: CR 730.3c: {id:?} gets the two time counters"
+                "{side:?}: CR 731.3c: {id:?} gets the two time counters"
             );
             assert!(
                 board.has_suspend(id),
-                "{side:?}: CR 730.3c: {id:?} gains suspend"
+                "{side:?}: CR 731.3c: {id:?} gains suspend"
             );
             assert_eq!(board.grants(id), 1, "{side:?}: one grant on {id:?}");
         }
@@ -287,7 +287,7 @@ fn tawnos_endures_grants_its_ability_to_every_card_of_a_merged_creature() {
             assert_eq!(
                 board.grants(id),
                 1,
-                "{side:?}: CR 730.3c: {id:?} gains the quoted ability"
+                "{side:?}: CR 731.3c: {id:?} gains the quoted ability"
             );
         }
     }
@@ -320,7 +320,7 @@ fn candela_edits_every_card_of_a_returned_merged_creature() {
         assert_eq!(
             board.runner.state().objects[&id].perpetual_mods.len(),
             1,
-            "CR 730.3c: {id:?} perpetually got +1/+1"
+            "CR 731.3c: {id:?} perpetually got +1/+1"
         );
     }
 }

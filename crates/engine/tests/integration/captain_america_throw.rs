@@ -451,7 +451,7 @@ fn unpayable_when_mana_value_below_target_count() {
         result.is_err(),
         "announcing 2 targets with only a MV-1 Equipment must be an unpayable cost"
     );
-    // CR 733: pre-commit revert — the Equipment is still attached, nothing detached.
+    // CR 734: pre-commit revert — the Equipment is still attached, nothing detached.
     assert!(
         runner.state().objects[&equip].attached_to.is_some(),
         "no Equipment may be detached when the cost was unpayable"

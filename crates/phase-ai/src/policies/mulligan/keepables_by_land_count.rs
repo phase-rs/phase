@@ -216,7 +216,7 @@ impl SpellFaceRole {
 
 /// The bounded opening-hand board projections. Each assignment fixes one
 /// legal land face for every modal land card and one legal basic fetched by a
-/// fetch land, so a Pathway never supplies both faces in one line (CR 712.12)
+/// fetch land, so a Pathway never supplies both faces in one line (CR 712.9)
 /// and a fetch with no legal library target supplies nothing (CR 701.23a).
 struct LandAssignment {
     lands: HandProjection,
@@ -1563,7 +1563,7 @@ fn spell_face_is_castable(
         return false;
     }
     lands.iter().any(|projection| {
-        // CR 712.11c: only the face that will be face up on the stack is
+        // CR 712.8c: only the face that will be face up on the stack is
         // evaluated for castability, so the payer sees the selected face's
         // types (Ancient Ziggurat cannot pay for an artifact back face because
         // the front face is a creature).

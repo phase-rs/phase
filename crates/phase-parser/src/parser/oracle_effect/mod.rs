@@ -21204,7 +21204,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     .is_ok()
     {
         // CR 400.7e + CR 603.6c: the death trigger's "it" finds its own
-        // source in the destination graveyard. CR 715.3a: the permission
+        // source in the destination graveyard. CR 716.3a: the permission
         // exclusively authorizes the alternative spell face.
         if ctx.trigger_zone_change.as_pair() == Some((Zone::Battlefield, Zone::Graveyard))
             && ctx.trigger_condition_objects == TriggerConditionObjects::SourceOnly
@@ -42668,11 +42668,11 @@ const UNREPRESENTABLE_CAST_CAP_GAP: &str = "unrepresentable_cast_cap";
 /// free cast of ANY card, so the clause is refused instead.
 const CAST_TARGET_UNTYPED_GAP: &str = "cast_target_untyped";
 
-/// CR 712.8a + CR 712.11c: The parser gap name for a "from among … exiled this
+/// CR 712.6a + CR 712.8c: The parser gap name for a "from among … exiled this
 /// way" cast clause that names a type on BOTH sides of the anchor ("cast
 /// enchantment spells from among the creature cards exiled this way"). The
-/// suffix gates the card pool, judged on the card where it is (CR 712.8a); the
-/// prefix gates the spell, judged on the face being cast (CR 712.11c). One cast
+/// suffix gates the card pool, judged on the card where it is (CR 712.6a); the
+/// prefix gates the spell, judged on the face being cast (CR 712.8c). One cast
 /// filter cannot carry the two stages, so the clause is refused rather than
 /// lowered to a single gate that judges both against each face. No printed card
 /// has this shape; the nearest printed cards each carry one side (Wand of
@@ -43280,7 +43280,7 @@ fn parse_from_among_exiled_this_way(rest: &str) -> Option<FromAmongExiledAnchor>
     // Then the post-article probe ("instant or sorcery cards"), then
     // `parse_type_phrase_folding` ("nonland cards", "creature cards").
     //
-    // CR 712.8a + CR 712.11c: when BOTH positions carry a type ("cast
+    // CR 712.6a + CR 712.8c: when BOTH positions carry a type ("cast
     // enchantment spells from among the creature cards exiled this way"), the
     // suffix gates the card pool and the prefix gates the spell face, judged at
     // different stages. A single cast filter evaluates both against each face,
@@ -44379,13 +44379,13 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // (no resolution-scoped batch window plays lands); the plural-pronoun
         // anaphors (`PluralPronoun`: `them`, `those cards`) select the driver
         // and rely on the runtime single-card gate (`single_resolution_card`) to
-        // keep a multi-card binding on the lingering grant. CR 712.12: a
+        // keep a multi-card binding on the lingering grant. CR 712.9: a
         // land//land modal card, bound anywhere but the graveyard, keeps the
         // lingering grant at runtime (`ResolutionPlayRoute::LingeringFaceElection`)
         // — that covers Hideaway exile and Djinn-class library cards, which the
         // grant delivers to exile; a spell//land MDFC takes the resolution-owned
         // face election at runtime (`ResolutionPlayRoute::ElectFace`: cast the
-        // spell face or play the land face, CR 712.11b + CR 712.12), so this
+        // spell face or play the land face, CR 712.8b + CR 712.9), so this
         // classification is unchanged for it. An explicit `duration` likewise keeps the
         // lingering grant (Rebound-style durational recasts; Nashi's and Xander's
         // Pact's "until end of turn" life-paid casts). A `constraint` on a FREE
@@ -44650,7 +44650,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // anywhere in `rest` (post-"cast " prefix) is structurally diagnostic of
     // the per-resolution exile-set anaphor.
     if scan_contains_phrase(rest, "from among those nonland cards") {
-        // CR 712.8a + CR 712.11c: the "nonland cards" suffix gates the card
+        // CR 712.6a + CR 712.8c: the "nonland cards" suffix gates the card
         // pool; a spell type printed before the anchor would gate the spell
         // face at a different stage. Refuse that combined shape exactly as
         // `parse_from_among_exiled_this_way` does, before lowering a grant
@@ -48619,7 +48619,11 @@ macro_rules! mass_population_filter_arms {
             | Effect::PutCounterAll { target, .. }
             | Effect::DoublePTAll { target, .. } => Some(target),
             Effect::ExploreAll { filter } => Some(filter),
-            Effect::SetTapState {
+            Effect::RemoveFromCombat {
+                target,
+                scope: EffectScope::All,
+            }
+            | Effect::SetTapState {
                 target,
                 scope: EffectScope::All,
                 ..
@@ -53165,7 +53169,7 @@ fn rewrite_choose_tracked_set_exclusion(def: &mut AbilityDefinition) {
     }
 }
 
-/// CR 608.2c + CR 608.2d + CR 714.2: Convert an `Unimplemented { name: "choose"
+/// CR 608.2c + CR 608.2d + CR 715.2: Convert an `Unimplemented { name: "choose"
 /// }` head whose "up to N" cardinality was already lifted into `multi_target`
 /// (Day of the Doctor IV: "Choose up to three Doctors") into a first-class
 /// `Effect::ChooseObjectsIntoTrackedSet`.
@@ -63817,7 +63821,10 @@ fn parse_effect_chain_ir_body(
                     non_absorbed
                         .iter()
                         .any(|c| sequence::effect_wraps_copy_spell(&effective_effect_of(c)))
-                        .then_some(ContinuationAst::CopyMayRetarget { all_copies })
+                        .then_some(ContinuationAst::CopyRetarget {
+                            permission: CopyRetargetPermission::MayChooseNewTargets,
+                            all_copies,
+                        })
                 })
                 .or_else(|| {
                     // CR 116.2c + CR 608.2c: "You may pay {W} to end this effect"

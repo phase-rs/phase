@@ -265,7 +265,7 @@ pub(super) fn try_parse_subject_predicate_ast(
         return None;
     }
 
-    // CR 723.1 / CR 723.2: "you control [target] during [possessive] next turn /
+    // CR 724.1 / CR 724.2: "you control [target] during [possessive] next turn /
     // next combat phase" (Mindslaver / Secret of Bloodbending) is a
     // `ControlNextTurn` imperative, not a subject-predicate grant. The imperative
     // path owns the window axis; without this deferral the subject grammar
@@ -5901,7 +5901,7 @@ pub(super) fn static_affected_for_application(application: &SubjectApplication) 
     }
 }
 
-/// CR 115.10a + CR 722.3a + CR 722.3b: the `(target, scope)` of "<subject>
+/// CR 115.10a + CR 723.3a + CR 723.3b: the `(target, scope)` of "<subject>
 /// becomes (un)prepared", read from the shape of the already-parsed subject.
 ///
 /// Like `BecomeSaddled`, the effect's `target` IS the selection slot, and a
@@ -7592,7 +7592,7 @@ fn try_parse_become_basic_land_type_modifications(
     })
 }
 
-/// CR 725.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
+/// CR 726.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
 /// monarch" onto [`Effect::BecomeMonarch`]'s `target` axis.
 ///
 /// - a TARGETED PLAYER subject keeps its own parsed filter (CR 115.1) — that is
@@ -7604,7 +7604,7 @@ fn try_parse_become_basic_land_type_modifications(
 ///   already-shipping "you become the monarch" card, so a stricter
 ///   `affected == Controller` test would regress them for no gain. `Controller`
 ///   is a context ref, so it surfaces no target slot.
-/// - a targeted NON-player subject has no reading at all under CR 725.3 (only a
+/// - a targeted NON-player subject has no reading at all under CR 726.3 (only a
 ///   player can hold the designation), so it declines and the caller emits an
 ///   honest gap
 fn monarch_subject_target(application: &SubjectApplication) -> Option<TargetFilter> {
@@ -7621,7 +7621,7 @@ fn build_become_clause(
 ) -> Option<ParsedEffectClause> {
     let normalized = deconjugate_verb(predicate);
     let (predicate, stated_duration) = super::strip_trailing_duration(&normalized);
-    // CR 725.1: "become the monarch" sets the monarch designation, not an animation.
+    // CR 726.1: "become the monarch" sets the monarch designation, not an animation.
     let predicate_lower = predicate.to_lowercase();
     let (become_rest, _) = tag::<_, _, OracleError<'_>>("become ")
         .parse(predicate_lower.as_str())
@@ -7629,7 +7629,7 @@ fn build_become_clause(
     let consumed = predicate_lower.len() - become_rest.len();
     let become_text = predicate[consumed..].trim();
     if become_text.eq_ignore_ascii_case("the monarch") {
-        // CR 725.1 + CR 109.5: the designation's SUBJECT is the parsed subject
+        // CR 726.1 + CR 109.5: the designation's SUBJECT is the parsed subject
         // phrase, not the ability's controller. Dropping it made every
         // "target opponent becomes the monarch" card (M'Baku, Jabari Chieftain;
         // Garland, Royal Kidnapper; Jared Carthalion, True Heir) crown its own
@@ -7656,7 +7656,7 @@ fn build_become_clause(
         return Some(clause);
     }
 
-    // CR 731.1: "it becomes night" / "it becomes day" — set game day/night designation.
+    // CR 732.1: "it becomes night" / "it becomes day" — set game day/night designation.
     // Must intercept before parse_animation_spec which produces AddSubtype("Night"/"Day").
     if let Some(clause) = try_parse_set_day_night(become_text) {
         return Some(clause);
@@ -7807,7 +7807,7 @@ fn build_become_clause(
         });
     }
 
-    // CR 722.3a + CR 722.3b: Prepare — "becomes prepared" / "becomes
+    // CR 723.3a + CR 723.3b: Prepare — "becomes prepared" / "becomes
     // unprepared" gives or removes the prepared designation. Must
     // intercept before parse_animation_spec which would try to classify
     // "prepared" / "unprepared" as a subtype. `all_consuming` enforces that
@@ -7828,7 +7828,7 @@ fn build_become_clause(
     )))
     .parse(become_lower.as_str())
     {
-        // CR 722.3a + CR 722.3b: Resolve the prepare/unprepare target and its
+        // CR 723.3a + CR 723.3b: Resolve the prepare/unprepare target and its
         // scope from the subject (`prepared_designation_subject`). Like
         // `BecomeSaddled` below, a declared target keeps its typed filter as
         // the selection slot; an anaphor, self reference, or untargeted
@@ -8404,7 +8404,7 @@ fn try_parse_set_life_total(
     })
 }
 
-/// CR 731.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
+/// CR 732.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
 /// Accepts a trailing "as ~ enters" timing qualifier and ignores it.
 fn try_parse_set_day_night(become_text: &str) -> Option<ParsedEffectClause> {
     let lower = become_text.to_lowercase();
@@ -10892,7 +10892,7 @@ pub(crate) const PREDICATE_VERBS: &[&str] = &[
     "search",
     "shuffle",
     "surveil",
-    // CR 726.1: "take the initiative" / CR 500.7: "take an extra turn" — the
+    // CR 727.1: "take the initiative" / CR 500.7: "take an extra turn" — the
     // subject layer must recognize "take" so subject-prefixed forms ("you take
     // the initiative", "they take an extra turn") split correctly; the bare
     // imperative is already handled by first-word dispatch in imperative.rs.
@@ -13329,7 +13329,7 @@ mod tests {
         }
     }
 
-    /// CR 726.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
+    /// CR 727.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
     /// "you" subject must split off so the predicate "take the initiative"
     /// reaches the imperative dispatcher — this requires "take" in
     /// PREDICATE_VERBS. Without it, the whole clause falls to Unimplemented.

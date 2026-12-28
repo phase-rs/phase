@@ -2431,7 +2431,7 @@ mod tests {
         code
     }
 
-    /// CR 732.2c: a row whose save still owes an accepted shortcut's
+    /// CR 733.2c: a row whose save still owes an accepted shortcut's
     /// repetitions is refused at boot; the same game saved after they were
     /// performed restores.
     #[test]

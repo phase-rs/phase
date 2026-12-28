@@ -3748,6 +3748,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -3824,6 +3825,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -4129,7 +4131,7 @@ fn parse_zone_card_population<'a>(
         }
     }
     let (rest, (zone, scope)) = parse_scoped_zone_ref(rest)?;
-    // CR 715.2: Hearth Elemental counts cards that are instants, sorceries,
+    // CR 716.2: Hearth Elemental counts cards that are instants, sorceries,
     // and/or have an Adventure. Adventure cards have their permanent face's
     // types in the graveyard, so type filters alone undercount this set.
     let (rest, includes_adventure) = opt(nom::bytes::complete::tag_no_case(
@@ -7090,7 +7092,7 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
     ))
 }
 
-/// CR 108.3 + CR 400.1 + CR 715.2a: "card[s] you own in <zone> [and in
+/// CR 108.3 + CR 400.1 + CR 716.2a: "card[s] you own in <zone> [and in
 /// <zone>]* [that's <card description list>]" — one population of owned cards
 /// spread over coordinated zones, optionally restricted by a disjunctive card
 /// description shared by every zone (Sailors' Bane: "card you own in exile and
@@ -7150,7 +7152,7 @@ fn parse_owned_zone_phrase(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// CR 205.2a + CR 715.2a: One item of a card description list — "an instant
+/// CR 205.2a + CR 716.2a: One item of a card description list — "an instant
 /// card" or "a card <relative clause>" ("a card that has an Adventure"). The
 /// relative clause reads through the shared `parse_that_clause_suffix`
 /// property authority.
@@ -7165,7 +7167,7 @@ fn parse_card_description(input: &str) -> OracleResult<'_, TargetFilter> {
     .parse(rest)
 }
 
-/// CR 715.2a: "card <relative clause>" ("card that has an Adventure").
+/// CR 716.2a: "card <relative clause>" ("card that has an Adventure").
 fn parse_card_with_relative_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (after_card, _) = tag("card").parse(input)?;
     // The shared property authority reads lowercase text; an ASCII fold keeps
@@ -8294,7 +8296,7 @@ fn parse_object_possessive_scope(input: &str) -> OracleResult<'_, ObjectScope> {
         value(ObjectScope::Target, tag("target creature's")),
         value(ObjectScope::Target, tag("target permanent's")),
         value(ObjectScope::EventSource, tag("that spell's")),
-        // CR 608.2k + CR 714.2e: "that Saga's mana value" (Narci, Fable Singer).
+        // CR 608.2k + CR 715.2e: "that Saga's mana value" (Narci, Fable Singer).
         // Same shape as the "that spell's" arm above and bound the same way: an
         // untargeted back-reference to the object the TRIGGER CONDITION named,
         // not a threaded target. The "that <core type>'s" arms below bind to
@@ -14213,7 +14215,7 @@ mod tests {
         assert_eq!(rest, "");
     }
 
-    /// CR 715.2: Hearth Elemental includes Adventure cards whose front face is
+    /// CR 716.2: Hearth Elemental includes Adventure cards whose front face is
     /// a permanent, in addition to instant and sorcery cards.
     #[test]
     fn test_parse_quantity_ref_instant_sorcery_or_adventure_in_graveyard() {

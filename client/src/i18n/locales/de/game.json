@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Marke",
       "ringBearer": "Ring",
       "keep": "Behalt."
     }
@@ -2312,6 +2313,63 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "choose": "Kosten wählen",
+    "cast": {
+      "mana": "Manakosten verwenden",
+      "decline": "Diese Kosten ablehnen",
+      "base": "Kosten von {{cost}} verwenden",
+      "waive": "Wirken, ohne die Manakosten zu bezahlen",
+      "other": "Alternative Kosten verwenden",
+      "energy": "{{amount}} Energie bezahlen",
+      "evidence": "Beweise sammeln {{amount}}",
+      "life_one": "{{count}} Lebenspunkt bezahlen",
+      "life_few": "{{count}} Lebenspunkte bezahlen",
+      "life_many": "{{count}} Lebenspunkte bezahlen",
+      "life_other": "{{count}} Lebenspunkte bezahlen",
+      "color": {
+        "one": {
+          "White": "weiße",
+          "Blue": "blaue",
+          "Black": "schwarze",
+          "Red": "rote",
+          "Green": "grüne"
+        },
+        "two": {
+          "White": "weiße",
+          "Blue": "blaue",
+          "Black": "schwarze",
+          "Red": "rote",
+          "Green": "grüne"
+        }
+      },
+      "you": {
+        "title": "Wie möchtest du {{spell}} wirken?",
+        "one": "Eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_one": "{{count}} Lebenspunkt bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_few": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_many": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "oneLife_other": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus deiner Hand ins Exil schicken",
+        "two": "Zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_one": "{{count}} Lebenspunkt bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_few": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_many": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken",
+        "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus deiner Hand ins Exil schicken"
+      },
+      "player": {
+        "title": "Wie wird {{player}} {{spell}} wirken?",
+        "one": "Eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_one": "{{count}} Lebenspunkt bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_few": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_many": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "oneLife_other": "{{count}} Lebenspunkte bezahlen und eine {{color}} Karte aus der Hand von {{player}} ins Exil schicken",
+        "two": "Zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_one": "{{count}} Lebenspunkt bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_few": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_many": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken",
+        "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken"
+      }
+    },
+    "tapAnyNumberOfCreatures": "Tappe beliebig viele ungetappte Kreaturen",
     "offspring": {
       "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
       "pay": "Nachwuchs bezahlen",
@@ -3183,6 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Marken legen",
       "ringBearer": "Choose",
       "keep": "Behalten"
     },
@@ -3193,6 +3252,8 @@
       "protectedObject": "Bezahle, um {{object}} zu schützen",
       "blightCounters_one": "Lege eine -1/-1-Marke auf eine Kreatur, die du kontrollierst",
       "blightCounters_other": "Lege {{count}} -1/-1-Marken auf eine Kreatur, die du kontrollierst",
+      "putCounters_one": "Lege eine {{counter}}-Marke auf eine bleibende Karte, die du kontrollierst",
+      "putCounters_other": "Lege {{count}} {{counter}}-Marken auf eine bleibende Karte, die du kontrollierst",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
