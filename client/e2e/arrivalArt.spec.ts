@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Locator, type Page } from "@playwright/test";
 import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 import { visibleHandCardPoint } from "./handCardClick.ts";
 import { openOnlineFixture } from "./onlineGameFixture.ts";
@@ -334,6 +334,19 @@ async function captureFlightArt(cdp: CDPSession, { flight }: Sample): Promise<st
   return data;
 }
 
+async function expectPaintedResolveOffer(resolve: Locator): Promise<void> {
+  // The corner rejects a press while the old offer still covers the new one.
+  await expect.poll(() => resolve.evaluate((button) => {
+    const panel = button.closest("[data-action-button-panel]");
+    return panel !== null && !panel.hasAttribute("data-corner-held")
+      && !button.matches(':disabled, [aria-disabled="true"]')
+      && panel.querySelector(".corner-action-fading > *") === null
+      && [button, ...Array.from(button.querySelectorAll("[data-corner-label]"))].every((node) =>
+        node.getAnimations().every((animation) => animation.playState !== "running"
+          || animation.effect?.getComputedTiming().endTime === Infinity));
+  }), { message: "Resolve must be drawn before pressing it" }).toBe(true);
+}
+
 async function expectArtPixels(page: Page, png: string, art: Box) {
   // Project the destination's object-fit: cover into the flight screenshot in
   // fractions, so the residual press doesn't change where we sample the art.
@@ -433,25 +446,16 @@ for (const backend of ["classic", "webgl"] as const) {
       const cdp = zone === "Graveyard" ? await page.context().newCDPSession(page) : undefined;
       let proceed = resolve;
       if (zone === "Library") {
+        await expectPaintedResolveOffer(resolve);
         await resolve.click();
         const search = page.getByRole("dialog", { name: "Search Library" });
+        await expect(search, "the Resolve press must open the library search").toBeVisible();
         await search.getByRole("button").filter({ has: page.getByRole("img", { name: "Forest", exact: true }) }).click();
         proceed = search.getByRole("button", { name: "Confirm", exact: true });
       }
       await expect(proceed).toBeEnabled();
       const classicBuried = backend === "classic" && zone === "Graveyard";
-      if (classicBuried) {
-        // Enabled is not enough: the corner still rejects a press while the old offer is painted.
-        await expect.poll(() => resolve.evaluate((button) => {
-          const panel = button.closest("[data-action-button-panel]");
-          return panel !== null && !panel.hasAttribute("data-corner-held")
-            && !button.matches(':disabled, [aria-disabled="true"]')
-            && panel.querySelector(".corner-action-fading > *") === null
-            && [button, ...Array.from(button.querySelectorAll("[data-corner-label]"))].every((node) =>
-              node.getAnimations().every((animation) => animation.playState !== "running"
-                || animation.effect?.getComputedTiming().endTime === Infinity));
-        }), { message: "Resolve must be drawn before freezing the corner transition" }).toBe(true);
-      }
+      if (classicBuried) await expectPaintedResolveOffer(resolve);
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
       await page.evaluate(() => (window as ProbeWindow).stepArrivalAnimations!(0));
       const source = (await pile.boundingBox())!;
