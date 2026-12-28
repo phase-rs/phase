@@ -1095,10 +1095,11 @@ fn team_next_main(runner: &mut GameRunner, jon: ObjectId, turn_before: u32) {
     panic!("never reached our next main phase");
 }
 
-/// CR 108.3 + CR 102.3 + CR 805.10: in a team game, a creature P0 owns but its
-/// teammate controls still satisfies "a creature you own but don't control".
-/// P0 Donates the bear to teammate P1; on the shared team turn P1 attacks P2
-/// and Jon's second ability fires, so P0 draws. The `Opponent`-scoped encoding
+/// CR 108.3 + CR 102.2 + CR 102.3 + CR 805.10: in a team game, a creature P0
+/// owns but its teammate controls still satisfies "a creature you own but
+/// don't control". P0 Donates the bear to teammate P1; on the shared team
+/// turn the bear attacks P2 and Jon's second ability fires, so P0 draws. Jon
+/// attacks too and draws nothing for it. The `Opponent`-scoped encoding
 /// reddens this row (the team-aware opponent relation rejects teammates).
 #[test]
 fn jons_draw_fires_for_teammate_controlled_attacker() {
@@ -1137,15 +1138,19 @@ fn jons_draw_fires_for_teammate_controlled_attacker() {
     team_next_main(&mut runner, jon, turn_before);
 
     // The bear attacks an opposing player on the shared team turn: Jon draws.
+    // Jon attacks too, and draws nothing for it — Jon controls Jon.
     let hand_before = runner.state().players[0].hand.len();
     let attackers = team_attack_prompt(&mut runner);
     assert!(
-        attackers.contains(&bear),
-        "the teammate-controlled bear may attack: {attackers:?}"
+        attackers.contains(&bear) && attackers.contains(&jon),
+        "both creatures may attack: {attackers:?}"
     );
     runner
-        .declare_attackers(&[(bear, AttackTarget::Player(P2))])
-        .expect("the donated bear attacks P2");
+        .declare_attackers(&[
+            (bear, AttackTarget::Player(P2)),
+            (jon, AttackTarget::Player(P2)),
+        ])
+        .expect("the team attacks P2");
     // The shared team turn gives each seat a declaration window: the first
     // window declares the attack, the rest confirm with nothing further.
     for _ in 0..8 {
@@ -3424,6 +3429,121 @@ fn released_v0_145_donate_is_refused() {
         restore_through_production(raw, &restore_db()),
         "a released 'target player' recipient is refused",
     );
+}
+
+/// CR 108.3 + CR 102.2 + CR 102.3: Coveted Falcon's attack trigger can only
+/// take a permanent its controller doesn't already control. P0 owns Bears A
+/// (kept), B and C (both Donated to P1); Falcon attacks P1, and exactly B
+/// and C are offered — A and the Falcon itself are excluded. Choosing B hands
+/// it back to P0 while C stays with P1.
+#[test]
+fn coveted_falcon_attack_trigger_skips_controlled_permanents() {
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let falcon = scenario
+        .add_creature_from_oracle(P0, "Coveted Falcon", 1, 4, COVETED_FALCON)
+        .id();
+    let a = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let b = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let c = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let donate_b = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let donate_c = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    // P0 hands B and C to P1; A and the Falcon stay under P0's control.
+    runner
+        .cast(donate_b)
+        .target_player(P1)
+        .target_objects(&[b])
+        .commit();
+    runner.advance_until_stack_empty();
+    runner
+        .cast(donate_c)
+        .target_player(P1)
+        .target_objects(&[c])
+        .commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&b].controller,
+        P1,
+        "P1 controls the first donated bear"
+    );
+    assert_eq!(
+        runner.state().objects[&c].controller,
+        P1,
+        "P1 controls the second donated bear"
+    );
+
+    // Falcon attacks P1: with two legal targets the trigger prompts, offering
+    // exactly the permanents P0 owns but doesn't control.
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&falcon),
+        "Falcon may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(falcon, AttackTarget::Player(P1))])
+        .expect("Falcon attacks P1");
+    let mut answered = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                let (_, legal) = current_target_prompt(&runner, "Falcon attack trigger targets");
+                assert_eq!(
+                    legal.iter().collect::<HashSet<_>>(),
+                    HashSet::from([&TargetRef::Object(b), &TargetRef::Object(c)]),
+                    "only the uncontrolled owned permanents are offered"
+                );
+                choose_target(&mut runner, Some(TargetRef::Object(b)));
+                answered = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt before Falcon's target: {other:?}"),
+        }
+    }
+    assert!(answered, "Falcon's attack trigger asked for a target");
+
+    // Resolve the trigger, stopping as soon as the stack empties.
+    for _ in 0..16 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt while resolving Falcon's trigger: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().objects[&b].controller,
+        P0,
+        "Falcon takes the chosen donated bear back"
+    );
+    assert_eq!(
+        runner.state().objects[&c].controller,
+        P1,
+        "the unchosen donated bear stays with P1"
+    );
+    assert_eq!(
+        runner.state().objects[&a].controller,
+        P0,
+        "the bear P0 kept never moves"
+    );
+    assert!(runner.state().stack.is_empty(), "Falcon's trigger resolved");
 }
 
 /// Pool mana for the current rows.

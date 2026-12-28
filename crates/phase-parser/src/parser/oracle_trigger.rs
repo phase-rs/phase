@@ -17661,49 +17661,6 @@ fn parse_single_subject<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetFil
     .parse(text)
     {
         let (filter, rest) = parse_type_phrase_folding_with_ctx(after, ctx);
-        // CR 108.3 + CR 102.3: "you own but don't control" — ownership without
-        // control (Jon Irenicus, Shattered One: "a creature you own but don't
-        // control attacks"). The folder yields `Owned { controller: You }` and
-        // leaves the control negation over; conjoin a negated
-        // controller-scoped leg. CR 102.2/CR 102.3 scoping to `Opponent` would
-        // wrongly exclude a teammate's control of the creature (the opponent
-        // relation is team-aware), while Jon's text only requires that Jon's
-        // controller does not control it. Narrow: only an
-        // `Owned{You}` filter with no controller yet takes this branch, so
-        // every other subject keeps today's parse.
-        if let Ok((after_negation, ())) = alt((
-            value((), tag::<_, _, OracleError<'_>>("but don't control")),
-            value((), tag("but do not control")),
-        ))
-        .parse(rest.trim_start())
-        {
-            if let TargetFilter::Typed(typed) = &filter {
-                if typed.controller.is_none()
-                    && typed.properties.iter().any(|prop| {
-                        matches!(
-                            prop,
-                            FilterProp::Owned {
-                                controller: ControllerRef::You
-                            }
-                        )
-                    })
-                {
-                    return (
-                        TargetFilter::And {
-                            filters: vec![
-                                TargetFilter::Typed(typed.clone()),
-                                TargetFilter::Not {
-                                    filter: Box::new(TargetFilter::Typed(
-                                        TypedFilter::default().controller(ControllerRef::You),
-                                    )),
-                                },
-                            ],
-                        },
-                        after_negation,
-                    );
-                }
-            }
-        }
         // CR 508.1b: a postnominal "attacking you / your opponents / one of your
         // opponents" scopes the subject creature by the player it attacks
         // (Seifer, Balamb Rival). `parse_trigger_condition` admits it only for

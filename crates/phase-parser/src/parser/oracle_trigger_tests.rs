@@ -55192,12 +55192,13 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
     }
 }
 
-/// CR 108.3 + CR 102.3: Jon Irenicus, Shattered One, second ability, verbatim.
-/// "a creature you own but don't control" is ownership without control: the
-/// attacker must be owned by Jon's controller and NOT controlled by Jon's
-/// controller. The control leg is a negation rather than `Opponent` so a
-/// teammate's control of the creature still counts (the opponent relation is
-/// team-aware and would reject teammates).
+/// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,
+/// verbatim. "a creature you own but don't control" is ownership without
+/// control: the attacker must be owned by Jon's controller and NOT controlled
+/// by Jon's controller. The control leg is a negated `ControllerMatches`
+/// property rather than `Opponent` so a teammate's control of the creature
+/// still counts (the opponent relation is team-aware and would reject
+/// teammates).
 #[test]
 fn jon_attack_draw_owned_but_uncontrolled() {
     let def = parse_trigger_line(
@@ -55207,18 +55208,18 @@ fn jon_attack_draw_owned_but_uncontrolled() {
     assert_eq!(def.mode, TriggerMode::Attacks, "got {:?}", def.mode);
     assert_eq!(
         def.valid_card,
-        Some(TargetFilter::And {
-            filters: vec![
-                TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Owned {
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![
+                FilterProp::Owned {
                     controller: ControllerRef::You
-                }])),
-                TargetFilter::Not {
-                    filter: Box::new(TargetFilter::Typed(
-                        TypedFilter::default().controller(ControllerRef::You)
-                    )),
                 },
-            ],
-        }),
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::ControllerMatches {
+                        player: Box::new(PlayerFilter::Controller),
+                    }),
+                },
+            ]
+        ))),
         "got {:?}",
         def.valid_card
     );
