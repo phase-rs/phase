@@ -21,7 +21,7 @@
 //!
 //! **Magecraft note**: Magecraft (CR 207.2c: ability word, no dedicated TriggerMode)
 //! is detected as a cast-payoff trigger: mode in
-//! `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}` with
+//! `{PlayCard, SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}` with
 //! `valid_target` being `None` or `Some(Controller)` and `valid_card` matching
 //! Instant/Sorcery or unset.
 //!
@@ -67,7 +67,7 @@ pub struct SpellslingerProwessFeature {
     pub instant_sorcery_count: u32,
     /// Cards with `Keyword::Prowess`. CR 702.108a.
     pub prowess_count: u32,
-    /// Cast-payoff triggers: SpellCast/SpellCastOrCopy/SpellAbilityCast/
+    /// Cast-payoff triggers: PlayCard/SpellCast/SpellCastOrCopy/SpellAbilityCast/
     /// SpellAbilityCopy scoped to the caster (valid_target = None or Controller)
     /// with a valid_card filter that permits Instant/Sorcery (or unset).
     /// CR 601.2i + CR 603.1. Includes magecraft-shaped triggers.
