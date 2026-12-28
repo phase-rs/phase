@@ -2859,6 +2859,64 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBra
     EntryBranch::Proven(event)
 }
 
+/// CR 614.12a: structural recognition shared by pending payments and public face reads.
+fn plain_entry_cost(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityCost, &AbilityDefinition)> {
+    use crate::types::ability::AbilityKind;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    Some((cost, decline))
+}
+
+fn life_to_avoid_tap(cost: &AbilityCost, decline: &AbilityDefinition) -> Option<i32> {
+    let AbilityCost::PayLife {
+        amount: QuantityExpr::Fixed { value },
+    } = cost
+    else {
+        return None;
+    };
+    (*value > 0
+        && matches!(
+            enter_tapped_commute_class(&decline.effect),
+            Some(CommuteClass::EnterTapped)
+        ))
+    .then_some(*value)
+}
+
+/// CR 614.12 + CR 707.5: record a fixed life option only on an unambiguous entry.
+pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -> Option<i32> {
+    let mut life = None;
+    for definition in definitions {
+        if has_entry_copy(std::slice::from_ref(definition)) {
+            return None;
+        }
+        if let Some((cost, decline)) = plain_entry_cost(definition) {
+            life = life.or_else(|| life_to_avoid_tap(cost, decline));
+        }
+    }
+    life
+}
+
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
@@ -2868,8 +2926,8 @@ pub(super) fn entry_payment(
     player: PlayerId,
 ) -> Option<EntryPayment> {
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
-        LibraryShuffleMode, TypedFilter,
+        CardSelectionMode, DiscardSelfScope, LibraryInstructionActor, LibraryShuffleMode,
+        TypedFilter,
     };
     let WaitingFor::ReplacementChoice {
         player: actor,
@@ -2929,27 +2987,8 @@ pub(super) fn entry_payment(
     }
     let payer = pending_replacement_cost_payer(state, pending)?;
     let definition = replacement_definition_for_id(state, *rid)?;
-    let ReplacementMode::MayCost {
-        cost,
-        decline: Some(decline),
-    } = &definition.mode
-    else {
-        return None;
-    };
+    let (cost, decline) = plain_entry_cost(definition)?;
     if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
-        return None;
-    }
-    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
-        .valid_card(TargetFilter::SelfRef)
-        .destination_zone(Zone::Battlefield);
-    plain.description.clone_from(&definition.description);
-    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
-    branch.description.clone_from(&decline.description);
-    plain.mode = ReplacementMode::MayCost {
-        cost: cost.clone(),
-        decline: Some(Box::new(branch)),
-    };
-    if *definition != plain {
         return None;
     }
 
@@ -2977,14 +3016,8 @@ pub(super) fn entry_payment(
         }
     };
     match cost {
-        AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value },
-        } if *value > 0
-            && matches!(
-                enter_tapped_commute_class(&decline.effect),
-                Some(CommuteClass::EnterTapped)
-            ) =>
-        {
+        AbilityCost::PayLife { .. } => {
+            let value = life_to_avoid_tap(cost, decline)?;
             let tap = |index| {
                 let EntryBranch::Proven(
                     event @ ProposedEvent::ZoneChange {
@@ -3003,8 +3036,8 @@ pub(super) fn entry_payment(
                 })
             };
             Some(EntryPayment::Life {
-                amount: *value,
-                totals: entry_life_totals(state, payer, *value),
+                amount: value,
+                totals: entry_life_totals(state, payer, value),
                 paid: tap(0),
                 declined: tap(1),
             })

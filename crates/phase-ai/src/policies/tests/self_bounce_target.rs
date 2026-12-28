@@ -283,3 +283,58 @@ fn registry_routes_the_land_bounce_ordering() {
         "routed ordering source < untapped < tapped, got {source} {untapped} {tapped}"
     );
 }
+
+#[test]
+fn self_bounce_uses_only_issued_alternatives_even_on_expiry() {
+    use engine::ai_support::{mandatory_land_return_prompt, AiDecisionContract};
+    use engine::game::{
+        scenario::{GameScenario, P0},
+        scenario_db::GameScenarioDbExt,
+    };
+    use engine::util::Deadline;
+    let db = engine::database::CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(engine::types::phase::Phase::PreCombatMain);
+    let id = s.add_real_card(P0, "Simic Growth Chamber", Zone::Hand, &db);
+    let a = s.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+    let b = s.add_real_card(P0, "Swamp", Zone::Battlefield, &db);
+    let mut r = s.build();
+    r.state_mut().objects.get_mut(&b).unwrap().tapped = true;
+    r.act(GameAction::PlayLand {
+        object_id: id,
+        card_id: r.state().objects[&id].card_id,
+    })
+    .unwrap();
+    r.resolve_top();
+    let st = r.state();
+    let mut c = AiDecisionContract::issue(st, P0);
+    let choose = |c: &AiDecisionContract, deadline| {
+        SelfBounceTargetPolicy::best_issued_land_return(
+            st,
+            mandatory_land_return_prompt(st, P0).unwrap(),
+            c,
+            deadline,
+        )
+    };
+    let selected = choose(&c, Deadline::none()).unwrap();
+    assert_eq!(selected, GameAction::SelectCards { cards: vec![b] });
+    assert_eq!(
+        choose(&c, Deadline::after(0)),
+        Some(GameAction::SelectCards { cards: vec![a] })
+    );
+    // Defensive source-only slice. A real one-land pool resolves automatically.
+    c.candidates.truncate(1);
+    for deadline in [Deadline::none(), Deadline::after(0)] {
+        assert_eq!(
+            choose(&c, deadline),
+            Some(GameAction::SelectCards { cards: vec![id] })
+        );
+    }
+    c.candidates.clear();
+    assert_eq!(choose(&c, Deadline::none()), None);
+    r.act(selected).unwrap();
+    assert_eq!(r.state().objects[&b].zone, Zone::Hand);
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+}
