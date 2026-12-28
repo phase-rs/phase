@@ -76,6 +76,7 @@ use crate::types::zones::Zone;
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
 use super::arithmetic::{i64_to_i32_saturating, i64_to_u32_saturating, u32_to_i32_saturating};
 use super::game_object::GameObject;
+use super::zones::library_cards;
 
 // CR 122.1c shield-counter effects are intrinsic to counters, not stored
 // `ReplacementDefinition`s: ordinary `ShieldKind` definitions expire at cleanup,
@@ -539,6 +540,30 @@ fn printed_dredge_value(obj: &GameObject) -> Option<u32> {
         crate::types::keywords::Keyword::Dredge(n) => Some(*n),
         _ => None,
     })
+}
+
+/// CR 702.52a: the player currently offered a printed or granted dredge replacement.
+pub(super) fn pending_dredge_player(state: &GameState) -> Option<PlayerId> {
+    if !matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+        return None;
+    }
+    let pending = state.pending_replacement.as_ref()?;
+    let ProposedEvent::Draw { player_id, .. } = pending.proposed else {
+        return None;
+    };
+    pending
+        .candidates
+        .iter()
+        .chain(&pending.ordering_peers)
+        .any(|&id| {
+            is_granted_dredge_replacement(id)
+                || state
+                    .objects
+                    .get(&id.source)
+                    .and_then(printed_dredge_value)
+                    .is_some()
+        })
+        .then_some(player_id)
 }
 
 /// CR 702.52a + CR 613.1f: The GRANTED effective Dredge value for a
@@ -14165,7 +14190,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     // small a library the replacement is not applicable at all. The CR 702.52a
     // zone half is declared on the definition (`active_zones = [Graveyard]`);
     // only this threshold depends on live library size, so only this half is
-    // evaluated here.
+    // evaluated here. CR 108.2b + CR 111.8: immovable tokens do not count.
     //
     // Deliberately `printed_dredge_value`, not `effective_dredge_value`: this
     // `repl_def` was read from `obj.replacement_definitions` above, which is
@@ -14181,12 +14206,14 @@ fn object_replacement_candidate_applies_on_entry_board(
     // sibling ability's.
     if repl_def.event == ReplacementEvent::Draw && obj.zone == Zone::Graveyard {
         if let Some(dredge) = printed_dredge_value(obj) {
-            let library_size = state
+            let available_cards = state
                 .players
                 .iter()
                 .find(|p| p.id == replacement_player)
-                .map_or(0, |p| state.library_of(p.id).len() as u32);
-            if library_size < dredge {
+                .map_or(0, |p| {
+                    library_cards(state, p.id).take(dredge as usize).count()
+                });
+            if available_cards < dredge as usize {
                 return false;
             }
         }
@@ -16030,7 +16057,7 @@ fn find_applicable_replacements_for_batch(
             registry.get(&ReplacementEvent::Draw),
             state.players.iter().find(|p| p.id == *player_id),
         ) {
-            let library_size = state.library_of(player.id).len() as u32;
+            let mut library_size = None;
             // The hoisted, recipient-independent half of the grant query,
             // filled at most ONCE per event and shared by every graveyard card
             // — the same `Option<_>` + `get_or_insert_with` idiom the
@@ -16098,7 +16125,10 @@ fn find_applicable_replacements_for_batch(
                 // the number required by a dredge ability can't mill any of
                 // them this way" — mirrors the object-carried gate at
                 // `object_replacement_candidate_applies` above.
-                if library_size < dredge {
+                // CR 702.52b + CR 108.2b: count cards once a live grant needs the threshold.
+                let library_size =
+                    *library_size.get_or_insert_with(|| library_cards(state, player.id).count());
+                if library_size < dredge as usize {
                     continue;
                 }
                 candidates.push(rid);
@@ -33603,6 +33633,28 @@ mod tests {
         );
     }
 
+    /// CR 108.2b + CR 702.52b: a token does not increase the number of
+    /// cards available for printed dredge.
+    #[test]
+    fn printed_dredge_does_not_count_library_tokens() {
+        let mut state = dredge_state(2);
+        let registry = build_replacement_registry();
+        let draw = ProposedEvent::Draw {
+            player_id: PlayerId(0),
+            count: 1,
+            stage: DrawEventStage::Individual,
+            applied: HashSet::new(),
+        };
+        assert_eq!(
+            find_applicable_replacements(&state, &draw, &registry).len(),
+            1
+        );
+
+        let token = state.library_of(PlayerId(0))[0];
+        state.objects.get_mut(&token).unwrap().is_token = true;
+        assert!(find_applicable_replacements(&state, &draw, &registry).is_empty());
+    }
+
     /// CR 109.4 + CR 108.4a + CR 702.52a: once a stolen card is in its owner's
     /// graveyard, it has no controller; Dredge belongs to the owner, not the
     /// last battlefield controller.
@@ -34503,6 +34555,26 @@ mod tests {
         let base_static_definitions = obj.base_static_definitions.clone();
         obj.static_definitions = (*base_static_definitions).clone().into();
         (state, card)
+    }
+
+    /// CR 108.2b + CR 702.52b: an in-library token cannot satisfy granted
+    /// dredge's minimum number of cards.
+    #[test]
+    fn granted_dredge_does_not_count_library_tokens() {
+        let (mut state, card) = self_granting_dredge_state(3);
+        let registry = build_replacement_registry();
+        let draw = ProposedEvent::Draw {
+            player_id: PlayerId(0),
+            count: 1,
+            stage: DrawEventStage::Individual,
+            applied: HashSet::new(),
+        };
+        let replacement = granted_dredge_replacement_id(card);
+        assert!(find_applicable_replacements(&state, &draw, &registry).contains(&replacement));
+
+        let token = state.library_of(PlayerId(0))[0];
+        state.objects.get_mut(&token).unwrap().is_token = true;
+        assert!(!find_applicable_replacements(&state, &draw, &registry).contains(&replacement));
     }
 
     /// F4 — CR 613.1f + CR 113.6b: the base-statics half of the granted-dredge

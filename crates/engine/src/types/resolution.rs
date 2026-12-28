@@ -2411,6 +2411,21 @@ impl ResolutionStack {
         }
     }
 
+    /// CR 608.2c: the continuation an instruction parked at `child_stack_start`
+    /// beneath its own paused ChangeZone. One parked before that capture belongs
+    /// to an outer instruction and is not returned.
+    pub fn ability_continuation_of_paused_zone_change_mut(
+        &mut self,
+        child_stack_start: ChildStackDepth,
+    ) -> Option<&mut AbilityContinuationFrame> {
+        self.active_change_zone()?;
+        let slot = self.frames.slot_at_captured_depth(child_stack_start)?;
+        match self.frames.get_mut(slot) {
+            Some(ResolutionFrame::AbilityContinuation(frame)) => Some(frame),
+            Some(_) | None => None,
+        }
+    }
+
     /// Mutable twin of [`Self::ability_continuation_at_top_or_parent`].
     pub fn ability_continuation_at_top_or_parent_mut(
         &mut self,

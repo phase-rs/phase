@@ -5,6 +5,7 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::static_abilities::prohibition_scope_matches_player;
+use crate::game::zones::library_cards;
 use crate::types::ability::{
     AbilityDefinition, Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter,
 };
@@ -234,9 +235,8 @@ pub(crate) fn draws_from_bottom(
 /// Returns up to `count` object ids, pulled from the BOTTOM (CR 121.2: cards are
 /// drawn one at a time, each taking the then-current bottommost card →
 /// `.rev().take(n)`) when an active `DrawFromBottom` matches the player,
-/// otherwise from the TOP (CR 121.1, `library[0]`). Partial draws
-/// (`count > library.len()`) return all available ids; an empty library returns
-/// an empty vec — empty-library SBA handling (CR 704.5b) stays at the call site.
+/// otherwise from the TOP (CR 121.1). CR 108.2b + CR 111.8: skip immovable
+/// tokens before taking any cards. The caller detects an empty draw (CR 704.5b).
 pub(crate) fn select_cards_to_draw(
     state: &GameState,
     player_id: crate::types::player::PlayerId,
@@ -247,11 +247,11 @@ pub(crate) fn select_cards_to_draw(
     }
     // CR 121.1 + CR 400.1: the drawing player's library, which is the shared
     // pile in a shared-library format.
-    let library = state.library_of(player_id);
+    let library = library_cards(state, player_id);
     if draws_from_bottom(state, player_id) {
-        library.iter().rev().take(count).copied().collect()
+        library.rev().take(count).collect()
     } else {
-        library.iter().take(count).copied().collect()
+        library.take(count).collect()
     }
 }
 
@@ -2244,6 +2244,20 @@ mod tests {
         );
         // count > len → all available, no panic.
         assert_eq!(select_cards_to_draw(&state, PlayerId(0), 99), lib);
+    }
+
+    /// CR 108.2b + CR 121.1: draw past tokens at either end of the library.
+    #[test]
+    fn select_skips_tokens_from_either_end() {
+        let mut state = GameState::new_two_player(42);
+        let lib = seed_library(&mut state, PlayerId(0), &["token", "card", "token"]);
+        for token in [lib[0], lib[2]] {
+            state.objects.get_mut(&token).unwrap().is_token = true;
+        }
+
+        assert_eq!(select_cards_to_draw(&state, PlayerId(0), 2), vec![lib[1]]);
+        push_draw_from_bottom(&mut state, PlayerId(0), ProhibitionScope::Controller);
+        assert_eq!(select_cards_to_draw(&state, PlayerId(0), 2), vec![lib[1]]);
     }
 
     /// CR 121.1 + CR 121.2: with a controller-scoped `DrawFromBottom` static,

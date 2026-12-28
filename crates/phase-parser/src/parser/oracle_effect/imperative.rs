@@ -12714,10 +12714,8 @@ fn parse_shuffle_origin_zones(input: &str) -> nom::IResult<&str, Vec<Zone>, Orac
     .parse(input)
 }
 
-/// CR 701.24c + CR 400.3: parse a compound all-subject shuffle whose operands
-/// span a private zone and the battlefield (The Great Aurora class). The two
-/// independently typed operands lower through one `TargetFilter::Or`, allowing
-/// `ChangeZoneAll` to freeze one complete prospective population.
+/// CR 701.24c + CR 400.3: shuffle both populations into their owner's library.
+/// CR 109.2: scope the permanent leg to the battlefield.
 fn parse_compound_all_subjects_to_library(lower: &str) -> Option<TargetFilter> {
     let (input, _) = tag::<_, _, OracleError<'_>>("shuffle ").parse(lower).ok()?;
     let (input, _) = tag::<_, _, OracleError<'_>>("all cards from ")
@@ -12738,22 +12736,20 @@ fn parse_compound_all_subjects_to_library(lower: &str) -> Option<TargetFilter> {
     let (input, _) = tag::<_, _, OracleError<'_>>(" library").parse(input).ok()?;
     let (_, _) = eof::<_, OracleError<'_>>(input).ok()?;
 
-    Some(TargetFilter::Or {
-        filters: vec![
-            TargetFilter::Typed(TypedFilter {
-                type_filters: vec![],
-                controller: Some(ControllerRef::You),
-                properties: vec![FilterProp::InZone { zone: Zone::Hand }],
-            }),
-            TargetFilter::Typed(TypedFilter {
-                type_filters: vec![TypeFilter::Permanent],
-                controller: None,
-                properties: vec![FilterProp::Owned {
-                    controller: ControllerRef::ScopedPlayer,
-                }],
-            }),
-        ],
-    })
+    crate::parser::oracle_target::scope_cross_zone_legs(vec![
+        TypedFilter {
+            type_filters: vec![],
+            controller: Some(ControllerRef::You),
+            properties: vec![FilterProp::InZone { zone: Zone::Hand }],
+        },
+        TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![FilterProp::Owned {
+                controller: ControllerRef::ScopedPlayer,
+            }],
+        },
+    ])
 }
 
 /// Parse "shuffle [the cards {from|in}] {possessive} {zone-list} into

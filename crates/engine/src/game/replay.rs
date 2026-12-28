@@ -9,7 +9,7 @@
 //! caching so scrubbing to an arbitrary point doesn't re-simulate the whole
 //! game from turn 1 every time.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -26,11 +26,13 @@ use crate::types::ability::{
     PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
+use crate::types::events::{
+    CoinFlipReading, EventObjectSnapshot, GameEvent, LossReason, StackResolutionOutcome,
+};
 use crate::types::game_state::{
-    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PlayerActionOrder, PriorityPassingMode, StoredFaceCleanupRules,
-    WaitingFor,
+    ActionResult, BatchCompletion, CardIdentityRules, CastOfferKind, ChangeZoneCountPolicy,
+    CopiedCardData, GameState, PendingCounterPostAction, PlayerActionOrder, PriorityPassingMode,
+    StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -43,14 +45,17 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, PLAYER_ACTION_ORDER_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION,
+    PLAYER_ACTION_ORDER_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     STACK_EXIT_EXILE_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
     TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
-use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+use crate::types::resolved_commands::{
+    ResolvedFrameTransition, ResolvedLedgerEdit, ResolvedRulesCommand,
+};
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -462,6 +467,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let hinder_sources = stack_exit_replay_hinder_sources(self.log.format_version, &state);
+            let library_step = LibraryReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -566,6 +572,9 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            if let Some(step) = library_step {
+                step.reject_change(&state, &applied.events, recorded.seq)?;
+            }
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -594,6 +603,7 @@ impl ReplayPlayer {
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
                 let hinder_sources =
                     stack_exit_replay_hinder_sources(self.log.format_version, &state);
+                let library_step = LibraryReplayStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -645,6 +655,9 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
+                if let Some(step) = library_step {
+                    step.reject_change(&state, &fast_forward.events, recorded.seq)?;
+                }
             }
         }
         Ok(state)
@@ -1269,6 +1282,262 @@ fn reject_pre_stack_exit_exile_recording(
         });
     }
     Ok(())
+}
+
+/// Facts retained across one replay action or Resolve All boundary.
+/// Conservative: a draw or mill is refused whenever a token is in that library,
+/// even one below the cards taken.
+struct LibraryReplayStep {
+    cross_zone_spells: HashSet<ObjectId>,
+    token_libraries: HashSet<PlayerId>,
+    horde_tokens: HashSet<ObjectId>,
+    merged_components: HashSet<ObjectId>,
+    counted_moves: HashSet<ObjectId>,
+    paused_moves: HashMap<ObjectId, Zone>,
+    journal_len: usize,
+    turn: u32,
+}
+
+impl LibraryReplayStep {
+    fn capture(version: Option<u32>, state: &GameState) -> Option<Self> {
+        if version? >= LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION {
+            return None;
+        }
+        let cross_zone_spells = state
+            .objects
+            .iter()
+            .filter_map(|(&id, object)| {
+                spell_effects(object)
+                    .any(|effect| {
+                        let Effect::ChangeZoneAll {
+                            origin: None,
+                            destination: Zone::Library,
+                            target: target @ TargetFilter::Or { .. },
+                            ..
+                        } = effect
+                        else {
+                            return false;
+                        };
+                        let zones = target.extract_zones();
+                        zones.contains(&Zone::Hand) && zones.contains(&Zone::Battlefield)
+                    })
+                    .then_some(id)
+            })
+            .collect();
+        let token_libraries = state
+            .players
+            .iter()
+            .filter(|player| {
+                state.library_of(player.id).iter().any(|id| {
+                    state.objects.get(id).is_some_and(|object| {
+                        super::zones::token_cannot_change_zones(state, object)
+                    })
+                })
+            })
+            .map(|player| state.zone_storage_seat(Zone::Library, player.id))
+            .collect();
+        let horde_tokens = state
+            .objects
+            .iter()
+            .filter_map(|(&id, object)| object.is_horde_deck_token.then_some(id))
+            .collect();
+        let merged_components = state
+            .objects
+            .values()
+            .flat_map(|object| object.merged_components.iter().copied())
+            .collect();
+        let counted_moves = state
+            .stack
+            .iter()
+            .chain(state.resolving_stack_entry.iter())
+            .filter_map(|entry| {
+                let mut moved = false;
+                std::iter::successors(entry.ability(), |node| node.sub_ability.as_deref())
+                    .any(|node| {
+                        if matches!(node.effect, Effect::ChangeZoneAll { .. }) {
+                            moved = true;
+                            return false;
+                        }
+                        let mut reads_move_count = false;
+                        if moved {
+                            node.effect.for_each_quantity_expr(&mut |quantity| {
+                                reads_move_count |= quantity.any_ref(&mut |reference| {
+                                    matches!(
+                                        reference,
+                                        QuantityRef::EventContextAmount
+                                            | QuantityRef::PreviousEffectCount
+                                            | QuantityRef::PreviousEffectAmount { .. }
+                                    )
+                                });
+                            });
+                        }
+                        reads_move_count
+                    })
+                    .then_some(entry.source_id)
+            })
+            .collect();
+        let paused_moves = state
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::BatchDelivery(batch) => match batch.completion.as_ref()? {
+                    BatchCompletion::ChangeZonePopulationSettled { tail, .. }
+                        if matches!(tail.count, ChangeZoneCountPolicy::MassAllMembers) =>
+                    {
+                        Some((tail.source_id, tail.destination))
+                    }
+                    _ => None,
+                },
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    let scope = frame.pending.player_scope_tail.as_ref()?;
+                    Some((scope.source_id, scope.arrival_counts.as_ref()?.destination))
+                }
+                ResolutionFrame::ChangeZone(frame) => {
+                    let pending = frame.pending.as_ref()?;
+                    (pending.effect_kind == EffectKind::ChangeZoneAll)
+                        .then_some((pending.source_id, pending.destination))
+                }
+                _ => None,
+            })
+            .collect();
+        Some(Self {
+            cross_zone_spells,
+            token_libraries,
+            horde_tokens,
+            merged_components,
+            counted_moves,
+            paused_moves,
+            journal_len: state.resolved_rules_journal.entries().len(),
+            turn: state.turn_number,
+        })
+    }
+
+    fn reject_change(
+        mut self,
+        state: &GameState,
+        events: &[GameEvent],
+        index: u32,
+    ) -> Result<(), ReplayError> {
+        let changed_spell = state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            self.cross_zone_spells.contains(&entry.id)
+        }) || events.iter().any(|event| matches!(event,
+            GameEvent::EffectResolved { kind: EffectKind::ChangeZoneAll, source_id, .. }
+            | GameEvent::StackResolved { object_id: source_id, outcome: StackResolutionOutcome::Resolved }
+                if self.cross_zone_spells.contains(source_id)
+        ));
+        if changed_spell {
+            return Err(library_replay_desync(
+                index,
+                "a shuffle now includes battlefield permanents",
+            ));
+        }
+
+        let pile = |player| state.zone_storage_seat(Zone::Library, player);
+        let mut moves = Vec::new();
+        for event in events {
+            match event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    to,
+                    record,
+                    ..
+                } => {
+                    if *to == Zone::Library
+                        && record.is_token
+                        && !self.horde_tokens.contains(object_id)
+                    {
+                        self.token_libraries.insert(pile(record.arrival.owner));
+                    }
+                    moves.push(record.as_ref());
+                }
+                GameEvent::CardDrawn { player_id, .. } | GameEvent::Milled { player_id, .. }
+                    if self.token_libraries.contains(&pile(*player_id)) =>
+                {
+                    return Err(library_replay_desync(
+                        index,
+                        "the library read skips a token",
+                    ));
+                }
+                GameEvent::PlayerLost { player_id, reasons }
+                    if self.token_libraries.contains(&pile(*player_id))
+                        && reasons.contains(&LossReason::DrewFromEmptyLibrary) =>
+                {
+                    return Err(library_replay_desync(
+                        index,
+                        "a token does not prevent an empty draw",
+                    ));
+                }
+                GameEvent::EffectResolved {
+                    kind: EffectKind::ChangeZoneAll,
+                    source_id,
+                    ..
+                } => {
+                    if self.counted_moves.contains(source_id)
+                        && moves.iter().any(|record| {
+                            (record.from_zone.is_none()
+                                && self.merged_components.contains(&record.object_id))
+                                || (record.from_zone == Some(Zone::Battlefield)
+                                    && self
+                                        .paused_moves
+                                        .get(source_id)
+                                        .is_some_and(|zone| record.to_zone != *zone))
+                        })
+                    {
+                        return Err(library_replay_desync(
+                            index,
+                            "a mass move counts different objects",
+                        ));
+                    }
+                    moves.clear();
+                }
+                _ => {}
+            }
+        }
+        if self.token_libraries.is_empty() {
+            return Ok(());
+        }
+        if super::replacement::pending_dredge_player(state)
+            .is_some_and(|player| self.token_libraries.contains(&pile(player)))
+        {
+            return Err(library_replay_desync(
+                index,
+                "dredge counts only cards in the library",
+            ));
+        }
+        let journal_start = if self.turn == state.turn_number {
+            self.journal_len
+        } else {
+            0
+        };
+        if state
+            .resolved_rules_journal
+            .entries_since(journal_start)
+            .iter()
+            .any(|entry| {
+                matches!(&entry.command,
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) if matches!(command.edit,
+                        ResolvedLedgerEdit::CardsDrawn { player, attempted_empty_library: true, .. }
+                            if self.token_libraries.contains(&pile(player))
+                    )
+                )
+            })
+        {
+            return Err(library_replay_desync(
+                index,
+                "a token does not prevent an empty draw",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn library_replay_desync(index: u32, change: &str) -> ReplayError {
+    ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version {LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION}: {change}"
+        ),
+    }
 }
 
 /// CR 608.2c + CR 608.2d: whether the game waits for a "choose a number" whose number
@@ -2249,7 +2518,8 @@ mod tests {
     };
     use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
-        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
+        ManaCost, ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, ManaUnit,
+        TapsForManaSelection,
     };
     use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
     use crate::types::phase::Phase;
@@ -4788,6 +5058,163 @@ mod tests {
                 if message.contains(&format!("version {version}"))),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn format_24_guards_changed_library_actions_on_both_replay_paths() {
+        let p0 = PlayerId(0);
+        let db = shared_card_db();
+        for (card, omniscience_owner) in [
+            ("The Great Aurora", p0),
+            ("Oblation", p0),
+            ("Glimpse of Tomorrow", p0),
+            ("Glimpse of Tomorrow", PlayerId(1)),
+            ("Raise the Alarm", p0),
+        ] {
+            let commander_game = card == "Glimpse of Tomorrow";
+            let mut scenario = if commander_game {
+                GameScenario::new_with_format(FormatConfig::commander(), 2, 42)
+            } else {
+                GameScenario::new()
+            };
+            scenario.at_phase(Phase::PreCombatMain);
+            let omniscience = commander_game
+                .then(|| scenario.add_real_card(p0, "Omniscience", Zone::Battlefield, db));
+            let spell = if commander_game {
+                scenario.add_spell_to_hand_from_oracle(
+                    p0, card, false,
+                    "Suspend 3—{R}{R}\nShuffle all permanents you own into your library, then reveal that many cards from the top of your library. Put all non-Aura permanent cards revealed this way onto the battlefield, then do the same for Aura cards, then put the rest on the bottom of your library in a random order.",
+                ).with_mana_cost(ManaCost::NoCost).id()
+            } else {
+                scenario.add_real_card(p0, card, Zone::Hand, db)
+            };
+            scenario.with_mana_pool(
+                p0,
+                [ManaType::Green; 9]
+                    .into_iter()
+                    .chain([ManaType::White; 3])
+                    .map(|color| ManaUnit::new(color, spell, false, vec![]))
+                    .collect(),
+            );
+            scenario.with_library_top(p0, &["A", "B", "C", "D"]);
+            scenario.with_cards_in_hand(p0, &["E"]);
+            let member = if commander_game {
+                scenario
+                    .add_creature(p0, "Isamaru, Hound of Konda", 2, 2)
+                    .as_legendary()
+                    .commander()
+                    .id()
+            } else {
+                scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db)
+            };
+            let mut runner = scenario.build();
+            if let Some(omniscience) = omniscience {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&omniscience)
+                    .unwrap()
+                    .owner = omniscience_owner;
+            }
+            if card == "Oblation" {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&member)
+                    .unwrap()
+                    .is_token = true;
+            }
+            let cast = runner.cast(spell);
+            if commander_game {
+                cast.free_cast().commit();
+            } else if card == "Oblation" {
+                cast.target_object(member).commit();
+            } else {
+                cast.commit();
+            }
+
+            let mut recording = ExploreRecording::new(runner.state().clone());
+            assert_eq!(recording.log.format_version, Some(24));
+            recording.settle(DigAnswer::PutBack);
+            recording.assert_replays(24);
+            if card == "Raise the Alarm" {
+                recording.assert_replays(23);
+            } else {
+                let changed = if commander_game {
+                    recording.first_step(card, |step| {
+                        step.events.iter().any(|event| {
+                            matches!(
+                                event, GameEvent::ZoneChanged {
+                                    object_id, to: Zone::Command, ..
+                                } if *object_id == member
+                            )
+                        })
+                    })
+                } else {
+                    recording.first_step(card, |step| {
+                        step.events
+                            .iter()
+                            .any(|event| matches!(event, GameEvent::CardDrawn { .. }))
+                    })
+                };
+                let mut old = recording.player(23);
+                old.seek(changed.seq).expect("the unchanged prefix replays");
+                let error = old.seek(changed.seq + 1).expect_err(card);
+                assert!(
+                    matches!(error, ReplayError::Desync { index, ref message }
+                    if index == changed.seq && message.contains("version 24")),
+                    "{error:?}"
+                );
+            }
+
+            let (initial, mut log) = resolve_all_with_a_boundary(&runner);
+            log.format_version = Some(24);
+            player_from(&initial, log.clone())
+                .seek(1)
+                .expect("format 24 replays the boundary");
+            log.format_version = Some(23);
+            let mut old = player_from(&initial, log);
+            if commander_game || card == "Raise the Alarm" {
+                // The boundary itself only opens Glimpse's commander choice.
+                old.seek(1).expect("the boundary did not change");
+            } else {
+                assert_refused_at_version(&mut old, 24);
+            }
+        }
+    }
+
+    #[test]
+    fn format_24_guards_a_draw_past_a_token_from_an_earlier_step() {
+        let p0 = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let db = shared_card_db();
+        let spell = scenario.add_real_card(p0, "Oblation", Zone::Hand, db);
+        let imp = scenario.add_real_card(p0, "Stinkweed Imp", Zone::Graveyard, db);
+        let token = scenario.add_creature(p0, "Soldier", 1, 1).id();
+        scenario.with_library_top(p0, &["A", "B", "C", "D", "E"]);
+        scenario.with_mana_pool(
+            p0,
+            vec![ManaUnit::new(ManaType::White, spell, false, vec![]); 3],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().objects.get_mut(&token).unwrap().is_token = true;
+        let paused = runner.cast(spell).target_object(token).resolve();
+        assert!(
+            matches!(paused.final_waiting_for(), WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } if *player == p0 && candidates.iter().any(|candidate| candidate.source_id == imp))
+        );
+        assert!(runner.state().library_of(p0).contains(&token));
+        let library = runner.state_mut().library_of_mut(p0);
+        let position = library.iter().position(|card| *card == token).unwrap();
+        library.remove(position);
+        library.push_front(token);
+
+        let mut recording = ExploreRecording::new(runner.state().clone());
+        recording.record(p0, GameAction::ChooseReplacement { index: 1 });
+        recording.assert_replays(24);
+        assert_refused_at_version(&mut recording.player(23), 24);
     }
 
     /// P0 proposes to resolve the stack of `runner`, and the recording holds P1's consent with

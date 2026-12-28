@@ -5363,7 +5363,7 @@ pub(super) fn resolve_all_with_arrivals(
                         duration: ability.duration.clone(),
                         track_exiled_by_source,
                         face_down_in_exile: ability.context.face_down_in_exile,
-                        moved_count: Some(moved_count + i32::from(entry_target_choice)),
+                        moved_count: None,
                         face_down_profile: face_down_profile.clone(),
                         with_entry_effect: with_entry_effect.clone(),
                         host_restriction: host_restriction.clone(),
@@ -5426,7 +5426,7 @@ pub(super) fn resolve_all_with_arrivals(
                         duration: ability.duration.clone(),
                         track_exiled_by_source,
                         face_down_in_exile: ability.context.face_down_in_exile,
-                        moved_count: Some(moved_count + 1),
+                        moved_count: None,
                         // CR 708.2a + CR 708.3: preserve the face-down profile so
                         // resumed members of a paused face-down mass return enter
                         // face down.

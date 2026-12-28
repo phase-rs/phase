@@ -78,6 +78,19 @@ pub(super) fn token_cannot_change_zones(state: &GameState, obj: &GameObject) -> 
     token_is_outside_battlefield_and_stack(state, obj) && !obj.is_horde_deck_token
 }
 
+/// CR 108.2b + CR 111.8: library order for card reads that skip immovable tokens.
+pub(super) fn library_cards(
+    state: &GameState,
+    player: PlayerId,
+) -> impl DoubleEndedIterator<Item = ObjectId> + '_ {
+    state.library_of(player).iter().copied().filter(move |id| {
+        !state
+            .objects
+            .get(id)
+            .is_some_and(|object| token_cannot_change_zones(state, object))
+    })
+}
+
 /// CR 704.5e + CR 707.10a: A copy of a card in any zone other than the stack or
 /// the battlefield ceases to exist as a state-based action. Distinct from the
 /// token rule (CR 704.5d): a copy of a card is legal on the battlefield
