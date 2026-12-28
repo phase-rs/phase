@@ -559,10 +559,9 @@ fn the_last_resort_does_not_undercut_trinisphere() {
 #[test]
 fn an_escaped_spell_is_paid_as_before() {
     // Underworld Breach: "The escape cost is equal to the card's mana cost plus exile three
-    // other cards from your graveyard." The cards are exiled only when the mana is paid, and
-    // that payment makes mana for the whole cost, also when life pays {U/P}: Dimir Aqueduct is
-    // tapped. For the {1} alone, auto-tap would sacrifice Lotus Petal, or tap Ancient Tomb,
-    // whose 2 damage leave too little life.
+    // other cards from your graveyard." The cards are exiled only when the mana is paid. The
+    // {1} that life and the Wastes leave comes from Dimir Aqueduct: Lotus Petal would be
+    // sacrificed, and Ancient Tomb's 2 damage would leave too little life.
     for (other, life) in [("Lotus Petal", 20), ("Ancient Tomb", 3)] {
         let permanents = [
             "Underworld Breach",

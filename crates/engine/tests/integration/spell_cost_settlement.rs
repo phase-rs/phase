@@ -286,19 +286,34 @@ fn escape_taps_only_for_confirmed_phyrexian_mana() {
     }
 }
 
-#[test]
-fn escape_taps_for_the_mana_that_life_leaves() {
-    // Dismember is {1}{B/P}{B/P}. One land can't make mana for every symbol,
-    // so it is tapped for the {1} that the life payments leave (CR 107.4f).
-    let mut s = board(&[]);
-    let island = s.add_basic_land(P0, ManaColor::Blue);
-    s.add_creature(P1, "Grizzly Bears", 2, 2);
+/// Casts Dismember ({1}{B/P}{B/P}) from `zone` with `sources` untapped and automatic
+/// payment, and pays life for both symbols. Returns the sources.
+fn dismember_for_life(
+    life: i32,
+    zone: Zone,
+    sources: &[&str],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let db = crate::support::shared_card_db().unwrap();
-    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
-    let id = s.add_real_card(P0, "Dismember", Zone::Graveyard, db);
-    let cards = (0..3)
-        .map(|_| s.add_land_to_graveyard(P0, "Island").id())
+    let mut s = board(&[]);
+    s.with_life(P0, life);
+    let sources = sources
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db))
         .collect();
+    if zone == Zone::Graveyard {
+        s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+        for _ in 0..3 {
+            s.add_land_to_graveyard(P0, "Island");
+        }
+    }
+    // "Spells your opponents cast that target this creature cost an additional 3 life to cast."
+    let creature = if zone == Zone::Hand {
+        "Terror of the Peaks"
+    } else {
+        "Grizzly Bears"
+    };
+    s.add_real_card(P1, creature, Zone::Battlefield, db);
+    let id = s.add_real_card(P0, "Dismember", zone, db);
     let mut r = s.build();
     announce(&mut r, id, CastPaymentMode::Auto);
     if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
@@ -309,13 +324,102 @@ fn escape_taps_for_the_mana_that_life_leaves() {
         "{}",
         r.waiting_for_kind()
     );
+    assert_eq!(r.life(P0), life);
     r.act(GameAction::SubmitPhyrexianChoices {
         choices: vec![ShardChoice::PayLife; 2],
     })
     .unwrap();
-    assert!(r.state().objects[&island].tapped);
-    exile(&mut r, id, cards, 1);
+    (r, id, sources)
+}
+
+#[test]
+fn an_added_life_cost_taps_only_for_the_mana_that_life_leaves() {
+    let lands = ["Island", "Swamp", "Swamp"];
+    let (r, id, lands) = dismember_for_life(20, Zone::Hand, &lands);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert!(r.state().stack.iter().any(|entry| entry.id == id));
+    let tapped = lands.iter().filter(|id| r.state().objects[id].tapped);
+    assert_eq!(tapped.count(), 1);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.life(P0), 20 - 3 - 4);
+}
+
+#[test]
+fn an_added_life_cost_keeps_the_life_it_needs() {
+    // Ancient Tomb "deals 2 damage to you", which would leave 6 of 8 life for the 4 that
+    // the symbols take and the 3 of Terror of the Peaks.
+    let (r, id, sources) = dismember_for_life(8, Zone::Hand, &["Ancient Tomb", "Black Lotus"]);
+    assert!(r.state().stack.iter().any(|entry| entry.id == id));
+    assert!(!r.state().objects[&sources[0]].tapped);
+    assert_eq!(r.life(P0), 8 - 3 - 4);
+}
+
+#[test]
+fn an_added_life_cost_taps_one_source_that_costs_life() {
+    // Mana Confluence: "{T}, Pay 1 life: Add one mana of any color." Three of them would
+    // leave 7 of 10 life, all of which the symbols and Terror of the Peaks take.
+    let (r, id, sources) = dismember_for_life(10, Zone::Hand, &["Mana Confluence"; 3]);
+    assert!(r.state().stack.iter().any(|entry| entry.id == id));
+    let tapped = sources.iter().filter(|id| r.state().objects[id].tapped);
+    assert_eq!(tapped.count(), 1);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.life(P0), 10 - 1 - 3 - 4);
+}
+
+#[test]
+fn escape_taps_only_for_the_mana_that_life_leaves() {
+    for sources in [&["Island"][..], &["Island", "Swamp", "Swamp"]] {
+        let (mut r, id, lands) = dismember_for_life(20, Zone::Graveyard, sources);
+        let tapped = lands.iter().filter(|id| r.state().objects[id].tapped);
+        assert_eq!(tapped.count(), 1, "{sources:?}");
+        let cards = r.state().players[0].graveyard.iter().copied();
+        let cards = cards.filter(|card| *card != id).collect();
+        exile(&mut r, id, cards, 1);
+        assert_eq!(r.life(P0), 16);
+    }
+}
+
+#[test]
+fn escape_sacrifices_a_source_that_nothing_else_replaces() {
+    let (r, _, petal) = dismember_for_life(20, Zone::Graveyard, &["Lotus Petal"]);
+    assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+    assert_eq!(r.state().objects[&petal[0]].zone, Zone::Graveyard);
     assert_eq!(r.life(P0), 16);
+}
+
+#[test]
+fn escape_keeps_the_life_that_was_elected() {
+    // Phyrexian Metamorph is {3}{U/P}. For the {1} that is left, auto-tap would prefer
+    // Ancient Tomb, which "deals 2 damage to you", to sacrificing Black Lotus. At 3 life
+    // that would leave too little for {U/P}, and at 4 life none.
+    let db = crate::support::shared_card_db().unwrap();
+    for life in [3, 4] {
+        let mut s = board(&[ManaType::Colorless; 2]);
+        s.with_life(P0, life);
+        let [_, tomb, lotus] = ["Underworld Breach", "Ancient Tomb", "Black Lotus"]
+            .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db));
+        let id = s.add_real_card(P0, "Phyrexian Metamorph", Zone::Graveyard, db);
+        let cards: Vec<_> = (0..3)
+            .map(|_| s.add_land_to_graveyard(P0, "Island").id())
+            .collect();
+        let mut r = s.build();
+        announce(&mut r, id, CastPaymentMode::Auto);
+        r.act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayLife],
+        })
+        .unwrap();
+        assert_eq!(r.state().objects[&lotus].zone, Zone::Graveyard);
+        assert!(!r.state().objects[&tomb].tapped);
+        r.act(GameAction::SelectCards {
+            cards: cards.clone(),
+        })
+        .unwrap();
+        assert!(r.state().stack.iter().any(|entry| entry.id == id));
+        assert!(cards
+            .iter()
+            .all(|card| r.state().objects[card].zone == Zone::Exile));
+        assert_eq!(r.life(P0), life - 2);
+    }
 }
 
 fn pyre(s: &mut GameScenario) -> ObjectId {

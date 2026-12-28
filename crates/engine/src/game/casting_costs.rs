@@ -9538,8 +9538,7 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     {
         return Ok(());
     }
-    // CR 601.2b + CR 107.4f: only the shards elected for mana need mana, so
-    // nothing is tapped where the pool already pays them.
+    // CR 601.2b + CR 107.4f: only the shards elected for mana need sources.
     let elected = phyrexian_choices.map(|choices| {
         mana_payment::mana_cost_for_phyrexian_choices(
             &pending.cost,
@@ -9547,24 +9546,48 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
             super::static_abilities::player_life_payment_colors(state, player),
         )
     });
-    if elected
-        .as_ref()
-        .is_some_and(|elected| pool_pays_in_mana(state, player, pending.object_id, elected))
-    {
-        return Ok(());
-    }
     let previous_pending = state.pending_cast.clone();
     let mut simulated = state.clone();
     simulated.pending_cast = Some(Box::new(pending.clone()));
-    // CR 601.2g: where sources are needed, tap for every symbol, as the preview
-    // before the Phyrexian prompt did. Tapping for the elected shards alone
-    // could sacrifice Lotus Petal unasked or tap Ancient Tomb at low life.
-    if !super::casting::can_pay_cost_after_auto_tap(
-        &simulated,
-        player,
-        pending.object_id,
-        &pending.cost,
-    ) {
+    // CR 107.4f: tap for the elected shards alone, so that no source is used for
+    // a shard that life pays, and withhold the sources that are sacrificed or
+    // cost life if the others make that mana.
+    //
+    // If they don't, tap for the whole cost only where that leaves the caster
+    // better off in life: for one more mana, auto-tap prefers Ancient Tomb to
+    // Black Lotus, and its damage can take life that this cast has yet to pay.
+    let (tap_cost, withheld_rows) = match (phyrexian_choices, elected.as_ref()) {
+        (Some(choices), Some(elected)) => {
+            // `1` stands for any life total that the caster survives with.
+            let life_left = |tap_cost, withheld_rows| {
+                life_left_after_auto_tap(
+                    &simulated,
+                    player,
+                    pending,
+                    choices,
+                    tap_cost,
+                    withheld_rows,
+                )
+                .map(|life| life.clamp(-1, 1))
+            };
+            if life_left(elected, Some(WithheldManaRows::Penalized)).is_some() {
+                (elected, Some(WithheldManaRows::Penalized))
+            } else if life_left(&pending.cost, None) > life_left(elected, None) {
+                (&pending.cost, None)
+            } else {
+                (elected, None)
+            }
+        }
+        _ => (&pending.cost, None),
+    };
+    if withheld_rows.is_none()
+        && !super::casting::can_pay_cost_after_auto_tap(
+            &simulated,
+            player,
+            pending.object_id,
+            tap_cost,
+        )
+    {
         return Ok(());
     }
 
@@ -9575,14 +9598,17 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     let events_before = simulated_events.len();
     let spell_meta = super::casting::build_spell_meta(&simulated, player, pending.object_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
-    auto_tap_mana_sources_with_context_and_resume(
+    auto_tap_mana_sources_with_context_excluding_and_resume(
         &mut simulated,
         player,
-        &pending.cost,
+        tap_cost,
         &mut simulated_events,
         Some(pending.object_id),
         spell_ctx.as_ref(),
+        &HashSet::new(),
+        withheld_rows,
         resume,
+        None,
     );
     // CR 601.2g + CR 605.3b + CR 616.1: The replacement choice belongs to
     // the caller-owned typed payment root. Do not continue into the pool
@@ -26063,6 +26089,25 @@ pub(super) fn auto_tap_mana_sources_with_context_and_resume(
     );
 }
 
+/// CR 605.3b: Mana-source rows an automatic payment leaves out because of what
+/// they cost their controller beyond a tap or mana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WithheldManaRows {
+    /// Rows that sacrifice something: only the player may choose those.
+    Sacrificial,
+    /// Every row with a [`mana_sources::ManaSourcePenalty`].
+    Penalized,
+}
+
+impl WithheldManaRows {
+    fn withholds(self, penalty: mana_sources::ManaSourcePenalty) -> bool {
+        match self {
+            Self::Sacrificial => penalty == mana_sources::ManaSourcePenalty::Sacrifices,
+            Self::Penalized => penalty != mana_sources::ManaSourcePenalty::None,
+        }
+    }
+}
+
 /// CR 605.3b + CR 605.3c: Keep both the outer payment root and an optional
 /// suspended parent mana cursor attached to a source selected by auto-tap.
 #[allow(clippy::too_many_arguments)]
@@ -26074,7 +26119,7 @@ pub(super) fn auto_tap_mana_sources_with_context_excluding_and_resume(
     deprioritize_source: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
     excluded_sources: &HashSet<ObjectId>,
-    excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
+    withheld_rows: Option<WithheldManaRows>,
     resume: Option<&ManaAbilityResume>,
     parent: Option<&ManaAbilityCostParent>,
 ) {
@@ -26085,7 +26130,7 @@ pub(super) fn auto_tap_mana_sources_with_context_excluding_and_resume(
         events,
         deprioritize_source,
         excluded_sources,
-        excluded_penalty,
+        withheld_rows,
         payment_context,
         None,
         None,
@@ -26144,7 +26189,7 @@ pub(super) fn auto_tap_non_sacrificial_mana_sources(
         events,
         Some(source_id),
         excluded,
-        Some(mana_sources::ManaSourcePenalty::Sacrifices),
+        Some(WithheldManaRows::Sacrificial),
         spell_ctx.as_ref(),
         None,
         None,
@@ -26259,35 +26304,71 @@ pub(crate) fn spell_cost_is_payable_from_pool(
         })
 }
 
-/// CR 601.2g: whether the pool pays every symbol of the spell's `cost` with
-/// mana, so that auto-tap has nothing to activate. Unlike
-/// [`spell_cost_is_payable_from_pool`], no life pays for a Phyrexian symbol
-/// here (CR 107.4f).
-fn pool_pays_in_mana(
+/// CR 601.2h + CR 119.4: the life the caster is left with once auto-tap has made
+/// mana for `tap_cost` and every life payment of the spell is made: `choices`
+/// (CR 107.4f) and the costs that wait. `None` if `choices` can't be paid.
+fn life_left_after_auto_tap(
     state: &GameState,
     player: PlayerId,
-    object_id: ObjectId,
-    cost: &ManaCost,
-) -> bool {
+    pending: &PendingCast,
+    choices: &[crate::types::game_state::ShardChoice],
+    tap_cost: &ManaCost,
+    withheld_rows: Option<WithheldManaRows>,
+) -> Option<i64> {
+    let object_id = pending.object_id;
     let spell_meta = super::casting::build_spell_meta(state, player, object_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
-    let unpaid = super::casting::spell_cost_residual_after_pool(
-        state,
+    let mut simulated = state.clone();
+    let mut events = Vec::new();
+    auto_tap_mana_sources_with_context_excluding_and_resume(
+        &mut simulated,
+        player,
+        tap_cost,
+        &mut events,
+        Some(object_id),
+        spell_ctx.as_ref(),
+        &HashSet::new(),
+        withheld_rows,
+        None,
+        None,
+    );
+    // CR 616.1: the live payment asks for that replacement choice and resumes.
+    if super::casting::mana_ability_cost_payment_is_paused(&simulated) {
+        return Some(super::players::team_life_sum(&simulated, player));
+    }
+    // CR 605.4a: count the triggered mana the live payment receives.
+    super::triggers::resolve_tap_mana_triggers_inline(&mut simulated, &mut events, 0);
+    super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &events);
+    let mana_spend_permission = super::casting::player_mana_spend_permission_for_payment(
+        &simulated,
         player,
         Some(object_id),
-        cost,
         spell_ctx.as_ref(),
     );
-    match unpaid {
-        Some(ManaCost::Cost { shards, generic }) => shards.is_empty() && generic == 0,
-        Some(
-            ManaCost::NoCost
-            | ManaCost::SelfManaCost
-            | ManaCost::SelfManaValue
-            | ManaCost::SelfManaCostReduced { .. },
-        ) => true,
-        None => false,
-    }
+    let permissions = super::static_abilities::build_cost_permission_context_for_payment(
+        &simulated,
+        player,
+        mana_spend_permission,
+        spell_ctx.as_ref(),
+    );
+    let max_life = usize::try_from(permissions.max_life).unwrap_or(usize::MAX);
+    let payer = simulated.players.iter().find(|p| p.id == player)?;
+    let (_, life_payments) = mana_payment::select_mana_payment_with_life_budget(
+        &payer.mana_pool,
+        &pending.cost,
+        None,
+        spell_ctx.as_ref(),
+        permissions.mana_spend_permission,
+        Some(choices),
+        permissions.life_colors,
+        &pending.pinned_pool_units,
+        Some(max_life),
+    )
+    .ok()?;
+    let elected_life: i64 = life_payments.iter().map(|p| i64::from(p.amount)).sum();
+    let waiting_costs = pending.unpaid_spell_costs.iter().map(|leg| Some(&leg.cost));
+    let waiting_life = committed_life_of(&simulated, player, object_id, waiting_costs);
+    Some(super::players::team_life_sum(&simulated, player) - elected_life - i64::from(waiting_life))
 }
 
 pub(super) fn pending_cost_is_payable_from_pool(state: &GameState, player: PlayerId) -> bool {
@@ -26393,7 +26474,7 @@ fn collect_sorted_auto_tap_source_options(
     player: PlayerId,
     deprioritize_source: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
-    excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
+    withheld_rows: Option<WithheldManaRows>,
 ) -> AutoTapSourceSnapshot {
     use crate::types::card_type::{CoreType, Supertype};
 
@@ -26456,7 +26537,7 @@ fn collect_sorted_auto_tap_source_options(
             }
         })
         .flatten()
-        .filter(|option| excluded_penalty.is_none_or(|penalty| option.penalty != penalty))
+        .filter(|option| withheld_rows.is_none_or(|rows| !rows.withholds(option.penalty)))
         .collect();
 
     // CR 605.3b: Auto-tap sort key. Tier layout (the enum factors the two
@@ -26560,13 +26641,13 @@ fn cached_auto_tap_sources<'a>(
     player: PlayerId,
     deprioritize_source: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
-    excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
+    withheld_rows: Option<WithheldManaRows>,
     sub_cost_demand: Option<&crate::game::mana_payment::ColorDemand>,
 ) -> Option<&'a AutoTapSourceSnapshot> {
     let cache = source_cache?;
     if cache.is_for_player(player)
         && excluded_sources.is_empty()
-        && excluded_penalty.is_none()
+        && withheld_rows.is_none()
         && sub_cost_demand.is_none()
         && deprioritize_source.is_none_or(|source_id| !cache.contains_source(source_id))
     {
@@ -26602,7 +26683,7 @@ fn auto_tap_mana_sources_inner(
     events: &mut Vec<GameEvent>,
     deprioritize_source: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
-    excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
+    withheld_rows: Option<WithheldManaRows>,
     payment_context: Option<&PaymentContext<'_>>,
     sub_cost_demand: Option<&crate::game::mana_payment::ColorDemand>,
     source_cache: Option<&AutoTapSourceCache>,
@@ -26689,7 +26770,7 @@ fn auto_tap_mana_sources_inner(
         player,
         deprioritize_source,
         excluded_sources,
-        excluded_penalty,
+        withheld_rows,
         sub_cost_demand,
     ) {
         cached
@@ -26700,7 +26781,7 @@ fn auto_tap_mana_sources_inner(
             player,
             deprioritize_source,
             excluded_sources,
-            excluded_penalty,
+            withheld_rows,
         );
         &snapshot_buf
     };
@@ -27053,7 +27134,7 @@ fn auto_tap_mana_sources_inner(
                         events,
                         Some(option.object_id),
                         excluded,
-                        excluded_penalty,
+                        withheld_rows,
                         Some(&activation_ctx),
                         demand.as_ref(),
                         None,
@@ -27237,7 +27318,7 @@ fn auto_tap_mana_sources_inner(
                 events,
                 deprioritize_source,
                 &refreshed_exclusions,
-                excluded_penalty,
+                withheld_rows,
                 effective_ctx,
                 sub_cost_demand,
                 None,
