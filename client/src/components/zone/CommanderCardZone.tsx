@@ -39,6 +39,7 @@ import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
+import { useCommanderReturnTile } from "./useCommanderReturnTile.ts";
 
 /** Five pips and their four 0.5px gaps (ManaCostPips: `xs` 12px, `2xs` 10px). */
 const FIVE_XS_PIPS_PX = 5 * 12 + 4 * 0.5;
@@ -255,6 +256,7 @@ function CommanderCard({
   const castLook = isSignatureSpell ? "signature" : "commander";
   const theme = COMMAND_CAST_THEME[castLook];
   const frameRef = useRef<HTMLDivElement>(null);
+  useCommanderReturnTile(frameRef, commander);
   const burstEpoch = useRef(0);
   const flightHidden = useFlightVeil(commander.id, "Command");
   const gesture = useCardGesture<HTMLButtonElement>({
@@ -413,6 +415,7 @@ function CommanderCard({
       whileDrag={{ cursor: "grabbing" }}
       data-object-id={commander.id}
       data-command-card={commander.id}
+      data-commander-return-place=""
       // Tall portrait layouts cap --card-base in index.css. Keep the raised
       // card’s cost, badges and fallback name on that same scale inside the card.
       className={`group relative ${fitCard ? "[@media(max-aspect-ratio:10/11)]:[--screen-scale:1]" : ""} ${
@@ -453,31 +456,33 @@ function CommanderCard({
             name tile stood in for BOTH — made the multi-second
             `scryfall-data.json` fetch look like permanently broken commander
             art, which is how it got reported. */}
-        {isLoading ? (
-          <div className="h-full w-full animate-pulse bg-gray-700" />
-        ) : src ? (
-          <CardFoilImage
-            ownerFace={ownerFace}
-            foilObjectId={commander.id}
-            src={src}
-            {...getCardImageSrcSetProps(src, rungs)}
-            alt={displayName}
-            className="h-full w-full object-cover"
-            draggable={false}
-            onError={() => advanceFailedSource?.(src)}
-          />
-        ) : (
-          /* `artCrop` centres and wraps the name; `fullCard` top-aligns and
-             truncates it, which this tile is too narrow to read. */
-          <CardArtFallback
-            name={displayName}
-            variant="artCrop"
-            // A wrapped cost, or one lowered under the tax badge, takes the card's upper part, so the name sits at the
-            // bottom, on one line, above the badge on the bottom edge (the Commander tag, or the tax where a split pane
-            // leaves the tag out).
-            className={`h-full w-full ${wrapCost || (tax > 0 && !splitOverview) ? `[&>div]:justify-end [&_[role=img]]:truncate ${!splitOverview || tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
-          />
-        )}
+        <div className="relative h-full w-full" data-commander-return-art={isLoading ? "loading" : ""}>
+          {isLoading ? (
+            <div className="h-full w-full animate-pulse bg-gray-700" />
+          ) : src ? (
+            <CardFoilImage
+              ownerFace={ownerFace}
+              foilObjectId={commander.id}
+              src={src}
+              {...getCardImageSrcSetProps(src, rungs)}
+              alt={displayName}
+              className="h-full w-full object-cover"
+              draggable={false}
+              onError={() => advanceFailedSource?.(src)}
+            />
+          ) : (
+            /* `artCrop` centres and wraps the name; `fullCard` top-aligns and
+               truncates it, which this tile is too narrow to read. */
+            <CardArtFallback
+              name={displayName}
+              variant="artCrop"
+              // A wrapped cost, or one lowered under the tax badge, takes the card's upper part, so the name sits at the
+              // bottom, on one line, above the badge on the bottom edge (the Commander tag, or the tax where a split pane
+              // leaves the tag out).
+              className={`h-full w-full ${wrapCost || (tax > 0 && !splitOverview) ? `[&>div]:justify-end [&_[role=img]]:truncate ${!splitOverview || tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
+            />
+          )}
+        </div>
 
         {/* Translucent overlay — amber tint, lighter when actionable (castable
             or commander-ninjutsu available) */}
@@ -509,6 +514,7 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
+          data-commander-return-tax=""
           // The tag holds the bottom edge, so the tax takes the top one; a split pane, which leaves the tag out,
           // keeps the tax at the bottom, clear of the cost pips.
           className={`game-scaled-chrome absolute ${splitOverview && !railHome ? "-bottom-1" : "-top-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${

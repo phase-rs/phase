@@ -6197,6 +6197,19 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::GrantTrigger { .. } => "grant trigger".into(),
         ContinuousModification::GrantReplacement { .. } => "grant replacement".into(),
         ContinuousModification::RemoveAllAbilities => "remove all abilities".into(),
+        // CR 113.10: mirrors the `retain printed ability N` label — same printed
+        // slot vocabulary, opposite direction. Labels the PARSE-TIME slot, which
+        // is what card data carries; the announcement-bound `ability` is
+        // never present in an exported definition. An unstamped removal (no
+        // printed activated-ability slot) is labelled so it reads as a no-op
+        // rather than as a removal of slot 0.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index,
+            ability: _,
+        } => match ability_index {
+            Some(index) => format!("remove printed ability {index}"),
+            None => "remove printed ability (unbound)".into(),
+        },
         ContinuousModification::AddType { core_type } => {
             format!("add type {}", fmt_core_type(core_type))
         }
@@ -11564,6 +11577,14 @@ fn modification_is_supported(
             static_registry,
             token_static_traversal,
         ),
+        // CR 113.10 + CR 609.3: a "loses this ability" removal the parser could
+        // not bind to a printed activated-ability slot is never bound at
+        // announcement, so it removes nothing at runtime. Report it as a gap
+        // rather than as a supported removal.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: _,
+        } => false,
         _ => true,
     }
 }
@@ -15282,6 +15303,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                 effective_lower.contains("can block creatures with shadow")
                     && effective_lower.contains("as though")
             }
+            // CR 509.1a + CR 609.4: "Tapped creatures [you control] can block".
+            StaticMode::CanBlockWhileTapped => {
+                effective_lower.contains("tapped creature") && effective_lower.contains("can block")
+            }
             // CR 614.1b + CR 614.10: "Skip your [step] step" is a
             // step-specific replacement effect, so coverage must match the
             // parsed `Phase` rather than any syntactically similar skip line.
@@ -15321,6 +15346,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     StaticMode::CanBlockShadow => {
                         effective_lower.contains("can block creatures with shadow")
                             && effective_lower.contains("as though")
+                    }
+                    // CR 509.1a + CR 609.4: mirror predicate for the tapped
+                    // block permission nested under a GenericEffect.
+                    StaticMode::CanBlockWhileTapped => {
+                        effective_lower.contains("tapped creature")
+                            && effective_lower.contains("can block")
                     }
                     _ => false,
                 })
