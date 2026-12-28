@@ -1,4 +1,6 @@
-use crate::game::game_record::{DamageAttribution, DamageNoteDealer, ShownDamageDealers};
+use crate::game::game_record::{
+    DamageAttribution, DamageNoteDealer, FanoutAttribution, ShownDamageDealers,
+};
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -785,15 +787,8 @@ pub(crate) fn apply_damage_to_target(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageResult, EffectError> {
-    apply_damage_to_target_naming(
-        state,
-        ctx,
-        target,
-        amount,
-        is_combat,
-        DamageAttribution::Unnamed,
-        events,
-    )
+    let mut naming = DamageAttribution::Unnamed.for_recipients(state, 1);
+    apply_damage_to_target_naming(state, ctx, target, amount, is_combat, &mut naming, events)
 }
 
 fn apply_damage_to_target_naming(
@@ -802,7 +797,7 @@ fn apply_damage_to_target_naming(
     target: TargetRef,
     amount: u32,
     is_combat: bool,
-    attribution: DamageAttribution,
+    attribution: &mut FanoutAttribution,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageResult, EffectError> {
     let proposed = match pre_replacement_damage_gate(state, ctx, &target, amount, is_combat) {
@@ -811,14 +806,12 @@ fn apply_damage_to_target_naming(
     };
 
     match replacement::replace_event(state, proposed, events) {
-        ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement_naming(
-            state,
-            ctx,
-            &event,
-            is_combat,
-            attribution,
-            events,
-        )),
+        ReplacementResult::Execute(event) => {
+            let dealer = attribution.dealer(state, &event, ctx.controller);
+            Ok(apply_damage_after_replacement_with_dealer(
+                state, ctx, &event, is_combat, dealer, events,
+            ))
+        }
         ReplacementResult::Prevented => {
             // CR 615.5: A prevention effect's additional effect (e.g.
             // Phyrexian Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -1003,30 +996,8 @@ pub(crate) fn apply_damage_after_replacement(
     apply_damage_after_replacement_with_dealer(state, ctx, &event, is_combat, None, events)
 }
 
-/// CR 120.4c: process the results of post-replacement damage.
-/// The caller may opt in to naming a source only on an uninterrupted delivery.
-fn apply_damage_after_replacement_naming(
-    state: &mut GameState,
-    ctx: &DamageContext,
-    event: &ProposedEvent,
-    is_combat: bool,
-    attribution: DamageAttribution,
-    events: &mut Vec<GameEvent>,
-) -> DamageResult {
-    let dealer = match event {
-        ProposedEvent::Damage {
-            target: TargetRef::Player(_),
-            amount,
-            ..
-        } => attribution
-            .dealer(event, ctx.controller, *amount)
-            .map(DamageNoteDealer::Live),
-        _ => None,
-    };
-    apply_damage_after_replacement_with_dealer(state, ctx, event, is_combat, dealer, events)
-}
-
 /// CR 120.4c: process the results without re-running damage replacements.
+/// The caller may opt in to naming a source only on an uninterrupted delivery.
 pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
     state: &mut GameState,
     ctx: &DamageContext,
@@ -4084,7 +4055,7 @@ fn run_damage_batch_phases(
     };
     // CR 120.4b + CR 120.4c + CR 120.3f: joining results for one gain
     // doesn't partition a hit. Read in the committed, merged delivery order.
-    let mut dealers = if lifelink.is_some()
+    let mut dealers = if (lifelink.is_some() || replaced.len() > 1)
         && state
             .damage_batch_ledger
             .as_ref()
@@ -4099,8 +4070,9 @@ fn run_damage_batch_phases(
     } else {
         ShownDamageDealers::new()
     };
+    let mut single = attribution.for_recipients(state, 1);
     for (index, (ctx, event)) in replaced.iter().enumerate() {
-        let delivered = if let Some(results) = &mut lifelink {
+        if let Some(results) = &mut lifelink {
             let remaining = &replaced[index..];
             if stage_split_gains_before_result(state, remaining, results, &mut dealers, events) {
                 if state.game_end.is_some() {
@@ -4123,21 +4095,26 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            let dealer = dealers.get(index).and_then(Option::as_ref);
-            let before = state.resolution_stack.last_post_replacement_frame_id();
-            let result = apply_committed_split_damage(state, ctx, event, dealer, events);
-            if state.resolution_stack.last_post_replacement_frame_id() != before {
-                dealers.clear();
+        } else if let ProposedEvent::Damage { target, .. } = event {
+            if !recipient_present(state, target) {
+                continue;
             }
-            result
+        }
+        let before = state.resolution_stack.last_post_replacement_frame_id();
+        let dealer = dealers.get(index).and_then(Option::as_ref);
+        let delivered = if lifelink.is_some() {
+            apply_committed_split_damage(state, ctx, event, dealer, events)
         } else {
-            if let ProposedEvent::Damage { target, .. } = event {
-                if !recipient_present(state, target) {
-                    continue;
-                }
-            }
-            apply_damage_after_replacement_naming(state, ctx, event, false, attribution, events)
+            let dealer = if replaced.len() == 1 {
+                single.dealer(state, event, ctx.controller)
+            } else {
+                dealer.map(DamageNoteDealer::Shown)
+            };
+            apply_damage_after_replacement_with_dealer(state, ctx, event, false, dealer, events)
         };
+        if state.resolution_stack.last_post_replacement_frame_id() != before {
+            dealers.clear();
+        }
         // CR 104.1: a delivery that ended the game ends the batch.
         if state.game_end.is_some() {
             return Ok(DamageTail::Caller);
@@ -7682,6 +7659,7 @@ fn resolve_with_splice(
         } else {
             DamageAttribution::for_resolution(state, ability)
         };
+    let mut attribution = attribution.for_recipients(state, recipients);
     if let Some(distribution) = &ability.distribution {
         for (i, (target, amount)) in distribution.iter().enumerate() {
             match apply_damage_to_target_naming(
@@ -7690,7 +7668,7 @@ fn resolve_with_splice(
                 target.clone(),
                 *amount,
                 false,
-                attribution,
+                &mut attribution,
                 events,
             )? {
                 DamageResult::Applied(_)
@@ -7732,7 +7710,7 @@ fn resolve_with_splice(
                 target.clone(),
                 num_dmg,
                 false,
-                attribution,
+                &mut attribution,
                 events,
             )? {
                 DamageResult::Applied(_)
@@ -9102,6 +9080,7 @@ fn resolve_all_portions(
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
     let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, recipient_amounts.len());
     for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
         match apply_damage_to_target_naming(
             state,
@@ -9109,7 +9088,7 @@ fn resolve_all_portions(
             target.clone(),
             *num_dmg,
             false,
-            attribution,
+            &mut attribution,
             events,
         )? {
             // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
@@ -9731,6 +9710,7 @@ fn resolve_each_player_portions(
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
     let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, portions.len());
     for (i, (_, target, dmg)) in portions.iter().enumerate() {
         if *dmg > 0 {
             let result = apply_damage_to_target_naming(
@@ -9739,7 +9719,7 @@ fn resolve_each_player_portions(
                 target.clone(),
                 *dmg,
                 false,
-                attribution,
+                &mut attribution,
                 events,
             )?;
             let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);

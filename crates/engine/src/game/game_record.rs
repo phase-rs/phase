@@ -228,6 +228,14 @@ impl DamageAttribution {
         }
     }
 
+    pub(super) fn for_recipients(self, state: &GameState, count: usize) -> FanoutAttribution {
+        FanoutAttribution {
+            attribution: self,
+            frame: (count > 1).then(|| state.resolution_stack.last_post_replacement_frame_id()),
+            shown: None,
+        }
+    }
+
     /// CR 120.4b + CR 120.4c: read the public faces after replacements, before
     /// any simultaneous result can dirty layers. Never park these readings.
     pub(super) fn read_batch<'a>(
@@ -279,6 +287,56 @@ impl DamageAttribution {
             damage,
             name,
         })
+    }
+}
+
+/// One source whose replacements and results run recipient by recipient.
+/// Keep its public face on the call stack, never in a continuation.
+pub(super) struct FanoutAttribution {
+    attribution: DamageAttribution,
+    frame: Option<u64>,
+    shown: Option<ShownDamageDealer>,
+}
+
+impl FanoutAttribution {
+    pub(super) fn dealer<'a>(
+        &'a mut self,
+        state: &GameState,
+        event: &'a ProposedEvent,
+        controller: PlayerId,
+    ) -> Option<DamageNoteDealer<'a>> {
+        let ProposedEvent::Damage { target, amount, .. } = event else {
+            return None;
+        };
+        let dealer = self.attribution.dealer(event, controller, *amount)?;
+        let player = matches!(target, TargetRef::Player(_));
+        let Some(frame) = self.frame else {
+            return player.then_some(DamageNoteDealer::Live(dealer));
+        };
+        if state.loss_notes.get().is_none()
+            || state.resolution_stack.last_post_replacement_frame_id() != frame
+        {
+            return None;
+        }
+        // Even a permanent's result can dirty layers before the first player hit.
+        // Only the face is shared: each hit has its own post-replacement amount.
+        if let Some(shown) = &mut self.shown {
+            if !player
+                || shown.source != dealer.source
+                || shown.controller != controller
+                || shown.card.name != dealer.name
+            {
+                return None;
+            }
+            live_dealer(state, dealer)?;
+            shown.damage = *amount;
+        } else {
+            self.shown = dealer.read(state);
+            if self.shown.is_none() {
+                self.attribution = DamageAttribution::Unnamed;
+            }
+        }
+        player.then_some(DamageNoteDealer::Shown(self.shown.as_ref()?))
     }
 }
 
@@ -496,12 +554,15 @@ fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCar
     if super::layers::needs_read_settlement(state) {
         return None;
     }
+    let object = live_dealer(state, dealer)?;
+    let name = visible_damage_name(dealer.name)?;
+    Some(shown_card(name, &PublicSource::Live(object)))
+}
+
+fn live_dealer<'a>(state: &'a GameState, dealer: DamageDealer<'_>) -> Option<&'a GameObject> {
     let source = dealer.source;
     let object = state.objects.get(&source.object_id)?;
-    if object.incarnation != source.incarnation
-        || object.controller != dealer.controller
-        || object.name != dealer.name
-    {
+    if object.incarnation != source.incarnation || object.controller != dealer.controller {
         return None;
     }
     let on_battlefield = state.battlefield.contains(&object.id);
@@ -517,8 +578,7 @@ fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCar
     if !object.merged_components.is_empty() {
         return None;
     }
-    let name = visible_damage_name(dealer.name)?;
-    live_face_is_public(state, object.id).then(|| shown_card(name, &PublicSource::Live(object)))
+    (live_face_is_public(state, object.id) && object.name == dealer.name).then_some(object)
 }
 
 /// CR 903.10a: the commander whose combat damage `player` loses to, as its last hit on them this
