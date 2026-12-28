@@ -368,8 +368,16 @@ fn assert_ledger(r: &GameRunner, ids: &[ObjectId]) {
 }
 
 fn required_defender_prompt(r: &GameRunner, players: &[PlayerId]) -> ObjectId {
+    required_defender_prompt_for(r, P0, players)
+}
+
+fn required_defender_prompt_for(
+    r: &GameRunner,
+    chooser: PlayerId,
+    players: &[PlayerId],
+) -> ObjectId {
     let WaitingFor::EntryAttackTargetChoice {
-        player: P0,
+        player,
         object_id,
         valid_targets,
         purpose: AttackTargetChoicePurpose::MustAttack,
@@ -389,7 +397,8 @@ fn required_defender_prompt(r: &GameRunner, players: &[PlayerId]) -> ObjectId {
             .collect::<Vec<_>>()
     );
     let token = &r.state().objects[object_id];
-    assert_eq!(token.controller, P0);
+    assert_eq!(*player, chooser);
+    assert_eq!(token.controller, chooser);
     assert!(!token.has_keyword(&Keyword::Haste));
     no_requirement(r, *object_id);
     *object_id
@@ -510,19 +519,61 @@ fn a_departure_narrows_or_forces_the_soldiers_choice() {
 }
 
 #[test]
-fn conceding_at_the_soldiers_choice_retires_the_event() {
+fn conceding_at_the_soldiers_choice_finishes_the_spell() {
     let (mut s, spell) = flocking_board();
     card(&mut s, P0, ALLENAL, Zone::Battlefield);
     let mut r = s.build();
     cast_flocking(&mut r, spell);
     required_defender_prompt(&r, &[P1, P2]);
-    r.act(GameAction::Concede { player_id: P0 }).unwrap();
+    let result = r.act(GameAction::Concede { player_id: P0 }).unwrap();
+    // CR 608.2m: the spell left with its owner, but it still finishes resolving.
+    assert_eq!(creations_finished(&result.events, spell), 1);
     r.advance_until_stack_empty();
     settled(&r);
     assert!(r.state().resolution_stack.is_empty());
+    assert!(r.state().resolving_stack_entry.is_none());
     assert!(r.state().unsettled_entry_batch_events.is_empty());
     assert!(tokens(&r, "Soldier").is_empty());
     assert!(tokens(&r, "Elemental").is_empty());
+}
+
+#[test]
+fn cutpurse_controller_conceding_at_the_soldiers_choice_resumes_the_spell() {
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    libraries(&mut s, 4);
+    let spell = card(&mut s, P0, FLOCKING, Zone::Hand);
+    let cutpurse = card(&mut s, P1, "Crafty Cutpurse", Zone::Hand);
+    card(&mut s, P1, ALLENAL, Zone::Battlefield);
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 4],
+    );
+    let mut r = s.build();
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(cutpurse).resolve();
+    settled(&r);
+
+    cast_flocking(&mut r, spell);
+    let soldier = required_defender_prompt_for(&r, P1, &[P1, P2, P3]);
+    assert_eq!(tokens(&r, "Soldier"), [soldier]);
+    assert_eq!(r.state().objects[&soldier].owner, P1);
+    assert_eq!(tokens(&r, "Elemental").len(), 6);
+
+    let result = r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(r.state().players[1].is_eliminated);
+    assert!(tokens(&r, "Soldier").is_empty());
+    assert!(tokens(&r, "Elemental").is_empty());
+    assert_eq!(creations_finished(&result.events, spell), 1);
+    settled(&r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().resolution_stack.is_empty());
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().unsettled_entry_batch_events.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
 }
 
 #[test]

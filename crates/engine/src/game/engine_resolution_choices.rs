@@ -1254,18 +1254,15 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    if !super::players::is_alive(state, player) {
-        return Ok(DepartureSettlement::NotSettled);
-    }
-
     match purpose {
         crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
             return Ok(DepartureSettlement::NotSettled)
         }
         crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
-            // CR 800.4a + CR 608.2d: the token event offers its named players
-            // again, without the one who left; a sole one left is forced.
-            set_priority(state, player);
+            // CR 800.4a + CR 608.2d + CR 608.2m: the spell still finishes, even if
+            // it left with its owner. The cursor skips vanished tokens and rechecks
+            // each remaining token's controller and defenders.
+            set_priority(state, super::engine::living_priority_seat(state));
             resume_instructions_after_departure(state, events)?;
             return Ok(match state.waiting_for {
                 WaitingFor::EntryAttackTargetChoice {
@@ -1278,6 +1275,9 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
         crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
     }
 
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
     let controller = state
         .objects
         .get(&object_id)
