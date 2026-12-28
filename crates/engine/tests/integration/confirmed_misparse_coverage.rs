@@ -1642,6 +1642,25 @@ fn counter_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_hand_token_cards.rs`.
+#[test]
+fn hand_token_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bandit's talent", MisparseClass::WrongPlayer),
+        ("borrowed knowledge", MisparseClass::TargetWrong),
+        ("eruth, tormented prophet", MisparseClass::DroppedQualifier),
+        ("flamehold grappler", MisparseClass::WrongDuration),
+        ("gerrard capashen", MisparseClass::TargetWrong),
+        ("kami of bamboo groves", MisparseClass::CostWrong),
+        ("krang, master mind", MisparseClass::WrongCount),
+        ("peel out", MisparseClass::TargetWrong),
+        ("roving actuator", MisparseClass::MissingEffect),
+        ("spyglass siren", MisparseClass::ExtraEffect),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `census_release_cost_cards.rs`.
 #[test]
 fn cost_card_census_rows_are_retired() {

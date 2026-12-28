@@ -114,7 +114,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
     resolved
 }
 
-/// CR 113.7a + CR 400.7: inherit only the source identity of a dice/coin result
+/// CR 113.7a + CR 400.7: inherit only the source identity of a dice, coin, or vote result
 /// branch (newly materialized, or announced at cast and bound to its coin), never
 /// its actor, targets, pins, or other context. A projection the branch already
 /// carries that names the same source incarnation is kept, so a choice published
@@ -130,7 +130,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// `ExactLive` reads current characteristics when incarnation and expected zone
 /// match; a departed source reads its captured LKI, not a later same-ID object.
 ///
-/// The carrier is a proxy for the flipping/rolling node, not proof of syntactic
+/// The carrier is a proxy for the node producing the result, not proof of syntactic
 /// ancestry: a same-source replacement flip inherits the activation's stamp.
 /// Resolution-segment provenance updates do not update this carrier, and
 /// off-stack mana abilities read whatever carrier is installed.
@@ -143,9 +143,6 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// retain their owning scope, including explicit emptiness; legacy missing scope
 /// is not reconstructed. Continuation die-result handoff follows
 /// [`crate::game::effects::drain_pending_continuation`].
-///
-/// This policy is dice/coin-only. Sibling branch builders in `vote.rs`,
-/// `reveal_from_hand.rs`, and `exile_top_card_contest.rs` are untouched.
 pub(crate) fn inherit_result_branch_source_identity(
     state: &GameState,
     branch: &mut ResolvedAbility,
@@ -8036,6 +8033,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -26292,6 +26290,55 @@ mod tests {
             slots.is_empty(),
             "typed linked-exile filters are resolved from source links, not chosen as targets"
         );
+    }
+
+    /// CR 115.1 + CR 607.2a: "choose target creature card exiled with ~" declares
+    /// a target over the linked cards in exile, unlike the untargeted
+    /// linked-exile readers above. The resolution-timed form declares none.
+    #[test]
+    fn build_target_slots_surfaces_targeted_linked_exile_choice() {
+        let mut state = GameState::new_two_player(42);
+        let mut create = |card: u64, name: &str, zone, core| {
+            let id = create_object(&mut state, CardId(card), PlayerId(1), name.into(), zone);
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types.push(core);
+            object.base_card_types = object.card_types.clone();
+            id
+        };
+        let source = create(1, "Source", Zone::Battlefield, CoreType::Artifact);
+        let linked = create(2, "Linked Creature", Zone::Exile, CoreType::Creature);
+        let linked_land = create(3, "Linked Land", Zone::Exile, CoreType::Land);
+        create(4, "Unlinked Creature", Zone::Exile, CoreType::Creature);
+        create(5, "Bystander", Zone::Battlefield, CoreType::Creature);
+        for exiled in [linked, linked_land] {
+            crate::game::exile_links::push_tracked_by_source(&mut state, exiled, source);
+        }
+        let choose = |exile_zone: Vec<FilterProp>, timing| {
+            let mut ability = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::And {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature().properties(exile_zone)),
+                            TargetFilter::ExiledBySource,
+                        ],
+                    },
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            );
+            ability.target_choice_timing = timing;
+            build_target_slots(&state, &ability).expect("target slots should build")
+        };
+
+        // Naming exile twice (written and by the link) still offers a card once.
+        let in_exile = vec![FilterProp::InZone { zone: Zone::Exile }];
+        for zones in [vec![], in_exile] {
+            let slots = choose(zones, TargetChoiceTiming::Stack);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(linked)]);
+        }
+        assert!(choose(vec![], TargetChoiceTiming::Resolution).is_empty());
     }
 
     #[test]

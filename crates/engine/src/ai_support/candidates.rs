@@ -2664,8 +2664,8 @@ pub fn candidate_actions_broad_with_probe(
         // subsets (mirroring crew/saddle) so the AI/MP legal-action set offers
         // them; measure each creature via the same current-power authority, and
         // evaluate acceptance through the same `satisfied_by` the payment
-        // validator uses, so all three seams agree. The `Fixed`/`VariableX`
-        // forms are handled by the range arm immediately below.
+        // validator uses, so all three seams agree. The `Fixed`/`VariableX`/
+        // `AnyNumber` forms are handled by the range arm immediately below.
         WaitingFor::PayCost {
             player,
             kind:
@@ -2684,7 +2684,7 @@ pub fn candidate_actions_broad_with_probe(
             |cards| GameAction::SelectCards { cards },
         ),
         // CR 107.3a + CR 118.3: mirror the Sacrifice/ExileFromZone arm above — the
-        // Fixed/VariableX tap-creatures forms select any count in [min_count, count]
+        // Fixed/VariableX/AnyNumber tap-creatures forms select any count in [min_count, count]
         // (a fixed requirement has min_count == count, degenerating to the single
         // exact-count candidate unchanged). Without this arm the AI can only ever
         // consider tapping every eligible creature for an X-sentinel cost, never a
@@ -2693,7 +2693,10 @@ pub fn candidate_actions_broad_with_probe(
             player,
             kind:
                 PayCostKind::TapCreatures {
-                    mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    mode:
+                        TapCreaturesSelectionMode::Fixed
+                        | TapCreaturesSelectionMode::VariableX
+                        | TapCreaturesSelectionMode::AnyNumber,
                     ..
                 },
             choices,
@@ -2711,7 +2714,14 @@ pub fn candidate_actions_broad_with_probe(
                         || !crate::game::restrictions::payment_tap_reserved(state, id)
                 })
                 .collect();
-            bounded_select_card_candidates(*player, &choices, *min_count..=*count)
+            // CR 107.1c: every legal number of creatures shares the candidate cap,
+            // the largest first, so a wide board can't crowd out the large payments.
+            let largest = (*count).min(choices.len());
+            let sizes = (largest >= *min_count)
+                .then_some(largest)
+                .into_iter()
+                .chain(*min_count..largest);
+            filtered_select_card_candidates(*player, &choices, sizes, |_| true)
         }
         // CR 117.1 + CR 601.2b: Aggregate-threshold "exile any number" cost
         // (Baron Helmut Zemo's Boast). The threshold is satisfied by ANY chosen
@@ -10839,6 +10849,61 @@ mod tests {
             sizes.contains(&0) && sizes.contains(&1) && sizes.contains(&2),
             "CR 107.3a: X=0, X=1 and X=2 must all be offered as candidates, got sizes {sizes:?}"
         );
+    }
+
+    /// CR 107.1c + CR 107.3a: variable-count tap costs (`AnyNumber` and `VariableX`)
+    /// distribute the candidate cap across legal sizes and reserve both empty and
+    /// maximal selections even when the board exceeds the candidate cap.
+    #[test]
+    fn candidate_actions_broad_preserves_extremes_and_all_sizes_for_variable_tap_costs() {
+        for mode in [
+            TapCreaturesSelectionMode::AnyNumber,
+            TapCreaturesSelectionMode::VariableX,
+        ] {
+            for board_size in [7usize, 14, SELECTION_CANDIDATE_CAP + 6] {
+                let mut state = GameState::new_two_player(42);
+                let choices: Vec<ObjectId> = (1..=board_size as u64).map(ObjectId).collect();
+                state.waiting_for = WaitingFor::PayCost {
+                    player: PlayerId(0),
+                    kind: PayCostKind::TapCreatures {
+                        mode,
+                        direction: crate::types::ability::TapStateChange::Tap,
+                    },
+                    choices,
+                    count: board_size,
+                    min_count: 0,
+                    resume: CostResume::Resolution,
+                };
+
+                let offered: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
+                    .into_iter()
+                    .filter_map(|candidate| match candidate.action {
+                        GameAction::SelectCards { cards } => Some(cards),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    offered.len() <= SELECTION_CANDIDATE_CAP,
+                    "{mode:?} board={board_size}: exceeded cap ({} > {})",
+                    offered.len(),
+                    SELECTION_CANDIDATE_CAP
+                );
+                let sizes: std::collections::BTreeSet<usize> =
+                    offered.iter().map(Vec::len).collect();
+                assert!(
+                    sizes.contains(&0) && sizes.contains(&board_size),
+                    "{mode:?} board={board_size}: must reserve empty and maximal selections, got {sizes:?}"
+                );
+                if board_size < SELECTION_CANDIDATE_CAP {
+                    for expected in 0..=board_size {
+                        assert!(
+                            sizes.contains(&expected),
+                            "{mode:?} board={board_size}: missing size {expected} in {sizes:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Non-regression pin: a FIXED tap-creatures requirement has

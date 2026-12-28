@@ -228,6 +228,27 @@ describe("GraveyardPile flight veil", () => {
   });
 });
 
+it("keeps the same top-card image mounted during a pending refresh", () => {
+  setGraveyard([TOP]);
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  const onClick = vi.fn();
+  let isLoading = false;
+  mock.mockImplementation(() => ({ src: "card.png", isLoading, isRotated: false, isFlip: false }));
+  try {
+    const { rerender } = render(<GraveyardPile playerId={0} onClick={onClick} />);
+    const image = screen.getByRole("img", { name: "Top Card" });
+
+    isLoading = true;
+    rerender(<GraveyardPile playerId={0} onClick={onClick} />);
+
+    expect(screen.queryByRole("img", { name: "Top Card" })).toBe(image);
+    expect(image).toHaveAttribute("src", "card.png");
+  } finally {
+    mock.mockImplementation(previous);
+  }
+});
+
 it("foils the loaded graveyard top until a different card takes its place", () => {
   const name = "Eternal Witness";
   const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";

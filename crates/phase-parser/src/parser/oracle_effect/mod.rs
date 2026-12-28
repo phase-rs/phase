@@ -34104,9 +34104,9 @@ fn clause_announces_player(effect: &Effect) -> bool {
 }
 
 /// CR 608.2c: Variant of `has_typed_target` that accepts compound filter
-/// shapes (`And` / `Or` wrapping a `Typed`). Effect-kind whitelist mirrors
-/// `has_typed_target` exactly — only the filter-shape recognition is
-/// widened. Used by the chain walk so a `ChangeZone` whose target is
+/// shapes (`And` / `Or` wrapping a `Typed`). Takes every effect kind
+/// `has_typed_target` takes, plus `GiveControl`, `Regenerate`, `SetLifeTotal`
+/// and `TurnFaceUp`. Used by the chain walk so a `ChangeZone` whose target is
 /// `And[Typed(Creature), ExiledBySource]` (Emperor of Bones) counts as
 /// introducing the moved card as the anaphor referent.
 ///
@@ -34127,6 +34127,9 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         }
         | Effect::Bounce { target, .. }
         | Effect::GainControl { target, .. }
+        // CR 608.2c: in "target opponent gains control of <target>. ... it ...", "it" is the
+        // object given away.
+        | Effect::GiveControl { target, .. }
         | Effect::Attach { target, .. }
         | Effect::UnattachAll { target, .. }
         | Effect::ChangeZone { target, .. }
@@ -34299,9 +34302,9 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
             return true;
         }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
-        // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
-        // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
-        // filter as a typed-referent introducer (Emperor of Bones'
+        // `has_typed_target_widened` takes every effect kind `has_typed_target`
+        // takes and a few more, and also accepts a compound (`And` / `Or` over
+        // `Typed`) filter as a typed-referent introducer (Emperor of Bones'
         // `And[Typed(Creature), ExiledBySource]`). The narrower
         // `has_typed_target` is still used at its other call sites
         // (immediate-prior-clause anaphor rewrite) because they depend on
@@ -48619,7 +48622,11 @@ macro_rules! mass_population_filter_arms {
             | Effect::PutCounterAll { target, .. }
             | Effect::DoublePTAll { target, .. } => Some(target),
             Effect::ExploreAll { filter } => Some(filter),
-            Effect::SetTapState {
+            Effect::RemoveFromCombat {
+                target,
+                scope: EffectScope::All,
+            }
+            | Effect::SetTapState {
                 target,
                 scope: EffectScope::All,
                 ..
@@ -55800,6 +55807,20 @@ struct SearchDeliveryEvidence {
     actor: SearchActorCarry,
     /// The put's parsed entry counters; empty for the search and the shuffle.
     entry_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
+// CR 608.2c: "that token" must come from the instruction just before the copy.
+fn copy_producer<'a>(clauses: &[&'a ClauseIr]) -> Option<&'a Effect> {
+    let [copy, producer, ..] = clauses else {
+        return None;
+    };
+    (matches!(copy.parsed.effect, Effect::CopySpell { .. })
+        && copy.disposition.is_plain_emit()
+        && is_plain_effect_clause(copy)
+        && producer.boundary == Some(ClauseBoundary::Then)
+        && producer.disposition.is_plain_emit()
+        && is_plain_effect_clause(producer))
+    .then_some(&producer.parsed.effect)
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
@@ -63597,11 +63618,12 @@ fn parse_effect_chain_ir_body(
             let mut followup_continuation = effective_prev_effect
                 .as_ref()
                 .and_then(|eff| {
-                    sequence::parse_followup_continuation_ast_with_search_destination(
+                    sequence::parse_followup_continuation_ast_with_provenance(
                         normalized_text,
                         eff,
                         ctx,
                         effective_prev_is_search_destination_exile,
+                        copy_producer(&non_absorbed),
                     )
                     .or_else(|| {
                         let previous = *non_absorbed.first()?;
@@ -73888,6 +73910,40 @@ mod search_closing_shuffle_tests {
             .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
+    }
+
+    /// CR 608.2c: after "target opponent gains control of <target>", a later "it" names the
+    /// object given away (Jon Irenicus, Shattered One). Giving away the source itself (Humble
+    /// Defector) chooses no object.
+    #[test]
+    fn a_target_given_away_is_the_chain_referent() {
+        let source = chain_clauses("Target opponent gains control of ~.");
+        assert!(
+            matches!(
+                source.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{source:?}"
+        );
+        assert!(!chain_has_prior_typed_referent(&source, false));
+
+        let chosen = chain_clauses(
+            "Target opponent gains control of up to one target creature you control.",
+        );
+        assert!(
+            matches!(
+                chosen.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                })
+            ),
+            "{chosen:?}"
+        );
+        assert!(chain_has_prior_typed_referent(&chosen, false));
     }
 
     /// CR 400.7j + CR 608.2c: only a single-card battlefield put from among a
