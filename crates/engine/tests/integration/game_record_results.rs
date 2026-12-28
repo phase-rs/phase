@@ -3798,8 +3798,16 @@ fn a_whole_harms_way_redirect_names_the_attacker_for_the_lethal_hit() {
         Zone::Graveyard,
         "reach guard: Harm's Way is in the graveyard"
     );
-    assert_eq!(runner.life(P0), 2, "reach guard: no damage has been dealt yet");
-    assert_eq!(runner.life(P1), 2, "reach guard: no damage has been dealt yet");
+    assert_eq!(
+        runner.life(P0),
+        2,
+        "reach guard: no damage has been dealt yet"
+    );
+    assert_eq!(
+        runner.life(P1),
+        2,
+        "reach guard: no damage has been dealt yet"
+    );
 
     attack_player(&mut runner, &[bears], P1);
     assert_over(&runner, false);
