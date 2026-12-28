@@ -4554,7 +4554,7 @@ fn the_doctors_childhood_barn_planechase_full_parse() {
                 uses_tracked_set: false,
             }
             if matches!(trigger.mode, TriggerMode::Planeswalked { role: PlaneswalkRole::Any })
-                && matches!(&*effect.effect, Effect::PhaseIn { target: TargetFilter::ParentTarget })
+                && matches!(&*effect.effect, Effect::PhaseIn { target: TargetFilter::ParentTarget, scope: EffectScope::Single })
         )),
         "delayed PhaseIn{{ParentTarget}} keyed to Planeswalked {{ role: Any }} (uses_tracked_set false), got {effects:?}"
     );
@@ -33023,6 +33023,7 @@ fn oubliette_host_bound_parse_structure() {
             *execute.effect,
             Effect::PhaseOut {
                 target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "expected PhaseOut targeting a creature, got {:?}",
@@ -33069,6 +33070,7 @@ fn oubliette_host_bound_parse_structure() {
             match effect.effect.as_ref() {
                 Effect::PhaseIn {
                     target: TargetFilter::ParentTarget,
+                    scope: EffectScope::Single,
                 } => {
                     let tap = effect
                         .sub_ability
@@ -43036,6 +43038,62 @@ fn break_of_day_fateful_hour_folds_onto_mass_population() {
     assert!(
         static_def.condition.is_some(),
         "fateful-hour guard was dropped"
+    );
+}
+
+/// CR 115.10a + CR 608.2c + CR 702.26a: a scope-All phase-out is a mass
+/// population producer through the shared `mass_population_filter` authority,
+/// so a cross-line tracked-set rider over "those permanents" folds onto it.
+#[test]
+fn mass_phase_out_scope_all_feeds_tracked_set_continuation() {
+    let parsed = parse(
+        "All permanents you control phase out.\nFateful hour — If you have 5 or less life, those permanents gain indestructible until end of turn.",
+        "Mass Phase Out Probe",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:#?}");
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(
+            &*root.effect,
+            Effect::PhaseOut {
+                scope: EffectScope::All,
+                ..
+            }
+        ),
+        "expected the scope-All PhaseOut producer, got {:?}",
+        root.effect
+    );
+    assert!(
+        producer_population(root).is_some(),
+        "macro-backed producer_population must expose the All PhaseOut population"
+    );
+    let rider = root
+        .sub_ability
+        .as_deref()
+        .expect("fateful-hour rider must be chained to the phase-out");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a conditional grant rider, got {rider:#?}");
+    };
+    let [static_def] = static_abilities.as_slice() else {
+        panic!("expected one indestructible static, got {static_abilities:#?}");
+    };
+    assert!(matches!(
+        static_def.affected,
+        Some(TargetFilter::TrackedSet {
+            id: TrackedSetId(0)
+        })
+    ));
+    assert!(effect_uses_tracked_set(rider.effect.as_ref()));
+    assert!(
+        static_def.condition.is_some(),
+        "the fateful-hour guard was dropped"
     );
 }
 

@@ -1282,7 +1282,7 @@ fn node_acted_on(
         Effect::ForceBlock { target, .. } => objects(targeting::resolved_object_ids_for_filter(
             state, bound, target,
         )),
-        Effect::PhaseOut { target } => {
+        Effect::PhaseOut { target, .. } => {
             crate::game::ability_utils::collect_player_targets(state, bound, target)
                 .into_iter()
                 .map(TargetRef::Player)

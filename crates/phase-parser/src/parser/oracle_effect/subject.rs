@@ -2168,6 +2168,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
             },
+            scope: EffectScope::Single,
         });
         *ctx = contextual;
         return Some(clause);
@@ -2192,6 +2193,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
             },
+            scope: EffectScope::Single,
         },
     )));
     *ctx = tentative;
@@ -11452,7 +11454,8 @@ mod tests {
             Effect::PhaseOut {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget]
-                }
+                },
+                scope: EffectScope::Single,
             }
         );
         assert!(child.multi_target.is_none() && child.sub_ability.is_none());
@@ -11506,6 +11509,7 @@ mod tests {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
                 },
+                scope: EffectScope::Single,
             },
             "declining the declared-target route must retain both contextual subjects"
         );

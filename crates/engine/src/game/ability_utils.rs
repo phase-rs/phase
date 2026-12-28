@@ -20994,6 +20994,7 @@ mod tests {
         let anchor_only = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(1),
@@ -21006,6 +21007,7 @@ mod tests {
         let anchor_and_selected = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(1)),
@@ -21072,6 +21074,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(2)),
@@ -21143,6 +21146,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(0)),

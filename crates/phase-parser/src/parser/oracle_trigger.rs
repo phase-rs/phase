@@ -4898,25 +4898,9 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
     // Population filters are not target slots, so the shared target-field
     // walker deliberately excludes them. They still carry immediate anaphora:
     // Pawpatch Formation's `DistinctFrom { ParentTarget }` is the proof case.
-    match effect {
-        Effect::PutCounterAll { target, .. }
-        | Effect::PumpAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        // CR 122.1 + CR 115.10a: mass counter removal's population filter.
-        | Effect::RemoveCounter {
-            scope: crate::types::ability::CounterRemovalScope::All,
-            target,
-            ..
-        }
-        | Effect::DoublePTAll { target, .. } => {
-            rebind_parent_target_to_event_target_in_filter(target)
-        }
-        _ => {}
+    // Use the shared mass-population authority rather than re-listing variants.
+    if let Some(target) = crate::parser::oracle_effect::mass_population_filter_mut(effect) {
+        rebind_parent_target_to_event_target_in_filter(target);
     }
 }
 
@@ -5111,25 +5095,10 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
     // walker deliberately excludes them — but they carry the same possessive
     // anaphor ("that creature's controller sacrifices a … permanent" reaches
     // the engine as a `Sacrifice` whose population is scoped by
-    // `TypedFilter.controller`). Mirrors the identical list in
-    // `rebind_parent_target_to_event_target_in_effect`.
-    match effect {
-        Effect::PutCounterAll { target, .. }
-        | Effect::PumpAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        // CR 122.1 + CR 115.10a: mass counter removal's population filter.
-        | Effect::RemoveCounter {
-            scope: crate::types::ability::CounterRemovalScope::All,
-            target,
-            ..
-        }
-        | Effect::DoublePTAll { target, .. } => rebind_parent_target_controller_in_filter(target),
-        _ => {}
+    // `TypedFilter.controller`). Use the shared mass-population authority,
+    // mirroring `rebind_parent_target_to_event_target_in_effect`.
+    if let Some(target) = crate::parser::oracle_effect::mass_population_filter_mut(effect) {
+        rebind_parent_target_controller_in_filter(target);
     }
 
     // CR 111.2: "its controller creates" names the token's creator.
@@ -5400,10 +5369,18 @@ fn effect_contains_event_target(effect: &Effect) -> bool {
     if found {
         return true;
     }
+    // Mass population filters are not target slots, so the shared target-field
+    // walker excludes them; check them through the shared mass-population
+    // authority rather than re-listing variants.
+    if crate::parser::oracle_effect::mass_population_filter(&effect)
+        .is_some_and(target_filter_contains_event_target)
+    {
+        return true;
+    }
 
     // `each_target_filter_mut` intentionally covers the common target slots.
     // These explicit branches cover all current known non-walker target-bearing
-    // payload carriers: copy source/recipient pairs and population filters. The
+    // payload carriers: copy source/recipient pairs and delayed payloads. The
     // delayed tests lock preservation plus the CopyTokenOf and BecomeCopy cases.
     match &effect {
         Effect::BecomeCopy {
@@ -5432,21 +5409,6 @@ fn effect_contains_event_target(effect: &Effect) -> bool {
             delayed_condition_contains_event_target(condition)
                 || ability_contains_event_target(effect)
         }
-        Effect::PutCounterAll { target, .. }
-        | Effect::PumpAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        // CR 122.1 + CR 115.10a: mass counter removal's population filter.
-        | Effect::RemoveCounter {
-            scope: crate::types::ability::CounterRemovalScope::All,
-            target,
-            ..
-        }
-        | Effect::DoublePTAll { target, .. } => target_filter_contains_event_target(target),
         _ => false,
     }
 }

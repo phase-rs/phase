@@ -1675,7 +1675,7 @@ fn becomes_target_event_object_binds_immediate_card_bodies() {
             execute.effect
         );
         let target = match execute.effect.as_ref() {
-            Effect::PhaseOut { target }
+            Effect::PhaseOut { target, .. }
             | Effect::Pump { target, .. }
             | Effect::PumpAll { target, .. }
             | Effect::PutCounter { target, .. } => target,
@@ -1946,6 +1946,75 @@ fn becomes_target_nonreferential_delayed_payload_is_preserved() {
     assert!(matches!(effect.effect.as_ref(), Effect::Draw { .. }));
 }
 
+/// CR 115.10a + CR 702.26a + CR 603.7c: the trigger mass walkers delegate to
+/// the shared `mass_population_filter` authority, so a scope-All PhaseOut's
+/// population filter is rebound/detected exactly like the other mass families,
+/// while a plain All population is not mistaken for an event reference.
+#[test]
+fn phase_out_scope_all_participates_in_trigger_mass_walkers() {
+    // rebind_parent_target_to_event_target_in_effect
+    let mut all_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut all_parent);
+    assert_eq!(
+        all_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::All,
+        }
+    );
+    let mut single_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::Single,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut single_parent);
+    assert_eq!(
+        single_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::Single,
+        },
+        "Single PhaseOut is still visited through each_target_filter_mut"
+    );
+    let mut all_plain = Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    };
+    let before = all_plain.clone();
+    rebind_parent_target_to_event_target_in_effect(&mut all_plain);
+    assert_eq!(all_plain, before);
+
+    // rebind_parent_target_controller_in_effect
+    let mut all_controller = Effect::PhaseOut {
+        target: TargetFilter::ParentTargetController,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_controller_in_effect(&mut all_controller);
+    assert_eq!(
+        all_controller,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTargetController,
+            scope: EffectScope::All,
+        }
+    );
+
+    // effect_contains_event_target
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::All,
+    }));
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::Single,
+    }));
+    assert!(!effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    }));
+}
+
 #[test]
 fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     let parsed = parse_oracle_text(
@@ -1963,7 +2032,8 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     assert!(matches!(
         effect.effect.as_ref(),
         Effect::PhaseOut {
-            target: TargetFilter::TriggeringSource
+            target: TargetFilter::TriggeringSource,
+            scope: EffectScope::Single,
         }
     ));
 }

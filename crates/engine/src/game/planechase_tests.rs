@@ -335,6 +335,7 @@ fn delayed_phase_in_fires_only_on_planeswalk() {
         AbilityKind::Spell,
         Effect::PhaseIn {
             target: TargetFilter::ParentTarget,
+            scope: crate::types::ability::EffectScope::Single,
         },
     );
     let create = ResolvedAbility::new(

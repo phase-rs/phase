@@ -19485,7 +19485,8 @@ fn ripples_of_potential_selects_from_proliferate_recipients() {
         Effect::PhaseOut {
             target: TargetFilter::TrackedSet {
                 id: TrackedSetId(0)
-            }
+            },
+            scope: EffectScope::Single,
         }
     );
     assert!(phase.sub_ability.is_none());
@@ -34032,7 +34033,8 @@ fn phase_out_targeted() {
         matches!(
             e,
             Effect::PhaseOut {
-                target: TargetFilter::Typed(_)
+                target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseOut with typed target, got {:?}",
@@ -34059,7 +34061,8 @@ fn phase_in_targeted() {
         matches!(
             e,
             Effect::PhaseIn {
-                target: TargetFilter::Typed(_)
+                target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseIn with typed target, got {:?}",
@@ -34114,7 +34117,8 @@ fn self_disjunctive_delayed_trigger_binds_both_events_and_parent_target() {
         matches!(
             effect.effect.as_ref(),
             Effect::PhaseIn {
-                target: TargetFilter::ParentTarget
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             }
         ),
         "inner phase-in must bind ParentTarget, got {:?}",
@@ -34188,12 +34192,307 @@ fn phase_out_you_subject() {
         matches!(
             e,
             Effect::PhaseOut {
-                target: TargetFilter::Controller
+                target: TargetFilter::Controller,
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseOut with Controller target, got {:?}",
         e
     );
+}
+
+/// CR 115.1 + CR 115.1a + CR 115.10a + CR 702.26a: mass vs targeted phase-out
+/// is carried by the typed scope, not inferred from the filter shape.
+#[test]
+fn phase_out_scope_mass_vs_targeted() {
+    // Clever Concealment — verbatim Oracle text: "Any number of target nonland
+    // permanents you control phase out" is explicitly targeted.
+    const CLEVER_CONCEALMENT: &str = "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nAny number of target nonland permanents you control phase out. (Treat them and anything attached to them as though they don't exist until your next turn.)";
+    let parsed = parse_oracle_text(
+        CLEVER_CONCEALMENT,
+        "Clever Concealment",
+        &["Convoke".to_string()],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(
+        !parsed.abilities.is_empty(),
+        "Clever Concealment must parse an ability"
+    );
+    let ability = &parsed.abilities[0];
+    assert_eq!(
+        ability.multi_target,
+        Some(MultiTargetSpec::unlimited(0)),
+        "any number of target nonland permanents is a 0.. unbounded target set"
+    );
+    assert_eq!(
+        *ability.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(
+                TypedFilter::permanent()
+                    .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                    .controller(ControllerRef::You),
+            ),
+            scope: EffectScope::Single,
+        },
+        "Clever Concealment's targeted phrase must carry scope Single"
+    );
+
+    // Galadriel's Dismissal — verbatim Oracle text: the base form targets one
+    // creature; the kicked replacement is an untargeted population.
+    const GALADRIELS_DISMISSAL: &str = "Kicker {2}{W} (You may pay an additional {2}{W} as you cast this spell.)\nTarget creature phases out. If this spell was kicked, each creature target player controls phases out instead. (Treat phased-out creatures and anything attached to them as though they don't exist until their controller's next turn.)";
+    let parsed = parse_oracle_text(
+        GALADRIELS_DISMISSAL,
+        "Galadriel's Dismissal",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let ability = parsed
+        .abilities
+        .first()
+        .expect("Galadriel's Dismissal must parse");
+    assert_eq!(
+        *ability.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::Single,
+        },
+        "target creature phases out is Single"
+    );
+    let kicked = ability
+        .sub_ability
+        .as_ref()
+        .expect("kicked replacement must chain as a sub-ability");
+    assert_eq!(
+        *kicked.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::TargetPlayer),
+            ),
+            scope: EffectScope::All,
+        },
+        "kicked 'each creature target player controls phases out' is All"
+    );
+    // Same produced shape: the identical nonland-permanent payload is All when
+    // mass and Single when targeted.
+    let mass_clause = parse_effect("all nonland permanents you control phase out");
+    let nonland = TargetFilter::Typed(
+        TypedFilter::permanent()
+            .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+            .controller(ControllerRef::You),
+    );
+    assert_eq!(
+        mass_clause,
+        Effect::PhaseOut {
+            target: nonland.clone(),
+            scope: EffectScope::All,
+        },
+        "mass nonland phrase carries the same payload with scope All"
+    );
+    let targeted_clause = parse_effect("target nonland permanent you control phases out");
+    assert_eq!(
+        targeted_clause,
+        Effect::PhaseOut {
+            target: nonland,
+            scope: EffectScope::Single,
+        }
+    );
+    // CR 115.10a: "each of ..." is not a population quantifier.
+    let each_of = parse_effect("each of those creatures phases out");
+    assert!(
+        matches!(
+            each_of,
+            Effect::PhaseOut {
+                scope: EffectScope::Single,
+                ..
+            }
+        ),
+        "each of ... must not be classified as All: {each_of:?}"
+    );
+}
+
+/// CR 115.10a + CR 702.26a: single-slot rewrites skip an All population but
+/// still rewrite a Single target.
+#[test]
+fn phase_out_scope_gates_single_slot_rewrites() {
+    let payload = TargetFilter::Typed(TypedFilter::creature());
+    let parent_payload = TargetFilter::ParentTarget;
+    let phase_variants = |target: &TargetFilter, scope: EffectScope| {
+        [
+            Effect::PhaseOut {
+                target: target.clone(),
+                scope,
+            },
+            Effect::PhaseIn {
+                target: target.clone(),
+                scope,
+            },
+        ]
+    };
+
+    for original in phase_variants(&payload, EffectScope::All) {
+        let mut effect = original.clone();
+        replace_target_with_parent(&mut effect);
+        assert_eq!(effect, original, "replace_target_with_parent must skip All");
+    }
+    for original in phase_variants(&payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        replace_target_with_parent(&mut effect);
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            effect, expected,
+            "replace_target_with_parent must rewrite Single"
+        );
+    }
+
+    for original in phase_variants(&parent_payload, EffectScope::All) {
+        let mut effect = original.clone();
+        rewrite_parent_targets_to_tracked_set(&mut effect, false);
+        assert_eq!(
+            effect, original,
+            "rewrite_parent_targets_to_tracked_set must skip All"
+        );
+    }
+    for original in phase_variants(&parent_payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        rewrite_parent_targets_to_tracked_set(&mut effect, false);
+        let expected_target = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: expected_target,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: expected_target,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            effect, expected,
+            "rewrite_parent_targets_to_tracked_set must rewrite Single"
+        );
+    }
+
+    for original in phase_variants(&payload, EffectScope::All) {
+        let mut effect = original.clone();
+        let mut hits = 0;
+        each_target_filter_mut(&mut effect, &mut |filter| {
+            hits += 1;
+            *filter = TargetFilter::ParentTarget;
+        });
+        assert_eq!(hits, 0, "each_target_filter_mut must skip All");
+        assert_eq!(effect, original);
+    }
+    for original in phase_variants(&payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        let mut hits = 0;
+        each_target_filter_mut(&mut effect, &mut |filter| {
+            hits += 1;
+            *filter = TargetFilter::ParentTarget;
+        });
+        assert_eq!(hits, 1, "each_target_filter_mut must visit Single");
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(effect, expected);
+    }
+}
+
+/// CR 115.10a + CR 702.26a: the parser mass-population macro authority exposes
+/// All-scope PhaseOut/PhaseIn to every macro consumer and never Single.
+#[test]
+fn mass_population_filter_exposes_phase_out_scope_all() {
+    use crate::parser::oracle_ir::ast::parsed_clause;
+    use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIrBuilder};
+
+    let filter = TargetFilter::Typed(TypedFilter::creature());
+    let make_clause = |effect: Effect| {
+        let mut builder = ClauseIrBuilder::new("");
+        builder
+            .clause(
+                "",
+                parsed_clause(effect),
+                None,
+                ClauseDisposition::Emit {
+                    intrinsic: None,
+                    followup: None,
+                },
+            )
+            .push();
+        builder.finish().pop().expect("single built clause")
+    };
+
+    for effect in [
+        Effect::PhaseOut {
+            target: filter.clone(),
+            scope: EffectScope::All,
+        },
+        Effect::PhaseIn {
+            target: filter.clone(),
+            scope: EffectScope::All,
+        },
+    ] {
+        assert_eq!(
+            super::mass_population_filter(&effect),
+            Some(&filter),
+            "macro authority must expose All {effect:?}"
+        );
+        assert_eq!(
+            super::clause_ir_mass_population(&make_clause(effect.clone())),
+            Some(filter.clone())
+        );
+        let mut mutated = effect;
+        *super::mass_population_filter_mut(&mut mutated).expect("All population slot") =
+            TargetFilter::None;
+        assert_eq!(
+            super::mass_population_filter(&mutated),
+            Some(&TargetFilter::None)
+        );
+    }
+    for effect in [
+        Effect::PhaseOut {
+            target: filter.clone(),
+            scope: EffectScope::Single,
+        },
+        Effect::PhaseIn {
+            target: filter.clone(),
+            scope: EffectScope::Single,
+        },
+    ] {
+        assert_eq!(
+            super::mass_population_filter(&effect),
+            None,
+            "macro authority must reject Single {effect:?}"
+        );
+        assert_eq!(
+            super::clause_ir_mass_population(&make_clause(effect.clone())),
+            None
+        );
+        let mut mutated = effect;
+        assert_eq!(super::mass_population_filter_mut(&mut mutated), None);
+    }
 }
 
 #[test]
@@ -48030,8 +48329,16 @@ fn parse_teferis_protection_end_to_end() {
         .as_ref()
         .expect("protection clause should chain to phase-out clause");
     assert!(
-        matches!(*third.effect, Effect::PhaseOut { .. }),
-        "expected PhaseOut clause, got {:?}",
+        matches!(
+            *third.effect,
+            Effect::PhaseOut {
+                target: TargetFilter::Typed(ref typed),
+                scope: EffectScope::All,
+            } if typed.type_filters == [TypeFilter::Permanent]
+                && typed.controller == Some(ControllerRef::You)
+                && typed.properties.is_empty()
+        ),
+        "expected mass PhaseOut{{All, Typed(Permanent, You)}} clause, got {:?}",
         third.effect
     );
 }
@@ -85856,6 +86163,12 @@ fn they_binds_producer_population_across_mass_effect_family() {
             "SetTapState{All}",
             "Whenever you cast a white spell, tap all creatures your opponents control. They gain defender until end of turn.",
         ),
+        // Mass PhaseOut (scope: All) — the typed scope feeds the shared
+        // mass_population_filter authority (CR 115.10a + CR 702.26a).
+        (
+            "PhaseOut{All}",
+            "Whenever you cast a white spell, all permanents you control phase out. They gain vigilance until end of turn.",
+        ),
     ] {
         let parsed = parse_oracle_text(text, "Mass Population Probe", &[], &["Creature".to_string()], &[]);
         let def = parsed
@@ -100406,6 +100719,28 @@ fn chain_reader_walk_finds_population_family_readers() {
         },
     );
     assert!(!chain_references_chosen_card(&pump_all_plain));
+
+    // CR 115.10a + CR 607.2d: a scope-All phase-out carries its population
+    // filter through the shared macro authority and is seen by the reader walk.
+    let phase_out_with_reader = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::PhaseOut {
+            target: TargetFilter::ChosenCard,
+            scope: EffectScope::All,
+        },
+    );
+    assert!(
+        chain_references_chosen_card(&phase_out_with_reader),
+        "scope-All PhaseOut must expose its ChosenCard population reader"
+    );
+    let phase_out_plain = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::All,
+        },
+    );
+    assert!(!chain_references_chosen_card(&phase_out_plain));
 
     // A reader behind a within-clause sub chain counts; a `ChosenTarget`
     // redirect axis does not (it is a different CR 607.2d reader shape).

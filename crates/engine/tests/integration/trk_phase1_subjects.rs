@@ -1039,6 +1039,7 @@ fn defiant_full_oracle_has_one_optional_slot_and_no_phase_out_slot() {
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget]
             },
+            scope: engine::types::ability::EffectScope::Single,
         }
     );
     let slots =

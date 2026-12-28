@@ -361,6 +361,20 @@ fn target_filter_mut_is_target_filters_twin() {
     });
     assert_twin_addresses_the_same_field(set_tap_state(EffectScope::Single));
     assert_neither_surfaces_an_operand(set_tap_state(EffectScope::All));
+    // CR 115.10a + CR 702.26a: phase-out/phase-in expose their target only
+    // for the Single scope; the All population is hidden from target_filter.
+    let phase_out = |scope| Effect::PhaseOut {
+        target: creature(),
+        scope,
+    };
+    let phase_in = |scope| Effect::PhaseIn {
+        target: creature(),
+        scope,
+    };
+    assert_twin_addresses_the_same_field(phase_out(EffectScope::Single));
+    assert_neither_surfaces_an_operand(phase_out(EffectScope::All));
+    assert_twin_addresses_the_same_field(phase_in(EffectScope::Single));
+    assert_neither_surfaces_an_operand(phase_in(EffectScope::All));
     assert_twin_addresses_the_same_field(generic_effect(Some(creature())));
     assert_neither_surfaces_an_operand(generic_effect(None));
     assert_twin_addresses_the_same_field(Effect::Goad { target: creature() });

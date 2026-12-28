@@ -13872,8 +13872,8 @@ fn effect_fields_read_filter_population(
         Effect::TargetOnly { target } => has_filter(target),
         Effect::ChooseDamageSource { source_filter } => has_filter(source_filter),
         Effect::Connive { target, .. } => has_filter(target),
-        Effect::PhaseOut { target } => has_filter(target),
-        Effect::PhaseIn { target } => has_filter(target),
+        Effect::PhaseOut { target, .. } => has_filter(target),
+        Effect::PhaseIn { target, .. } => has_filter(target),
         Effect::ForceBlock {
             target, duration, ..
         } => has_filter(target) || has_duration(duration),
@@ -20632,11 +20632,53 @@ fn pump_run_feeds_tracked_set_grant(ability: &ResolvedAbility) -> bool {
 /// population itself, not an object population that merely reads the parent
 /// referent through a controller/owner qualifier.
 fn is_phase_population_referent(filter: &TargetFilter) -> bool {
-    // CR 608.2c: only the broad `ParentTarget` anaphor names the producer's
-    // forwarded result as a population. A `ParentTargetSlot { index }` is a
-    // NUMBERED declared slot of the resolving chain: it is owned by the later
-    // declaration that created it, so a phase result must never replace it.
-    matches!(filter, TargetFilter::ParentTarget)
+    // CR 608.2c: only the broad `ParentTarget` anaphor and the parser's
+    // chain-tracked-set sentinel from a bare "they"/"those permanents"
+    // continuation name the producer's forwarded phase result as a
+    // population. A `ParentTargetSlot { index }` is a NUMBERED declared slot
+    // of the resolving chain: it is owned by the later declaration that
+    // created it, so a phase result must never replace it.
+    matches!(
+        filter,
+        TargetFilter::ParentTarget
+            | TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+    )
+}
+
+/// CR 608.2c: Normalize a `TrackedSetId(0)` phase-population rider to the
+/// `ParentTarget` population form the immediate rider binding consumes.
+/// The parser's generic "they"/"those permanents" continuation after a mass
+/// phase action binds the chain tracked-set sentinel; for the immediate phase
+/// rider that sentinel names the phase population itself.
+fn normalize_phase_population_rider(effect: &mut Effect) {
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = effect
+    else {
+        return;
+    };
+    if matches!(
+        target,
+        Some(TargetFilter::TrackedSet {
+            id: TrackedSetId(0)
+        })
+    ) {
+        *target = Some(TargetFilter::ParentTarget);
+    }
+    for static_def in static_abilities {
+        if matches!(
+            static_def.affected,
+            Some(TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            })
+        ) {
+            static_def.affected = Some(TargetFilter::ParentTarget);
+        }
+    }
 }
 
 /// CR 608.2c: True when `effect` is the population-shaped continuous rider
@@ -23203,8 +23245,11 @@ fn phase_out_context_union_requires_parent(effect: &Effect) -> Option<bool> {
         }
     }
     match effect {
+        // CR 115.10a + CR 702.26a: only a Single-scope phase-out can be a
+        // context-union target proof; an All-scope population never enters it.
         Effect::PhaseOut {
             target: target @ TargetFilter::Or { .. },
+            scope: EffectScope::Single,
         } if crate::types::ability::phase_out_filter_is_context_union(target) => {
             requires_parent(target)
         }
@@ -39109,8 +39154,9 @@ fn resolve_chain_body(
         // authority even when its controller qualifier names the parent: the
         // qualifier parameterizes the rider's own population, it does not make
         // the parent's phase result the rider's antecedent. Only a pure
-        // `ParentTarget`/`ParentTargetSlot` referent on both the instruction and
-        // its application filter forwards the phase population.
+        // `ParentTarget` or parser chain-tracked-set sentinel referent on both
+        // the instruction and its application filter forwards the phase
+        // population.
         let phase_rider_reads_population = phase_rider_reads_phase_population(&sub.effect);
 
         // CR 608.2c + CR 609.3: A zone-choice partition already bound this sub's
@@ -39273,6 +39319,7 @@ fn resolve_chain_body(
             // set is EMPTY: a completed zero-object phase action must bind no
             // rider, not fall back to the player-only parent target.
             let mut sub_with_context = sub.as_ref().clone();
+            normalize_phase_population_rider(&mut sub_with_context.effect);
             apply_parent_chain_context(
                 &mut sub_with_context,
                 ability,
@@ -44414,16 +44461,42 @@ mod tests {
         ] {
             assert_eq!(
                 phase_out_context_union_requires_parent(&Effect::PhaseOut {
-                    target: target.clone()
+                    target: target.clone(),
+                    scope: EffectScope::Single,
                 }),
                 expected,
                 "{target:?}"
             );
             assert_eq!(
-                phase_out_context_union_requires_parent(&Effect::PhaseIn { target }),
+                phase_out_context_union_requires_parent(&Effect::PhaseIn {
+                    target,
+                    scope: EffectScope::Single,
+                }),
                 None
             );
         }
+        // CR 115.10a + CR 702.26a: the Single-only context-union proof must
+        // return None for an All-scope population even when its filter has the
+        // context-union shape.
+        let context_union = TargetFilter::Or {
+            filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
+        };
+        assert_eq!(
+            phase_out_context_union_requires_parent(&Effect::PhaseOut {
+                target: context_union.clone(),
+                scope: EffectScope::All,
+            }),
+            None,
+            "mass PhaseOut{{All}} must not enter the Single context-union proof"
+        );
+        assert_eq!(
+            phase_out_context_union_requires_parent(&Effect::PhaseIn {
+                target: context_union,
+                scope: EffectScope::All,
+            }),
+            None,
+            "mass PhaseIn{{All}} must not enter the Single context-union proof"
+        );
         assert_eq!(
             phase_out_context_union_requires_parent(&Effect::Destroy {
                 target: TargetFilter::ParentTarget,
@@ -44555,8 +44628,16 @@ mod tests {
                 P0,
             );
             draw.sub_link = SubAbilityLink::SequentialSibling;
-            let mut child = ResolvedAbility::new(Effect::PhaseOut { target }, vec![], source, P0)
-                .sub_ability(draw);
+            let mut child = ResolvedAbility::new(
+                Effect::PhaseOut {
+                    target,
+                    scope: EffectScope::Single,
+                },
+                vec![],
+                source,
+                P0,
+            )
+            .sub_ability(draw);
             child.source_incarnation = Some(state.objects[&source].incarnation);
             let mut head = ResolvedAbility::new(
                 Effect::TargetOnly {
@@ -62772,6 +62853,7 @@ mod tests {
         let selected = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(host), TargetRef::Object(aura)],
             ObjectId(9),
@@ -62787,6 +62869,7 @@ mod tests {
         let mass = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::Any,
+                scope: EffectScope::All,
             },
             vec![TargetRef::Player(PlayerId(0))],
             ObjectId(9),
@@ -62814,6 +62897,7 @@ mod tests {
         let phase_out = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(host), TargetRef::Object(selected_aura)],
             ObjectId(9),
@@ -62846,6 +62930,7 @@ mod tests {
         let phase_in = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(host), TargetRef::Object(stale)],
             ObjectId(9),
@@ -62873,6 +62958,7 @@ mod tests {
         let mut stale_phase_in = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(returned)],
             ObjectId(9),
@@ -62939,6 +63025,7 @@ mod tests {
         let chain = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature()),
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(phased)],
             source,
@@ -63036,6 +63123,7 @@ mod tests {
             ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: TargetFilter::Typed(TypedFilter::creature()),
+                    scope: EffectScope::Single,
                 },
                 vec![TargetRef::Object(phased)],
                 source,
@@ -63125,6 +63213,7 @@ mod tests {
             ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: TargetFilter::Typed(TypedFilter::creature()),
+                    scope: EffectScope::Single,
                 },
                 vec![TargetRef::Object(phased)],
                 source,
@@ -63247,6 +63336,7 @@ mod tests {
         let chain = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature()),
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(phased)],
             source,
@@ -88709,6 +88799,29 @@ mod attached_set_walker_tests {
                 target: contextual.clone(),
                 state,
             };
+            assert_eq!(mass_population_target(&single), None);
+            assert_eq!(mass_population_target_mut(&mut single), None);
+        }
+
+        // CR 115.10a + CR 702.26a: parity for mass phase-out/phase-in: the
+        // immutable authority and its mutable twin address the same slot for
+        // scope All, and both reject scope Single.
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let phase_makers: [fn(TargetFilter, EffectScope) -> Effect; 2] = [
+            |target, scope| Effect::PhaseOut { target, scope },
+            |target, scope| Effect::PhaseIn { target, scope },
+        ];
+        for make in phase_makers {
+            let mut all = make(creature.clone(), EffectScope::All);
+            assert_eq!(mass_population_target(&all), Some(&creature));
+            assert_eq!(
+                mass_population_target_mut(&mut all).as_deref(),
+                Some(&creature)
+            );
+            *mass_population_target_mut(&mut all).expect("mass phase population slot") =
+                TargetFilter::None;
+            assert_eq!(mass_population_target(&all), Some(&TargetFilter::None));
+            let mut single = make(creature.clone(), EffectScope::Single);
             assert_eq!(mass_population_target(&single), None);
             assert_eq!(mass_population_target_mut(&mut single), None);
         }

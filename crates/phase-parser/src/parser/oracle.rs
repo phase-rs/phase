@@ -4020,7 +4020,7 @@ fn chain_contains_host_bound_tap_rider(def: &AbilityDefinition) -> bool {
 }
 
 fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
-    let Effect::PhaseOut { target } = *def.effect.clone() else {
+    let Effect::PhaseOut { target, scope } = *def.effect.clone() else {
         return;
     };
 
@@ -4043,8 +4043,11 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
 
     let mut return_ability = AbilityDefinition::new(
         AbilityKind::Spell,
+        // CR 702.26c + CR 115.1: this host-bound delayed rider phases the one
+        // parent-target permanent back in.
         Effect::PhaseIn {
             target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
         },
     );
     return_ability.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -4074,7 +4077,8 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
     let mut lock = AbilityDefinition::new(AbilityKind::Spell, cant_phase_in);
     lock.sub_ability = Some(Box::new(delayed));
 
-    *def.effect = Effect::PhaseOut { target };
+    // CR 702.26a + CR 115.10a: preserve the original PhaseOut's typed scope.
+    *def.effect = Effect::PhaseOut { target, scope };
     def.sub_ability = Some(Box::new(lock));
 }
 
