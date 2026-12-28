@@ -76,6 +76,7 @@ import {
 import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { DockedRailReserveContext } from "../../hooks/useRailFootprintReserve.ts";
 import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
@@ -865,6 +866,9 @@ export const PermanentCard = memo(function PermanentCard({
   const previousRotate = useRef<number | (number | null)[]>(restingRotate);
   const previousTurnOwned = useRef(false);
   const tapTurnOwned = activeTapTurn !== null || tapTurnPending;
+  // At a settled quarter turn the whole fan points down. Its bottom margin already
+  // pays for the reach; keep the inline margin during the turn and on untap.
+  const fanDown = useContext(DockedRailReserveContext) && fanReserve > 0 && restingRotate === 90 && !tapTurnOwned;
   const declarativeRotate = useMemo(() => {
     if (tapTurnOwned) return previousRotate.current;
     // Only force a keyframe target when Motion cached this same scalar. If it
@@ -1323,6 +1327,7 @@ export const PermanentCard = memo(function PermanentCard({
       data-permanent-card={objectId}
       data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
       data-fan-reserve={fanReserve || undefined}
+      data-fan-down={fanDown ? "" : undefined}
       data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
       data-permanent-count-anchor={countBadge === "fan" ? countBadge : countBadge?.kind}
@@ -1351,7 +1356,7 @@ export const PermanentCard = memo(function PermanentCard({
         marginInline: tiltInset,
         // A host whose attachments were fanned out on demand (selected, or a choice among them) also takes the room the fan
         // peeks into past its right edge, so it cannot cover the next permanent.
-        ...(fanReserve > 0
+        ...(fanReserve > 0 && !fanDown
           ? {
             marginRight: `calc(${fanReserve}px * var(--deco-scale, var(--screen-scale)) + ${tiltInset ?? "0px"})`,
           }
@@ -1364,7 +1369,8 @@ export const PermanentCard = memo(function PermanentCard({
         y: movesWithPile ? 0 : lungeY ?? attackSlide,
         scale: movesWithPile ? 1 : lungeScale ?? 1,
       }}
-      transition={cardTransition}
+      // A turn with no tap event would still sweep the fan sideways after its side room went.
+      transition={fanDown ? { ...cardTransition, rotate: { duration: 0 } } : cardTransition}
       {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
