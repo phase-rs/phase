@@ -11,17 +11,22 @@ type IntlWithListFormat = typeof Intl & {
 
 /**
  * Each seat's name, with its seat added where another player at the table has the
- * same name: the server lets two players use one. `table` names every seat.
+ * same name: the server lets two players use one. A chosen name can also read like
+ * another seat's label, or like one of the `taken` labels shown beside it, so those
+ * count too. `table` names every seat.
  */
 export function distinctSeatNames(
   seats: readonly number[],
   table: ReadonlyMap<number, string>,
   withSeat: (name: string, seat: number) => string,
+  taken: readonly string[] = [],
 ): string[] {
-  const names = [...table.values()];
   return seats.map((seat) => {
     const name = table.get(seat) ?? "";
-    return names.indexOf(name) === names.lastIndexOf(name) ? name : withSeat(name, seat);
+    const clash = taken.includes(name) || Array.from(table).some(
+      ([other, theirs]) => other !== seat && (theirs === name || withSeat(theirs, other) === name),
+    );
+    return clash ? withSeat(name, seat) : name;
   });
 }
 

@@ -60,6 +60,22 @@ describe("VoteChoiceModal", () => {
     expect(screen.getByText("Choose a label for yourself")).toBeInTheDocument();
   });
 
+  it("labels another player as friend or foe for the player being controlled", () => {
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Alex"], [2, "Morgan"]]) });
+    render(<VoteChoiceModal data={{
+      ...objectVote(),
+      options: ["friend", "foe"],
+      option_labels: ["Friend", "Foe"],
+      candidate_objects: [],
+      actor: { type: "Delegated", data: 1 },
+    }} />);
+    expect(screen.getByText("Choose a label for Morgan")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Foe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "ChooseOption", data: { choice: "foe" } });
+  });
+
   it("submits an object vote by its position in the engine's list", () => {
     render(<VoteChoiceModal data={objectVote([0])} />);
     fireEvent.click(screen.getByRole("button", { name: "Llanowar Elves" }));

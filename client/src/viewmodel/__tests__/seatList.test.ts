@@ -1,6 +1,27 @@
 import { describe, expect, it } from "vitest";
 
-import { joinSeatNames } from "../seatList.ts";
+import { distinctSeatNames, joinSeatNames } from "../seatList.ts";
+
+describe("distinctSeatNames", () => {
+  const withSeat = (name: string, seat: number) => `${name} (Seat ${seat + 1})`;
+
+  it("adds a seat only to names another player also has", () => {
+    const table = new Map([[0, "Alex"], [1, "Bea"], [2, "Alex"]]);
+    expect(distinctSeatNames([2, 1, 0], table, withSeat)).toEqual(["Alex (Seat 3)", "Bea", "Alex (Seat 1)"]);
+  });
+
+  it("keeps a name that reads like another seat's label apart from it", () => {
+    const table = new Map([[1, "Alex"], [2, "Alex"], [3, "Alex (Seat 2)"]]);
+    expect(distinctSeatNames([1, 2, 3], table, withSeat))
+      .toEqual(["Alex (Seat 2)", "Alex (Seat 3)", "Alex (Seat 2) (Seat 4)"]);
+  });
+
+  it("keeps a name apart from the labels shown beside it", () => {
+    const table = new Map([[1, "Jace (Planeswalker)"], [2, "Bea"]]);
+    expect(distinctSeatNames([1, 2], table, withSeat, ["Jace (Planeswalker)"]))
+      .toEqual(["Jace (Planeswalker) (Seat 2)", "Bea"]);
+  });
+});
 
 describe("joinSeatNames", () => {
   it("returns an empty string for no seats and the bare name for one", () => {

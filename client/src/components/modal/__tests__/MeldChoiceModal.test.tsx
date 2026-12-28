@@ -55,9 +55,9 @@ describe("MeldChoiceModal attack targets", () => {
   }
 
   it("distinguishes duplicate names and relabels open choices when only names change", () => {
-    renderControlledAttack(new Map([[1, "Morgan"], [2, "Morgan"]]));
-    expect(screen.getByRole("button", { name: "Morgan (Seat 2)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Morgan (Seat 3)" })).toBeInTheDocument();
+    renderControlledAttack(new Map([[1, "Jos\u00e9"], [2, " Jose\u0301"]]));
+    expect(screen.getByRole("button", { name: "Jos\u00e9 (Seat 2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Jos\u00e9 (Seat 3)" })).toBeInTheDocument();
 
     act(() => {
       useMultiplayerStore.setState({ playerNames: new Map([[1, "Seat 3"]]) });
@@ -99,7 +99,7 @@ describe("MeldChoiceModal attack targets", () => {
         };
     useMultiplayerStore.setState({
       activePlayerId: 0,
-      playerNames: new Map([[1, "Alice"], [2, "Bob{W}"], [3, "Carol"]]),
+      playerNames: new Map([[1, "Jace"], [2, "Bob{W}"], [3, "Invasion (Battle)"]]),
     });
     useGameStore.setState({
       gameMode: "online",
@@ -116,9 +116,9 @@ describe("MeldChoiceModal attack targets", () => {
     render(<MeldChoiceModal />);
     expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Carol", "Jace", "Alice", "Seat 5", "Invasion", "Bob{W}",
+      "Invasion (Battle) (Seat 4)", "Jace (Planeswalker)", "Jace", "Seat 5", "Invasion (Battle)", "Bob{W}",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Alice" }));
+    fireEvent.click(screen.getByRole("button", { name: "Jace" }));
     expect(dispatch).toHaveBeenCalledWith({
       type: "ChooseEntryAttackTarget", data: { target: { type: "Player", data: 1 } },
     });

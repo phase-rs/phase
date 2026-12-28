@@ -1089,6 +1089,24 @@ describe("LoopShortcutModal", () => {
     expect(allocationRows()).toEqual(["Morgan — ×2", "Seat 3 — ×5"]);
   });
 
+  it("adds the seat to a player whose name a listed card shares", () => {
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Lord Windgrace"]]) });
+    seed(
+      buildRespondToShortcutWaitingFor(),
+      {},
+      respondInteraction(
+        {
+          points: [statementTargetsPoint(0, ["r0", "r1"])],
+          declared: element(7, [amt("r0", 2), amt("r1", 5)], []),
+          allocationGroup: 0,
+        },
+        [seatCandidate("r0", 1), objectCandidate("r1", "Lord Windgrace", "12")],
+      ),
+    );
+    render(<RespondToShortcutModal />);
+    expect(allocationRows()).toEqual(["Lord Windgrace (Seat 2) — ×2", "Lord Windgrace — ×5"]);
+  });
+
   // The degrade half: a respond window whose spec carries NO declared sequence renders the base
   // three lines unchanged and adds no declaration panel. Paired with the row above, the two are
   // a SWITCH.
@@ -3206,6 +3224,19 @@ describe("LoopShortcutModal — in-flight status, Shorten line and read-only vie
     for (const button of screen.queryAllByRole("button")) fireEvent.click(button);
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(dispatchInteraction).not.toHaveBeenCalled();
+  });
+
+  it("shows a name written like a translation placeholder as it is", () => {
+    seed(buildRespondToShortcutWaitingFor({ player: 1, proposal: { proposer: 0 } }), {
+      turn_decision_controller: null,
+      active_player: 0,
+    });
+    useGameStore.setState({ gameMode: "spectate" });
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "{{responder}}"], [1, "Morgan"]]) });
+    render(<RespondToShortcutWatchOverlay />);
+
+    const line = screen.getByText(/proposed a loop shortcut/).textContent?.replace(/\u2060/g, "");
+    expect(line).toBe("{{responder}} proposed a loop shortcut. Waiting for Morgan to accept it or shorten it.");
   });
 
   it("states no shortening on an unshortened proposal, and shows a spectator the same view", () => {

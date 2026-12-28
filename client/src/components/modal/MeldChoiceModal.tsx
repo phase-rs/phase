@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 
+import type { AttackTarget } from "../../adapter/types.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -50,18 +51,23 @@ export function MeldChoiceModal() {
     const name = waitingFor.type === "EntryAttackTargetChoice"
       ? objects?.[waitingFor.data.object_id]?.name
       : waitingFor.data.context.result;
+    // A player can share a planeswalker's name (Lord Windgrace), so say what a permanent is.
+    const permanentLabel = (target: AttackTarget) => target.type === "Player" ? ""
+      : t(target.type === "Planeswalker" ? "attackTargetPicker.planeswalkerTarget" : "attackTargetPicker.battleTarget", {
+          name: objects?.[target.data]?.name ?? t("gamePage.meld.permanent", { id: target.data }),
+        });
     return (
       <ChoiceModal
         title={name
           ? t("gamePage.meld.chooseAttackTargetFor", { name })
           : t("gamePage.meld.chooseAttackTarget")}
-        options={targets.map((target, index) => {
-          const label = target.type === "Player"
+        options={targets.map((target, index) => ({
+          id: String(index),
+          label: target.type === "Player"
             // A node, not a string, so a player's name is never read as mana symbols.
-            ? <>{seatLabel(target.data)}</>
-            : objects?.[target.data]?.name ?? t("gamePage.meld.permanent", { id: target.data });
-          return { id: String(index), label };
-        })}
+            ? <>{seatLabel(target.data, targets.map(permanentLabel))}</>
+            : permanentLabel(target),
+        }))}
         onChoose={(id) => {
           const target = targets[Number.parseInt(id, 10)];
           if (!target) return;

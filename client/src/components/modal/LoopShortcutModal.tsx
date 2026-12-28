@@ -183,25 +183,30 @@ function sameAllocation(a: AmountAssignment[], b: AmountAssignment[]): boolean {
 
 /**
  * CR 601.2c: the announcement subject a candidate names, read off the engine's own surfaces —
- * a player seat or an object. Player names and card names pass through unchanged. An object's
+ * a player seat or an object. A player whose name one of the objects shares (an AI playing
+ * Lord Windgrace) gets their seat added. An object's
  * `name` is card/engine pass-through and is rendered RAW, falling back to the published
  * `reference` because the binding declares `name` nullable (`client/src/i18n/README.md`).
  */
 function candidateLabel(
-  seatLabel: (seat: PlayerId) => string,
+  seatLabel: (seat: PlayerId, taken: readonly string[]) => string,
   candidates: InteractionChoice[],
   id: InteractionChoiceId,
 ): string {
-  const surfaces = candidates.find((c) => c.id === id)?.surfaces ?? [];
-  const player = surfaces.find(
+  const objectLabel = ({ surfaces }: InteractionChoice) => {
+    const object = surfaces.find(
+      (s): s is Extract<InteractionPresentationSurface, { type: "object" }> => s.type === "object",
+    );
+    return object && (object.data.name ?? object.data.reference);
+  };
+  const candidate = candidates.find((c) => c.id === id);
+  const player = candidate?.surfaces.find(
     (s): s is Extract<InteractionPresentationSurface, { type: "player" }> => s.type === "player",
   );
-  if (player) return seatLabel(player.data.seat);
-  const object = surfaces.find(
-    (s): s is Extract<InteractionPresentationSurface, { type: "object" }> => s.type === "object",
-  );
-  if (object) return object.data.name ?? object.data.reference;
-  return id;
+  if (player) {
+    return seatLabel(player.data.seat, candidates.map(objectLabel).filter((name) => name !== undefined));
+  }
+  return (candidate && objectLabel(candidate)) ?? id;
 }
 
 /** A `mayChoice` candidate's published discriminant (`take` / `decline`). The enum string itself
