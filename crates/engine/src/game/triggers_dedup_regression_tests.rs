@@ -3531,6 +3531,7 @@ fn order_triggers_event_context_ability_still_prompts_on_distinct_events() {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }),
             modal: None,
             mode_abilities: Vec::new(),

@@ -1,5 +1,5 @@
 Frozen v0.143.0 saves for restoring an accepted loop shortcut whose repetitions were still
-owed (CR 732.2c). The released engine took an accepted object-growth shortcut in two parts: the
+owed (CR 733.2c). The released engine took an accepted object-growth shortcut in two parts: the
 accept stored the growth in `pending_unbounded_materialization` and the accepted count in
 `pending_materialization_count`, and the next step boundary performed it.
 

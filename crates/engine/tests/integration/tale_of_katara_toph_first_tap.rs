@@ -551,7 +551,7 @@ struct ColdSnapBoard {
 /// P0 controls Tale of Katara and Toph and Shiva, Warden of Ice (transformed
 /// Jill, Shiva's Dominant) with two lore counters; P1 controls Ashaya, Soul of
 /// the Wild and holds Act of Aggression. P0's next precombat main adds the
-/// third lore counter (CR 714.3c) and chapter III triggers under P0 (CR 603.3a).
+/// third lore counter (CR 715.3c) and chapter III triggers under P0 (CR 603.3a).
 fn cold_snap_board() -> ColdSnapBoard {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -968,7 +968,7 @@ fn mana_tap_undo_withdraws_a_legacy_save_entry() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 733.1: a cancelled cast or activation is reversed with its taps.
+// CR 734.1: a cancelled cast or activation is reversed with its taps.
 // ---------------------------------------------------------------------------
 
 /// A summary of the tap history and pending triggers, for the cancel probes.
@@ -992,7 +992,7 @@ fn convoke_board() -> (GameScenario, ObjectId, Vec<ObjectId>) {
     (scenario, bears, spells)
 }
 
-/// CR 733.1 + CR 702.51a: cancelling a cast after a convoke tap reverses the
+/// CR 734.1 + CR 702.51a: cancelling a cast after a convoke tap reverses the
 /// whole cast, the tap included: the tap leaves the creature's tap history and
 /// triggers nothing. With `earlier_tap`, a real Twiddle tap before the cast
 /// stays the creature's first tap, so a later tap puts no counter (withdrawing
@@ -1070,7 +1070,7 @@ fn cancelled_convoke_cast_keeps_a_real_earlier_tap() {
     cancelled_convoke_cast(true);
 }
 
-/// CR 733.1 + CR 701.67a: cancelling a waterbend activation (Geyser Leaper)
+/// CR 734.1 + CR 701.67a: cancelling a waterbend activation (Geyser Leaper)
 /// after a creature was tapped to pay for it reverses the tap with the
 /// activation: no tap history and no trigger remain, so the creature's next tap
 /// is its first of the turn.

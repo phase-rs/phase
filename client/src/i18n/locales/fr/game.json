@@ -2312,6 +2312,62 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "choose": "Choisissez un coût",
+    "cast": {
+      "mana": "Utiliser le coût de mana",
+      "decline": "Refuser ce coût",
+      "base": "Utiliser le coût de {{cost}}",
+      "waive": "Lancer sans payer son coût de mana",
+      "other": "Utiliser le coût alternatif",
+      "energy": "Payer {{amount}} énergie",
+      "evidence": "Rassembler des preuves {{amount}}",
+      "life_one": "Payer {{count}} point de vie",
+      "life_few": "Payer {{count}} points de vie",
+      "life_many": "Payer {{count}} points de vie",
+      "life_other": "Payer {{count}} points de vie",
+      "color": {
+        "one": {
+          "White": "blanche",
+          "Blue": "bleue",
+          "Black": "noire",
+          "Red": "rouge",
+          "Green": "verte"
+        },
+        "two": {
+          "White": "blanches",
+          "Blue": "bleues",
+          "Black": "noires",
+          "Red": "rouges",
+          "Green": "vertes"
+        }
+      },
+      "you": {
+        "title": "Comment allez-vous lancer {{spell}} ?",
+        "one": "Exiler une carte {{color}} de votre main",
+        "oneLife_one": "Payer {{count}} point de vie et exiler une carte {{color}} de votre main",
+        "oneLife_few": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "oneLife_many": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "oneLife_other": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "two": "Exiler deux cartes {{color}} de votre main",
+        "twoLife_one": "Payer {{count}} point de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_few": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_many": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_other": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main"
+      },
+      "player": {
+        "title": "Comment faire lancer {{spell}} à {{player}} ?",
+        "one": "Exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_one": "Payer {{count}} point de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_few": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_many": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_other": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "two": "Exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_one": "Payer {{count}} point de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_few": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_many": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_other": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}"
+      }
+    },
     "offspring": {
       "question": "Payer le coût de progéniture de {{cost}} ?",
       "pay": "Payer la progéniture",

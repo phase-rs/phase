@@ -324,9 +324,9 @@ pub struct PerfCounterSnapshot {
     /// validator. This is the one acceptance not proven to preserve the team
     /// requirement maximum.
     pub block_last_resort_offer_accepted: u64,
-    /// CR 732.2a: plays and answers the play trace recorded at an outermost action boundary.
+    /// CR 733.2a: plays and answers the play trace recorded at an outermost action boundary.
     pub play_trace_actions_recorded: u64,
-    /// CR 732.2a: replays the confirmer drove to decide a named span.
+    /// CR 733.2a: replays the confirmer drove to decide a named span.
     pub period_confirm_replays: u64,
 }
 
@@ -777,14 +777,14 @@ impl PlayTraceCounters {
     }
 }
 
-/// Test-only counters for the CR 733.1 cast-undo record
+/// Test-only counters for the CR 734.1 cast-undo record
 /// (`engine_casting::record_spell_cast_undo`): the changed-member values it
 /// builds and what they serialize. Kept out of [`PerfCounterSnapshot`], whose
 /// serialized field set powers the AI performance baseline.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CastUndoRecordCounters {
-    /// CR 733.1: changed-member cast-undo values built by `record_spell_cast_undo` (two per recorded step).
+    /// CR 734.1: changed-member cast-undo values built by `record_spell_cast_undo` (two per recorded step).
     pub values: u64,
     /// Game objects serialized into those values.
     pub objects: u64,
@@ -2451,7 +2451,7 @@ fn with_cast_undo_record(f: impl FnOnce(&mut CastUndoRecordCounters)) {
     });
 }
 
-/// CR 733.1: one changed-member cast-undo value holding `objects` game objects,
+/// CR 734.1: one changed-member cast-undo value holding `objects` game objects,
 /// `deck_pool_entries` deck pools and `journal_entries` journal entries.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize, journal_entries: usize) {
@@ -2463,13 +2463,13 @@ pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize, journal_
     });
 }
 
-/// CR 733.1: one recorded step also computed over the complete states.
+/// CR 734.1: one recorded step also computed over the complete states.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_reference_check() {
     with_cast_undo_record(|c| c.reference_checks += 1);
 }
 
-/// CR 733.1: one reference-checked step that folded a cast-start boundary.
+/// CR 734.1: one reference-checked step that folded a cast-start boundary.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_cast_start_reference_check() {
     with_cast_undo_record(|c| c.cast_start_reference_checks += 1);
@@ -2487,7 +2487,7 @@ pub fn record_cast_start_bytes(bytes: usize) {
     with_cast_undo_record(|c| c.cast_start_bytes += bytes as u64);
 }
 
-/// CR 733.1: one cast-start boundary also built from the complete states.
+/// CR 734.1: one cast-start boundary also built from the complete states.
 #[cfg(feature = "test-support")]
 pub fn record_cast_start_boundary_check() {
     with_cast_undo_record(|c| c.cast_start_boundary_checks += 1);

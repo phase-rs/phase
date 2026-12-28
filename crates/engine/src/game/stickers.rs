@@ -162,7 +162,7 @@ pub fn rebuild_public_zone_stickers(obj: &mut GameObject) {
 
 /// CR 702.33h + CR 123.6b + CR 123.7: a sticker put on a spell modifies the
 /// spell as it is. A spell carries state fixed as it was cast — its prototype
-/// form (CR 718.3b) and cast-bound effects such as Cavern of Souls' "that
+/// form (CR 719.3b) and cast-bound effects such as Cavern of Souls' "that
 /// spell can't be countered" — that no printed baseline records, so the spell
 /// is never reverted: only the new sticker's name words and abilities are
 /// added. Its P/T sticker is applied by the ordered layer pass (CR 613.4b).
@@ -215,7 +215,7 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
     }
 }
 
-/// CR 718.3b: an object's own P/T baseline, which a P/T sticker's layer-7b
+/// CR 719.3b: an object's own P/T baseline, which a P/T sticker's layer-7b
 /// setter writes over — its prototype values for a prototyped spell, else its
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
@@ -763,7 +763,11 @@ fn insert_name_sticker_words(words: &mut Vec<String>, text: &str, position: u8) 
     }
 }
 
-fn apply_ability_stickers(obj: &mut GameObject) {
+/// CR 123.5 + CR 123.7: apply every ability sticker the object retains,
+/// granting its keywords, abilities, triggers, replacements and static
+/// definitions. Shared by the public-zone rebuild and the Layer-6 remote
+/// baseline reset so retained stickers outlive a pass that touches the object.
+pub(crate) fn apply_ability_stickers(obj: &mut GameObject) {
     let texts: Vec<String> = obj
         .stickers
         .iter()

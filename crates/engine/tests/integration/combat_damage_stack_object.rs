@@ -454,7 +454,7 @@ fn the_resolution_fence_captures_a_combat_damage_entry() {
 /// Calls `is_priority_yielded` directly, which has no conjunct on the stack
 /// entry's controller.
 /// The predicate reads the yields of the window seat's authorized submitter
-/// (CR 723.5), and this board has no controlled turn, so P0's own yield applies.
+/// (CR 724.5), and this board has no controlled turn, so P0's own yield applies.
 /// The session gate, by contrast, short-circuits on `top.controller != player`,
 /// which would make this row decided by the entry's seat. The two entries below
 /// differ only in kind.

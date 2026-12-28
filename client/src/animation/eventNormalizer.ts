@@ -55,12 +55,13 @@ const NON_VISUAL_EVENTS = new Set([
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
+  "EmblemCreated",
   "StackResolved",
   // CR 701.17a: the paired ZoneChanged already animates the card leaving the
   // library — same reason CombatDamageDealtToPlayer is non-visual beside
   // DamageDealt. Without this a Mill 5 queues five extra empty steps.
   "Milled",
-  // CR 714.2: same class as StackResolved — the chapter ability's own effects
+  // CR 715.2: same class as StackResolved — the chapter ability's own effects
   // are what the player sees; this event exists for meta-triggers.
   "SagaChapterAbilityResolved",
   // CR 603.2: bookkeeping for observer triggers, same class as
@@ -90,6 +91,9 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
+  // The attachment moves on the board once the update commits (AttachLayer).
+  "Attached",
+  "Unattached",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */

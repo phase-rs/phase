@@ -223,6 +223,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                   onLoad={tileFace.onLoad}
                   onError={() => advanceFailedSource?.(artSrc)}
                   className="absolute inset-0 w-full h-full object-cover"
+                  data-permanent-art={tileFace.painted && !tileFace.hidePicture ? "" : undefined}
                   style={tileFace.hidePicture ? { opacity: 0 } : undefined}
                 />
               )}
@@ -238,7 +239,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
               <div className="absolute top-0.5 right-0.5 z-[60] flex flex-col items-end gap-0.5">
                 {counters.map((row) => {
                   const type = row.counter;
-                  // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+                  // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
                   // counter unboundedly — render ∞ instead of the (still-finite) real count.
                   const unbounded = isUnbounded(row);
                   return (

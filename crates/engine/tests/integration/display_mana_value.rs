@@ -214,7 +214,7 @@ fn x_spell_publishes_its_chosen_x_only_on_the_stack() {
     assert_eq!(published(&runner, Some(P0), spring), Some(2));
 }
 
-/// CR 202.3b + CR 712.8e: a transformed Delver of Secrets shows Insectile Aberration, which
+/// CR 202.3b + CR 712.6d: a transformed Delver of Secrets shows Insectile Aberration, which
 /// has no mana cost, yet its mana value is its front face's {U}, for its controller and its
 /// opponent alike. Delver is under P1 because its upkeep trigger fires only on P1's own turn
 /// and the phase transition is what fires it.

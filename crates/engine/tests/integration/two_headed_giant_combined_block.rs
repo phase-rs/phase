@@ -4727,7 +4727,7 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
     }
 }
 
-/// CR 733.1 + CR 805.10d (F3): the pre-first-declaration backup is server
+/// CR 734.1 + CR 805.10d (F3): the pre-first-declaration backup is server
 /// execution authority (rewind history for a tax-decline reopen), not viewer
 /// state. P2 commits UNTAXED (the snapshot goes live), P3 declares TAXED;
 /// at P3's tax prompt the canonical state carries the backup, trusted
@@ -4828,14 +4828,14 @@ fn block_declaration_backup_round_trips_persistence_but_not_viewer_projections()
     );
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d (F1 witness): a tax-decline reopen
+/// CR 509.1d + CR 734.1 + CR 805.10d (F1 witness): a tax-decline reopen
 /// cancels the staged payments instead of refunding them — including a
 /// payment that sacrificed its own source. Trailblazer (menace) +
 /// attacking Archangel (block tax {1}); P2 holds a Bear plus a Treasure as
 /// its ONLY mana, P3 a Bear and a land. P2 blocks and auto-pays from the
 /// Treasure (provisional: the token survives on the canonical base); P3
 /// proposes and declines. Nothing tax-free can advance P3, so the split
-/// voids with the Treasure restored (CR 733.1: payments canceled) and P2
+/// voids with the Treasure restored (CR 734.1: payments canceled) and P2
 /// re-prompted — then both pay and finish. Pre-fix the reopen restored
 /// pools/taps but the sacrificed Treasure stayed in the graveyard.
 #[test]
@@ -5013,7 +5013,7 @@ fn tax_reopen_restores_sacrificed_treasure() {
     assert_eq!(
         runner.state().objects[&treasure].zone,
         Zone::Battlefield,
-        "CR 733.1: the voided payment restores the sacrificed Treasure"
+        "CR 734.1: the voided payment restores the sacrificed Treasure"
     );
     assert!(
         !runner.state().objects[&treasure].tapped,
@@ -5201,7 +5201,7 @@ fn split_decline_with_tax_free_advance_continues_without_void() {
     );
 }
 
-/// CR 509.1d + CR 733.1 (F1/B2): an accept the payer cannot fund rejects the
+/// CR 509.1d + CR 734.1 (F1/B2): an accept the payer cannot fund rejects the
 /// ENTRY and keeps the staged split. P2 stages (Bear + land); P3 (Bear +
 /// land, tapped after P2 staged so the deferral still grants) proposes,
 /// then accepts: the payment fails, the descriptor (with P2's staged
@@ -5321,7 +5321,7 @@ fn unpayable_accept_rejects_the_entry_and_keeps_the_staged_split() {
     );
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d + CR 810.8 (F1/B8): lethal mana spent
+/// CR 509.1d + CR 734.1 + CR 805.10d + CR 810.8 (F1/B8): lethal mana spent
 /// mid-split converges at settle instead of stranding it. 2HG shares life
 /// per team, so a payer cannot be eliminated alone by damage — the team
 /// total decides — and a mid-split lethal payment ends the game: team B at
@@ -5438,7 +5438,7 @@ fn lethal_mana_source_team_loss_converges_at_split_settle() {
     );
 }
 
-/// CR 104.3a + CR 800.4a + CR 733.1 + CR 810.8b (F1): a concession
+/// CR 104.3a + CR 800.4a + CR 734.1 + CR 810.8b (F1): a concession
 /// mid-split voids the staged split and converges instead of stranding it.
 /// CR 810.8b takes the conceder's whole team with them, so in two-team 2HG
 /// any mid-split concession ends the game — there is no surviving defender
@@ -5701,7 +5701,7 @@ fn duel_taxed_block_and_attack_decline_never_stage() {
     }
 }
 
-/// CR 509.1d + CR 733.1 (F1): a live split descriptor round-trips trusted
+/// CR 509.1d + CR 734.1 (F1): a live split descriptor round-trips trusted
 /// persistence and resumes. P2 stages; the wire carries the v2 descriptor,
 /// restore keeps it with its transcript, the restored game answers P3's
 /// prompt through the split to completion, and projections omit the
@@ -7323,7 +7323,7 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
     drive_damage_and_assert_life_delta(&mut runner, P2, 6);
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d (F1 staged-split inheritance): the
+/// CR 509.1d + CR 734.1 + CR 805.10d (F1 staged-split inheritance): the
 /// witness board driven through an explicit staged split — P2 first flickers
 /// Predator with a printed Cloudshift so two real Spawn tokens enter through
 /// the printed ETB, then P2's accept stages via `begin_block_split` (live

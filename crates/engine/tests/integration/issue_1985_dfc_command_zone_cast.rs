@@ -1,5 +1,5 @@
 //! Regression (issue #1985): Modal DFC commanders must offer a cast-time face
-//! choice when cast from the command zone (CR 712.11b + CR 903.8).
+//! choice when cast from the command zone (CR 712.8b + CR 903.8).
 
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;

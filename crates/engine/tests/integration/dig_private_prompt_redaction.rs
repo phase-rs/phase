@@ -1369,7 +1369,7 @@ fn dig_choice_survives_projection_and_json_round_trip() {
     }
 }
 
-/// H4 (hostile): CR 723.4 + CR 723.5 — while P1 controls P0's turn, P1's view
+/// H4 (hostile): CR 724.4 + CR 724.5 — while P1 controls P0's turn, P1's view
 /// of P0's prompt is byte-identical to P0's (real ids); without the latch P1
 /// is redacted (the control is R1's own assertion).
 #[test]
@@ -1395,7 +1395,7 @@ fn turn_controller_sees_chooser_prompt_unredacted() {
     let p1_view = filter_state_for_viewer(pause.runner.state(), P1);
     assert_eq!(
         p1_view.waiting_for, p0_view.waiting_for,
-        "CR 723.4: information visible to the controlled player is visible \
+        "CR 724.4: information visible to the controlled player is visible \
          to the controller"
     );
     match &p1_view.waiting_for {

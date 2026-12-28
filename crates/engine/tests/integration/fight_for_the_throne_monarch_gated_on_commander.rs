@@ -98,7 +98,7 @@ fn resolve_fight_for_the_throne(stage_commander: impl FnOnce(&mut GameScenario))
 
 /// POSITIVE — CR 903.3 + CR 903.3d: P0 owns and controls a commander on the
 /// battlefield, so the intervening-`if` holds and the delayed trigger grants the
-/// monarch designation (CR 725.1).
+/// monarch designation (CR 726.1).
 ///
 /// This is the reachability proof for the whole file: it shows the delayed
 /// trigger fires, its gate is evaluated, and a passing gate still produces the
@@ -121,7 +121,7 @@ fn own_commander_on_battlefield_grants_the_monarch() {
     assert_eq!(
         result.monarch,
         Some(P0),
-        "CR 903.3d + CR 725.1: with an owned-and-controlled commander on the \
+        "CR 903.3d + CR 726.1: with an owned-and-controlled commander on the \
          battlefield the intervening-if holds, so P0 becomes the monarch"
     );
 }
