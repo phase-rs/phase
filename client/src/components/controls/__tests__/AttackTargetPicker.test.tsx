@@ -14,7 +14,8 @@ import {
   buildObjectMap,
   gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -217,10 +218,13 @@ describe("AttackTargetPicker", () => {
   it.each(["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"])(
     "renders %s literally for both player and card targets in Attack All",
     (name) => {
-      const state = makeState();
+      const attackers = ATTACKERS.map((id) =>
+        gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).withId(id).named("Goblin").build(),
+      );
       const walker = gameObjectFactory.planeswalker().onBattlefield().controlledBy(1).withId(201).named(name).build();
-      state.objects = { ...state.objects, [walker.id]: walker };
-      useGameStore.setState({ gameState: state });
+      setGameStoreForTest({
+        gameState: gameStateFactory.withPlayers(0, 1, 2).withObjects(...attackers, walker).build(),
+      });
       useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
       render(
         <AttackTargetPicker
@@ -267,9 +271,11 @@ describe("AttackTargetPicker", () => {
     );
 
     expect(screen.getByRole("button", { name: /Opp 2 \(Player — 37 life\)/ })).toBeInTheDocument();
+    const walkerLabel = screen.getByText("Jace (Planeswalker)");
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Jace"]]) });
     });
+    expect(screen.getByText("Jace (Planeswalker)")).toBe(walkerLabel);
     expect(screen.getByRole("button", { name: /Jace \(Player — 37 life\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Planeswalker\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Battle\)/ })).toBeInTheDocument();

@@ -174,6 +174,11 @@ describe("TurnStatusLine", () => {
 
     rerender(<TurnStatusLine compact />);
     expect(screen.getByRole("status").querySelector(".sr-only")?.textContent).toBe(`Waiting for ${name}`);
+
+    const announcedName = () => within(screen.getByRole("status")).getByText(name, { ignore: "[aria-hidden]" });
+    const original = announcedName();
+    rerender(<TurnStatusLine compact />);
+    expect(announcedName()).toBe(original);
   });
 
   it.each(LITERAL_NAMES)("renders %s literally in the waiting reason tooltip", (name) => {
