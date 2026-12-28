@@ -274,6 +274,8 @@ const FORMAT_SHAPES: Record<BuiltInGameFormat, DeckShape> = {
   ThreeHeadedGiant: "constructed",
   FourHeadedGiant: "constructed",
   Emperor: "constructed",
+  StarCommander: "commander",
+  EmperorCommander: "commander",
 };
 
 describe("fetchDeckFromUrl — format coverage", () => {

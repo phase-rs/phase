@@ -1589,10 +1589,24 @@ fn evaluate_star(
         reasons.push(summarize_cards(&copy_limit_label(limit), &over_limit, 6));
     }
 
-    // Star's mono-colour rule: the main deck and the sideboard together may
-    // show at most one colour. Unknown names are skipped — they are reported
-    // separately above, and an unresolvable spelling is not evidence of a
-    // second colour.
+    check_star_mono_color(db, request, unknown_cards, &mut reasons);
+
+    CompatibilityCheck {
+        compatible: reasons.is_empty(),
+        reasons,
+    }
+}
+
+fn check_star_mono_color(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    reasons: &mut Vec<String>,
+) {
+    // Star's mono-colour rule: the submitted deck (main deck, sideboard, and
+    // any commander slot) may show at most one colour. Unknown names are
+    // skipped — they are reported separately, and an unresolvable spelling is
+    // not evidence of a second colour.
     let mut resolved: Vec<(&str, Vec<&CardFace>)> = Vec::new();
     for name in construction_deck_cards(request) {
         if unknown_cards.contains(name) {
@@ -1627,11 +1641,27 @@ fn evaluate_star(
             6,
         ));
     }
+}
 
-    CompatibilityCheck {
-        compatible: reasons.is_empty(),
-        reasons,
-    }
+/// Evaluates a Star Commander deck: CR 903 Commander construction rules plus
+/// Star's mono-colour deck rule.
+fn evaluate_star_commander(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    format_rules: &FormatConfig,
+) -> CompatibilityCheck {
+    let mut check = evaluate_commander_with_format(
+        db,
+        request,
+        unknown_cards,
+        CommanderVariantRules::star_commander(),
+        format_rules,
+    );
+    let reasons_before = check.reasons.len();
+    check_star_mono_color(db, request, unknown_cards, &mut check.reasons);
+    check.compatible = check.compatible && check.reasons.len() == reasons_before;
+    check
 }
 
 // Called from BOTH `evaluate_selected_format`'s Archenemy arm (the full
@@ -1997,6 +2027,32 @@ impl CommanderVariantRules {
             eligible: is_commander_eligible,
             eligibility_error:
                 "Planechase Commander cards must be legendary creatures or explicitly allow being a commander",
+            skip_commander_legality: false,
+            enforce_card_legality: true,
+            partner_grant: None,
+        }
+    }
+
+    /// Star Commander decks are Commander decks (CR 903.3 / CR 903.5) with
+    /// Star's mono-colour constraint checked alongside.
+    fn star_commander() -> Self {
+        Self {
+            eligible: is_commander_eligible,
+            eligibility_error:
+                "Star Commander cards must be legendary creatures or explicitly allow being a commander",
+            skip_commander_legality: false,
+            enforce_card_legality: true,
+            partner_grant: None,
+        }
+    }
+
+    /// Emperor Commander decks are Commander decks (CR 903.3 / CR 903.5) with
+    /// CR 809 Emperor seating and asymmetric range of influence.
+    fn emperor_commander() -> Self {
+        Self {
+            eligible: is_commander_eligible,
+            eligibility_error:
+                "Emperor Commander cards must be legendary creatures or explicitly allow being a commander",
             skip_commander_legality: false,
             enforce_card_legality: true,
             partner_grant: None,
@@ -3372,6 +3428,33 @@ fn quick_archenemy_commander_check(
     }
 }
 
+/// Summary-path twin of [`evaluate_star_commander`]: runs the shared
+/// commander quick check first, then Star's mono-colour check.
+fn quick_star_commander_check(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    format_rules: &FormatConfig,
+) -> QuickCheckResult {
+    let check = quick_commander_check(
+        db,
+        request,
+        CommanderVariantRules::star_commander(),
+        format_rules,
+    );
+    if check.reason.is_some() {
+        return check;
+    }
+    let mut reasons = Vec::new();
+    check_star_mono_color(db, request, &check.unknown_cards, &mut reasons);
+    match reasons.into_iter().next() {
+        Some(reason) => QuickCheckResult {
+            reason: Some(reason),
+            unknown_cards: check.unknown_cards,
+        },
+        None => check,
+    }
+}
+
 /// Summary-path twin of [`evaluate_planechase_commander`]: the shared
 /// commander quick check first, then the CR 901.15a planar rules when a
 /// planar deck was submitted. A failing planar deck keeps the commander
@@ -3574,6 +3657,13 @@ fn evaluate_selected_format_summary(
         GameFormat::PlanechaseCommander => {
             quick_planechase_commander_check(db, request, &format_rules)
         }
+        GameFormat::StarCommander => quick_star_commander_check(db, request, &format_rules),
+        GameFormat::EmperorCommander => quick_commander_check(
+            db,
+            request,
+            CommanderVariantRules::emperor_commander(),
+            &format_rules,
+        ),
         GameFormat::Brawl | GameFormat::HistoricBrawl => {
             quick_brawl_check(db, request, &format.label(), &format_rules)
         }
@@ -4208,6 +4298,26 @@ fn evaluate_selected_format(
         // planar deck — see the matching arm in the quick-check dispatch.
         GameFormat::PlanechaseCommander => {
             let check = evaluate_planechase_commander(db, request, unknown_cards, &format_rules);
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
+        GameFormat::StarCommander => {
+            let check = evaluate_star_commander(db, request, unknown_cards, &format_rules);
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
+        GameFormat::EmperorCommander => {
+            let check = evaluate_commander_with_format(
+                db,
+                request,
+                unknown_cards,
+                CommanderVariantRules::emperor_commander(),
+                &format_rules,
+            );
             if !check.compatible {
                 reasons.extend(check.reasons);
             }
@@ -5600,7 +5710,9 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         GameFormat::Horde => is_commander_eligible(face),
         // CR 903.3's commander eligibility test applies unchanged —
         // planar doesn't change eligibility.
-        GameFormat::PlanechaseCommander => is_commander_eligible(face),
+        GameFormat::PlanechaseCommander
+        | GameFormat::StarCommander
+        | GameFormat::EmperorCommander => is_commander_eligible(face),
         // Formats without a commander designation: nothing can be designated.
         GameFormat::Standard
         | GameFormat::Pioneer

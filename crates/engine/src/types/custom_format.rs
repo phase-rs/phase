@@ -230,6 +230,8 @@ impl CommanderEligibilityRule {
             // CR 903.3's commander eligibility test applies unchanged —
             // planar doesn't change eligibility.
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::DuelCommander
             | GameFormat::PauperCommander
             | GameFormat::CommanderDraft => Ok(Some(Self::Standard)),

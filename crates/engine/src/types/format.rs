@@ -240,6 +240,18 @@ pub enum GameFormat {
     /// game, not when every opponent has. Decks are mono-colour, enforced
     /// by the Star deck validator.
     Star,
+    /// Star Commander: Commander (CR 903: 100-card singleton, command zone,
+    /// 21 commander damage, 40 starting life, Commander card pool and ban
+    /// list) composed with Star's 5–6 seat ring, enemy win condition, and
+    /// mono-colour deck rule. Range of influence stays unlimited.
+    StarCommander,
+    /// Emperor Commander: Emperor (CR 809: two teams of three on individual
+    /// turns with unshared resources, asymmetric range of influence 1/2,
+    /// adjacent-only attacks, random starting emperor, and team win/loss
+    /// tied to the emperor) composed with Commander (CR 903: 100-card
+    /// singleton, command zone, 21 commander damage, 40 starting life per
+    /// seat, Commander card pool and ban list).
+    EmperorCommander,
     /// An engine-validated custom format. Resolves via
     /// `FormatConfig.custom_rules` (see `types::custom_format`) — a bare
     /// `GameFormat::Custom(id)` alone cannot fully answer several of this
@@ -307,6 +319,8 @@ impl std::str::FromStr for GameFormat {
             "FreeformCommander" => Ok(GameFormat::FreeformCommander),
             "Dandan" => Ok(GameFormat::Dandan),
             "Star" => Ok(GameFormat::Star),
+            "StarCommander" => Ok(GameFormat::StarCommander),
+            "EmperorCommander" => Ok(GameFormat::EmperorCommander),
             other => Err(GameFormatParseError(format!(
                 "unknown GameFormat: {other:?}"
             ))),
@@ -352,6 +366,8 @@ impl std::fmt::Display for GameFormat {
             GameFormat::FreeformCommander => write!(f, "FreeformCommander"),
             GameFormat::Dandan => write!(f, "Dandan"),
             GameFormat::Star => write!(f, "Star"),
+            GameFormat::StarCommander => write!(f, "StarCommander"),
+            GameFormat::EmperorCommander => write!(f, "EmperorCommander"),
         }
     }
 }
@@ -2608,6 +2624,12 @@ impl GameFormat {
             GameFormat::PlanechaseCommander => {
                 CardPool::LegalityTable(LegalityFormat::Commander)
             }
+            // Star Commander decks are Commander decks — same card pool and
+            // ban list, plus Star's mono-colour rule.
+            GameFormat::StarCommander => CardPool::LegalityTable(LegalityFormat::Commander),
+            // Emperor Commander decks are Commander decks — same card pool
+            // and ban list, no separate table.
+            GameFormat::EmperorCommander => CardPool::LegalityTable(LegalityFormat::Commander),
             GameFormat::Pioneer => CardPool::LegalityTable(LegalityFormat::Pioneer),
             GameFormat::Modern => CardPool::LegalityTable(LegalityFormat::Modern),
             GameFormat::Premodern => CardPool::LegalityTable(LegalityFormat::Premodern),
@@ -2696,6 +2718,8 @@ impl GameFormat {
             GameFormat::TwoHeadedGiantCommander
                 | GameFormat::ArchenemyCommander
                 | GameFormat::PlanechaseCommander
+                | GameFormat::StarCommander
+                | GameFormat::EmperorCommander
         ) {
             return Some(LegalityFormat::Commander);
         }
@@ -2731,6 +2755,8 @@ impl GameFormat {
             // CR 903.3 + CR 702.124: same for Planechase Commander decks
             // (planar doesn't change pairing).
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::DuelCommander
             | GameFormat::PauperCommander
             | GameFormat::CommanderDraft
@@ -2817,6 +2843,8 @@ impl GameFormat {
             | GameFormat::ArchenemyCommander
             // CR 903.5f via the shared commander validator: no sideboard.
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::PauperCommander
             | GameFormat::DuelCommander
             | GameFormat::Oathbreaker
@@ -2903,6 +2931,8 @@ impl GameFormat {
             | GameFormat::ArchenemyCommander
             // CR 903.5b: Planechase Commander decks are Commander singleton decks.
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::PauperCommander
             | GameFormat::DuelCommander
             | GameFormat::TinyLeaders
@@ -3010,6 +3040,8 @@ impl GameFormat {
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Momir
             | GameFormat::Dandan
             | GameFormat::Star
@@ -3042,6 +3074,8 @@ impl GameFormat {
             | GameFormat::ArchenemyCommander
             // CR 903.5a: exactly 100, INCLUDING the commander.
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::DuelCommander
             | GameFormat::PauperCommander
             | GameFormat::CommanderDraft
@@ -3130,6 +3164,10 @@ impl GameFormat {
             // fixes four seats), so this duel-only override is unreachable —
             // the free first mulligan arrives via CR 103.5c's 3+-seat rule.
             | GameFormat::TwoHeadedGiantCommander
+            // Star Commander (5–6 seats) and Emperor Commander (6 seats) never
+            // seat a duel; free first mulligan arrives via CR 103.5c's 3+-seat rule.
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3231,6 +3269,8 @@ impl GameFormat {
             | GameFormat::Brawl
             | GameFormat::HistoricBrawl
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::FreeformCommander
             // CR 903.13g: Commander Draft games follow the same rules as
             // Commander games, so CR 903.10a's commander-damage SBA applies.
@@ -3320,6 +3360,8 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::DuelCommander
             | GameFormat::PauperCommander
             | GameFormat::Brawl
@@ -3424,6 +3466,8 @@ impl GameFormat {
             | GameFormat::Horde
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Star => DeckSupply::PlayerBuilt,
             // No custom-format use case for an engine-supplied deck exists
             // today — a real one would need its own design, analogous to
@@ -3499,7 +3543,9 @@ impl GameFormat {
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
-            | GameFormat::Star => false,
+            | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander => false,
             // Exhaustive rather than `matches!`, matching `deck_supply`'s
             // style: a future built-in that grants its own deck_loading.rs
             // auxiliary component must force a deliberate `true`/`false` choice
@@ -3547,6 +3593,8 @@ impl GameFormat {
             | GameFormat::FreeformCommander
             | GameFormat::Horde
             | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Custom(_) => SharedZones::NONE,
         }
     }
@@ -3589,6 +3637,8 @@ impl GameFormat {
             | GameFormat::FreeformCommander
             | GameFormat::Horde
             | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Custom(_) => DealOrder::PlayerByPlayer,
         }
     }
@@ -3634,6 +3684,8 @@ impl GameFormat {
             | GameFormat::FreeformCommander
             | GameFormat::Horde
             | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Custom(_) => FreeRevealMulligan::Unavailable,
         }
     }
@@ -3676,6 +3728,8 @@ impl GameFormat {
             | GameFormat::FreeformCommander
             | GameFormat::Horde
             | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Custom(_) => EntryOwnership::OwnerKept,
         }
     }
@@ -3718,6 +3772,8 @@ impl GameFormat {
             | GameFormat::FreeformCommander
             | GameFormat::Horde
             | GameFormat::Star
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Custom(_) => OpeningHandEquivalence::Distinguishable,
         }
     }
@@ -3732,7 +3788,7 @@ impl GameFormat {
             GameFormat::Horde => MatchType::Bo1,
             // Star is best of one: a single multiplayer game, no sideboarding
             // between games.
-            GameFormat::Star => MatchType::Bo1,
+            GameFormat::Star | GameFormat::StarCommander => MatchType::Bo1,
             GameFormat::Standard
             | GameFormat::Limited
             | GameFormat::Commander
@@ -3758,6 +3814,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3772,8 +3829,8 @@ impl GameFormat {
     /// [`WinRule::Standard`] (CR 104.2a) for every format except Star.
     pub fn win_rule(self) -> WinRule {
         match self {
-            GameFormat::Star => WinRule::StarEnemies,
-            GameFormat::Emperor => WinRule::Emperor,
+            GameFormat::Star | GameFormat::StarCommander => WinRule::StarEnemies,
+            GameFormat::Emperor | GameFormat::EmperorCommander => WinRule::Emperor,
             GameFormat::Standard
             | GameFormat::Limited
             | GameFormat::Commander
@@ -3854,6 +3911,8 @@ impl GameFormat {
             GameFormat::FreeformCommander => Cow::Borrowed("Freeform Commander"),
             GameFormat::Dandan => Cow::Borrowed("Dand\u{e2}n"),
             GameFormat::Star => Cow::Borrowed("Star"),
+            GameFormat::StarCommander => Cow::Borrowed("Star Commander"),
+            GameFormat::EmperorCommander => Cow::Borrowed("Emperor Commander"),
             GameFormat::Custom(id) => custom_format_registry()
                 .into_iter()
                 .find(|def| def.rules.id == id)
@@ -4008,6 +4067,26 @@ impl GameFormat {
                 legality_key: GameFormat::PlanechaseCommander.legality_key(),
                 companion_slot: FormatConfig::planechase_commander().companion_slot(),
                 default_config: FormatConfig::planechase_commander(),
+            },
+            FormatMetadata {
+                format: GameFormat::StarCommander,
+                label: "Star Commander",
+                short_label: "STC",
+                description: "5–6 player mono-color Commander on the color wheel",
+                group: FormatGroup::Commander,
+                legality_key: GameFormat::StarCommander.legality_key(),
+                companion_slot: FormatConfig::star_commander().companion_slot(),
+                default_config: FormatConfig::star_commander(),
+            },
+            FormatMetadata {
+                format: GameFormat::EmperorCommander,
+                label: "Emperor Commander",
+                short_label: "EMC",
+                description: "6 player 3v3 Commander protecting your emperor",
+                group: FormatGroup::Commander,
+                legality_key: GameFormat::EmperorCommander.legality_key(),
+                companion_slot: FormatConfig::emperor_commander().companion_slot(),
+                default_config: FormatConfig::emperor_commander(),
             },
             FormatMetadata {
                 format: GameFormat::DuelCommander,
@@ -4390,9 +4469,9 @@ impl FormatConfig {
                 team_count: 2,
                 turn_structure: TurnStructure::SharedTeamTurns,
             },
-            // CR 809.1 + CR 809.2 + CR 809.7: Emperor — two teams of three on
-            // individual turns with unshared resources.
-            GameFormat::Emperor => FormatTopology::FixedTeams {
+            // CR 809.1 + CR 809.2 + CR 809.7: Emperor and Emperor Commander —
+            // two teams of three on individual turns with unshared resources.
+            GameFormat::Emperor | GameFormat::EmperorCommander => FormatTopology::FixedTeams {
                 team_size: 3,
                 team_count: 2,
                 turn_structure: TurnStructure::IndividualTurns,
@@ -4440,7 +4519,7 @@ impl FormatConfig {
     pub fn starting_life_for_seat(&self) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats => self.starting_life,
-            FormatTopology::FixedTeams { .. } if self.format == GameFormat::Emperor => {
+            FormatTopology::FixedTeams { .. } if self.format.win_rule() == WinRule::Emperor => {
                 // CR 809.7: Emperor players do not share life totals; each seat
                 // begins at the full starting life total.
                 self.starting_life
@@ -4457,7 +4536,7 @@ impl FormatConfig {
     pub fn starting_life_for_player(&self, player: PlayerId, player_count: usize) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats => self.starting_life,
-            FormatTopology::FixedTeams { .. } if self.format == GameFormat::Emperor => {
+            FormatTopology::FixedTeams { .. } if self.format.win_rule() == WinRule::Emperor => {
                 // CR 809.7: Emperor players do not share life totals; each seat
                 // begins at the full starting life total.
                 self.starting_life
@@ -5379,6 +5458,71 @@ impl FormatConfig {
         }
     }
 
+    /// Star Commander: Commander (CR 903: 100-card singleton, command zone,
+    /// 21 commander damage, 40 starting life) composed with Star's 5–6 seat
+    /// ring, enemy win condition, and mono-colour deck rule. Range of
+    /// influence stays unlimited (`None`).
+    pub fn star_commander() -> Self {
+        FormatConfig {
+            format: GameFormat::StarCommander,
+            starting_life: 40,
+            min_players: 5,
+            max_players: 6,
+            deck_size: DeckSizeRule::Exactly(100),
+            singleton: true,
+            command_zone: true,
+            commander_damage_threshold: Some(21),
+            poison_counter_threshold: GameFormat::StarCommander.default_poison_counter_threshold(),
+            range_of_influence: None,
+            team_based: false,
+            archenemy_player: None,
+            uses_commander: true,
+            sideboard_policy: GameFormat::StarCommander.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::StarCommander.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
+    /// Emperor Commander: Emperor (CR 809: 6 players, two teams of 3 with
+    /// emperors at seats `1` and `4`, unshared resources, asymmetric range of
+    /// influence 1/2) composed with Commander (CR 903: 100-card singleton,
+    /// command zone, 21 commander damage, 40 unshared starting life per seat).
+    pub fn emperor_commander() -> Self {
+        let mut player_overrides = std::collections::BTreeMap::new();
+        player_overrides.insert(PlayerId(1), 2);
+        player_overrides.insert(PlayerId(4), 2);
+        FormatConfig {
+            format: GameFormat::EmperorCommander,
+            starting_life: 40,
+            min_players: 6,
+            max_players: 6,
+            deck_size: DeckSizeRule::Exactly(100),
+            singleton: true,
+            command_zone: true,
+            commander_damage_threshold: Some(21),
+            poison_counter_threshold: GameFormat::EmperorCommander
+                .default_poison_counter_threshold(),
+            range_of_influence: Some(Box::new(RangeOfInfluenceConfig {
+                default_range: 1,
+                player_overrides,
+            })),
+            team_based: false,
+            archenemy_player: None,
+            uses_commander: true,
+            sideboard_policy: GameFormat::EmperorCommander.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::EmperorCommander.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
     /// Limited: 40-card minimum, 20 starting life, 2-player, no singleton,
     /// no command zone. Used by all Draft variants.
     pub fn limited() -> Self {
@@ -5943,6 +6087,8 @@ impl FormatConfig {
             GameFormat::ThreeHeadedGiant => Self::three_headed_giant(),
             GameFormat::FourHeadedGiant => Self::four_headed_giant(),
             GameFormat::Emperor => Self::emperor(),
+            GameFormat::StarCommander => Self::star_commander(),
+            GameFormat::EmperorCommander => Self::emperor_commander(),
             GameFormat::TwoHeadedGiantCommander => Self::two_headed_giant_commander(),
             GameFormat::Archenemy => Self::archenemy(),
             GameFormat::ArchenemyCommander => Self::archenemy_commander(),
@@ -7496,6 +7642,8 @@ mod tests {
                 GameFormat::TwoHeadedGiantCommander,
                 GameFormat::ArchenemyCommander,
                 GameFormat::PlanechaseCommander,
+                GameFormat::StarCommander,
+                GameFormat::EmperorCommander,
             ],
             "evaluate_brawl" => vec![GameFormat::Brawl, GameFormat::HistoricBrawl],
             "evaluate_tiny_leaders" => vec![GameFormat::TinyLeaders],
@@ -8296,7 +8444,9 @@ mod tests {
                     vec![
                         GameFormat::ArchenemyCommander,
                         GameFormat::Commander,
+                        GameFormat::EmperorCommander,
                         GameFormat::PlanechaseCommander,
+                        GameFormat::StarCommander,
                         GameFormat::TwoHeadedGiantCommander
                     ],
                     "only Commander and its composed variants may share the Commander table"
@@ -8346,6 +8496,77 @@ mod tests {
     /// Ok(false)`), a genuine second authority on the same claim rather than
     /// a restatement of the per-count curve.
     #[test]
+    fn star_commander_and_emperor_commander_axes_and_life() {
+        use std::str::FromStr;
+        let star_cmd = FormatConfig::star_commander();
+        assert_eq!(star_cmd.format, GameFormat::StarCommander);
+        assert_eq!(star_cmd.starting_life, 40);
+        assert_eq!((star_cmd.min_players, star_cmd.max_players), (5, 6));
+        assert_eq!(star_cmd.deck_size, DeckSizeRule::Exactly(100));
+        assert!(star_cmd.singleton);
+        assert!(star_cmd.command_zone);
+        assert!(star_cmd.uses_commander);
+        assert_eq!(star_cmd.commander_damage_threshold, Some(21));
+        assert_eq!(star_cmd.poison_counter_threshold, Some(10));
+        assert!(star_cmd.range_of_influence.is_none());
+        assert!(!star_cmd.team_based);
+        assert_eq!(star_cmd.format.win_rule(), WinRule::StarEnemies);
+        assert_eq!(star_cmd.format.best_of_three_ceiling(), MatchType::Bo1);
+        assert_eq!(
+            GameFormat::from_str("StarCommander").unwrap(),
+            GameFormat::StarCommander
+        );
+        assert_eq!(GameFormat::StarCommander.to_string(), "StarCommander");
+        assert_eq!(
+            FormatConfig::for_format(GameFormat::StarCommander).unwrap(),
+            star_cmd
+        );
+        for seat in 0u8..6 {
+            assert_eq!(star_cmd.starting_life_for_player(PlayerId(seat), 6), 40);
+        }
+        let star_roundtrip: FormatConfig =
+            serde_json::from_str(&serde_json::to_string(&star_cmd).unwrap()).unwrap();
+        assert_eq!(star_roundtrip, star_cmd);
+
+        let emp_cmd = FormatConfig::emperor_commander();
+        assert_eq!(emp_cmd.format, GameFormat::EmperorCommander);
+        assert_eq!(emp_cmd.starting_life, 40);
+        assert_eq!((emp_cmd.min_players, emp_cmd.max_players), (6, 6));
+        assert_eq!(emp_cmd.deck_size, DeckSizeRule::Exactly(100));
+        assert!(emp_cmd.singleton);
+        assert!(emp_cmd.command_zone);
+        assert!(emp_cmd.uses_commander);
+        assert_eq!(emp_cmd.commander_damage_threshold, Some(21));
+        assert_eq!(emp_cmd.poison_counter_threshold, Some(10));
+        assert!(!emp_cmd.team_based);
+        assert_eq!(emp_cmd.format.win_rule(), WinRule::Emperor);
+        assert_eq!(emp_cmd.format.best_of_three_ceiling(), MatchType::Bo3);
+        let roi = emp_cmd
+            .range_of_influence
+            .as_ref()
+            .expect("Emperor Commander has asymmetric ROI");
+        assert_eq!(roi.default_range, 1);
+        assert_eq!(roi.player_overrides.get(&PlayerId(1)), Some(&2));
+        assert_eq!(roi.player_overrides.get(&PlayerId(4)), Some(&2));
+        assert_eq!(emp_cmd.starting_life_for_seat(), 40);
+        for seat in 0u8..6 {
+            assert_eq!(emp_cmd.starting_life_for_player(PlayerId(seat), 6), 40);
+        }
+        assert_eq!(
+            GameFormat::from_str("EmperorCommander").unwrap(),
+            GameFormat::EmperorCommander
+        );
+        assert_eq!(GameFormat::EmperorCommander.to_string(), "EmperorCommander");
+        assert_eq!(
+            FormatConfig::for_format(GameFormat::EmperorCommander).unwrap(),
+            emp_cmd
+        );
+        let emp_roundtrip: FormatConfig =
+            serde_json::from_str(&serde_json::to_string(&emp_cmd).unwrap()).unwrap();
+        assert_eq!(emp_roundtrip, emp_cmd);
+    }
+
+    #[test]
     fn commander_pairing_admits_exactly_todays_counts() {
         use strum::IntoEnumIterator;
 
@@ -8354,6 +8575,8 @@ mod tests {
             GameFormat::TwoHeadedGiantCommander,
             GameFormat::ArchenemyCommander,
             GameFormat::PlanechaseCommander,
+            GameFormat::StarCommander,
+            GameFormat::EmperorCommander,
             GameFormat::PauperCommander,
             GameFormat::DuelCommander,
             GameFormat::CommanderDraft,
@@ -8611,16 +8834,25 @@ mod tests {
         let (deviating, stock_count) =
             splits(&all, GameFormat::best_of_three_ceiling, MatchType::Bo3);
         // Horde joins Dandan off the Bo3 stock: a fixed challenge deck with a
-        // Forbidden sideboard has nothing to sideboard between games. Star is
-        // best of one by its own rule.
+        // Forbidden sideboard has nothing to sideboard between games. Star and
+        // Star Commander are best of one by their own rule.
         assert_eq!(
             deviating,
-            vec![GameFormat::Horde, GameFormat::Dandan, GameFormat::Star]
+            vec![
+                GameFormat::Horde,
+                GameFormat::Dandan,
+                GameFormat::Star,
+                GameFormat::StarCommander,
+            ]
         );
         assert!(stock_count > 0);
         assert_eq!(GameFormat::Dandan.best_of_three_ceiling(), MatchType::Bo1);
         assert_eq!(GameFormat::Horde.best_of_three_ceiling(), MatchType::Bo1);
         assert_eq!(GameFormat::Star.best_of_three_ceiling(), MatchType::Bo1);
+        assert_eq!(
+            GameFormat::StarCommander.best_of_three_ceiling(),
+            MatchType::Bo1
+        );
     }
 
     /// The Horde deck picker renders `ChallengeDeck::registry()` directly, so a

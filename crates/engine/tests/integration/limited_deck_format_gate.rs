@@ -256,6 +256,8 @@ fn check_registration(
             | GameFormat::ArchenemyCommander
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Momir
             | GameFormat::Horde
             | GameFormat::CommanderDraft

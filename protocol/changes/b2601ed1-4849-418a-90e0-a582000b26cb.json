@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "lobby"
+  ],
+  "reason": "GameFormat gains StarCommander and EmperorCommander; lobby frames naming them hard-error on older builds"
+}

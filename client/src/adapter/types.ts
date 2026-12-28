@@ -193,7 +193,9 @@ export type BuiltInGameFormat =
   | "Star"
   | "ThreeHeadedGiant"
   | "FourHeadedGiant"
-  | "Emperor";
+  | "Emperor"
+  | "StarCommander"
+  | "EmperorCommander";
 
 /**
  * Wire form of `GameFormat::Custom(CustomFormatId)`.

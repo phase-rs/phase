@@ -232,6 +232,8 @@ fn format_strategy(format: GameFormat) -> Option<&'static [&'static str]> {
         GameFormat::TwoHeadedGiantCommander => &[TWO_HEADED_GIANT, COMMANDER],
         GameFormat::ArchenemyCommander => &[ARCHENEMY, COMMANDER],
         GameFormat::PlanechaseCommander => &[PLANECHASE, COMMANDER],
+        GameFormat::StarCommander => &[STAR, COMMANDER],
+        GameFormat::EmperorCommander => &[FREE_FOR_ALL, COMMANDER],
         GameFormat::Momir => &[MOMIR],
         GameFormat::Horde => &[HORDE],
         GameFormat::Star => &[STAR],

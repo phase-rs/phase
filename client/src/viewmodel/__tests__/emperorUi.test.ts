@@ -29,6 +29,16 @@ describe("Emperor UI helpers", () => {
     expect(isEmperorAllySeat(emperorState, 0, 3)).toBe(false);
     expect(isEmperorAllySeat(emperorState, 0, 0)).toBe(false);
 
+    const emperorCommanderState = {
+      format_config: { format: "EmperorCommander", team_based: false },
+      derived: { teammates: { 0: [1, 2], 1: [0, 2], 3: [4, 5] } },
+    } as unknown as GameState;
+    expect(isEmperorSeat(emperorCommanderState, 1)).toBe(true);
+    expect(isEmperorSeat(emperorCommanderState, 4)).toBe(true);
+    expect(isEmperorSeat(emperorCommanderState, 0)).toBe(false);
+    expect(isEmperorAllySeat(emperorCommanderState, 0, 1)).toBe(true);
+    expect(isEmperorAllySeat(emperorCommanderState, 0, 3)).toBe(false);
+
     const standardState = { format_config: { format: "Standard" }, derived: {} } as unknown as GameState;
     expect(isEmperorSeat(standardState, 1)).toBe(false);
     expect(isEmperorAllySeat(standardState, 0, 1)).toBe(false);

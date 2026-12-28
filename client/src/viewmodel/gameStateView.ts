@@ -177,7 +177,8 @@ export function isEmperorSeat(
   gameState: GameState | null,
   seat: PlayerId,
 ): boolean {
-  if (!gameState || gameState.format_config?.format !== "Emperor") return false;
+  const format = gameState?.format_config?.format;
+  if (format !== "Emperor" && format !== "EmperorCommander") return false;
   return seat % 3 === 1;
 }
 
@@ -191,7 +192,8 @@ export function isEmperorAllySeat(
   a: PlayerId,
   b: PlayerId,
 ): boolean {
-  if (!gameState || a === b || gameState.format_config?.format !== "Emperor") {
+  const format = gameState?.format_config?.format;
+  if (!gameState || a === b || (format !== "Emperor" && format !== "EmperorCommander")) {
     return false;
   }
   return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
