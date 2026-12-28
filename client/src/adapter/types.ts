@@ -6712,6 +6712,12 @@ export const AdapterErrorCode = {
    */
   ENGINE_OCCUPIED: "ENGINE_OCCUPIED",
   /**
+   * The engine refused to restore a save because an earlier version of the game
+   * wrote it and this one cannot continue it. The save itself is intact: keep
+   * it and its checkpoints, and show the player the engine's message.
+   */
+  RESTORE_INCOMPATIBLE: "RESTORE_INCOMPATIBLE",
+  /**
    * The engine's actor-authorization guards (`check_actor_authorization` /
    * priority checks, CR 117 priority / CR 500 turn structure) rejected the
    * action because the submitting seat is no longer the authorized submitter

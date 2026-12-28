@@ -29358,8 +29358,30 @@ enum LegacySpellPaidRecord {
     NeverPaid,
 }
 
+/// The opening of the code that starts every refusal of a save an earlier
+/// version of the game wrote and this one cannot continue.
+///
+/// Decode refusals pass through `serde`, which keeps only an error's text, so
+/// the code travels inside the message for them and for
+/// [`PersistedRestoreError`] alike.
+pub const INCOMPATIBLE_SAVE_REFUSAL_PREFIX: &str = "RESTORE_INCOMPATIBLE_";
+
+/// Whether a restore failed because the save is incompatible with this version,
+/// rather than because it is damaged or the engine could not restore it now.
+///
+/// The one classifier for that question: hosts ask it instead of reading the
+/// message. `refusal` may carry a host's own prefix ("Failed to restore
+/// GameState: ...").
+pub fn is_incompatible_save_refusal(refusal: &str) -> bool {
+    refusal.contains(INCOMPATIBLE_SAVE_REFUSAL_PREFIX)
+}
+
 /// A persisted state reached a priority window with unresolved resolution
 /// ownership and no exact engine-owned terminal repair.
+///
+/// A variant that refuses what an earlier version wrote starts its message with
+/// an [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`] code. Without one the client treats
+/// the failure as an unusable save, deletes it and starts a new game.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PersistedRestoreError {
     #[error("persisted state uses an unsupported format configuration: {0}")]
@@ -29386,7 +29408,7 @@ pub enum PersistedRestoreError {
     PrioritySettlementFailed(String),
     #[error("persisted per-player choice cannot be restored: {0}")]
     InvalidPerPlayerChoice(String),
-    #[error("persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
+    #[error("RESTORE_INCOMPATIBLE_ENTRY_TOKEN_STATUS: persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
     UnrecoverableBattlefieldEntryTokenStatus { object_id: ObjectId },
     /// CR 707.10c / CR 601.2c: a parked copy target walk is structurally
     /// malformed (its mode, decided picks, cursor or copy disagree).
@@ -29401,26 +29423,28 @@ pub enum PersistedRestoreError {
     /// reconstructed) has no legal announcement on the restored board. The
     /// copy's cast is already recorded (CR 733.1), so it is neither resumable
     /// nor silently undone: restore refuses the state.
-    #[error("persisted copy announcement for {copy_id:?} has no legal announcement and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_COPY_ANNOUNCEMENT: persisted copy announcement for {copy_id:?} has no legal announcement and is not resumable")]
     NonResumableCopyAnnouncement { copy_id: ObjectId },
     /// CR 601.2c + CR 115.1: a parked copy announcement (an older save) has
     /// announced targets while an "of an opponent's choice" group still has
     /// no elected announcer. The election precedes every target, and is
     /// never inferred, so the save is not resumable.
-    #[error("persisted copy announcement for {copy_id:?} has targets before its announcing-opponent election and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_COPY_ANNOUNCER_ELECTION: persisted copy announcement for {copy_id:?} has targets before its announcing-opponent election and is not resumable")]
     UnelectedCopyAnnouncer { copy_id: ObjectId },
     /// CR 616.1 + CR 730.3d: one replacement pause is held by two batch
     /// deliveries that the payload does not relate (a predecessor save of
     /// Hallowed Burial over a mutated commander at its CR 903.9b choice, after
     /// the owner's order was submitted). The answer can settle only one of
     /// them, so the save is refused rather than resumed in a guessed order.
-    #[error("persisted batch pause for {member:?} is held by two unlinked batch deliveries and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_SHARED_BATCH_PAUSE: persisted batch pause for {member:?} is held by two unlinked batch deliveries and is not resumable")]
     UnresumableSharedBatchPause { member: ObjectIncarnationRef },
     /// CR 616.1 + CR 101.4: a staged population's held or asked replacement
     /// decisions are inconsistent with the restored game.
     #[error("persisted staged replacement decisions cannot be restored: {0}")]
     InvalidStagedScheduler(String),
-    #[error("persisted legacy pending cast cannot be restored: {0}")]
+    #[error(
+        "RESTORE_INCOMPATIBLE_PENDING_CAST: persisted legacy pending cast cannot be restored: {0}"
+    )]
     LegacyPendingCastNotRestorable(String),
     /// CR 601.2h + CR 602.2b: a save written before `activation_cost_committed`
     /// recorded an in-flight activation at a non-mana cost prompt (its `cost`
@@ -29435,7 +29459,7 @@ pub enum PersistedRestoreError {
     /// earlier turn. The history is never inferred, so the save is refused
     /// rather than loaded with an invented kind, whatever the object's current
     /// statics.
-    #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
+    #[error("RESTORE_INCOMPATIBLE_DAMAGE_HISTORY: persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
     /// CR 400.7 + CR 603.4: a save written while the tap history was keyed
     /// by object id alone holds one count for every object that id has been
@@ -29547,12 +29571,12 @@ pub enum PersistedRestoreError {
     #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
     LegacyGiveControlRecipientNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
-    #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
+    #[error("RESTORE_INCOMPATIBLE_HAND_SIZE_ORDER: old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
     /// CR 405.2 + CR 107.3a: a persisted state has a resolving stack entry but
     /// lacks the metadata (stack index, paid facts) needed to restore it at the
     /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
-    #[error("persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
+    #[error("RESTORE_INCOMPATIBLE_RESOLUTION_METADATA: persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
     MissingResolutionMetadata,
     /// The resolved-rules journal has too few ordinals left for restore to
     /// repair the state and for play to continue.
