@@ -206,6 +206,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -10061,6 +10062,41 @@ fn static_block_shadow_does_not_match_plain_shadow_grant() {
         ),
         "plain shadow grant must not become CanBlockShadow: {parsed:?}"
     );
+}
+
+#[test]
+fn static_tapped_creatures_can_block_keeps_subject_scope() {
+    // CR 509.1a + CR 609.4: Masako the Humorless, then Siege Elemental.
+    for (line, affected) in [
+        (
+            "Tapped creatures you control can block as though they were untapped.",
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::Tapped]),
+        ),
+        (
+            "Tapped creatures can block.",
+            TypedFilter::creature().properties(vec![FilterProp::Tapped]),
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap();
+        assert_eq!(def.mode, StaticMode::CanBlockWhileTapped, "{line}");
+        assert_eq!(def.affected, Some(TargetFilter::Typed(affected)), "{line}");
+        assert!(def.condition.is_none(), "{line}");
+    }
+}
+
+#[test]
+fn static_other_block_lines_do_not_lift_tapped_status() {
+    for (line, mode) in [
+        ("Untapped creatures can't block.", StaticMode::CantBlock),
+        (
+            "~ can block creatures with shadow as though it had shadow.",
+            StaticMode::CanBlockShadow,
+        ),
+    ] {
+        assert_eq!(parse_static_line(line).unwrap().mode, mode, "{line}");
+    }
 }
 
 #[test]
@@ -40036,6 +40072,65 @@ fn scan_loss_enumeration_recognizes_land_types() {
         modifications.contains(&ContinuousModification::RemoveAllAbilities),
         "must remove all abilities, got {modifications:?}"
     );
+}
+
+/// CR 613.1f + CR 602.1: "lose(s) this ability" is the singular object of the
+/// same lose-verb head, and lowers to `RemoveSourceAbility` with the printed
+/// slot left unbound for the post-assembly stamp.
+///
+/// Cards: the thirteen Licids, where it heads the compound predicate. Great
+/// Fang Chroniclers prints "…, then this creature loses this ability", whose
+/// intra-sentence tail is not yet chunked, so it does not reach this arm.
+#[test]
+fn lose_this_ability_lowers_to_a_single_printed_ability_removal() {
+    assert_eq!(
+        scan_loss_enumeration("lose this ability"),
+        vec![LossMember::ThisAbility]
+    );
+    assert_eq!(
+        parse_continuous_modifications("lose this ability"),
+        vec![ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }],
+    );
+    // Licid shape: the removal heads the compound, the animation follows.
+    let licid = parse_continuous_modifications(
+        "lose this ability and becomes an Aura enchantment with enchant creature",
+    );
+    assert!(
+        licid.contains(&ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }),
+        "the removal conjunct must survive the compound, got {licid:?}"
+    );
+    assert!(
+        licid.len() > 1,
+        "reach: the animation conjuncts are still produced, got {licid:?}"
+    );
+}
+
+/// The singular arm must not swallow the total one, nor the keyword one.
+/// Paired negatives for `lose_this_ability_lowers_to_a_single_printed_ability_removal`.
+#[test]
+fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
+    // CR 613.1f: "loses all abilities" stays the total wipe.
+    let all = parse_continuous_modifications("loses all abilities");
+    assert_eq!(all, vec![ContinuousModification::RemoveAllAbilities]);
+    assert!(!all
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })));
+    // CR 702: "loses flying" stays a keyword removal.
+    let keyword = parse_continuous_modifications("loses flying");
+    assert_eq!(
+        keyword,
+        vec![ContinuousModification::RemoveKeyword {
+            keyword: crate::types::keywords::Keyword::Flying
+        }]
+    );
+    // A bare "this ability" with no lose verb is not a removal.
+    assert!(scan_loss_enumeration("has this ability").is_empty());
 }
 
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and

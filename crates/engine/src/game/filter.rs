@@ -1798,7 +1798,7 @@ impl<'a> FilterContext<'a> {
             trigger_source: source.trigger_source,
             stack_trigger_context: source.stack_trigger_context,
             recipient_id: source.recipient_id,
-            scoped_iteration_player: None,
+            scoped_iteration_player: source.scoped_iteration_player,
             triggering_object: source.triggering_object,
             declared_slot_view: source.declared_slot_view,
             granting_object: source.granting_object,
@@ -8118,11 +8118,34 @@ pub fn matches_target_filter_on_zone_change_record(
     )
 }
 
+/// CR 701.9a + CR 109.5: the `Owned` axes of a card filter that names nothing
+/// but whose cards they are (`Any`, bare `card`, "cards they discarded").
+/// `None` when the filter also reads a characteristic.
+fn discard_ownership_axes(filter: &TargetFilter) -> Option<Vec<&ControllerRef>> {
+    match filter {
+        TargetFilter::Any => Some(Vec::new()),
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            properties,
+        }) if type_filters.as_slice() == [TypeFilter::Card] => properties
+            .iter()
+            .map(|prop| match prop {
+                FilterProp::Owned { controller } => Some(controller),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
 /// CR 701.9a + CR 701.9c: Count settled discards matching `filter`.
 ///
-/// An unconstrained card filter (`Any` or bare `TypedFilter::card()`) checks no
-/// characteristics, so every settled discard counts — including a card
-/// redirected to a hidden zone without being revealed (e.g. Library of Leng).
+/// An unconstrained card filter (`Any` or bare `TypedFilter::card()`, with or
+/// without an ownership axis) checks no characteristics, so every settled
+/// discard it admits counts — the discarding player owns the card (CR 701.9a),
+/// including a card redirected to a hidden zone without being revealed
+/// (e.g. Library of Leng).
 /// Any characteristic-bearing filter skips hidden discards (`public_departure:
 /// None`) because CR 701.9c leaves their characteristics undefined.
 /// A player-scope seat leg passes `Some(seat)` so it reads only that seat's
@@ -8137,10 +8160,27 @@ pub(crate) fn count_settled_discards_for_player(
     let matching_player = |result: &&crate::types::game_state::SettledDiscard| {
         player.is_none_or(|seat| result.player == seat)
     };
-    if matches!(filter, TargetFilter::Any)
-        || *filter == TargetFilter::Typed(crate::types::ability::TypedFilter::card())
-    {
-        return results.iter().filter(matching_player).count();
+    if let Some(owners) = discard_ownership_axes(filter) {
+        let mut source_ctx = source_context_from_filter(
+            state,
+            ctx.source_id,
+            ctx.source_controller,
+            ctx.ability,
+            ctx.trigger_source,
+            ctx.recipient_id,
+            ctx.triggering_object,
+            ctx.granting_object,
+        );
+        source_ctx.scoped_iteration_player = ctx.scoped_iteration_player;
+        return results
+            .iter()
+            .filter(matching_player)
+            .filter(|result| {
+                owners
+                    .iter()
+                    .all(|owner| owned_axis_admits(state, &source_ctx, owner, result.player))
+            })
+            .count();
     }
     results
         .iter()
@@ -9422,6 +9462,7 @@ fn filter_inner_for_object(
                 triggering_object,
                 granting_object,
             );
+            source_ctx.scoped_iteration_player = scoped_iteration_player;
             source_ctx.declared_slot_view = declared_slot_view;
             source_ctx.ability_targets = ability_targets;
             source_ctx.stack_trigger_context = stack_trigger_context;
@@ -10181,6 +10222,7 @@ fn zone_change_filter_inner(
                 triggering_object,
                 ctx.granting_object,
             );
+            source_ctx.scoped_iteration_player = ctx.scoped_iteration_player;
             // R2: suspension-resume reads carry no ability, but the parked
             // frame kept the node's targets — carry that parked reference
             // into the record-side context exactly like the live-object
@@ -12104,6 +12146,10 @@ pub(crate) struct SourceContext<'a> {
     /// `FilterProp::OtherThanTriggerObject` arm; `None` outside a zone-change
     /// intervening-`if`.
     pub(crate) triggering_object: Option<TriggeringObjectRef>,
+    /// CR 608.2c + CR 109.5: mirror of `FilterContext::scoped_iteration_player`,
+    /// the player a per-player quantity is being read for. Read by the
+    /// `FilterProp::Owned` axis, so "cards they ..." counts that player's cards.
+    scoped_iteration_player: Option<PlayerId>,
     /// Public source characteristics obtained through `TriggerSourceContext`
     /// when this filter belongs to a triggered ability. Kept as an owned
     /// projection so nested filter evaluation cannot rebind a recycled id.
@@ -12157,6 +12203,7 @@ impl<'a> SourceContext<'a> {
             controller,
             declared_slot_view: None,
             triggering_object: None,
+            scoped_iteration_player: None,
             lki: LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
@@ -12487,6 +12534,7 @@ fn source_context_from_filter<'a>(
         ability,
         recipient_id,
         triggering_object,
+        scoped_iteration_player: None,
         granting_object,
         ability_targets: None,
         last_created_set: None,
@@ -13403,10 +13451,13 @@ pub(crate) fn owned_axis_admits(
                 .is_some_and(|controller| super::topology::is_opponent(state, controller, owner))
                 && super::players::is_alive(state, owner)
         }
-        ControllerRef::ScopedPlayer => {
-            scoped_player_or_controller(state, source.ability, source.controller, None)
-                .is_some_and(|pid| pid == owner)
-        }
+        ControllerRef::ScopedPlayer => scoped_player_or_controller(
+            state,
+            source.ability,
+            source.controller,
+            source.scoped_iteration_player,
+        )
+        .is_some_and(|pid| pid == owner),
         // CR 109.5: Ownership relative to a chosen target player.
         // Resolves against the first player target on the current node or
         // its resolving root. TargetOpponent reads identically (the
@@ -16025,6 +16076,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
         // CR 603.4: a spell-cast cost-modifier evaluation is not a zone-change
         // intervening-`if`, so there is no triggering object to exclude.
         triggering_object: None,
+        scoped_iteration_player: None,
         declared_slot_view: None,
         trigger_source: None,
         stack_trigger_context: None,
