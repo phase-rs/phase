@@ -717,7 +717,7 @@ fn find_legal_targets_with_context(
                     }
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
-                // exile; the CR 722.3c retained prepare copy is not one.
+                // exile; the CR 723.3c retained prepare copy is not one.
                 // CR 607.2a: a pile filter's direct `ExiledBySource` membership
                 // reads the link store once for the exile scan, not once per exile
                 // card.
@@ -3226,7 +3226,7 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
         }
         TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. } => {
             let effective_filter = resolve_tracked_set_sentinel(state, filter.clone());
-            // CR 730.3c (D2 enumeration form): the members, then the components
+            // CR 731.3c (D2 enumeration form): the members, then the components
             // the reader finds under its D7 gate; the retain below is the same
             // predicate (`filter.rs`), read with the same reader.
             let target_ids: Vec<ObjectId> = match &effective_filter {
@@ -3455,6 +3455,25 @@ fn announced_spell_controller(
             .find(|record| record.object.spell_announcement == Some(announcement))
             .map(|record| record.object.controller)
     })
+}
+
+/// CR 608.2h + CR 400.7: the exit record of the prevented event's damage source, once that
+/// incarnation has left. `None` while it is still there, or when no record of it survives:
+/// every reader then reads the current object.
+pub(crate) fn departed_prevented_source(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<(u64, &crate::types::game_state::LKISnapshot)> {
+    let incarnation = state.post_replacement_event_source_incarnation()?;
+    if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|object| object.incarnation == incarnation)
+    {
+        return None;
+    }
+    crate::game::filter::exit_lki_for_incarnation(state, source_id, incarnation)
+        .map(|lki| (incarnation, lki))
 }
 
 pub(crate) fn resolve_event_context_target_for_event_or_state(
@@ -3795,7 +3814,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         // window — caller should never reach this filter from elsewhere.
         TargetFilter::PostReplacementSourceController => {
             let source_obj_id = state.post_replacement_event_source()?;
-            let controller = state.objects.get(&source_obj_id)?.controller;
+            let controller = match departed_prevented_source(state, source_obj_id) {
+                Some((_, lki)) => lki.controller,
+                None => state.objects.get(&source_obj_id)?.controller,
+            };
             Some(TargetRef::Player(controller))
         }
         // CR 615.5 + CR 120.1: "Comeuppance deals that much damage to that
@@ -4286,7 +4308,7 @@ pub(crate) fn extract_source_from_event(
         // trigger fires from; `source_id` is the permanent tapped for mana.
         GameEvent::TappedForMana { source_id, .. } => Some(*source_id),
         GameEvent::CounterAdded { object_id, .. } => Some(*object_id),
-        // CR 608.2k + CR 714.2e: "that Saga" in "each opponent loses X life …
+        // CR 608.2k + CR 715.2e: "that Saga" in "each opponent loses X life …
         // where X is that Saga's mana value" (Narci, Fable Singer) is an
         // untargeted back-reference to the object the trigger condition named —
         // the Saga whose chapter ability resolved. CR 400.7: this yields the id
@@ -4485,7 +4507,8 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
-        // CR 733.1: the undone cast names no trigger-event subject object.
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: the undone cast names no trigger-event subject object.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -4712,6 +4735,34 @@ pub fn extract_player_from_event(
         // counter-placement trigger is the player who put the counters.
         GameEvent::CounterAdded { actor, .. } => Some(*actor),
         _ => None,
+    }
+}
+
+/// CR 603.2c: the distinct players named by `events`, in first-seen order.
+pub(crate) fn distinct_event_players<'a>(
+    state: &GameState,
+    events: impl IntoIterator<Item = &'a GameEvent>,
+) -> Vec<PlayerId> {
+    let mut seen = HashSet::new();
+    events
+        .into_iter()
+        .filter_map(|event| extract_player_from_event(event, state))
+        .filter(|player| seen.insert(*player))
+        .collect()
+}
+
+/// CR 603.2c + CR 608.2c: every player the triggering event names. A "one or
+/// more" trigger's event carries several occurrences, so "those players" are all
+/// of them. A `representative` that is not a member of `batch` was rebound on its
+/// own, so it alone answers; without one there is no triggering event.
+pub(crate) fn triggering_event_players(
+    state: &GameState,
+    representative: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> Vec<PlayerId> {
+    match representative {
+        Some(event) if batch.contains(event) => distinct_event_players(state, batch),
+        representative => distinct_event_players(state, representative),
     }
 }
 
@@ -5794,7 +5845,7 @@ pub(crate) fn zone_object_ids(state: &GameState, zone: Zone) -> Vec<ObjectId> {
 /// the single card-population authority
 /// [`GameObject::is_card_population_member`](crate::game::game_object::GameObject::is_card_population_member).
 ///
-/// Only `Zone::Exile` is filtered: CR 722.3c keeps a prepared permanent's copy
+/// Only `Zone::Exile` is filtered: CR 723.3c keeps a prepared permanent's copy
 /// there as an exception to CR 704.5e, and that copy is not a card. Every
 /// other zone returns exactly `zone_object_ids`, including stack entries for
 /// activated and triggered abilities, which have no `state.objects` entry.
@@ -5822,26 +5873,13 @@ pub(crate) fn zone_card_ids(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     }
 }
 
-/// Extract all explicit zone restrictions from a target filter, recursing through combinators.
+/// CR 115.2: the zones a target filter names, each once; empty means the
+/// battlefield default. Besides the written `InZone` / `InAnyZone` constraints,
+/// `TargetFilter::ExiledBySource` names exile (CR 607.2a: a card "exiled with" or
+/// "exiled this way" is found only there), so a targeted linked-exile filter
+/// enumerates exile rather than the battlefield.
 pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
-    match filter {
-        TargetFilter::Typed(TypedFilter { properties, .. }) => {
-            let mut explicit_zones = Vec::new();
-            for property in properties {
-                match property {
-                    FilterProp::InZone { zone } => explicit_zones.push(*zone),
-                    FilterProp::InAnyZone { zones } => explicit_zones.extend(zones.iter().copied()),
-                    _ => {}
-                }
-            }
-            explicit_zones
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().flat_map(extract_explicit_zones).collect()
-        }
-        TargetFilter::Not { filter } => extract_explicit_zones(filter),
-        _ => vec![],
-    }
+    filter.extract_zones()
 }
 
 /// CR 608.2c: Find the id of the most recently published non-empty tracked
@@ -5972,6 +6010,52 @@ pub(crate) fn resolve_tracked_set_sentinel(
 
 #[cfg(test)]
 mod tests {
+
+    /// CR 603.2c: a bound stack entry answers "those players" from its own event
+    /// batch, not from the resolving trigger's. An entry is bound while an effect
+    /// chooses new targets for it (CR 115.7d). No printed card reaches this with
+    /// several players; Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn triggering_player_scope_reads_the_bound_stack_entrys_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let mut state = GameState::new(crate::types::format::FormatConfig::commander(), 4, 42);
+        state.current_trigger_event = Some(occurrence(3));
+        state.current_trigger_events = vec![occurrence(3)];
+        let entry_events = [occurrence(1), occurrence(2)];
+        let named = |context: Option<StackTriggerContext<'_>>| -> Vec<u8> {
+            (0..4)
+                .filter(|&seat| {
+                    crate::game::effects::matches_player_scope_in_trigger_context(
+                        &state,
+                        PlayerId(seat),
+                        &crate::types::ability::PlayerFilter::TriggeringPlayer,
+                        PlayerId(0),
+                        ObjectId(1),
+                        context,
+                    )
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            named(Some(StackTriggerContext {
+                entry_id: ObjectId(1),
+                event: entry_events.first(),
+                events: &entry_events,
+            })),
+            [1, 2]
+        );
+        assert_eq!(
+            named(None),
+            [3],
+            "with no bound entry, the resolving trigger"
+        );
+    }
 
     fn counter_threshold_uses_entry_provenance(departure: bool) {
         use crate::game::scenario::{GameScenario, P0};
@@ -6662,7 +6746,7 @@ mod tests {
         TargetFilter::Typed(TypedFilter::creature())
     }
 
-    /// One real Instant card, one non-card copy of a card (the CR 722.3c
+    /// One real Instant card, one non-card copy of a card (the CR 723.3c
     /// retained prepare copy's shape: `is_copy`, not a token, an Instant) and
     /// one Instant token, all owned by P0 in exile; P0 also controls a
     /// creature token on the battlefield. Returns `(state, card, copy, token,
@@ -6711,7 +6795,7 @@ mod tests {
         ids
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: `zone_card_ids` is the card-level
+    /// CR 108.2 + CR 109.1 + CR 723.3c: `zone_card_ids` is the card-level
     /// listing — in exile it drops the non-card copy and the token — while
     /// `zone_object_ids` stays object-level (casting, layers and the CR 800.4a
     /// sweep read every object). Every other zone lists the same ids as
@@ -6784,7 +6868,7 @@ mod tests {
         assert_eq!(zone_card_ids(&state, Zone::Stack), vec![ability_id]);
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: an exile-zone target ("target instant
+    /// CR 108.2 + CR 109.1 + CR 723.3c: an exile-zone target ("target instant
     /// card you own in exile") is a card; the non-card copy and the token are
     /// not offered while the real card is. The battlefield search is untouched:
     /// a battlefield token is a permanent (CR 110.1, CR 111.1) and is offered.
@@ -6901,6 +6985,7 @@ mod tests {
                 source: None,
                 applied: HashSet::new(),
                 event_source: Some(c0),
+                event_source_incarnation: None,
                 event_target: None,
                 event_amount: None,
                 damage_offered: None,
@@ -6954,6 +7039,7 @@ mod tests {
                 applied: HashSet::new(),
                 event_target: Some(TargetRef::Object(c1)),
                 event_source: None,
+                event_source_incarnation: None,
                 event_amount: None,
                 damage_offered: None,
                 controller: None,

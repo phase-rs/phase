@@ -17,6 +17,8 @@ import { director } from "../../animation/director.ts";
 import { isDrawEffect } from "../../animation/cardDrawFlights.ts";
 import { cancelPresentationTails, drawCancelled, trackFlight, trackLandedVeil } from "../../animation/presentationTail.ts";
 import { clearCardLandings } from "../../animation/cardLanding.ts";
+import { startArrivalArtWarmup } from "../../animation/arrivalArt.ts";
+import { useEffectiveOffline } from "../../stores/connectivityStore.ts";
 import { clearReleaseOrigins } from "../../animation/releaseOrigin.ts";
 import { boardFlightTimingAtLaunch, stackSlideWaitMs } from "../../animation/boardMotion.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
@@ -47,11 +49,13 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
-import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { getPerspectivePlayerId, getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { clearLibraryRiffles, finishLibraryRiffle, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { isLibraryCardRevealedToViewer } from "../../viewmodel/gameStateView.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
@@ -156,6 +160,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const reduceMotion = useReducedMotion();
   const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
   const motionEnabled = !reduceMotion && !liveReducedMotion && !instant;
+  const artCropDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay === "art_crop");
+  const offline = useEffectiveOffline();
+  useEffect(() => {
+    if (motionEnabled && artCropDisplay && vfxQuality !== "minimal" && !offline) return startArrivalArtWarmup();
+  }, [motionEnabled, artCropDisplay, vfxQuality, offline]);
   const cardAnimationStyle = usePreferencesStore((s) => s.cardAnimationStyle);
   // Style Classic, tier minimal, reduced motion and no WebGL 2 mount no layer,
   // so every effect takes the Classic path and no three.js is loaded.
@@ -342,7 +351,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             layer.present({
               ...board.flight,
               board: {
-                from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
+                from: currentBoard.from, aim: currentBoard.aim, artAim: currentBoard.artAim, mode: arc.mode, timing: launchedTiming,
                 signal: lifetime.signal, complete,
                 onFirstFrame: () => {
                   flushSync(() => {
@@ -515,6 +524,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     cancelPresentationTails();
   }, [motionEnabled]);
 
+  useLayoutEffect(() => {
+    if (!motionEnabled) clearLibraryRiffles();
+    return usePreferencesStore.subscribe((next, previous) => {
+      if (next.pacingMultipliers.effects <= 0 && previous.pacingMultipliers.effects > 0) clearLibraryRiffles();
+    });
+  }, [motionEnabled]);
+
   // Explicit invalidation is independent of natural step promotion/drain. It
   // also ends every live swing, so none outlives a skipped, abandoned or
   // replaced presentation. A run that plays out leaves its swings to finish:
@@ -528,6 +544,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
       clearTargetsIllegalCues();
+      clearLibraryRiffles();
       usePreventionCues.getState().clear();
       cancelCardSlams();
       clearCardLandings();
@@ -543,6 +560,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       if (next.pendingUndoId !== previous.pendingUndoId
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+      if (next.lastCommittedSeq <= previous.lastCommittedSeq) return;
+      for (const [seat, riffle] of useLibraryRiffleStore.getState().bySeat) {
+        const library = next.gameState?.players[seat]?.library;
+        if (!library || library.length < 2 || isLibraryCardRevealedToViewer(next.gameState, library[0], getPlayerId())) {
+          finishLibraryRiffle(seat, riffle.id);
+        }
+      }
     });
     return () => {
       unsubscribeAnimation();

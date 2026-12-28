@@ -1,4 +1,4 @@
-//! CR 601.2b + CR 601.2g + CR 733.1: the X ranges a search of the mana window has already
+//! CR 601.2b + CR 601.2g + CR 734.1: the X ranges a search of the mana window has already
 //! found. A cancelled activation leaves the game as it was, so announcing it again asks the
 //! same question, and the answer is reused instead of searching once more.
 //!

@@ -12,12 +12,12 @@ interface MutateMergeChoiceModalProps {
 }
 
 /**
- * CR 702.140c + CR 730.2a: A mutating creature spell resolved with a legal
+ * CR 702.140c + CR 731.2a: A mutating creature spell resolved with a legal
  * target. Its controller chooses whether the spell is put on TOP of or UNDER
  * the target creature. The choice only selects which component supplies the
  * copiable characteristics (name, types, power/toughness) — the merged
  * permanent always has the union of every component's abilities (CR 702.140e),
- * keeps the target creature's identity/`ObjectId` (CR 730.2c), and does not
+ * keeps the target creature's identity/`ObjectId` (CR 731.2c), and does not
  * re-enter the battlefield.
  *
  * Resolves `WaitingFor::MutateMergeChoice` by dispatching

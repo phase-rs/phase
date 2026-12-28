@@ -935,7 +935,7 @@ export function additionalCostChoices(
         label: formatAbilityCost(c),
       }));
       return {
-        title: "Choose additional cost",
+        title: i18n.t("game:optionalCost.choose"),
         options: choiceOptions,
       };
     }

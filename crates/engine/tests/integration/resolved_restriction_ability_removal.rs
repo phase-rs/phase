@@ -3209,7 +3209,7 @@ fn will_cost_reduction_survives_humility() {
     assert_priority(&nonmatching, P0);
 }
 
-fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
+fn war_cadence_under_humility() -> (GameRunner, ObjectId, ObjectId) {
     use engine::types::card_type::CoreType;
     use engine::types::mana::{parse_mtgjson_mana_cost, ManaType};
 
@@ -3223,6 +3223,8 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
         .id();
     let opalescence = scenario.add_real_card(P1, "Opalescence", Zone::Hand, db);
     let humility = scenario.add_real_card(P1, "Humility", Zone::Hand, db);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let blocker = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     advance_to_player_main(&mut runner, P1);
     float_mana(
@@ -3234,14 +3236,6 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     runner.activate(cadence, ability).x(2).resolve();
     assert_priority(&runner, P1);
     assert_eq!(runner.state().players[1].mana_pool.total(), 0);
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            matches!(
-                definition.condition,
-                Some(engine::types::ability::StaticCondition::UnlessPay { .. })
-            )
-        })
-    );
     float_mana(&mut runner, P1, &[ManaType::White; 8]);
     runner
         .cast(opalescence)
@@ -3261,26 +3255,22 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     // CR 613.1f: The animated source lost the ability that created this tax.
     assert!(activated_ability_definitions(runner.state(), cadence).is_empty());
 
-    (runner, cadence)
+    (runner, attacker, blocker)
 }
 
-/// The block-tax payment itself never prompts at base (a pre-existing gap tracked
-/// separately), so this row checks the retained grant at layer level only.
 #[test]
-fn war_cadence_block_tax_grant_survives_humility() {
-    use engine::types::ability::{DefinitionOrigin, StaticCondition};
+fn war_cadence_block_tax_survives_humility() {
+    use engine::types::game_state::CombatTaxContext;
 
-    let (runner, cadence) = war_cadence_under_humility();
+    let (mut runner, attacker, blocker) = war_cadence_under_humility();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .unwrap();
+    runner.pass_both_players();
     // CR 611.2 + CR 613.1f: Humility leaves the resolution-created block tax.
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            definition.origin == DefinitionOrigin::Resolution
-                && matches!(
-                    definition.condition,
-                    Some(StaticCondition::UnlessPay { .. })
-                )
-        })
-    );
+    runner.declare_blockers(&[(blocker, attacker)]).unwrap();
+    assert_tax(&runner, P0, CombatTaxContext::Blocking, &[blocker]);
 }
 
 #[test]
@@ -3312,7 +3302,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[saga], Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 714.3a: The first lore counter triggered chapter I and created its Wizard.
+    // CR 715.3a: The first lore counter triggered chapter I and created its Wizard.
     let wizard = runner
         .state()
         .battlefield

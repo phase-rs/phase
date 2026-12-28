@@ -144,7 +144,7 @@ pub enum RandomDraw {
 }
 
 /// The game's seeded generator, handed out only to a draw that declares its [`RandomDraw`], so
-/// a replay can tell an outcome it cannot predict from a placement (CR 732.2a).
+/// a replay can tell an outcome it cannot predict from a placement (CR 733.2a).
 #[derive(Clone, Debug)]
 pub struct GameRng {
     generator: ChaCha20Rng,
@@ -553,68 +553,6 @@ pub(crate) struct ProductKnowledgeState {
     pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
 
-/// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
-/// so we serialize the tuple as `"objectId_index"` (e.g. `"42_0"`).
-mod tuple_key_map {
-    use super::*;
-    use serde::de::{self, MapAccess, Visitor};
-    use serde::ser::SerializeMap;
-    use serde::{Deserializer, Serializer};
-    use std::fmt;
-
-    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        &'a M: IntoIterator<Item = (&'a (ObjectId, usize), &'a u32)>,
-        S: Serializer,
-    {
-        let mut entries: Vec<_> = map.into_iter().collect();
-        entries.sort_unstable_by_key(|(key, _)| *key);
-
-        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
-        for ((oid, idx), val) in entries {
-            ser_map.serialize_entry(&format!("{}_{}", oid.0, idx), val)?;
-        }
-        ser_map.end()
-    }
-
-    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
-    where
-        D: Deserializer<'de>,
-        M: Default + Extend<((ObjectId, usize), u32)>,
-    {
-        struct TupleKeyVisitor<T>(std::marker::PhantomData<T>);
-
-        impl<'de, T: Default + Extend<((ObjectId, usize), u32)>> Visitor<'de> for TupleKeyVisitor<T> {
-            type Value = T;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map with \"objectId_index\" string keys")
-            }
-
-            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let mut map = T::default();
-                while let Some((key, val)) = access.next_entry::<String, u32>()? {
-                    let (oid_str, idx_str) = key
-                        .split_once('_')
-                        .ok_or_else(|| de::Error::custom(format!("invalid tuple key: {key}")))?;
-                    let oid = oid_str
-                        .parse::<u64>()
-                        .map(ObjectId)
-                        .map_err(de::Error::custom)?;
-                    let idx = idx_str.parse::<usize>().map_err(de::Error::custom)?;
-                    map.extend([((oid, idx), val)]);
-                }
-                Ok(map)
-            }
-        }
-
-        deserializer.deserialize_map(TupleKeyVisitor(std::marker::PhantomData))
-    }
-}
-
 /// Serde module for an `AbilityUsageKey -> u32` map — JSON requires string keys,
 /// so each key encodes as `{source}#{provenance}#{has_description}#{description}`
 /// where `{provenance}` is `-` for a printed ability or `{object_id}.{incarnation}`
@@ -882,6 +820,85 @@ mod departed_activation_tally_map {
         }
 
         deserializer.deserialize_map(DepartedTallyVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Serde module for an `AbilityResolutionKey -> u32` map: an `Indexed` key
+/// encodes as `"{source}_{index}"` and an `Activated` key as its usage-key
+/// encoding, which always carries `#`.
+mod ability_resolution_key_map {
+    use super::{ability_usage_key_map, AbilityResolutionKey, ObjectId};
+    use serde::{de, ser::SerializeMap, Deserializer, Serializer};
+    use std::fmt;
+
+    pub(super) fn encode_key(key: &AbilityResolutionKey) -> String {
+        match key {
+            AbilityResolutionKey::Activated(key) => ability_usage_key_map::encode_key(key),
+            AbilityResolutionKey::Indexed {
+                source,
+                ability_index,
+            } => format!("{}_{}", source.0, ability_index),
+        }
+    }
+
+    fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
+        if raw.contains('#') {
+            return ability_usage_key_map::decode_key(raw)
+                .map(|key| AbilityResolutionKey::Activated(Box::new(key)));
+        }
+        let invalid = || format!("invalid ability resolution key: {raw}");
+        let (source, ability_index) = raw.split_once('_').ok_or_else(invalid)?;
+        Ok(AbilityResolutionKey::Indexed {
+            source: ObjectId(source.parse::<u64>().map_err(|_| invalid())?),
+            ability_index: ability_index.parse::<usize>().map_err(|_| invalid())?,
+        })
+    }
+
+    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        &'a M: IntoIterator<Item = (&'a AbilityResolutionKey, &'a u32)>,
+        S: Serializer,
+    {
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, val) in entries {
+            ser_map.serialize_entry(&encode_key(key), val)?;
+        }
+        ser_map.end()
+    }
+
+    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    where
+        D: Deserializer<'de>,
+        M: Default + Extend<(AbilityResolutionKey, u32)>,
+    {
+        struct ResolutionKeyVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Default + Extend<(AbilityResolutionKey, u32)>> de::Visitor<'de>
+            for ResolutionKeyVisitor<T>
+        {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map with encoded ability resolution keys")
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut map = T::default();
+                while let Some((key, val)) = access.next_entry::<String, u32>()? {
+                    let key = decode_key(&key).map_err(de::Error::custom)?;
+                    map.extend([(key, val)]);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(ResolutionKeyVisitor(std::marker::PhantomData))
     }
 }
 
@@ -1337,7 +1354,7 @@ pub struct LKISnapshot {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `false`.
     #[serde(default)]
     pub is_suspected: bool,
-    /// CR 722.3a + CR 608.2h + CR 400.7: Prepared status as it last existed in
+    /// CR 723.3a + CR 608.2h + CR 400.7: Prepared status as it last existed in
     /// the public zone. Prepared is a battlefield-only designation reset on any
     /// zone change (`GameObject::prepared` clears when the object moves), so a
     /// resolution-time intervening-if recheck (CR 603.4) for a departed source
@@ -1444,11 +1461,11 @@ pub struct TriggerSourceContext {
     /// `overlay_source_projection`; see `transformed_permanent`.
     #[serde(default)]
     pub transformed: bool,
-    /// CR 701.27g: whether the observed object was a "transformed permanent" (a double-faced
+    /// CR 701.27h: whether the observed object was a "transformed permanent" (a double-faced
     /// permanent with its back face up), latched from `transform::is_transformed_permanent` at the
     /// observation. `transformed` beside it is the raw face-swap record that
     /// `GameObject::overlay_source_projection` restores; latched rules readers read this answer.
-    /// Like the predicate it reads the face only; the zone scope (CR 701.27g "on the battlefield")
+    /// Like the predicate it reads the face only; the zone scope (CR 701.27h "on the battlefield")
     /// is the reader's, through `identity.expected_zone`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transformed_permanent: bool,
@@ -2160,7 +2177,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    /// CR 716.2d: the source's level, normalized through the shared
+    /// CR 717.2d: the source's level, normalized through the shared
     /// [`GameObject::level`] authority so a latched snapshot and a live object
     /// answer identically, and so a source with no stored level reads as 1.
     pub fn level(self) -> u8 {
@@ -2243,7 +2260,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
 
     pub fn transformed(self) -> bool {
         match self {
-            // CR 701.27g: a live source answers through the one "transformed permanent"
+            // CR 701.27h: a live source answers through the one "transformed permanent"
             // authority; a latched source reads the answer latched at its observation.
             Self::ExactLive(object) => crate::game::transform::is_transformed_permanent(object),
             Self::Latched(context) => context.transformed_permanent,
@@ -2416,9 +2433,10 @@ pub struct CyclingOccurrence {
 /// a target that afterwards changes controller or leaves still qualified or
 /// didn't exactly as it did when the ability was activated.
 ///
-/// Mana abilities (CR 605) are not journaled, manual or automatic: every
-/// supported reader is target-gated, and a mana ability has no target (CR
-/// 605.1a). An untargeted "first activated ability" reader that counts mana
+/// Mana abilities (CR 605) are not journaled, manual or automatic: no
+/// supported reader can count one. A mana ability has no target and is never a
+/// loyalty ability (CR 605.1a), and the other readers are gated on a target, a
+/// keyword or a loyalty ability. An untargeted "first activated ability" reader that counts mana
 /// abilities (Tezzeret, Betrayer of Flesh) needs mana-ability history first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityActivationRecord {
@@ -2492,6 +2510,19 @@ pub struct AbilityUsageKey {
     pub grant_chain: Vec<ObjectIncarnationRef>,
 }
 
+/// CR 113.2c + CR 707.10b: the instance a "the Nth time this ability has
+/// resolved this turn" count is kept for — an activated ability by the usage
+/// key bound at its announcement (CR 602.2a), any other ability by its source
+/// and stamped slot.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AbilityResolutionKey {
+    Activated(Box<AbilityUsageKey>),
+    Indexed {
+        source: ObjectId,
+        ability_index: usize,
+    },
+}
+
 fn battlefield_zone() -> Zone {
     Zone::Battlefield
 }
@@ -2544,7 +2575,7 @@ pub struct SpellCastRecord {
     /// the underlying object (which may have left the stack).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_x_in_cost: bool,
-    /// CR 715.2a: Whether the spell's cast-time object has the alternative
+    /// CR 716.2a: Whether the spell's cast-time object has the alternative
     /// characteristics of an Adventure spell, even when the creature face is
     /// the face being cast. This is false when the Adventure face itself is
     /// being cast: its alternative characteristics are then the normal face.
@@ -2597,18 +2628,18 @@ pub struct SpellCastRecord {
     /// for records built by Default / legacy deserialization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_object_id: Option<ObjectId>,
-    /// CR 722.3d: the prepared permanent this spell was cast as a prepare spell
-    /// from (the `GameObject::prepared_copy_source` marker at cast time; CR 722.3c
+    /// CR 723.3d: the prepared permanent this spell was cast as a prepare spell
+    /// from (the `GameObject::prepared_copy_source` marker at cast time; CR 723.3c
     /// and CR 601.2i). `Some` is the cast-time answer to `FilterProp::PrepareSpell`,
     /// so a negated history query (`FilterProp::Not` / `TargetFilter::Not`) inverts
     /// the real designation rather than an unknown. `None` for every other spell,
     /// including Paradigm and cast-a-copy-of-a-card casts (CR 707.12), and for
-    /// legacy payloads. A copy of a prepare spell is a prepare spell (CR 722.3d)
+    /// legacy payloads. A copy of a prepare spell is a prepare spell (CR 723.3d)
     /// but is not cast (CR 707.10), so a copy made by a spell never reaches this
     /// ledger; a copy that is itself cast (the `CopySpell` + `CastFromZone` route)
-    /// keeps the marker, which is correct per CR 722.3d. A live
+    /// keeps the marker, which is correct per CR 723.3d. A live
     /// candidate projection of the linked copy still waiting in exile also carries
-    /// the marker: that object can only be cast as a prepare spell (CR 722.3c), so
+    /// the marker: that object can only be cast as a prepare spell (CR 723.3c), so
     /// pre-cast probes and the recorded cast agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_copy_source: Option<ObjectId>,
@@ -2832,7 +2863,7 @@ pub struct ZoneChangeRecord {
     /// with no source says the departing object was phased out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
-    /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,
+    /// CR 400.2 + CR 724.4: The hand owner's event-time turn controller,
     /// or the owner itself. The arrival record supplies the other audience seat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pile_hand_controller: Option<PlayerId>,
@@ -2980,7 +3011,7 @@ pub struct ZoneChangeRecord {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `false`.
     #[serde(default)]
     pub is_suspected: bool,
-    /// CR 722.3a + CR 608.2h: Prepared status as of the zone change. Prepared
+    /// CR 723.3a + CR 608.2h: Prepared status as of the zone change. Prepared
     /// is a battlefield-only designation reset on any zone change, so an
     /// exit-time look-back (a departed source's "isn't prepared"
     /// intervening-if recheck, CR 603.4) evaluated via the LKI snapshot
@@ -3308,7 +3339,7 @@ impl ZoneChangeRecord {
         }
     }
 
-    /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
+    /// CR 400.7j + CR 731.3c: The prior identity supplies the successor pin
     /// for an ordinary move or an absorbed component's originless arrival.
     pub(crate) fn recorded_zone_change_successor(&self) -> Option<ObjectIncarnationRef> {
         if !self.to_zone.is_public() {
@@ -3317,7 +3348,7 @@ impl ZoneChangeRecord {
         self.publication_zone_change_successor()
     }
 
-    /// CR 608.2c + CR 730.3: As [`Self::recorded_zone_change_successor`], without
+    /// CR 608.2c + CR 731.3: As [`Self::recorded_zone_change_successor`], without
     /// its public-zone limit. CR 400.7j lets an effect find an object only in a
     /// public zone; this identity finds nothing for the effect and only counts
     /// the components an instruction delivered to a hand or library.
@@ -3774,9 +3805,9 @@ impl LinkedExileSnapshot {
 }
 
 /// CR 400.7 + CR 607.2a + CR 607.2b + CR 113.7a: The linked exiles a source had
-/// when it left the battlefield, bounded to the object that left (`departed`) and
-/// the object it became in its new zone (`successor`). A later incarnation under
-/// the same id is a new object with no cards exiled with it.
+/// when it left the battlefield (or, for a spell, the stack), bounded to the object
+/// that left (`departed`) and the object it became in its new zone (`successor`). A
+/// later incarnation under the same id is a new object with no cards exiled with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedExileLki {
     pub departed: u64,
@@ -5342,7 +5373,7 @@ pub enum ExileLinkKind {
     /// permanent spell (`source_id`). Linked to that spell and to the permanent it
     /// becomes (CR 400.7d) and to nothing after: it survives only the move onto the
     /// stack and the stack→battlefield move (CR 608.3a); every other zone exit and a
-    /// cancelled cast (CR 733.1) end it (CR 400.7). Read live like `TrackedBySource`;
+    /// cancelled cast (CR 734.1) end it (CR 400.7). Read live like `TrackedBySource`;
     /// after a battlefield departure only the departed incarnation reads it
     /// (`zones::record_linked_exile_departure`).
     CastCost,
@@ -7889,7 +7920,7 @@ pub struct PendingChangeZoneIteration {
     /// reveal retirement exactly once on completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_reorder: Option<LibraryReorderOperation>,
-    /// CR 701.24a + CR 730.3: whether `library_placement` is the transient
+    /// CR 701.24a + CR 731.3: whether `library_placement` is the transient
     /// position of a terminal-shuffle operation, carried across the pause.
     #[serde(
         default,
@@ -8008,7 +8039,7 @@ impl OutsideGameFaces {
     }
 }
 
-/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Database-face-order
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Database-face-order
 /// `(front, back)` pair cached for a multi-face outside-the-game card so
 /// materialization initializes face index 0 as the live face and face index 1
 /// as `back_face` even when `GameState::card_db` is absent.
@@ -8459,7 +8490,7 @@ pub struct MassLibraryOrderMember {
     pub identity: ObjectIncarnationRef,
     /// The zone this member occupied when the library-order prompt was created.
     pub origin: Zone,
-    /// CR 730.3a: the pre-departure permanent represented by this physical card.
+    /// CR 731.3a: the pre-departure permanent represented by this physical card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departing_permanent: Option<ObjectIncarnationRef>,
 }
@@ -10024,7 +10055,7 @@ pub enum ActiveSearchDecisionAuthority {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-/// CR 723.5: While one player controls another, the controller makes the
+/// CR 724.5: While one player controls another, the controller makes the
 /// controlled player's choices and decisions.
 pub struct ActiveSearchDecisionControl {
     pub searcher: PlayerId,
@@ -10222,10 +10253,8 @@ pub struct PendingPerCategoryZoneChoice {
     pub remaining_member_filters: Vec<crate::types::ability::TargetFilter>,
 }
 
-/// CR 701.38d + CR 608.2c: Stores the remaining voters whose per-ballot
-/// interactive body has not yet been resolved. Created when the first
-/// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
-/// after each choice resolves until all voters are processed.
+/// CR 701.38d + CR 608.2c: Resume a paused vote outcome after its child
+/// chain finishes, first within its slot and then in printed slot order.
 ///
 /// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
 /// frame exists, so `remaining_voters` lists ballots already cast, not players
@@ -10244,11 +10273,16 @@ pub struct PendingVoteBallotIteration {
     pub ability_template: Box<AbilityDefinition>,
     /// The voter whose ballot is being carried out while its choice is
     /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
-    /// for this voter. `None` only in a journaled frame written before this was
-    /// recorded: a save that still has such a ballot open is refused
-    /// ([`reject_legacy_open_vote`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// for this voter. An aggregate or player-scoped dispatch records an
+    /// explicit null, distinct from an older save missing the field entirely.
+    #[serde(default)]
     pub current_voter: Option<PlayerId>,
+    /// Original ledger for VoteCount and voter-scoped filters.
+    #[serde(default)]
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    /// Later nonzero slots, retaining their original ballot indices.
+    #[serde(default)]
+    pub remaining_slots: Vec<(u32, Box<AbilityDefinition>)>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -10716,7 +10750,7 @@ impl<'de> Deserialize<'de> for PendingCounterRemovalQueue {
     }
 }
 
-/// CR 730.3: an explicit delegation of one merged member's departure from the
+/// CR 731.3: an explicit delegation of one merged member's departure from the
 /// logical owner that announced it — a parked batch delivery or a paused
 /// `ChangeZone` iteration, named by `parent_group_id` — to its component
 /// batch. The capture key (`member`, `expected_event`) is the one the owner's
@@ -11896,7 +11930,7 @@ impl PendingBatchDeliveries {
         Ok(())
     }
 
-    /// CR 401.4 + CR 730.3a: one entry's authority is the physical card or
+    /// CR 401.4 + CR 731.3a: one entry's authority is the physical card or
     /// the permanent it represents. During approval, the frozen membership
     /// authorizes seeds; only after consultation does the approved position do so.
     fn staged_arrangement_entry_member<'a>(
@@ -12116,7 +12150,7 @@ pub struct PendingBatchZoneMoveRequest {
     pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_placement: Option<LibraryPosition>,
-    /// CR 701.24a + CR 730.3: the parked move is part of a terminal-shuffle
+    /// CR 701.24a + CR 731.3: the parked move is part of a terminal-shuffle
     /// operation (see `ProposedEvent::ZoneChange::library_shuffle`).
     #[serde(
         default,
@@ -12370,7 +12404,7 @@ pub struct StagedBatchMember {
     /// `None` (legacy saves) keeps the frozen delivery-time identity check only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_origin: Option<Zone>,
-    /// CR 730.3: the still-merged permanent this physical move belongs to.
+    /// CR 731.3: the still-merged permanent this physical move belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_departure: Option<ObjectIncarnationRef>,
     /// CR 400.3 owner recorded at approval; validated live before delivery.
@@ -12969,7 +13003,7 @@ pub(crate) fn settled_logical_zone_change_records(
         .collect()
 }
 
-/// CR 608.2c + CR 614.6 + CR 730.3: The final records of a settled logical
+/// CR 608.2c + CR 614.6 + CR 731.3: The final records of a settled logical
 /// zone-change group plus any absorbed component cards that arrived as their
 /// own originless events. A merged permanent can produce component arrivals
 /// with a different destination, so publishing only the announced permanents
@@ -13018,7 +13052,7 @@ fn zone_change_record_at(
     Some(record)
 }
 
-/// CR 608.2c + CR 730.3c: only moves of this action's selected incarnations
+/// CR 608.2c + CR 731.3c: only moves of this action's selected incarnations
 /// contribute, including every selected component of a previously merged permanent.
 pub(crate) fn selected_battlefield_arrivals(
     group: &LogicalZoneChangeGroup,
@@ -13069,7 +13103,7 @@ pub(crate) fn change_zone_settled_facts(
     let mut policy_count = 0i32;
     let mut arrival_count = 0usize;
     for member in members {
-        // CR 730.3: absorbed components arrive but are not separate subjects
+        // CR 731.3: absorbed components arrive but are not separate subjects
         // of the mass instruction that moved their merged permanent.
         if member.state == StagedBatchMemberState::Abandoned
             || (member.request.cause == PendingBatchZoneChangeCause::MergedComponentRouting
@@ -13890,7 +13924,7 @@ pub struct ChangeZoneBatchTail {
     pub(crate) entry_collector: crate::game::triggers::EntryOccurrenceCollector,
 }
 
-/// CR 401.4 + CR 730.3a: how this ChangeZone population arranges arrivals.
+/// CR 401.4 + CR 731.3a: how this ChangeZone population arranges arrivals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeZoneArrangementPlan {
     #[default]
@@ -14421,7 +14455,7 @@ pub struct CopyEntryPendingCounters {
     /// choice paused it: other permanents' "enters with" replacements (Renata,
     /// Called to the Hunt), additional-counter statics, pending ETB counters,
     /// and the copy's intrinsic loyalty, defense or lore (CR 306.5b,
-    /// CR 310.4b, CR 714.3a). They are placed with the copy's own
+    /// CR 310.4b, CR 715.3a). They are placed with the copy's own
     /// choice-dependent counters in one placement once the choice is answered.
     /// `None` when delivery collected none (liminal and token copies, and
     /// saves from wire version 26 or earlier); the counter step then derives
@@ -14585,7 +14619,7 @@ pub enum PendingCounterPostAction {
     /// CR 614.12a + CR 707.2: finish a NON-liminal copy-token entry whose
     /// copied as-enters life payment (Minion of the Wastes / Nameless Race
     /// via Saw in Half) paused it between the body's materialization and its
-    /// CR 733 birth record.
+    /// CR 734 birth record.
     ///
     /// Deliberately NOT `ContinueCopyTokenEntryAfterAuraHost`: that pause
     /// happens AFTER the birth is journaled and resumes straight at the aura
@@ -14817,7 +14851,7 @@ pub enum ZoneDeliveryExileTracking {
 /// (instead of keeping two divergent delivery copies) lets the resume path
 /// route through the shared `deliver` machinery while its epilogue keeps
 /// exclusive ownership of the drain.
-/// CR 730.3e (second clause): the card-component routing override for a TOKEN
+/// CR 731.3e (second clause): the card-component routing override for a TOKEN
 /// merged permanent leaving the battlefield under a card-scoped (`NonToken`)
 /// `Moved` redirect. The token survivor and token components are put into
 /// `default_dest` (the pre-replacement appropriate zone); the card components
@@ -15299,7 +15333,7 @@ impl ActivationPhyrexianIntent {
     }
 }
 
-/// CR 601.2 + CR 733.1: an incomplete spell's durable reversal boundary.
+/// CR 601.2 + CR 734.1: an incomplete spell's durable reversal boundary.
 ///
 /// Two inverse-edit lists are recorded at the same capture points from the same typed
 /// states. `undo` (the restoration list) inverts the exact serialization, display-only
@@ -15317,7 +15351,7 @@ pub(crate) struct SpellCastReversal {
     pub object_id: ObjectId,
     pub player: PlayerId,
     pub journal_start: usize,
-    /// CR 733.1: only values changed by admitted casting actions are retained.
+    /// CR 734.1: only values changed by admitted casting actions are retained.
     /// No nested GameState or complete players/zones collection is retained;
     /// the descriptor stores inverse edits for changed members.
     #[serde(default)]
@@ -15333,7 +15367,7 @@ pub(crate) struct SpellCastReversal {
 }
 
 impl SpellCastReversal {
-    /// CR 601.2a + CR 733.1: the descriptor of a newly announced spell, with no
+    /// CR 601.2a + CR 734.1: the descriptor of a newly announced spell, with no
     /// edits yet and a comparison list from the start.
     pub(crate) fn announced(object_id: ObjectId, player: PlayerId, journal_start: usize) -> Self {
         Self {
@@ -15379,14 +15413,14 @@ impl PartialEq for SpellCastReversal {
 
 impl Eq for SpellCastReversal {}
 
-/// CR 602.2b + CR 733.1: the restoration list back to an open activation's proposal start,
+/// CR 602.2b + CR 734.1: the restoration list back to an open activation's proposal start,
 /// folded at each action until its cost locks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ActivationReversal {
     pub undo: Vec<SpellCastUndo>,
 }
 
-/// CR 733.1: inverse edits captured at the existing action boundary. Paths
+/// CR 734.1: inverse edits captured at the existing action boundary. Paths
 /// address serialized state fields; applying them restores values, never
 /// re-evaluates an Oracle instruction or pays an alternative cost.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -15600,7 +15634,7 @@ pub struct PendingCast {
     /// resource (damage, counters, life) among the chosen targets via DistributeAmong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribute: Option<DistributionUnit>,
-    /// CR 601.2a + CR 733.1: Zone the spell was in before announcement. The spell
+    /// CR 601.2a + CR 734.1: Zone the spell was in before announcement. The spell
     /// moves to the stack at announcement time; if the cast is aborted at any step
     /// (modal/target/cost), the object is returned to this zone and all choices
     /// are reversed. Defaults to `Zone::Hand` — the common case — so legacy
@@ -15727,7 +15761,7 @@ pub struct PendingCast {
     /// stays in the pool and is consumed by the normal finalize spend.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_pool_units: Vec<ManaPipId>,
-    /// CR 601.2 + CR 733.1 + CR 722.3c: Optional source permanent to re-mark as
+    /// CR 601.2 + CR 734.1 + CR 723.3c: Optional source permanent to re-mark as
     /// prepared if this cast is cancelled and rolled back. Used by the
     /// prepared-copy special action to restore pre-cast state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15791,7 +15825,7 @@ pub struct PendingCast {
     /// pause until its mana is paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_phyrexian_intent: Option<ActivationPhyrexianIntent>,
-    /// CR 406.3a + CR 702.168b + CR 733.1: Whether a `CastingVariant::FaceDown`
+    /// CR 406.3a + CR 702.168b + CR 734.1: Whether a `CastingVariant::FaceDown`
     /// cast originated from an object that was already face down in its origin
     /// zone (e.g., Gonti's face-down exile), so rolling back the cast restores
     /// `face_down = true` instead of revealing it face up in exile. `Some(...)`
@@ -17762,7 +17796,7 @@ impl GameState {
         }
     }
 
-    /// CR 406.3a + CR 702.168b + CR 733.1: Legacy saves predating
+    /// CR 406.3a + CR 702.168b + CR 734.1: Legacy saves predating
     /// `PendingCast::restore_face_down_in_origin_zone` omit whether an in-flight
     /// `CastingVariant::FaceDown` cast originated face down or face up. For
     /// `Zone::Exile`, both orientations are legal and rolling back without that
@@ -19625,7 +19659,7 @@ pub struct PlayerDeckPool {
     pub current_sideboard: std::sync::Arc<Vec<DeckEntry>>,
     /// Commander-family companion registered outside the 100-card deck. This
     /// is intentionally distinct from `current_sideboard`: Commander games do
-    /// not use sideboards (CR 903.5e), while a companion remains outside the
+    /// not use sideboards (CR 903.5f), while a companion remains outside the
     /// game until it is revealed (CR 702.139a).
     #[serde(default)]
     pub registered_companion: std::sync::Arc<Vec<DeckEntry>>,
@@ -20682,7 +20716,7 @@ pub enum AlternativeCastKeyword {
     /// CR 702.148a-b + CR 612: Paying the cleave cost removes every
     /// square-bracketed span from the spell's text (a text-changing effect).
     Cleave,
-    /// CR 702.162a: Cast converted (back face up, CR 712.14a) for the MTMTE cost.
+    /// CR 702.162a: Cast converted (back face up, CR 712.11a) for the MTMTE cost.
     MoreThanMeetsTheEye,
     /// CR 702.176a: Impending alternative cost paid from hand. On resolution the
     /// permanent enters with N time counters and isn't a creature until the last
@@ -20694,7 +20728,7 @@ pub enum AlternativeCastKeyword {
     Prototype,
     /// CR 702.140a: Mutate alternative cost paid from hand. The spell becomes a
     /// mutating creature spell targeting a non-Human creature the caster owns
-    /// (CR 702.140a); on resolution it merges with that creature (CR 730) rather
+    /// (CR 702.140a); on resolution it merges with that creature (CR 731) rather
     /// than entering the battlefield, unless the target is illegal (CR 702.140b).
     Mutate,
     /// CR 702.137a: Spectacle alternative cost paid from hand, available only if
@@ -21149,7 +21183,7 @@ pub(crate) fn zero_object_id() -> ObjectId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CastOfferKind {
-    /// CR 715.3a: Player chooses creature face vs Adventure half.
+    /// CR 716.3a: Player chooses creature face vs Adventure half.
     Adventure {
         object_id: ObjectId,
         card_id: CardId,
@@ -21310,7 +21344,7 @@ pub enum CastOfferKind {
             skip_serializing_if = "crate::types::ability::PendingEntersModifications::is_empty"
         )]
         enters_with_modifications: crate::types::ability::PendingEntersModifications,
-        /// CR 712.14a: Whether the spell is cast transformed. Rare for this
+        /// CR 712.11a: Whether the spell is cast transformed. Rare for this
         /// class; carried for parity with the free during-resolution casts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cast_transformed: bool,
@@ -23191,7 +23225,7 @@ fn validate_restored_graveyard_history(state: &GameState) -> Result<(), String> 
         {
             continue;
         }
-        // CR 108.2 + CR 730.2d: a later merged permanent can mask the
+        // CR 108.2 + CR 731.2d: a later merged permanent can mask the
         // physical card. A ceased token or spell copy has no card to track.
         let Some(card) = state
             .objects
@@ -23444,7 +23478,7 @@ pub(crate) fn normalize_stale_kicker_stamps(state: &mut GameState) {
     }
 }
 
-/// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
+/// CR 733.2a: an offer restored from a predecessor save that carries unmeasured headroom and
 /// no proved crossing or confirmed period can take no positive count and proves no predictable
 /// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
 /// offer.
@@ -26936,7 +26970,7 @@ fn delayed_trigger_install_command_mut(
         .as_object_mut()
 }
 
-/// CR 732.2a: a shortcut proposal describes "a sequence of game choices ... that may be
+/// CR 733.2a: a shortcut proposal describes "a sequence of game choices ... that may be
 /// legally taken based on the current game state". A restored `LoopShortcut` OFFER whose
 /// bound is `0` can describe no such sequence — it admits only the empty one — so the
 /// saved offer is corrupt and the load fails closed rather than reviving it.
@@ -26948,7 +26982,7 @@ fn delayed_trigger_install_command_mut(
 /// producer, so the guarantee holds
 /// everywhere except across deserialization — which is exactly here. This must NEVER be
 /// "fixed" instead by re-refusing the DECLARED count at `handle_declare_shortcut`: a
-/// declared `IterationCount::Fixed(0)` is a legal zero-repetition proposal (CR 732.2a
+/// declared `IterationCount::Fixed(0)` is a legal zero-repetition proposal (CR 733.2a
 /// admits "a non-repetitive series of choices"), and refusing it there re-creates the
 /// over-refusal this phase exists to remove. The zero in the OFFER'S BOUND and the zero
 /// in a DECLARED COUNT are different values at different seams.
@@ -26966,7 +27000,7 @@ fn delayed_trigger_install_command_mut(
 /// the budget belongs here; and an ABSENT capacity key decodes to the budget through its own
 /// `#[serde(default)]`, while a save written in the pre-split shape has its single legacy count
 /// mapped onto both fields by `migrate_legacy_shortcut_repetition_bound` before serde runs.
-/// CR 732.2a: a pending proposal states "a specified number of times" the loop repeats, and
+/// CR 733.2a: a pending proposal states "a specified number of times" the loop repeats, and
 /// the count an accept may drive is the capacity its declaration PROVED
 /// (`ShortcutProposal::deliverable_capacity`). A saved proposal that carries no capacity — written
 /// before the field existed — or one outside `1..=MAX_SHORTCUT_CYCLES` states no proof, and
@@ -26978,7 +27012,7 @@ fn reject_unproved_shortcut_proposal(
     if proposal.effective_deliverable_capacity().is_none() {
         return Err(format!(
             "persisted RespondToShortcut proposal states deliverable_capacity {:?}, which proves \
-             no count CR 732.2a admits an accept to drive",
+             no count CR 733.2a admits an accept to drive",
             proposal.deliverable_capacity
         ));
     }
@@ -26989,7 +27023,7 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
     if let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for {
         if schema.deliverable_capacity == 0 {
             return Err(
-                "persisted LoopShortcut offer states deliverable_capacity 0, which CR 732.2a \
+                "persisted LoopShortcut offer states deliverable_capacity 0, which CR 733.2a \
                  admits no legally takeable sequence for"
                     .to_string(),
             );
@@ -27507,7 +27541,7 @@ impl GameState {
         Ok(())
     }
 
-    /// CR 730.3c: nested entry payments and combat legs can reinstall a
+    /// CR 731.3c: nested entry payments and combat legs can reinstall a
     /// replacement record, but cannot own a staged physical departure.
     fn validate_nested_replacement_merge_departures(&self) -> Result<(), String> {
         if let Some(DeferredLifeCostResume::PayAmount {
@@ -27938,6 +27972,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -29365,9 +29400,9 @@ pub enum PersistedRestoreError {
     /// allocator hasn't issued.
     #[error("persisted staged spell copy has an invalid or conflicting identity: {copy_id:?}")]
     InvalidStagedCopyIdentity { copy_id: ObjectId },
-    /// CR 601.2c + CR 722.3c: a parked fresh-copy announcement (an old save,
+    /// CR 601.2c + CR 723.3c: a parked fresh-copy announcement (an old save,
     /// reconstructed) has no legal announcement on the restored board. The
-    /// copy's cast is already recorded (CR 733.1), so it is neither resumable
+    /// copy's cast is already recorded (CR 734.1), so it is neither resumable
     /// nor silently undone: restore refuses the state.
     #[error("persisted copy announcement for {copy_id:?} has no legal announcement and is not resumable")]
     NonResumableCopyAnnouncement { copy_id: ObjectId },
@@ -29377,7 +29412,7 @@ pub enum PersistedRestoreError {
     /// never inferred, so the save is not resumable.
     #[error("persisted copy announcement for {copy_id:?} has targets before its announcing-opponent election and is not resumable")]
     UnelectedCopyAnnouncer { copy_id: ObjectId },
-    /// CR 616.1 + CR 730.3d: one replacement pause is held by two batch
+    /// CR 616.1 + CR 731.3d: one replacement pause is held by two batch
     /// deliveries that the payload does not relate (a predecessor save of
     /// Hallowed Burial over a mutated commander at its CR 903.9b choice, after
     /// the owner's order was submitted). The answer can settle only one of
@@ -29935,7 +29970,7 @@ impl PreparedPersistedGameState {
                 legacy_unrecorded_damage_history,
             )?;
         }
-        // CR 732.2a: a seat's key outlives its client wherever that client stops
+        // CR 733.2a: a seat's key outlives its client wherever that client stops
         // speaking; no client speaks for a restored seat yet, so every key is released.
         let held: Vec<PlayerId> = state.loop_keys_held.keys().copied().collect();
         for seat in held {
@@ -30003,7 +30038,18 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
         .into_iter()
         .flatten()
         .filter(|frame| frame["type"] == "VoteBallot")
-        .any(|frame| missing(&frame["data"], "current_voter"));
+        .any(|frame| {
+            let data = &frame["data"];
+            // Bare saves have no declared version. Only the aggregate frame
+            // with its ledger and later slots can resume with a null voter.
+            match data.get("current_voter") {
+                None => true,
+                Some(serde_json::Value::Null) => {
+                    missing(data, "ballots") || missing(data, "remaining_slots")
+                }
+                Some(_) => false,
+            }
+        });
 
     if prompt_is_legacy || ballot_is_legacy {
         return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
@@ -32085,7 +32131,7 @@ pub enum WaitingFor {
         /// preserves bottom/nth placement across the choice round-trip.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         library_position: Option<LibraryPosition>,
-        /// CR 701.24a + CR 730.3: the choice is the move component of a
+        /// CR 701.24a + CR 731.3: the choice is the move component of a
         /// terminal-shuffle operation, so `library_position` is transient and a
         /// chosen merged permanent's components share it on resume.
         #[serde(
@@ -32459,22 +32505,22 @@ pub enum WaitingFor {
         outcomes: Vec<crate::types::casting_costs::CostReductionOutcome>,
         pending_cast: Box<PendingCast>,
     },
-    /// CR 715.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
+    /// CR 716.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
     /// A player is offered a card to cast via a special rule.
     CastOffer {
         player: PlayerId,
         kind: CastOfferKind,
     },
-    /// CR 712.12 / CR 712.11b: Player chooses which face of an MDFC to
+    /// CR 712.9 / CR 712.8b: Player chooses which face of an MDFC to
     /// play/cast. Two cases reach this prompt: (a) both faces are lands (CR
-    /// 712.12 — the player picks which to put onto the battlefield via the
-    /// play-land action), and (b) both faces are spells (CR 712.11b — e.g.
+    /// 712.9 — the player picks which to put onto the battlefield via the
+    /// play-land action), and (b) both faces are spells (CR 712.8b — e.g.
     /// Esika, God of the Tree // The Prismatic Bridge and the other Kaldheim
     /// gods — where the player picks which face to cast before it goes on the
     /// stack). A third case is resolution-owned: (c) a spell//land MDFC under a
     /// no-duration Play instruction (CR 701.18b — Djinn of Wishes, Hideaway),
     /// whose player casts the spell face or plays the land face during
-    /// resolution, each offered only while legal (CR 712.11c + CR 712.12).
+    /// resolution, each offered only while legal (CR 712.8c + CR 712.9).
     /// Outside a resolution, the `ChooseModalFace` handler routes the
     /// post-choice re-entry by the now-active face's type (land → play-land,
     /// spell → cast). In case (c), an admitted land face is played by
@@ -32544,13 +32590,13 @@ pub enum WaitingFor {
         #[serde(default)]
         alternative_additional_cost_description: Option<AlternativeAdditionalCostDescription>,
     },
-    /// CR 702.140c + CR 730.2a: As a mutating creature spell resolves with a
+    /// CR 702.140c + CR 731.2a: As a mutating creature spell resolves with a
     /// legal target, the spell's controller chooses whether the spell is put on
     /// TOP of the target creature or on the BOTTOM. `merging_id` is the resolving
     /// mutate spell object (popped from the stack into a paused state); `target_id`
     /// is the surviving battlefield creature whose `ObjectId` the merged permanent
-    /// keeps (CR 730.2c). The choice only sets which component supplies copiable
-    /// characteristics (CR 730.2a); the merged permanent always has the union of
+    /// keeps (CR 731.2c). The choice only sets which component supplies copiable
+    /// characteristics (CR 731.2a); the merged permanent always has the union of
     /// all components' abilities (CR 702.140e). Resolved by
     /// `merge::handle_mutate_merge_choice` via `GameAction::ChooseMutateMergeSide`.
     MutateMergeChoice {
@@ -32727,7 +32773,7 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remaining: Vec<PlayerId>,
     },
-    /// CR 732.2a: the interactive loop-shortcut OFFER. Raised (only under
+    /// CR 733.2a: the interactive loop-shortcut OFFER. Raised (only under
     /// `LoopDetectionMode::Interactive`) when the reconcile bridge confirms an OPTIONAL
     /// loop. The player with priority (`proposer`) may declare the shortcut; the measured
     /// `predicted_winner`, when present, remains distinct because the priority holder need
@@ -32739,14 +32785,14 @@ pub enum WaitingFor {
         /// establish unbounded advantage without a determinate winner carry `None`.
         predicted_winner: Option<PlayerId>,
         certificate: crate::analysis::loop_check::LoopCertificate,
-        /// CR 732.2a: the READ-side decision schema the frontend renders to declare the
+        /// CR 733.2a: the READ-side decision schema the frontend renders to declare the
         /// shortcut (open per-iteration choices + their legal option sets). Built against the
         /// proposer's full view at offer construction; hidden-info legal targets are redacted
         /// per-viewer in `game::visibility::filter_state_for_viewer`. `#[serde(default)]` for
         /// forward-compatible deserialization of pre-schema snapshots.
         #[serde(default)]
         schema: crate::analysis::decision_template::ShortcutDecisionSchema,
-        /// CR 732.2a: the declaration the ENGINE itself can already specify from what this
+        /// CR 733.2a: the declaration the ENGINE itself can already specify from what this
         /// window's proposer actually did — one pin per published point of `schema`, read out
         /// of the `(DecisionSlot, PlayerId)` answer journal at offer construction, or `None`
         /// when any published point has no single answer under the proposer's own key.
@@ -32785,7 +32831,7 @@ pub enum WaitingFor {
             skip_serializing_if = "crate::analysis::loop_check::CountedTake::is_performs"
         )]
         counted_take: crate::analysis::loop_check::CountedTake,
-        /// CR 732.2a: the period the confirmer replayed for this offer; empty for an offer no
+        /// CR 733.2a: the period the confirmer replayed for this offer; empty for an offer no
         /// period was confirmed for. Stripped for every viewer.
         #[serde(
             default,
@@ -32793,12 +32839,12 @@ pub enum WaitingFor {
         )]
         period: crate::game::period_confirm::ConfirmedPeriod,
     },
-    /// CR 732.2b/c: the APNAP accept-or-shorten window. After the proposer declares the
+    /// CR 733.2b/c: the APNAP accept-or-shorten window. After the proposer declares the
     /// shortcut, each other living player is prompted in turn order (drain-one-advance
     /// via `remaining_players`, mirroring `OpponentMayChoice.remaining`). `player` is the
     /// current responder; `proposal` is the public offer summary.
     ///
-    /// This IS CR 732.2b's structure, not an analogue of it. The rule: "Each other player, in turn
+    /// This IS CR 733.2b's structure, not an analogue of it. The rule: "Each other player, in turn
     /// order starting after the player who suggested the shortcut, may either accept the proposed
     /// sequence, or shorten it by naming a place where they will make a game choice that's
     /// different than what's been proposed. (The player doesn't need to specify at this time what
@@ -32807,7 +32853,7 @@ pub enum WaitingFor {
     /// after the proposer, the two answers via `ShortcutResponse::{Accept, Shorten}`, and the
     /// declare-now/specify-later property via `Shorten` carrying only `at_iteration` and no choice.
     ///
-    /// The window is what makes CR 732.2c's "once the LAST player has either accepted or
+    /// The window is what makes CR 733.2c's "once the LAST player has either accepted or
     /// shortened" a real condition rather than an assumption: no advance occurs until this queue
     /// drains — on either answer. A `Shorten` rewrites `proposal.count` to the place it names
     /// and records the namer in `proposal.shortened_by`, so the seats queued behind it answer
@@ -32818,7 +32864,7 @@ pub enum WaitingFor {
         remaining_players: Vec<PlayerId>,
         proposal: crate::analysis::loop_check::ShortcutProposal,
     },
-    /// CR 732.2a: an engine-proved finite, pre-cast shortcut proposal. This
+    /// CR 733.2a: an engine-proved finite, pre-cast shortcut proposal. This
     /// family is intentionally separate from `LoopShortcut`; it is not a
     /// generic loop declaration and exposes no replay transcript.
     PrecastCopyShortcutOffer {
@@ -32826,7 +32872,7 @@ pub enum WaitingFor {
         epoch: u64,
         route_count: u8,
     },
-    /// CR 732.2b/c: a responder's accept-or-shorten turn for the finite
+    /// CR 733.2b/c: a responder's accept-or-shorten turn for the finite
     /// pre-cast route. `breakpoint_ids` are opaque, engine-issued pass
     /// boundaries owned by this responder.
     RespondToPrecastCopyShortcut {
@@ -33752,7 +33798,7 @@ pub enum WaitingFor {
         /// chosen (issue #3660).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         paradigm_remaining_offers: Option<Vec<ObjectId>>,
-        /// CR 707.10c / CR 722.3c + CR 702.192a: which operation this walk is
+        /// CR 707.10c / CR 723.3c + CR 702.192a: which operation this walk is
         /// — choosing new targets for a copy that holds targets, or announcing
         /// a freshly cast copy's targets. `None` only on a pre-mode save; the
         /// restore hook infers it from the walk's shape and never overwrites
@@ -33985,7 +34031,7 @@ pub enum WaitingFor {
     },
 }
 
-/// CR 707.10c / CR 722.3c: A target slot on a copied spell, showing the
+/// CR 707.10c / CR 723.3c: A target slot on a copied spell, showing the
 /// current target when one exists and the legal alternatives. A normal copied
 /// spell starts with copied targets; a freshly cast prepare-spell copy has no
 /// chosen target until the player chooses one during casting.
@@ -34027,14 +34073,14 @@ pub struct AnnouncerElection {
     pub target_type: Option<crate::types::card_type::CoreType>,
 }
 
-/// CR 707.10c / CR 722.3c: the two operations a `WaitingFor::CopyRetarget`
+/// CR 707.10c / CR 723.3c: the two operations a `WaitingFor::CopyRetarget`
 /// walk can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopyChoiceMode {
     /// CR 707.10c: a copy that holds targets; the controller may choose new
     /// ones, leaving any unchanged.
     Retarget,
-    /// CR 722.3c + CR 702.192a: a freshly cast copy announces its targets;
+    /// CR 723.3c + CR 702.192a: a freshly cast copy announces its targets;
     /// every position must be chosen and nothing can be kept.
     Announce,
 }
@@ -35248,7 +35294,7 @@ impl WaitingFor {
             // CR 702.132a: the assisting (chosen) player acts on the payment step,
             // not the caster — route authorization to them.
             WaitingFor::AssistPayment { chosen, .. } => ActingAuthority::One(*chosen),
-            // CR 732.2a: the loop-shortcut proposer is the player with priority, carried
+            // CR 733.2a: the loop-shortcut proposer is the player with priority, carried
             // in `proposer` (not a `player` field) — dedicated arm like `AssistPayment`.
             WaitingFor::LoopShortcut { proposer, .. } => ActingAuthority::One(*proposer),
             WaitingFor::PrecastCopyShortcutOffer { proposer, .. } => {
@@ -35598,7 +35644,7 @@ impl WaitingFor {
     /// withdrawing the pending spell-cast, a pre-cost keyword-activation
     /// announcement, or a mana ability at its own payment window. Withdrawal
     /// is a Phase affordance; once taken, the play is reversed and its
-    /// payments are canceled as CR 733.1 describes for an action that can't
+    /// payments are canceled as CR 734.1 describes for an action that can't
     /// be legally completed.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
@@ -35611,7 +35657,7 @@ impl WaitingFor {
     pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
         // Phase's withdrawal policy: a nested mana-ability withdrawal concerns
         // the inner prompt and resumes the enclosing payment, so the enclosing
-        // activation's commitment cannot decide it. Phase reuses the CR 733.1
+        // activation's commitment cannot decide it. Phase reuses the CR 734.1
         // reversal path for the withdrawn inner mana ability.
         if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
             return true;
@@ -36044,7 +36090,7 @@ impl WaitingFor {
         }
     }
 
-    /// CR 608.2d + CR 732.4: a non-optional choice with one eligible card is no player decision.
+    /// CR 608.2d + CR 733.4: a non-optional choice with one eligible card is no player decision.
     pub fn is_forced_one_option_choice(&self) -> bool {
         self.forced_one_option_answer().is_some()
     }
@@ -36713,7 +36759,7 @@ pub struct StackResolutionSession {
 }
 
 /// An opposing trigger a Pass turn has passed, kept to recognise a recurring one
-/// (CR 732.2a covers shortcuts through loops; the rules give no identity test,
+/// (CR 733.2a covers shortcuts through loops; the rules give no identity test,
 /// so this is the engine's): the same ability text, from a source of the same
 /// name, under the same controller. A source that left and returned (a new
 /// object, CR 400.7) or a fresh token copy counts as the same. It is held from
@@ -36807,7 +36853,7 @@ impl PassedTrigger {
         }
     }
 
-    /// CR 104.4b + CR 732.2a: this record's comparison-only form against
+    /// CR 104.4b + CR 733.2a: this record's comparison-only form against
     /// `stack`. The allocator value `later_from` is monotone history, but which
     /// stacked matching entries it leaves eligible is position; keep that as a
     /// count (see [`Self::loop_eligible_entries`]) and zero the raw cutoff. An
@@ -36840,7 +36886,7 @@ impl PassedTrigger {
 /// entry and is honoured in any mode, for that one window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassTurnShortcut {
-    /// The authorized submitter that installed the request (CR 723.5: the
+    /// The authorized submitter that installed the request (CR 724.5: the
     /// controller, while another player's turn is controlled).
     pub installer: PlayerId,
     /// The `auto_pass` entry stored when this record was written.
@@ -36929,7 +36975,7 @@ pub enum AutoPassMode {
 /// window where an opponent just put a spell or ability onto the stack. Only a
 /// decision the game requires of the player (a target, mode, cost, ordering,
 /// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
-/// (CR 732.2c) hands the window back; handing a window back does not end the mode.
+/// (CR 733.2c) hands the window back; handing a window back does not end the mode.
 /// A live stack-resolution session or a bounded Pass turn request does not hold a
 /// window this mode passes; the standing pass outranks both.
 /// The mode ends when its owner's next turn begins (under shared team turns the
@@ -36956,7 +37002,7 @@ pub enum PriorityPassingMode {
     FullControl,
 }
 
-/// CR 732.2a: user-controllable gate for the loop detector, game-wide because its outcomes end
+/// CR 733.2a: user-controllable gate for the loop detector, game-wide because its outcomes end
 /// the whole game. `Off` (the default) records no loop and decides nothing; `Interactive`
 /// records play, decides mandatory loops (CR 104.4b, CR 704.5a) and offers shortcuts for loops a
 /// player controls.
@@ -36968,13 +37014,13 @@ pub enum LoopDetectionMode {
     /// A legacy `On` loads as `Interactive`.
     #[serde(alias = "On")]
     Interactive,
-    /// CR 732.2a: records play only while a seat holds its loop-recording key
-    /// ([`GameState::loop_keys_held`]). CR 732.1c: a UX gate, not the Magic
+    /// CR 733.2a: records play only while a seat holds its loop-recording key
+    /// ([`GameState::loop_keys_held`]). CR 733.1c: a UX gate, not the Magic
     /// Tournament Rules.
     Tournament,
 }
 
-/// CR 732.2a: a seat's loop-recording key in [`LoopDetectionMode::Tournament`].
+/// CR 733.2a: a seat's loop-recording key in [`LoopDetectionMode::Tournament`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LoopRecordingKey {
     /// CR 102.1 + CR 805.4a: the window is open on the turns `scope` names.
@@ -36990,7 +37036,7 @@ impl LoopDetectionMode {
         matches!(self, LoopDetectionMode::Off)
     }
 
-    /// CR 732.2a: whether play is recorded and loops are decided.
+    /// CR 733.2a: whether play is recorded and loops are decided.
     pub fn samples(self) -> bool {
         matches!(
             self,
@@ -37129,7 +37175,7 @@ impl StackEntry {
 
 /// CR 608.2h + CR 707.2: A spell's stack entry and object as they last existed
 /// on the stack, captured at a non-resolving departure (bounced, countered,
-/// exiled) before any off-stack face revert (CR 712.8a). Its manual impl below compares the
+/// exiled) before any off-stack face revert (CR 712.6a). Its manual impl below compares the
 /// object by `object_content_eq`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DepartedStackSpell {
@@ -37503,7 +37549,7 @@ pub struct StackPaidSnapshot {
     pub additional_cost_paid: bool,
     #[serde(default, skip_serializing_if = "CastingVariant::is_normal")]
     pub casting_variant: CastingVariant,
-    /// CR 310.12b + CR 712.14a: Exile alt-cost casts that were explicitly cast
+    /// CR 310.12b + CR 712.11a: Exile alt-cost casts that were explicitly cast
     /// transformed resolve onto the battlefield back face up.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cast_transformed: bool,
@@ -37999,7 +38045,7 @@ pub enum LiminalEntryKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attack_target: Option<AttackTarget>,
     },
-    /// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: the
+    /// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: the
     /// back-face projection of a double-faced card entering the battlefield
     /// transformed while its stored object is still front face up (on the
     /// stack or in another zone). Staged and released only by
@@ -38124,7 +38170,7 @@ impl<'de> Deserialize<'de> for PendingLiminalEntryResume {
     }
 }
 
-/// CR 104.4b + CR 732.2a: ONE retained loop-detection sample, with its two roles
+/// CR 104.4b + CR 733.2a: ONE retained loop-detection sample, with its two roles
 /// separated at the type level.
 ///
 /// `normalized` is the **CR 104.4b comparand** — the only half
@@ -38134,7 +38180,7 @@ impl<'de> Deserialize<'de> for PendingLiminalEntryResume {
 /// supplies that rank for a confirmed candidate pair and the per-beat sample must not walk the
 /// row-unbounded damage journal.
 ///
-/// `live` is the **CR 732.2a evaluable** — the same beat un-normalized, and the only
+/// `live` is the **CR 733.2a evaluable** — the same beat un-normalized, and the only
 /// half the period-touch consumers may read. Normalization zeroes `next_object_id` and
 /// runs `clear_source_provenance_for_loop_recursive`, so evaluating a resolution against a
 /// normalized frame allocates `ObjectId(0)` over a live object and loses the trigger
@@ -38196,7 +38242,7 @@ pub enum LoopDecision {
     Unproven(crate::analysis::decision_template::ChoicePoint),
     /// CR 603.3b + CR 616.1: a choice among several options was made, prompted or remembered.
     Decision,
-    /// CR 104.4b + CR 732.2a: a target or card choice every option of which continues the loop, so the period is offered.
+    /// CR 104.4b + CR 733.2a: a target or card choice every option of which continues the loop, so the period is offered.
     Continuing,
     /// CR 104.4b: randomness drawn inside the window keeps the period from repeating exactly, so it is offered, never declared.
     Random,
@@ -38220,7 +38266,7 @@ impl LoopDecisionTally {
     }
 }
 
-/// CR 732.5: whether some living player held a meaningful priority action at a sampled beat.
+/// CR 733.5: whether some living player held a meaningful priority action at a sampled beat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PriorityOut {
     #[default]
@@ -38282,7 +38328,7 @@ impl LoopDecisionMark for LoopDetectSample {
     }
 }
 
-/// CR 104.4b + CR 732.4: what a loop period holds besides its mandatory actions; only a period
+/// CR 104.4b + CR 733.4: what a loop period holds besides its mandatory actions; only a period
 /// with none is a draw.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoopDecisionProfile {
@@ -38348,12 +38394,12 @@ impl LoopDecisionProfile {
         Self { members }
     }
 
-    /// CR 732.4: the period holds only mandatory actions.
+    /// CR 733.4: the period holds only mandatory actions.
     pub fn is_forced(&self) -> bool {
         self.members.is_empty()
     }
 
-    /// CR 732.2a + CR 732.5: the period is offered: its members are all outs, choices proven to
+    /// CR 733.2a + CR 733.5: the period is offered: its members are all outs, choices proven to
     /// continue, or randomness.
     pub fn is_offered(&self) -> bool {
         !self.members.is_empty()
@@ -38423,12 +38469,12 @@ impl LoopDecisionProfile {
     }
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d: the replayable root of a staged
+/// CR 509.1d + CR 734.1 + CR 805.10d: the replayable root of a staged
 /// transaction. A block split stages the defending team's taxed declarations
 /// (CR 509.1d costs, which may sacrifice permanents) plus every later seat's
 /// answers as transcript entries against the untouched pre-split base, so a
 /// tax decline that strands the split reopens with every payment canceled
-/// (CR 733.1) instead of refunding through a lossy snapshot. The defending
+/// (CR 734.1) instead of refunding through a lossy snapshot. The defending
 /// team still has one combined block judged as a whole (CR 805.10d); the
 /// shadow it is judged on commits only when the split completes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38444,7 +38490,7 @@ pub enum PaymentTransactionRoot {
     BlockSplit(BlockSplitRoot),
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d: provenance for a staged block split.
+/// CR 509.1d + CR 734.1 + CR 805.10d: provenance for a staged block split.
 /// The opener's seat is bound at `begin_block_split`, consumed by the
 /// departure-void paths, and expires when the split settles or voids.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38631,7 +38677,7 @@ pub struct GameEnd {
 pub enum GameEndCause {
     /// CR 104.2 + CR 104.3 + CR 104.4a: the game's own win, loss and draw conditions.
     Rules,
-    /// CR 104.4b + CR 732.4: a loop of mandatory actions the engine declared a draw; CR 732.2a +
+    /// CR 104.4b + CR 733.4: a loop of mandatory actions the engine declared a draw; CR 733.2a +
     /// CR 704.5a: or one it ended for the winner its repetitions decide.
     MandatoryLoop,
 }
@@ -38691,7 +38737,7 @@ pub const ABILITY_ONSET_RECORD_FIELD: &str = "ability_onset_record";
 ///   `state`;
 /// - a bare state (has `objects` and `turn_number`): the document itself.
 ///
-/// Any other document (a card export, a CR 733 census map) is left unchanged.
+/// Any other document (a card export, a CR 734 census map) is left unchanged.
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_captured_onsets(document: &mut serde_json::Value) {
     for_each_captured_root(document, |root| {
@@ -39010,6 +39056,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, static_mode_presence) => {};
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
+    ($view:ident, $live:ident, remote_ability_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, exile_window_memo) => {};
@@ -39066,7 +39113,7 @@ macro_rules! declare_game_state {
                 $(refresh_pre_entry_context_field!(self, live, $field);)*
             }
 
-            /// CR 733.1: restore only fields touched by inverse casting edits.
+            /// CR 734.1: restore only fields touched by inverse casting edits.
             /// Runtime-only handles and unrelated live fields retain custody.
             pub(crate) fn restore_cast_fields(
                 &mut self, restored: Self, changed: &std::collections::BTreeSet<String>,
@@ -39112,7 +39159,7 @@ macro_rules! declare_game_state {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CardIdentityRules {
     /// CR 400.7: a permanent that came back is a new object, so an old level ability does
-    /// nothing to it. CR 708.9 + CR 730.2f: a face-down component keeps its own face when its
+    /// nothing to it. CR 708.9 + CR 731.2f: a face-down component keeps its own face when its
     /// permanent is turned over, and is that card again when it leaves the battlefield.
     #[default]
     Kept,
@@ -39125,7 +39172,7 @@ pub enum CardIdentityRules {
 ///
 /// The engine restores the destination-zone characteristics before it sweeps the departing
 /// object's effects. That can move the old battlefield face into storage, so an effect put on
-/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.8a
+/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.6a
 /// and CR 710.4 describe the card after departure. The same
 /// rule decides whether losing control of a lock's source also ends a lock in the stored face.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39248,17 +39295,17 @@ declare_game_state! {
     pub priority_player: PlayerId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_decision_controller: Option<PlayerId>,
-    /// CR 723.1a: Creation timestamp of the player-control effect currently
+    /// CR 724.1a: Creation timestamp of the player-control effect currently
     /// latched in `turn_decision_controller`. This remains independent from
     /// future scheduled effects that may replace the consumed schedule entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_decision_control_timestamp: Option<u64>,
-    /// CR 723.1a: Identity of the full-turn player-control effect that is
+    /// CR 724.1a: Identity of the full-turn player-control effect that is
     /// currently applicable. Kept separately from the winning decision latch
     /// so a newer phase-scoped effect can temporarily override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_full_turn_control: Option<ActivePlayerControl>,
-    /// CR 723.1a + CR 723.2: Identity of the combat-phase player-control effect
+    /// CR 724.1a + CR 724.2: Identity of the combat-phase player-control effect
     /// that is currently applicable. The newest applicable identity wins, and
     /// the full-turn identity resumes after this window ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39563,7 +39610,7 @@ declare_game_state! {
     pub has_pending_cast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) foreign_library_look_snapshot: Option<Box<ForeignLibraryLookSnapshot>>,
-    /// CR 733.1: display-only authority for whether the current pending cast
+    /// CR 734.1: display-only authority for whether the current pending cast
     /// may be withdrawn. Separate from `has_pending_cast` so choice prompts
     /// can expose an in-flight cast without encouraging an illegal cancel.
     #[serde(skip_deserializing, default)]
@@ -39752,7 +39799,7 @@ declare_game_state! {
     /// a reload; no viewer projection carries it. Not part of `GameState` equality.
     #[serde(default, skip_serializing_if = "LoopDecisionTally::is_default")]
     pub(crate) loop_decision_tally: LoopDecisionTally,
-    /// CR 732.2a: every play and answer of the current step, and the spans carried past earlier
+    /// CR 733.2a: every play and answer of the current step, and the spans carried past earlier
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
@@ -39824,6 +39871,21 @@ declare_game_state! {
     #[serde(skip, default)]
     pub(crate) remote_type_layer_recipients: im::HashSet<ObjectId>,
 
+    /// CR 613.1f + CR 611.3b: Remote recipients whose live Layer-6
+    /// ability-layer characteristics (keywords, abilities, triggers, static
+    /// and replacement definitions) were derived by a continuous effect in
+    /// the preceding evaluation. The next full pass restores these objects
+    /// to their printed ability baseline before applying the new effect set,
+    /// so an effect that stops applying (for example Yixlid Jailer leaving
+    /// the battlefield) restores the abilities of cards it had stripped.
+    ///
+    /// Like `remote_type_layer_recipients`, this is an engine-only derived
+    /// cache. It is rebuilt directly by the layer application pipeline and
+    /// reconstructed from the serialized attribution side-table on the first
+    /// post-deserialization pass, and is intentionally excluded from equality.
+    #[serde(skip, default)]
+    pub(crate) remote_ability_layer_recipients: im::HashSet<ObjectId>,
+
     /// CR 613.6: the static abilities (source, definition index) whose effect
     /// started to apply in the last full layer pass, also when it had nothing to
     /// apply to or its condition was false (a permanent that enters can make it
@@ -39840,10 +39902,10 @@ declare_game_state! {
     pub day_night: Option<DayNight>,
     #[serde(default)]
     pub spells_cast_this_turn: u32,
-    /// CR 502.2 + CR 502.2a + CR 731.2: the most spells any one active player of the previous
+    /// CR 502.2 + CR 502.2a + CR 732.2: the most spells any one active player of the previous
     /// turn cast during it: the active player alone, or each member of the active team when the
-    /// game uses shared team turns (CR 805.4a). CR 731.2a's "no player ... cast a spell" is a
-    /// maximum of 0, and CR 731.2b's "any player ... cast two or more" is a maximum of at least 2.
+    /// game uses shared team turns (CR 805.4a). CR 732.2a's "no player ... cast a spell" is a
+    /// maximum of 0, and CR 732.2b's "any player ... cast two or more" is a maximum of at least 2.
     /// Written as each turn ends (`day_night::record_previous_turn`, from
     /// `turns::start_next_turn`) and read by the untap step's day/night check
     /// (`day_night::check_day_night_transition`). `None` until a turn has ended. The alias reads
@@ -40353,7 +40415,7 @@ declare_game_state! {
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `static_gate_truth` /
     /// `devour_eligible_snapshot`): this is display/annotation state, not rules
-    /// state for equality. CR 104.4b/CR 732.2a loop detection (`loop_states_equal`)
+    /// state for equality. CR 104.4b/CR 733.2a loop detection (`loop_states_equal`)
     /// and AI-search position dedup compare two states reached at different times;
     /// a populated live state must still compare equal to the empty-`unbounded_resources`
     /// loop-detection snapshots, or loop detection yields false negatives. The sibling
@@ -40362,7 +40424,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_resources: BTreeMap<PlayerId, BTreeSet<ResourceAxis>>,
 
-    /// CR 732.2a: per controller, the marked axes its loop drives up — always a subset of
+    /// CR 733.2a: per controller, the marked axes its loop drives up — always a subset of
     /// `unbounded_resources[controller]`, written only by `mark_unbounded_loop` and restored to
     /// that subset by `retain_marked_rising` in every clear authority; a missing entry means
     /// not rising. INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
@@ -40370,7 +40432,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_rising: BTreeMap<PlayerId, BTreeSet<ResourceAxis>>,
 
-    /// CR 732.2a display state: for the winning controller of an accepted
+    /// CR 733.2a display state: for the winning controller of an accepted
     /// object-growth loop shortcut, the set of that controller's *tapped*
     /// fodder-class members (CR 110.1 permanents) forming the visible "∞ pile".
     /// Re-derived once at loop materialization by `register_unbounded_loop_pile`
@@ -40383,11 +40445,11 @@ declare_game_state! {
     /// `loop_fingerprint` (same family as `unbounded_resources`): display state, not rules
     /// state for equality —
     /// a populated live state must still compare equal to the empty-pile loop-detection
-    /// snapshots, or CR 104.4b/CR 732.2a loop detection yields false negatives.
+    /// snapshots, or CR 104.4b/CR 733.2a loop detection yields false negatives.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_loop_pile: BTreeMap<PlayerId, BTreeSet<ObjectId>>,
 
-    /// CR 732.2a / CR 701.34a display state: for the winning controller of an
+    /// CR 733.2a / CR 701.34a display state: for the winning controller of an
     /// accepted COUNTER-growth loop shortcut (proliferate charge on Pentad Prism,
     /// burden on The One Ring, a +1/+1 or loyalty pump loop), the
     /// `(ObjectId, CounterType)` pairs whose preserved BENEFICIAL counters the
@@ -40413,7 +40475,7 @@ declare_game_state! {
     /// `loop_fingerprint` (same family as `unbounded_resources` /
     /// `unbounded_loop_pile`): display state, not rules state for equality — a
     /// populated live state must still compare equal to the empty-target loop-detection
-    /// snapshots, or CR 104.4b / CR 732.2a loop detection yields false negatives.
+    /// snapshots, or CR 104.4b / CR 733.2a loop detection yields false negatives.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_counter_targets: BTreeMap<PlayerId, BTreeSet<(ObjectId, CounterType)>>,
 
@@ -40427,7 +40489,7 @@ declare_game_state! {
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `unbounded_resources`): this is
     /// diagnostics/annotation state, not rules state for equality. CR 104.4b /
-    /// CR 732.2a loop detection compares two states reached at different times;
+    /// CR 733.2a loop detection compares two states reached at different times;
     /// a populated live state must still compare equal to snapshots taken
     /// before the unimplemented effect resolved, or loop detection yields false
     /// negatives.
@@ -40449,14 +40511,14 @@ declare_game_state! {
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `unimplemented_oracle_ids` /
     /// `unbounded_resources`): this is diagnostics/annotation state, not rules
-    /// state for equality. CR 104.4b / CR 732.2a loop detection compares two
+    /// state for equality. CR 104.4b / CR 733.2a loop detection compares two
     /// states reached at different times; a populated live state must still
     /// compare equal to snapshots taken before the abandon, or loop detection
     /// yields false negatives.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_trigger_abandons: Vec<String>,
 
-    /// CR 732.2a: per-game runtime gate for the live combo (infinite-loop) detector.
+    /// CR 733.2a: per-game runtime gate for the live combo (infinite-loop) detector.
     /// Default `Off` = exact pre-combo-detector behavior. This is the hot-path flag the
     /// detector gates read; it is PROJECTED from the immutable [`MatchConfig::loop_detection`]
     /// by [`GameState::set_match_config`] at game creation and is NOT mutated mid-game —
@@ -40467,13 +40529,13 @@ declare_game_state! {
     /// INTENTIONALLY EXCLUDED from `impl PartialEq for GameState` and
     /// `loop_fingerprint` (same family as `unbounded_resources`): this is
     /// control/display state, not rules state for equality. It is invariant across
-    /// the snapshots CR 732.2a loop detection compares (a player cannot toggle it
+    /// the snapshots CR 733.2a loop detection compares (a player cannot toggle it
     /// mid-loop), and AI-search dedup ignores it (the AI never reads the detector),
     /// so excluding it cannot cause a false loop match or a missed position dedup.
     #[serde(default)]
     pub loop_detection: LoopDetectionMode,
 
-    /// CR 732.2a: the seats holding their loop-recording key in
+    /// CR 733.2a: the seats holding their loop-recording key in
     /// [`LoopDetectionMode::Tournament`], each with the turns its window covers; absence
     /// means released. A player's live input, excluded from `PartialEq` and
     /// `loop_fingerprint` as `loop_detection` is. Written only by
@@ -40649,9 +40711,8 @@ declare_game_state! {
     /// resolves onto the stack (CR 606.1: loyalty abilities are a subset of
     /// activated abilities; the activation event happens at announcement, not
     /// resolution — which matches the CR 603.4 "this turn" history reading).
-    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for intervening-if
-    /// conditions like The Chain Veil's "if you activated a loyalty ability of
-    /// a planeswalker this turn". Cleared at turn start.
+    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no
+    /// source filter (Kiora of Salt and Sand). Cleared at turn start.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub loyalty_abilities_activated_this_turn: HashMap<PlayerId, u32>,
@@ -40722,8 +40783,7 @@ declare_game_state! {
     pub pending_attack_trigger_events: Vec<crate::types::events::GameEvent>,
     /// CR 608.2c: Per-ability per-turn resolution counter for ordinary
     /// resolution-time conditions, not intervening-if conditions under CR 603.4.
-    /// Keyed by `(source_id, ability_index)` — identifies a specific printed
-    /// ability on a specific source object. Incremented at the top of
+    /// Keyed by [`AbilityResolutionKey`]. Incremented at the top of
     /// `resolve_ability_chain` (depth 0) when the resolving ability has a
     /// `Some(ability_index)` stamp; read by
     /// `AbilityCondition::AbilityUseCountThisTurn` to gate Omnath-style
@@ -40732,9 +40792,9 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "omit_client_unread_or_empty_im_hash_map",
-        with = "tuple_key_map"
+        with = "ability_resolution_key_map"
     )]
-    pub ability_resolutions_this_turn: im::HashMap<(ObjectId, usize), u32>,
+    pub ability_resolutions_this_turn: im::HashMap<AbilityResolutionKey, u32>,
     /// CR 601.2a: Tracks which graveyard-cast permission sources have been
     /// used this turn. Keyed by the granting permanent's ObjectId.
     /// CR 400.7: a source's entry also ends when that source leaves the
@@ -41212,11 +41272,11 @@ declare_game_state! {
     /// the two execution flags below are transient replay guards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_transaction: Option<Box<ResolutionPaymentTransaction>>,
-    /// CR 601.2 + CR 733.1: the pre-announcement state of an unfinished spell.
+    /// CR 601.2 + CR 734.1: the pre-announcement state of an unfinished spell.
     /// Shared across action snapshots; viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spell_cast_reversal: Option<std::sync::Arc<SpellCastReversal>>,
-    /// CR 602.2b + CR 733.1: the proposal start of an activation whose cost has not locked.
+    /// CR 602.2b + CR 734.1: the proposal start of an activation whose cost has not locked.
     /// Viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) activation_reversal: Option<std::sync::Arc<ActivationReversal>>,
@@ -41284,7 +41344,7 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) repeat_iteration_depth: u32,
 
-    /// CR 730.3e (second clause): routing override for the card components of a
+    /// CR 731.3e (second clause): routing override for the card components of a
     /// TOKEN merged permanent leaving the battlefield under a card-scoped
     /// (`NonToken`) `Moved` redirect. "If the merged permanent is a token but
     /// some of its components are cards, the merged permanent and its token
@@ -41485,7 +41545,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_auto_choice_tail: Option<ReplacementAutoChoiceTail>,
 
-    /// CR 603.3b (TriggerOrdering) / CR 732.2a (LoopChoice): captured recurring
+    /// CR 603.3b (TriggerOrdering) / CR 733.2a (LoopChoice): captured recurring
     /// decisions (PR-7). Two lifetimes share this Vec, distinguished by their
     /// `key.sources` variant (invariant): an **ephemeral** template is keyed with
     /// all-`ThisObject` sources (the per-batch CR 603.3b coverage marker,
@@ -41631,7 +41691,7 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
-    /// CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b: Canonical
+    /// CR 709.3 + CR 702.102d + CR 712.6a + CR 713.5a + CR 400.11b: Canonical
     /// database-face-order `(front, back)` pairs for multi-face cards in
     /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
     /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
@@ -41820,7 +41880,7 @@ declare_game_state! {
     /// spell" only). Read by the `Exiled` provenance stamp of the same
     /// resolution, which must not re-derive the answer: an Adventure or Omen
     /// spell has its creature face restored between the destination choice
-    /// and the stamp (CR 715.4 / CR 720.4), so the same filter would answer
+    /// and the stamp (CR 716.4 / CR 721.4), so the same filter would answer
     /// differently there.
     /// Mirrors `last_zone_changed_ids` lifecycle: cleared at chain depth 0 in
     /// `resolve_ability_chain`, and at the start of every `counter::resolve`.
@@ -42032,7 +42092,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub exiled_from_hand_this_resolution: u32,
 
-    /// CR 725: The current monarch, if any. At the beginning of the monarch's end step,
+    /// CR 726: The current monarch, if any. At the beginning of the monarch's end step,
     /// the monarch draws a card. When a creature deals combat damage to the monarch,
     /// the creature's controller becomes the monarch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42068,7 +42128,7 @@ declare_game_state! {
     /// game: an entry outlives every shield that names it, and its position is never
     /// reused. Not compared by `impl PartialEq for GameState`, so generic equality stays
     /// allocation-history-free. Both shield comparators reach it — `loop_states_equal`'s
-    /// CR 104.4b recurrence and `analysis::resource::eq_except_growable`'s CR 732.2a cover
+    /// CR 104.4b recurrence and `analysis::resource::eq_except_growable`'s CR 733.2a cover
     /// ask the same `pending_shields_loop_eq` — and it compares the live
     /// `pending_damage_replacements` shields BY VALUE, resolving each side's handle with
     /// `split_replacement_rider` in its own arena, so the
@@ -42415,14 +42475,16 @@ declare_game_state! {
 
     /// CR 607.2a + CR 607.2b + CR 113.7a: Last-known "cards exiled with [source]" linkage,
     /// captured when a source with `TrackedBySource` exile links leaves the
-    /// battlefield. The live `exile_links` are pruned on battlefield exit
-    /// (CR 400.7), but an ability that sacrifices its own source as a cost and
-    /// then refers to "cards exiled with this permanent" (Rod of Absorption)
+    /// battlefield, or leaves the stack as a spell that does not become a
+    /// permanent. The live `exile_links` are pruned on battlefield exit, and when a
+    /// spell's card is cast again (CR 400.7), but an ability that sacrifices its own
+    /// source as a cost and then refers to "cards exiled with this permanent" (Rod
+    /// of Absorption), or a spell's pending reflexive trigger (Espers to Magicite),
     /// must still see those cards at resolution. `linked_exile_cards_for_source`
     /// consults this as its final fallback, filtered to cards still in exile as
     /// the object the entry captured (CR 400.7), so a card that left exile
     /// contributes nothing, even if it was exiled again.
-    /// One entry per battlefield departure (a source can leave more than once in
+    /// One entry per departure (a source can leave more than once in
     /// a step), each bounded to that departure's incarnations, so a later
     /// incarnation of the same id never reads it (CR 400.7).
     /// Cleared on phase/step transitions via `advance_phase()`.
@@ -42725,7 +42787,7 @@ declare_game_state! {
     /// honest. Empty for every non-boss-deck game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baxter_set_aside: Vec<ObjectId>,
-    /// CR 725: The initiative designation (like monarch — one player at a time).
+    /// CR 727: The initiative designation (like monarch — one player at a time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative: Option<PlayerId>,
     /// CR 510.2 + CR 615.7: Transient per-shield combat-damage prevention tally.
@@ -43164,7 +43226,7 @@ fn reject_legacy_deferred_random_discard_cost(value: &serde_json::Value) -> Resu
     }
 }
 
-/// CR 732.2c: a predecessor performed an accepted shortcut's repetitions at the next step and
+/// CR 733.2c: a predecessor performed an accepted shortcut's repetitions at the next step and
 /// held them in these keys, per controller, until then; this build has no route that performs
 /// them, so a save owing them is refused. Absent, `null` and `{}` owe nothing, and neither does
 /// an entry for a controller in `eliminated_players`, since the predecessor performed a take
@@ -45745,7 +45807,7 @@ impl GameStateDecode {
         Self::decode_at_boundary(value, mode, None)
     }
 
-    /// CR 608.2g + CR 733.1: only the owning cast inverse admits the gap
+    /// CR 608.2g + CR 734.1: only the owning cast inverse admits the gap
     /// inside resolution before PendingCast is installed.
     pub(crate) fn decode_cast_inverse(
         value: serde_json::Value,
@@ -45759,7 +45821,7 @@ impl GameStateDecode {
         mode: GameStateDecodeMode,
         casting_parent: Option<ObjectId>,
     ) -> Result<GameState, String> {
-        // Like the CR 732.2a bound check below, hosted on both entry points.
+        // Like the CR 733.2a bound check below, hosted on both entry points.
         let state_handles = collect_serialized_state_handles(&value);
         reject_legacy_exploit_event_evidence(&value)?;
         reject_legacy_raw_prompt_authority(&value)?;
@@ -45811,7 +45873,7 @@ impl GameStateDecode {
                 &state,
             )?;
         }
-        // The CR 732.2a bound check IS hosted on both decode entry points, because they
+        // The CR 733.2a bound check IS hosted on both decode entry points, because they
         // are genuinely two ingresses: `decode_persisted_resolution_state` above
         // deserializes `ResolutionStateWire` itself and never routes through `decode`.
         // Hosting it on only one leaves the other — the one a bare-`GameState`
@@ -46262,6 +46324,10 @@ pub struct PostReplacementDrain {
     /// draws cards".
     pub event_source: Option<crate::types::identifiers::ObjectId>,
 
+    /// CR 400.7 + CR 608.2h: the incarnation of `event_source` that would have dealt the damage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_source_incarnation: Option<u64>,
+
     /// CR 615.5: target of the prevented event itself, for
     /// `TargetFilter::PostReplacementDamageTarget`.
     pub event_target: Option<crate::types::ability::TargetRef>,
@@ -46445,6 +46511,7 @@ impl PostReplacementDrain {
             source: None,
             applied: HashSet::new(),
             event_source: None,
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
             damage_offered: None,
@@ -46464,6 +46531,7 @@ impl PostReplacementDrain {
             source: None,
             applied: HashSet::new(),
             event_source: None,
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
             damage_offered: None,
@@ -47758,7 +47826,7 @@ impl PendingReplacement {
         }
     }
 
-    /// CR 730.3c: the mutable proposal or its pinned boundary can name a
+    /// CR 731.3c: the mutable proposal or its pinned boundary can name a
     /// physical departure; admission must check both.
     pub(crate) fn carries_merge_departure(&self) -> bool {
         [&self.proposed, self.delivery_boundary_event()]
@@ -47975,7 +48043,7 @@ mod trigger_source_read_level_tests {
             .expect("snapshot always carries trigger context")
     }
 
-    /// CR 716.2d: a source with no stored level reads as level 1, on BOTH
+    /// CR 717.2d: a source with no stored level reads as level 1, on BOTH
     /// `TriggerSourceRead` arms. No printed card reaches this through a trigger —
     /// zero cards say "becomes level 1", and `oracle_class.rs` only wraps a
     /// trigger in `ClassLevelGE` when `section.level > 1` — so the guarantee is
@@ -48076,14 +48144,14 @@ pub struct PendingSpellResolution {
 pub struct ScheduledTurnControl {
     pub target_player: PlayerId,
     pub controller: PlayerId,
-    /// CR 723.1a: Creation timestamp used only to compare this player-control
+    /// CR 724.1a: Creation timestamp used only to compare this player-control
     /// effect with other currently applicable player-control effects. Legacy
     /// saves deserialize to zero, making them deterministically oldest.
     #[serde(default)]
     pub timestamp: u64,
     #[serde(default)]
     pub grant_extra_turn_after: bool,
-    /// CR 723.1 / CR 723.2: which window this control binds to. `NextTurn` is
+    /// CR 724.1 / CR 724.2: which window this control binds to. `NextTurn` is
     /// activated/released at turn boundaries; `NextCombatPhase` at the target's
     /// next combat-phase boundaries. `#[serde(default)]` = `NextTurn` so saved
     /// games predating this field load unchanged.
@@ -48091,7 +48159,7 @@ pub struct ScheduledTurnControl {
     pub window: ControlWindow,
 }
 
-/// CR 723.1a: Stable identity of one currently applicable player-control
+/// CR 724.1a: Stable identity of one currently applicable player-control
 /// effect. Controller alone is insufficient when the same player creates
 /// multiple effects; creation timestamp distinguishes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50849,7 +50917,7 @@ impl GameState {
                 is_commander: object.is_commander,
                 tapped: object.tapped,
                 face_down: object.face_down,
-                // CR 701.27g: whether the subject was a transformed permanent when observed
+                // CR 701.27h: whether the subject was a transformed permanent when observed
                 // (`transform::is_transformed_permanent`).
                 transformed: crate::game::transform::is_transformed_permanent(object),
                 is_suspected: object.is_suspected,
@@ -50927,7 +50995,7 @@ impl GameState {
         {
             return Ok(());
         }
-        // CR 111.1 + CR 730.2d: the entry's zone-change record preserves token status at
+        // CR 111.1 + CR 731.2d: the entry's zone-change record preserves token status at
         // arrival. The live object answers only when its status cannot have changed since
         // entry; a merged permanent's follows its topmost component.
         let mut unmatched_changes: Vec<&ZoneChangeRecord> =
@@ -51039,7 +51107,7 @@ impl GameState {
                 is_commander: false,
                 tapped: lki.tapped,
                 face_down: context.is_some_and(|context| context.face_down),
-                // CR 701.27g + CR 400.7: the departed incarnation's latched answer.
+                // CR 701.27h + CR 400.7: the departed incarnation's latched answer.
                 transformed: context.is_some_and(|context| context.transformed_permanent),
                 is_suspected: lki.is_suspected,
                 is_renowned: context.is_some_and(|context| context.is_renowned),
@@ -51624,7 +51692,7 @@ impl GameState {
                     prospective_entrants.push(member);
                 }
             } else if self.battlefield.contains(&object.id) {
-                // CR 730.2: an absorbed component represents the merged
+                // CR 731.2: an absorbed component represents the merged
                 // permanent, not an independent battlefield member.
                 prospective_battlefield_members.push(member);
             }
@@ -52677,10 +52745,10 @@ impl GameState {
         self.top_of_library_cast_permissions_used.clear();
     }
 
-    /// CR 732.1b: retires the action-scoped journal entries a taken shortcut recorded from
+    /// CR 733.1b: retires the action-scoped journal entries a taken shortcut recorded from
     /// journal position `start` on.
     ///
-    /// CR 601.2 + CR 733.1: a live cast reversal reads the entries since its cast began, so
+    /// CR 601.2 + CR 734.1: a live cast reversal reads the entries since its cast began, so
     /// nothing is retired under one. A confirmed take installs none, and is offered only where
     /// a player has priority, so none is live while its repetitions commit.
     pub(crate) fn retire_repetition_journal(&mut self, start: usize) {
@@ -52768,7 +52836,7 @@ impl GameState {
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
-        // CR 723.5: the decision maker owns the preference, so a controlled
+        // CR 724.5: the decision maker owns the preference, so a controlled
         // seat's window reads its controller's stops, and the scope is judged
         // from the controller's seat (CR 102.3, CR 805.4a), never the controlled
         // seat's own.
@@ -52856,7 +52924,7 @@ impl GameState {
             .retain(|_, record| record.released_window.is_none() || record.installer != actor);
     }
 
-    /// CR 732.2a: whether the detector names and offers `seat`'s loops — always in
+    /// CR 733.2a: whether the detector names and offers `seat`'s loops — always in
     /// `Interactive`, and in `Tournament` only while the living seat holds its key on a
     /// turn its hold covers.
     pub fn records_loops_for(&self, seat: PlayerId) -> bool {
@@ -52869,7 +52937,7 @@ impl GameState {
         }
     }
 
-    /// CR 732.2a: whether any recording window is open, so play is recorded.
+    /// CR 733.2a: whether any recording window is open, so play is recorded.
     pub fn records_loops(&self) -> bool {
         match self.loop_detection {
             LoopDetectionMode::Off => false,
@@ -52885,7 +52953,7 @@ impl GameState {
     /// [`LoopDetectionMode::Tournament`]. A changed entry is a new hold: it advances the seat's
     /// [`GameState::loop_key_edges`] and drops the seat's evidence.
     ///
-    /// CR 732.2a: a seat's key is otherwise written only by that seat's own message, so the
+    /// CR 733.2a: a seat's key is otherwise written only by that seat's own message, so the
     /// engine closes the window itself at each edge no message reports.
     pub fn set_loop_recording_key(&mut self, seat: PlayerId, key: LoopRecordingKey) {
         match self.loop_detection {
@@ -52960,11 +53028,11 @@ impl GameState {
         self.priority_passing_interrupted.contains(&player)
     }
 
-    /// CR 730.2: True if `object_id` is an absorbed (non-surviving) component of
+    /// CR 731.2: True if `object_id` is an absorbed (non-surviving) component of
     /// some merged permanent. Such a component is part of one battlefield object
     /// (the merged permanent, identified by the surviving target's `ObjectId`) and
     /// is NOT independently present in `state.battlefield`, yet its `GameObject`
-    /// is retained in `state.objects` so the CR 730.3 leave-split can restore it.
+    /// is retained in `state.objects` so the CR 731.3 leave-split can restore it.
     ///
     /// Any code that scans `state.objects` and gates on `obj.zone == Battlefield`
     /// to enumerate independent permanents MUST skip these ids — otherwise the
@@ -53659,6 +53727,7 @@ impl GameState {
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
             remote_type_layer_recipients: im::HashSet::new(),
+            remote_ability_layer_recipients: im::HashSet::new(),
             started_static_effects: im::HashSet::new(),
             day_night: None,
             spells_cast_this_turn: 0,
@@ -54022,7 +54091,7 @@ impl GameState {
         Self::new(FormatConfig::standard(), 2, seed)
     }
 
-    /// CR 732.2a: adopt a match's immutable configuration, projecting the per-game
+    /// CR 733.2a: adopt a match's immutable configuration, projecting the per-game
     /// runtime gate(s) it controls. The combo-detector opt-in lives on [`MatchConfig`]
     /// (chosen at match creation, whole-table, immutable during play); this is the
     /// single authority that projects it onto [`GameState::loop_detection`] — the flag
@@ -54187,7 +54256,7 @@ impl GameState {
         SpellAnnouncement(self.next_spell_announcement)
     }
 
-    /// CR 613.7: carry the timestamp allocator past a timestamp that a CR 733
+    /// CR 613.7: carry the timestamp allocator past a timestamp that a CR 734
     /// replay *installed* rather than drew.
     ///
     /// Every applier that stamps an object with a recorded timestamp must call
@@ -54459,7 +54528,7 @@ impl GameState {
         }
     }
 
-    /// CR 117.3d + CR 723.5: True when the player who answers for `player`'s
+    /// CR 117.3d + CR 724.5: True when the player who answers for `player`'s
     /// priority window has a standing yield matching the top stack entry,
     /// meaning they have pre-committed to pass priority while it resolves.
     ///
@@ -54476,12 +54545,12 @@ impl GameState {
     /// incarnation (CR 400.7); an `AllCopies` yield matches any trigger sharing
     /// the latched card identity, even after the original source ceases to exist.
     pub fn is_priority_yielded(&self, player: PlayerId, entry: &StackEntry) -> bool {
-        // CR 723.5: the decision maker owns the preference, so a controlled
+        // CR 724.5: the decision maker owns the preference, so a controlled
         // seat's window reads its controller's yields and the controlled seat's
-        // own are inert while it is controlled. CR 723.8: the controller's yield
+        // own are inert while it is controlled. CR 724.8: the controller's yield
         // keeps governing their own seat's windows. Translation is idempotent:
         // `authorized_submitter_for_player` maps the controller's own seat to
-        // itself (including CR 723.9 self-control and a Two-Headed Giant
+        // itself (including CR 724.9 self-control and a Two-Headed Giant
         // teammate controller, CR 805.8), so even a pre-translated seat would
         // read the same yields.
         let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
@@ -55515,6 +55584,14 @@ impl GameState {
             .and_then(|drain| drain.event_source)
     }
 
+    /// CR 400.7 + CR 608.2h: the incarnation of [`Self::post_replacement_event_source`] that
+    /// would have dealt the damage.
+    pub fn post_replacement_event_source_incarnation(&self) -> Option<u64> {
+        self.active_post_replacement_drains()?
+            .resident()
+            .and_then(|drain| drain.event_source_incarnation)
+    }
+
     /// CR 615.5: the resident drain's prevented-event target.
     pub fn post_replacement_event_target(&self) -> Option<&crate::types::ability::TargetRef> {
         self.active_post_replacement_drains()?
@@ -55618,7 +55695,7 @@ impl GameState {
         self.normalize_for_loop_with_rank(LoopIdentityRank::Ranked)
     }
 
-    /// CR 104.4b + CR 732.2a: the sample-side comparand. Same transient normal
+    /// CR 104.4b + CR 733.2a: the sample-side comparand. Same transient normal
     /// form as [`Self::normalize_for_loop`], with allocator-derived identity
     /// ranks deferred. Per-beat samples and candidates therefore compare
     /// transient content first; the row-unbounded journal rank runs only when
@@ -55675,7 +55752,7 @@ impl GameState {
         // position.
         clone.control_change_captures.clear();
         clone.next_control_change_capture_id = 0;
-        // CR 104.4b + CR 732.2a: The instruction-result occurrence allocator
+        // CR 104.4b + CR 733.2a: The instruction-result occurrence allocator
         // identifies past resolutions, not a difference in the game position.
         // Live frames and their references remain compared below; only this
         // monotone source of fresh IDs is normalized for recurrence checks.
@@ -55710,7 +55787,7 @@ impl GameState {
         // to exist.
         let live: HashSet<ObjectId> = clone.objects.keys().copied().collect();
         clone.last_created_token_ids.retain(|id| live.contains(id));
-        // CR 508.3a + CR 732.2a: a declaration ordinal gates trigger matching.
+        // CR 508.3a + CR 733.2a: a declaration ordinal gates trigger matching.
         // Once a firing is on the stack, its retained events are resolution
         // context and never run the attack matcher again.
         let clear_matched_attack_ordinal = |event: &mut GameEvent| {
@@ -55786,7 +55863,7 @@ impl GameState {
         // Private shortcut capabilities are live interaction state, never part
         // of a CR 104.4b position sample.
         clone.precast_shortcut_runtime = PrecastShortcutRuntime::default();
-        // CR 104.4b + CR 732.2a: a Pass turn record's recurring-trigger cutoff is
+        // CR 104.4b + CR 733.2a: a Pass turn record's recurring-trigger cutoff is
         // an allocator value; compare which stacked entries it leaves eligible.
         // Read against the raw stack ids, before any identity pass renames them.
         for record in clone.pass_turn_shortcuts.values_mut() {
@@ -55817,10 +55894,10 @@ impl GameState {
         // (`tracked_object_sets` / `next_tracked_set_id` — real accumulated content,
         // deliberately left compared) is unchanged. The pointer alone then splits two
         // identical positions, so neither the CR 104.4b draw confirmation nor the
-        // CR 732.2a recurrence certification that shares this seam can confirm a
+        // CR 733.2a recurrence certification that shares this seam can confirm a
         // repeat.
         clone.chain_tracked_set_id = None;
-        // CR 104.4b + CR 732.2a: a scheduled extra phase's identity is monotonic
+        // CR 104.4b + CR 733.2a: a scheduled extra phase's identity is monotonic
         // provenance, but which scheduled phase a bound "that combat" trigger
         // names is not (CR 603.7a). So the ids are renumbered by first
         // occurrence across the scheduled entries and then the units in
@@ -56147,7 +56224,7 @@ impl GameState {
 
     /// The object incarnations whose last-known records a carrier can still read.
     pub(crate) fn carrier_referenced_lki(&mut self) -> HashSet<ObjectIncarnationRef> {
-        // CR 104.4b + CR 732.2a: incarnation-versioned LKI is historical support
+        // CR 104.4b + CR 733.2a: incarnation-versioned LKI is historical support
         // state, not independently loop-material state. Retain only snapshots
         // reachable from trigger-event carriers that can still resume or resolve
         // (`for_each_trigger_event_carrier_mut`: stack/resolving entries,
@@ -56743,7 +56820,8 @@ impl GameState {
                 | GameEvent::ShortcutRepetition { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
-                // CR 733.1: a cancelled cast carries no incarnation pin.
+                | GameEvent::EmblemCreated { .. }
+                // CR 734.1: a cancelled cast carries no incarnation pin.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -57142,7 +57220,8 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
-                // CR 733.1: a cancelled cast owns no entered-incarnation record.
+                | GameEvent::EmblemCreated { .. }
+                // CR 734.1: a cancelled cast owns no entered-incarnation record.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -57252,7 +57331,7 @@ impl GameState {
         /// `ZoneChanged` event's zone-change record, `AttackersDeclared`'s per-attacker
         /// declaration records (CR 508.1a), `CreatureExploited`'s departure record
         /// (CR 702.110b) and the source context a `SagaChapterAbilityResolved` event
-        /// carries (CR 714.2b). These events reach the same Priority-frame carriers a
+        /// carries (CR 715.2b). These events reach the same Priority-frame carriers a
         /// `ZoneChanged` event does.
         fn event_record_incarnations<I, G>(
             event: &mut GameEvent,
@@ -57335,7 +57414,8 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
-                // CR 733.1: a cancelled cast owns no record incarnation pins.
+                | GameEvent::EmblemCreated { .. }
+                // CR 734.1: a cancelled cast owns no record incarnation pins.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::ObjectIntensified { .. }
@@ -58590,6 +58670,7 @@ impl GameState {
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
+            remote_ability_layer_recipients: _,
             started_static_effects: _,
             day_night: _,
             most_spells_cast_by_one_previous_active_player: _,
@@ -59021,7 +59102,7 @@ impl GameState {
         });
     }
 
-    /// CR 104.4b + CR 732.2a: the restricted loop-normalization contract.
+    /// CR 104.4b + CR 733.2a: the restricted loop-normalization contract.
     /// `for_each_trigger_event_carrier_mut` and
     /// `for_each_loop_ability_carrier_mut` normalize every carrier live at a
     /// settled Priority sample. A state that still holds work in progress is
@@ -59034,7 +59115,7 @@ impl GameState {
     /// combat-lifelink or simultaneous-token-clause batch, deferred entry
     /// events, or undispatched attack/blocker declaration events. A paused
     /// simultaneous token clause is mid-action work in progress, never a
-    /// settled Priority position (CR 104.4b + CR 732.2a).
+    /// settled Priority position (CR 104.4b + CR 733.2a).
     pub(crate) fn is_loop_comparable(&self) -> bool {
         self.resolution_stack.is_empty()
             && self.private_library_piles.is_none()
@@ -59435,7 +59516,7 @@ impl GameState {
     }
 
     /// This beat's decision marks: the tally so far, and whether any living player holds a
-    /// meaningful priority action here (CR 732.5).
+    /// meaningful priority action here (CR 733.5).
     pub(crate) fn loop_decision_marks(&self) -> LoopDecisionMarks {
         self.loop_decision_marks_with(PriorityOut::at(self))
     }
@@ -59449,7 +59530,7 @@ impl GameState {
         }
     }
 
-    /// CR 732.2a: the un-normalized half of a [`LoopDetectSample`] — this beat exactly as
+    /// CR 733.2a: the un-normalized half of a [`LoopDetectSample`] — this beat exactly as
     /// it stood, so a period-touch consumer evaluates against real object ids and real
     /// trigger-source identity.
     pub(crate) fn loop_detect_live_sample(&self) -> GameState {
@@ -59458,7 +59539,7 @@ impl GameState {
         clone
     }
 
-    /// CR 732.2a: record that an unbounded (net-progress) loop under `controller`
+    /// CR 733.2a: record that an unbounded (net-progress) loop under `controller`
     /// pumps `axes`. The single write authority for `unbounded_resources` —
     /// every producer routes through here, never mutating the map inline. Idempotent
     /// set-union: storing exactly the axes it is given
@@ -59502,7 +59583,7 @@ impl GameState {
         }
     }
 
-    /// CR 732.2a / CR 110.1: single write authority for `unbounded_loop_pile` — the
+    /// CR 733.2a / CR 110.1: single write authority for `unbounded_loop_pile` — the
     /// winning controller's tapped fodder-class members (the visible "∞ pile").
     /// Overwrites (idempotent re-registration). A no-op for an empty set (a
     /// mana-engine loop has no fodder class → no pile to display).
@@ -59513,7 +59594,7 @@ impl GameState {
         self.unbounded_loop_pile.insert(controller, pile);
     }
 
-    /// CR 732.2a / CR 701.34a: single write authority for `unbounded_counter_targets`
+    /// CR 733.2a / CR 701.34a: single write authority for `unbounded_counter_targets`
     /// — the winning controller's re-derived `(ObjectId, CounterType)` growth targets (the
     /// per-object `∞` counter channel). Overwrites (idempotent re-registration). A
     /// no-op for an empty set (a mana / token / object-growth loop pumps no `Generic`
@@ -59531,7 +59612,7 @@ impl GameState {
             .insert(controller, targets.into_iter().collect());
     }
 
-    /// CR 732.2a: clear every unbounded-resource axis recorded for `controller`.
+    /// CR 733.2a: clear every unbounded-resource axis recorded for `controller`.
     /// Whole-player clear.
     pub fn clear_unbounded_loop(&mut self, controller: PlayerId) {
         self.unbounded_resources.remove(&controller);
@@ -59644,14 +59725,14 @@ fn live_shields(state: &GameState) -> impl Iterator<Item = &ReplacementDefinitio
 /// CR 104.4b + CR 615.3: the LIVE floating replacement registry
 /// (`pending_damage_replacements`), compared BY VALUE with multiplicities tolerated. This is
 /// ONE predicate for both comparators that ask about shields — `loop_states_equal`'s strict
-/// CR 104.4b recurrence and `analysis::resource::eq_except_growable`'s CR 732.2a history
+/// CR 104.4b recurrence and `analysis::resource::eq_except_growable`'s CR 733.2a history
 /// cover. `impl PartialEq for GameState` deliberately skips this field, so without this
 /// predicate two positions differing only in the shields compare equal.
 ///
 /// SPENT SHIELDS ARE NOT POSITION (CR 615.3 + CR 614.3). Both sides are filtered through
 /// [`live_shields`] before any comparison, so a consumed definition — which can never apply to
 /// a later damage event — cannot break equality, however much its content differs from the
-/// shield it replaces. Without that filter the CR 732.2a cover would be unreachable for the
+/// shield it replaces. Without that filter the CR 733.2a cover would be unreachable for the
 /// pinned row
 /// `loop_period_remade_token_source::copy_effects_used_up_inside_each_spawn_period_leave_the_periods_covered`:
 /// its periods append only used-up `Mystic Reflection` copies, each naming a DIFFERENT Spawn
@@ -59828,7 +59909,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.face_down == y.face_down
         && x.flipped == y.flipped
         && x.transformed == y.transformed
-        // CR 712.8a: MDFC back-face toggle — oscillates without changing zone or
+        // CR 712.6a: MDFC back-face toggle — oscillates without changing zone or
         // objects.len().
         && x.modal_back_face == y.modal_back_face
         // CR 702.26: phasing is mutable per-object status that leaves zone and
@@ -59838,7 +59919,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.phase_status == y.phase_status
         && x.damage_marked(Reader::Outside) == y.damage_marked(Reader::Outside)
         && x.dealt_deathtouch_damage == y.dealt_deathtouch_damage
-        // CR 120.2a/120.2b + CR 732.2a: combat vs noncombat history decides "hasn't dealt
+        // CR 120.2a/120.2b + CR 733.2a: combat vs noncombat history decides "hasn't dealt
         // combat damage yet" hexproof, i.e. which targets are legal; two frames differing in
         // it are not one position.
         && x.dealt_damage_kinds == y.dealt_damage_kinds
@@ -59857,11 +59938,11 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.perpetual_mods == y.perpetual_mods // perpetual-edit accumulator
         && x.perpetual_pt_bases == y.perpetual_pt_bases // CR 208.4b base power and toughness
         && x.stickers == y.stickers // CR 123.1 sticker accumulator
-        && x.class_level == y.class_level // CR 716.3 level-up accumulator
+        && x.class_level == y.class_level // CR 717.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket
         && x.is_suspected == y.is_suspected // CR 701.60a designation
         && x.prepared == y.prepared // SOS prepare/unprepare toggle
-        && x.prepared_copy_source == y.prepared_copy_source // CR 722.3c linked exile copy
+        && x.prepared_copy_source == y.prepared_copy_source // CR 723.3c linked exile copy
         && x.room_unlocks == y.room_unlocks // CR 709.5c door lock/unlock
         // Firewall-blind per-iteration accumulators on
         // live battlefield/exile objects.
@@ -59869,7 +59950,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && linked_color_content_eq(x, y) // CR 607.2d linked color
         && x.goaded_by == y.goaded_by // CR 701.15c goad set
         && x.detained_by == y.detained_by // CR 701.35a detain set
-        && x.casting_permissions == y.casting_permissions // CR 715.3d exile-grant Vec
+        && x.casting_permissions == y.casting_permissions // CR 716.3d exile-grant Vec
         && x.exiled_by == y.exiled_by // CR 406.6 + CR 607.2b exiling player
         && x.saddled_by == y.saddled_by // CR 702.171c saddle set
         // #6865: a cast occurrence is resolution-semantic provenance while the
@@ -59931,7 +60012,7 @@ fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
 /// breaks the build the instant a GameState field is added, until a reviewer decides whether
 /// `impl PartialEq for GameState` compares it — and that decision has repeatedly gone NOT
 /// COMPARED for accumulator-shaped axes. So the guard does not establish that a hidden
-/// per-cycle accumulator cannot ride a covering pair to a false CR 732.2a win; it establishes
+/// per-cycle accumulator cannot ride a covering pair to a false CR 733.2a win; it establishes
 /// only that someone chose, on the record, one field at a time.
 ///
 /// Where the cover gate needs such an axis it compensates BY HAND at its own seam, which is
@@ -60003,7 +60084,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // ends, and never cleared or grown, so it cannot be a per-cycle accumulator; and the
         // write is followed, at the same action boundary, by a `reconcile_terminal_result`
         // that leaves the game on `GameOver` (or past it, in the match flow), so
-        // no CR 732 loop verdict is reached from a state that carries it. After the action
+        // no CR 733 loop verdict is reached from a state that carries it. After the action
         // boundary it is redundant with the COMPARED `waiting_for` (`GameOver { winner }`)
         // and `match_phase`. Comparing it would make a finished game unequal to its own
         // serde round trip, since it is `#[serde(skip)]`.
@@ -60075,6 +60156,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
+        remote_ability_layer_recipients: _,
         started_static_effects: _,
         day_night: _,
         spells_cast_this_turn: _,
@@ -60343,7 +60425,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         epic_effects: _,
         // EXCLUDED from `impl PartialEq for GameState`: allocation history. The
         // `pending_shields_loop_eq` comparator compares the LIVE registry content by hand
-        // (one predicate shared by the CR 104.4b recurrence and the CR 732.2a cover, spent
+        // (one predicate shared by the CR 104.4b recurrence and the CR 733.2a cover, spent
         // entries filtered out), with riders resolved by value; `PartialEq` still does not,
         // so generic equality stays allocation-history-free.
         replacement_continuations: _,
@@ -60520,7 +60602,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
     } = s;
 }
 
-/// CR 104.4b + CR 732.2a: how a loop comparand treats allocator-derived identities
+/// CR 104.4b + CR 733.2a: how a loop comparand treats allocator-derived identities
 /// (incarnations, spell announcements, grants). Ranking walks the row-unbounded damage
 /// journal, so a per-beat sample defers it and [`loop_states_equal`] ranks only the
 /// candidate pair it is confirming. Numeric distinctiveness, not recorded history, so a
@@ -61584,7 +61666,7 @@ mod loop_decision_profile_tests {
             .collect()
     }
 
-    /// CR 104.4b + CR 732.4: a period is forced only with no answered choice since its first
+    /// CR 104.4b + CR 733.4: a period is forced only with no answered choice since its first
     /// mark and no out at any of its marks.
     #[test]
     fn the_profile_names_each_non_mandatory_member_of_the_period() {
@@ -61653,7 +61735,7 @@ mod loop_decision_profile_tests {
         assert_eq!(read(&state), vec![Random]);
     }
 
-    /// CR 732.2a + CR 732.5: a period is offered when every non-mandatory member is an out or a
+    /// CR 733.2a + CR 733.5: a period is offered when every non-mandatory member is an out or a
     /// choice proven to continue.
     #[test]
     fn is_offered_names_a_period_of_outs_and_continuing_choices() {
@@ -61698,7 +61780,7 @@ mod loop_decision_profile_tests {
         );
     }
 
-    /// CR 104.4b + CR 732.2a: a target or card choice is `Continuing` when every option continues,
+    /// CR 104.4b + CR 733.2a: a target or card choice is `Continuing` when every option continues,
     /// Optional over an out when some option ends the loop, and a Decision unproven; one proof
     /// reads every unproven point, an order beside it included.
     #[test]
@@ -65781,7 +65863,7 @@ mod tests {
         assert!(legacy["zero_x"]["TurnFaceUp"].get("cost_had_x").is_none());
     }
 
-    /// CR 732.2a: every legacy bound shape maps onto `repetition_bound` at the receiver and
+    /// CR 733.2a: every legacy bound shape maps onto `repetition_bound` at the receiver and
     /// nowhere else, idempotently: a number measured, `null` unmeasured, a pre-split count below
     /// the budget measured, at the budget unmeasured, zero measured at a zero capacity the load
     /// guard refuses; a schema with no bound key and a current one are left alone, as is a
@@ -66006,9 +66088,9 @@ mod tests {
     }
 
     #[derive(Serialize)]
-    struct TupleKeyFixture {
-        #[serde(serialize_with = "tuple_key_map::serialize")]
-        values: HashMap<(ObjectId, usize), u32, ReverseBuildHasher>,
+    struct ResolutionKeyFixture {
+        #[serde(serialize_with = "ability_resolution_key_map::serialize")]
+        values: HashMap<AbilityResolutionKey, u32, ReverseBuildHasher>,
     }
 
     #[derive(Serialize)]
@@ -66320,28 +66402,61 @@ mod tests {
 
     #[test]
     fn special_map_serializers_sort_typed_keys_without_changing_wire_shapes() {
-        let mut tuple_values = HashMap::with_hasher(ReverseBuildHasher);
-        tuple_values.insert((ObjectId(7), 0), 10);
-        tuple_values.insert((ObjectId(7), 1), 11);
-        tuple_values.insert((ObjectId(7), 2), 12);
-        assert_eq!(
-            tuple_values.keys().copied().collect::<Vec<_>>(),
-            vec![(ObjectId(7), 2), (ObjectId(7), 1), (ObjectId(7), 0)],
-            "hostile tuple map must expose descending native iteration"
+        let slot = |ability_index| AbilityResolutionKey::Indexed {
+            source: ObjectId(7),
+            ability_index,
+        };
+        let activated = AbilityResolutionKey::Activated(Box::new(AbilityUsageKey {
+            source: ObjectId(7),
+            provenance: Some(ObjectIncarnationRef::of(ObjectId(9), 2)),
+            description: Some("{1}{R}: Put a +1/+1 counter on ~. #3".to_string()),
+            fingerprint: "fp#1".to_string(),
+            grant_chain: vec![ObjectIncarnationRef::of(ObjectId(4), 1)],
+        }));
+        let mut resolution_values = HashMap::with_hasher(ReverseBuildHasher);
+        resolution_values.insert(slot(0), 10);
+        resolution_values.insert(slot(1), 11);
+        resolution_values.insert(slot(2), 12);
+        resolution_values.insert(activated.clone(), 13);
+        let native: Vec<_> = resolution_values.keys().cloned().collect();
+        let mut sorted = native.clone();
+        sorted.sort();
+        assert_ne!(
+            native, sorted,
+            "hostile resolution map must not iterate in sorted order"
         );
+        let AbilityResolutionKey::Activated(usage_key) = &activated else {
+            unreachable!("fixture key is activated");
+        };
+        let activated_bytes = serde_json::to_string(&ability_usage_key_map::encode_key(usage_key))
+            .expect("usage key encodes");
+        let resolution_bytes = serde_json::to_string(&ResolutionKeyFixture {
+            values: resolution_values.clone(),
+        })
+        .expect("resolution-key fixture should serialize");
         assert_eq!(
-            serde_json::to_string(&TupleKeyFixture {
-                values: tuple_values,
-            })
-            .expect("tuple-key fixture should serialize"),
-            r#"{"values":{"7_0":10,"7_1":11,"7_2":12}}"#
+            resolution_bytes,
+            format!(r#"{{"values":{{{activated_bytes}:13,"7_0":10,"7_1":11,"7_2":12}}}}"#)
         );
-        let tuple_round_trip: HashMap<(ObjectId, usize), u32> = tuple_key_map::deserialize(
-            &mut serde_json::Deserializer::from_str(r#"{"7_2":12,"7_0":10,"7_1":11}"#),
-        )
-        .expect("tuple-key object should deserialize");
-        assert_eq!(tuple_round_trip.len(), 3);
-        assert_eq!(tuple_round_trip.get(&(ObjectId(7), 1)), Some(&11));
+        let encoded_map = &resolution_bytes[r#"{"values":"#.len()..resolution_bytes.len() - 1];
+        let resolution_round_trip: HashMap<AbilityResolutionKey, u32> =
+            ability_resolution_key_map::deserialize(&mut serde_json::Deserializer::from_str(
+                encoded_map,
+            ))
+            .expect("resolution-key object should deserialize");
+        assert_eq!(
+            resolution_round_trip,
+            resolution_values.into_iter().collect::<HashMap<_, _>>()
+        );
+        for malformed in [r#"{"7":1}"#, r#"{"x_0":1}"#, r#"{"7#-#2#fp##":1}"#] {
+            assert!(
+                ability_resolution_key_map::deserialize::<_, HashMap<AbilityResolutionKey, u32>>(
+                    &mut serde_json::Deserializer::from_str(malformed),
+                )
+                .is_err(),
+                "malformed resolution key {malformed} must be refused"
+            );
+        }
 
         let mut trigger_values = HashMap::with_hasher(ReverseBuildHasher);
         trigger_values.insert(printed_trigger_ref(0), 10);
@@ -73414,7 +73529,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         (0..passes).fold(state, |state, _| state.normalize_for_loop())
     }
 
-    /// CR 608.2h + CR 400.7 + CR 732.2a: the pump Chong and Lily's second mode
+    /// CR 608.2h + CR 400.7 + CR 733.2a: the pump Chong and Lily's second mode
     /// resolves counts the lore counters among Sagas you control, a live
     /// population that names no source. Two positions that differ only in the
     /// counters its departed source carried are therefore the same position, and
@@ -73456,7 +73571,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
     }
 
-    /// CR 608.2h + CR 400.7 + CR 732.2a: Blitzball Stadium's granted draw reads the
+    /// CR 608.2h + CR 400.7 + CR 733.2a: Blitzball Stadium's granted draw reads the
     /// kinds of counter on its source, the creature it was granted to. Departed
     /// counter maps that change the draw count stay different positions, including
     /// after the normal form is normalized again.
@@ -73836,7 +73951,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 732.2a + CR 603.10d: a `ControllerChanged`'s evidence key is minted
+    /// CR 733.2a + CR 603.10d: a `ControllerChanged`'s evidence key is minted
     /// from a monotone counter; two positions that differ only in that key are
     /// the same position.
     #[test]
@@ -73963,7 +74078,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 104.4b + CR 732.2a: repeated same-step zone cycles accumulate
+    /// CR 104.4b + CR 733.2a: repeated same-step zone cycles accumulate
     /// incarnation-versioned LKI, but snapshots no pending trigger can consume
     /// are history rather than a change to the recurring game state. A snapshot
     /// still named by a trigger event remains rules-material and must distinguish
@@ -76382,7 +76497,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         AttackersDeclaredRecord,
         /// CR 702.110b: the departure record a `CreatureExploited` event carries.
         ExploitedRecord,
-        /// CR 714.2b: the source context a `SagaChapterAbilityResolved` event carries.
+        /// CR 715.2b: the source context a `SagaChapterAbilityResolved` event carries.
         SagaContext,
         /// CR 702.171c + CR 400.7: a Mount's saddle riders.
         SaddledBy,
@@ -78037,7 +78152,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 400.7 + CR 603.10a + CR 732.2a: the incarnation a sacrifice report
+    /// CR 400.7 + CR 603.10a + CR 733.2a: the incarnation a sacrifice report
     /// stamps is ranked like a tap stamp. Thraximundar ("Whenever a player
     /// sacrifices a creature, you may put a +1/+1 counter on Thraximundar.")
     /// watches P0 sacrifice Gravecrawler ("You may cast this card from your
@@ -78185,7 +78300,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             first_stamp, second_stamp,
             "reach guard: each sample's report names that cycle's Gravecrawler"
         );
-        // CR 732.2a: the comparator loop detection runs on two samples.
+        // CR 733.2a: the comparator loop detection runs on two samples.
         let same_position = crate::analysis::resource::loop_states_equal_modulo_resources;
         assert!(
             same_position(&first, &second),
@@ -78926,7 +79041,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_relational_remembered_damage_retained(&live, true);
     }
 
-    /// CR 104.4b + CR 732.2a: the sample form defers identity ranks, so confirmation MUST
+    /// CR 104.4b + CR 733.2a: the sample form defers identity ranks, so confirmation MUST
     /// rank before deciding. Raw equality is insufficient: `PartialEq` compares
     /// `objects.len()` only and [`objects_content_eq`] ignores a live incarnation, so a
     /// remembered-card pin that is live in one frame and stale in the other is otherwise
@@ -79663,7 +79778,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ));
     }
 
-    /// CR 104.4b + CR 732.2a: a state holding a paused simultaneous token
+    /// CR 104.4b + CR 733.2a: a state holding a paused simultaneous token
     /// clause is mid-action work in progress, not a settled Priority position —
     /// it never certifies a loop repeat, even against an identical copy of
     /// itself. Clearing the clause restores comparability.
@@ -80553,7 +80668,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// infinite-mana toggle's six `Mana(_)` axes via `mark_unbounded_loop`) MUST
     /// compare EQUAL through every loop-detection comparator. Otherwise a populated
     /// live state would stop matching the empty-`unbounded_resources` loop-detection
-    /// snapshots and CR 104.4b / CR 732.2a loop detection would yield false
+    /// snapshots and CR 104.4b / CR 733.2a loop detection would yield false
     /// negatives (and AI-search position dedup would break).
     ///
     /// REVERT-PROBE: add `&& self.unbounded_resources == other.unbounded_resources`
@@ -80583,7 +80698,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         assert!(
             loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude unbounded_resources"
+            "loop_states_equal (CR 104.4b/733.2a) must exclude unbounded_resources"
         );
         assert!(
             loop_states_equal_modulo_resources(&a, &b),
@@ -80591,7 +80706,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 732.2a: the writer records each given axis's direction, and every clear authority keeps
+    /// CR 733.2a: the writer records each given axis's direction, and every clear authority keeps
     /// `unbounded_rising` a subset of `unbounded_resources`.
     #[test]
     fn unbounded_rising_stays_a_subset_of_the_mark() {
@@ -80659,7 +80774,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         assert!(
             loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude unbounded_loop_pile"
+            "loop_states_equal (CR 104.4b/733.2a) must exclude unbounded_loop_pile"
         );
         assert!(
             loop_states_equal_modulo_resources(&a, &b),
@@ -80671,7 +80786,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// `unbounded_counter_targets` field (the per-object `∞` counter-render channel)
     /// follows the identical exclusion-by-omission discipline (never appears in the
     /// `impl PartialEq` `&&` chain, `loop_states_equal`, `normalize_for_loop`, or the
-    /// `loop_fingerprint`): display state, not rules state for CR 104.4b / CR 732.2a
+    /// `loop_fingerprint`): display state, not rules state for CR 104.4b / CR 733.2a
     /// loop equality.
     ///
     /// REVERT-PROBE: add
@@ -80699,7 +80814,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         assert!(
             loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude unbounded_counter_targets"
+            "loop_states_equal (CR 104.4b/733.2a) must exclude unbounded_counter_targets"
         );
         assert!(
             loop_states_equal_modulo_resources(&a, &b),
@@ -80783,7 +80898,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// is diagnostics/annotation state, NOT rules state for equality. Two states
     /// identical except one has recorded an unimplemented-effect hit MUST compare
     /// EQUAL through the loop comparators. Otherwise a populated live state would
-    /// stop matching the pre-hit loop-detection snapshots and CR 104.4b / CR 732.2a loop
+    /// stop matching the pre-hit loop-detection snapshots and CR 104.4b / CR 733.2a loop
     /// detection would yield false negatives.
     ///
     /// REVERT-PROBE: add `&& self.unimplemented_oracle_ids == other.unimplemented_oracle_ids`
@@ -80806,7 +80921,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         assert!(
             loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude unimplemented_oracle_ids"
+            "loop_states_equal (CR 104.4b/733.2a) must exclude unimplemented_oracle_ids"
         );
     }
 
@@ -81571,7 +81686,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// NOT rules state for equality. Two states identical except one has recorded a
     /// push-first construction abandon MUST compare EQUAL through the loop
     /// comparators, or a populated live state would stop matching the pre-abandon
-    /// loop-detection snapshots and CR 104.4b / CR 732.2a loop detection would yield false
+    /// loop-detection snapshots and CR 104.4b / CR 733.2a loop detection would yield false
     /// negatives.
     ///
     /// REVERT-PROBE: add `&& self.pending_trigger_abandons == other.pending_trigger_abandons`
@@ -81594,7 +81709,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         assert!(
             loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude pending_trigger_abandons"
+            "loop_states_equal (CR 104.4b/733.2a) must exclude pending_trigger_abandons"
         );
     }
 
@@ -81753,7 +81868,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// CR 104.4b: the strict loop comparator compares the whole tally, and
     /// `normalize_for_loop` preserves it. The tally is rules-readable per-turn
     /// history ("first combat phase of the turn"), so two positions that differ
-    /// in it are not the same position. The CR 732.2a modulo layer clears it
+    /// in it are not the same position. The CR 733.2a modulo layer clears it
     /// instead (`analysis::resource::tests::modulo_projection_clears_the_step_tally`).
     #[test]
     fn strict_loop_equality_compares_the_step_tally() {
@@ -81907,7 +82022,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 104.4b + CR 732.2a: a scheduled extra phase's identity
+    /// CR 104.4b + CR 733.2a: a scheduled extra phase's identity
     /// (`ExtraPhase::id`, `InsertedPhaseResume::entry`) and its allocator are
     /// monotonic provenance. Two positions that agree in every scheduled phase
     /// and unit in progress except those ids must confirm as a repeat.
@@ -82519,7 +82634,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 607.2d + CR 732.2a: an object from a save older than the linked color
+    /// CR 607.2d + CR 733.2a: an object from a save older than the linked color
     /// record matches a new one, unless either has an ability that reads the
     /// color, also one that is suppressed now.
     #[test]
@@ -82770,7 +82885,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// game-state equality, otherwise a mandatory loop that floats mana every
     /// iteration would compare its iterations unequal (each pooled unit has a
     /// fresh pip_id) and the CR 104.4b draw would never fire — burning the
-    /// auto-pass iteration cap before downgrading to a wrong CR 732.2 halt.
+    /// auto-pass iteration cap before downgrading to a wrong CR 733.2 halt.
     /// Revert-failing: if `pip_id` is restored to `ManaUnit`'s derived
     /// `PartialEq`, the two pools differ and this assertion fails.
     #[test]
@@ -82922,7 +83037,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         delta
     }
 
-    /// L1 - CR 732.2a + CR 104.4b + CR 120.2a / CR 120.2b: two frames that
+    /// L1 - CR 733.2a + CR 104.4b + CR 120.2a / CR 120.2b: two frames that
     /// differ ONLY in combat-versus-noncombat damage history allow different
     /// targets (Ruric's "hasn't dealt combat damage yet" hexproof), so they are
     /// not one position: the shared comparator, the strict normalized
@@ -82976,7 +83091,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// L2 - CR 732.2a: the latch is compared ungated (per object, whatever reads
+    /// L2 - CR 733.2a: the latch is compared ungated (per object, whatever reads
     /// it): an empty history and a noncombat-only history compare UNEQUAL even
     /// though both leave Ruric hexproof, so a loop whose first iteration latches
     /// is not a recurrence until the latch settles; once settled the frames
@@ -86737,7 +86852,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// U-C1. CR 603.6a: every announced object off the battlefield that is
     /// announced to the battlefield is a prospective entrant of the one event,
     /// with its incarnation; a battlefield
-    /// object is a battlefield member; an absorbed component (CR 730.2) and an
+    /// object is a battlefield member; an absorbed component (CR 731.2) and an
     /// absent id are neither. The entrant list is required wire authority, and a
     /// duplicate or an object in both lists is refused.
     #[test]
@@ -88716,7 +88831,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!none_json.contains("spell_object_id"));
     }
 
-    /// CR 722.3d: the cast-time prepare-spell designation survives a serde round
+    /// CR 723.3d: the cast-time prepare-spell designation survives a serde round
     /// trip when present, is omitted when `None` (so every non-prepare record
     /// serializes byte-identically to the pre-field shape), and a legacy payload
     /// without the field reads `None`.
@@ -88830,7 +88945,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(round_tripped.from_zone, Zone::Graveyard);
     }
 
-    /// CR 715.2a + CR 715.2b: The Adventure snapshot field is backward
+    /// CR 716.2a + CR 716.2b: The Adventure snapshot field is backward
     /// compatible, omitted when false, and preserved when true.
     #[test]
     fn spell_cast_record_adventure_field_serde_contract() {
@@ -95444,7 +95559,13 @@ mod client_unread_journal_tests {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), id, P0)),
             },
         };
-        state.ability_resolutions_this_turn.insert((id, 0), 1);
+        state.ability_resolutions_this_turn.insert(
+            AbilityResolutionKey::Indexed {
+                source: id,
+                ability_index: 0,
+            },
+            1,
+        );
         state
             .attacker_declarations_this_turn
             .push(AttackDeclarationRecord {

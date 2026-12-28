@@ -21,7 +21,7 @@ export type ObjectId = number;
 export type CardId = number;
 export type PlayerId = number;
 
-/** CR 701.42a / CR 730.2: the keyword that built a merged permanent. */
+/** CR 701.42a / CR 731.2: the keyword that built a merged permanent. */
 export type MergeKind = "Mutate" | "Meld" | "Augment";
 
 // Engine masking sentinel emitted at the client boundary for hidden card faces.
@@ -787,7 +787,7 @@ export type MatchPhase = "InGame" | "BetweenGames" | "Completed";
 
 export interface MatchConfig {
   match_type: MatchType;
-  /** CR 732.2a: combo (infinite-loop) detector opt-in, chosen at match creation and
+  /** CR 733.2a: combo (infinite-loop) detector opt-in, chosen at match creation and
    *  immutable during play. Optional on the wire — omitted means `Off` (the engine's
    *  `#[serde(default)]`), so existing payloads are unchanged. */
   loop_detection?: LoopDetectionMode;
@@ -2269,14 +2269,14 @@ export interface GameObject {
    */
   is_copy?: boolean;
   /**
-   * CR 701.42a / CR 730.2: which keyword built this merged permanent (mirrors the
+   * CR 701.42a / CR 731.2: which keyword built this merged permanent (mirrors the
    * engine's `merge_kind`). Present only on a merged permanent. `"Meld"` marks a
    * melded permanent — one object represented by the two cards of a meld pair
    * (CR 701.42a), displayed as its oversized combined card.
    */
   merge_kind?: MergeKind;
   /**
-   * CR 701.42a / CR 730.2: the components representing a merged permanent,
+   * CR 701.42a / CR 731.2: the components representing a merged permanent,
    * topmost first (mirrors the engine's `merged_components`). Present only on a
    * merged permanent.
    */
@@ -2337,7 +2337,7 @@ export interface GameObject {
      * alone does NOT mean the object is double-faced: CR 710 Kamigawa flip
      * cards park their alternative (bottom) half here, and Adventure/Omen
      * cards park their alternative spell here. Only `"Transform"`, `"Modal"`,
-     * and `"Meld"` are real second faces (CR 712). Absent when the engine has
+     * and `"Meld"` are real second faces (CR 712 / CR 713). Absent when the engine has
      * no layout to report.
      */
     layout_kind?: LayoutKind | null;
@@ -2803,7 +2803,17 @@ export type KickerFamily =
   | { type: "Single" }
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
+export type OtherwiseCost = { type: "ManaCost" } | { type: "NextAlternative" };
+export type CastingCostOperand =
+  | { type: "Mana"; cost: ManaCost }
+  | { type: "WithoutPayingManaCost" }
+  | { type: "Life"; amount: number }
+  | { type: "ExileFromHand"; color: ManaColor; count: number; life: number | null }
+  | { type: "Energy"; amount: number }
+  | { type: "CollectEvidence"; amount: number };
+
 export type ChoiceQuestion =
+  | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
       type: "PayKeywordCost";
@@ -3613,7 +3623,7 @@ export type WaitingFor =
   // Keep this union exhaustive with the engine enum so the modal's keyword
   // switch is type-checked against every variant the engine can emit.
   | { type: "AlternativeCastChoice"; data: { player: PlayerId; object_id: ObjectId; card_id: CardId; payment_mode?: CastPaymentMode; keyword: { type: "Warp" } | { type: "Evoke" } | { type: "Emerge" } | { type: "Dash" } | { type: "Blitz" } | { type: "Overload" } | { type: "Bestow" } | { type: "Awaken" } | { type: "Cleave" } | { type: "MoreThanMeetsTheEye" } | { type: "Impending" } | { type: "Prototype" } | { type: "Mutate" } | { type: "Spectacle" } | { type: "Prowl" } | { type: "FaceDown" } | { type: "Surge" }; normal_cost: ManaCost; alternative_cost: ManaCost | null; alternative_additional_cost: SerializedAbilityCost | null; alternative_additional_cost_description: AlternativeAdditionalCostDescription | null } }
-  // CR 702.140c + CR 730.2a: mutating creature spell resolving with a legal
+  // CR 702.140c + CR 731.2a: mutating creature spell resolving with a legal
   // target — controller chooses to put it on top of or under the target creature.
   | { type: "MutateMergeChoice"; data: { player: PlayerId; merging_id: ObjectId; target_id: ObjectId } }
   // CR 702.99a: resolving Cipher spell — controller may exile this card encoded
@@ -4289,7 +4299,7 @@ export type GameAction =
   | { type: "RippleChoice"; data: { choice: CastChoice } }
   | { type: "FreeCastWindowChoice"; data: { selection?: ObjectId } }
   | { type: "ChooseTopOrBottom"; data: { top: boolean } }
-  // CR 702.140c + CR 730.2a: answer to MutateMergeChoice — top or bottom.
+  // CR 702.140c + CR 731.2a: answer to MutateMergeChoice — top or bottom.
   | { type: "ChooseMutateMergeSide"; data: { side: "Top" | "Bottom" } }
   // CR 702.99a: answer to CipherEncodeChoice — a creature to encode on, or null to decline.
   | { type: "CipherEncode"; data: { creature: ObjectId | null } }
@@ -4319,7 +4329,7 @@ export type GameAction =
   | { type: "UnAction"; data: { action: UnAction } }
   // CR 603.3b: mirror engine GameAction::SetTriggerOrderTemplate (PR-7 phase-2 boundary sync).
   | { type: "SetTriggerOrderTemplate"; data: { op: TriggerOrderTemplateOp } }
-  // CR 732.2a: mirror engine GameAction::SetLoopRecordingKey (Tournament loop detection).
+  // CR 733.2a: mirror engine GameAction::SetLoopRecordingKey (Tournament loop detection).
   | { type: "SetLoopRecordingKey"; data: { key: LoopRecordingKey } }
   | { type: "AssignCombatDamage"; data: { mode: CombatDamageAssignmentMode; assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
   // CR 510.1d + CR 702.22k: blocker's combat-damage division among the attackers it blocks.
@@ -4470,6 +4480,7 @@ export type GameEvent =
   // trigger data.
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number; stack_entry?: ObjectId } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
+  | { type: "ControllerChanged"; data: { object_id: ObjectId; old_controller: PlayerId; new_controller: PlayerId } }
   // `from` is null for an object that enters from no zone (a created token).
   | {
       type: "ZoneChanged";
@@ -4518,7 +4529,7 @@ export type GameEvent =
       };
     }
   | { type: "StackResolved"; data: { object_id: ObjectId; outcome?: StackResolutionOutcome } }
-  // CR 714.2: a Saga's chapter ability finished resolving. Bookkeeping the
+  // CR 715.2: a Saga's chapter ability finished resolving. Bookkeeping the
   // engine publishes for meta-triggers (Narci, Fable Singer); non-visual, since
   // the chapter ability's own effects already animate.
   // `saga` is the engine's TriggerSourceContext for the exact Saga incarnation
@@ -4542,6 +4553,7 @@ export type GameEvent =
   // CR 707.10: a copy of a spell was put on the stack; it was not cast.
   | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
+  | { type: "EmblemCreated"; data: { player_id: PlayerId; object_id: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "ObjectIntensified"; data: { object_id: ObjectId; amount: number } }
@@ -4549,6 +4561,7 @@ export type GameEvent =
   | { type: "TokenCreated"; data: { object_id: ObjectId; name: string; source_id: ObjectId } }
   | { type: "CreatureDestroyed"; data: { object_id: ObjectId; source_id: ObjectId | null } }
   | { type: "PermanentSacrificed"; data: { object_id: ObjectId; player_id: PlayerId } }
+  | { type: "ControllerChanged"; data: { object_id: ObjectId; old_controller: PlayerId; new_controller: PlayerId } }
   | { type: "ArmyAmassed"; data: { object_id: ObjectId; source_id: ObjectId; controller: PlayerId } }
   | { type: "EffectResolved"; data: { kind: string; source_id: ObjectId } }
   // CR 701.22a: the engine records only public scry placement counts, never
@@ -4573,11 +4586,17 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 701.3a: an Aura, Equipment or Fortification became attached.
+  | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
+  // CR 701.3d: it came off; a move to another host reports both.
+  | { type: "Unattached"; data: { attachment_id: ObjectId; old_target: TargetRef } }
   | { type: "DayNightChanged"; data: { new_state: string; previous?: DayNight | null } }
   | { type: "TurnedFaceUp"; data: { object_id: ObjectId; incarnation?: number; zone?: Zone } }
   | { type: "TurnedFaceDown"; data: { object_id: ObjectId } }
   | { type: "CardsRevealed"; data: { player: PlayerId; card_ids?: ObjectId[]; card_names: string[] } }
   | { type: "Regenerated"; data: { object_id: ObjectId } }
+  | { type: "PermanentPhasedOut"; data: { object_id: ObjectId; indirect: boolean } }
+  | { type: "PermanentPhasedIn"; data: { object_id: ObjectId } }
   | {
       type: "CombatDamageDealtToPlayer";
       data: { player_id: PlayerId; source_amounts?: [ObjectId, number][]; total_damage: number };
@@ -4764,7 +4783,7 @@ export type CounterClass =
 export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landfall" | "Other";
 
 /**
- * One unbounded-resource axis a CR 732.2a net-progress loop pumps. Mirrors
+ * One unbounded-resource axis a CR 733.2a net-progress loop pumps. Mirrors
  * `engine::analysis::resource::ResourceAxis` (serde externally-tagged: unit
  * variants serialize as bare strings, data variants as a single-key object,
  * tuple variants as an array). The engine owns the display family each axis
@@ -5022,7 +5041,7 @@ export type DecisionTemplate = Record<string, unknown>;
 /**
  * Mirrors `engine::analysis::loop_check::ShortcutProposal`, less the optional fields the frontend
  * never reads. `shortened_by` is the responder whose named place is the proposal's current ending
- * point (CR 732.2b); it is `skip_serializing_if none` on the wire, so an unshortened proposal
+ * point (CR 733.2b); it is `skip_serializing_if none` on the wire, so an unshortened proposal
  * serializes exactly as before. No protocol version moved for it because the count a shortening
  * names rides in `count` itself. The serde posture alone never decides that: an omitted field
  * whose absence changes what a peer drives still owes a bump.
@@ -5136,7 +5155,7 @@ export interface UnlessDrawCostView {
 }
 
 /**
- * CR 723.5 + CR 805.8: one pending decision's semantic owner paired with the
+ * CR 724.5 + CR 805.8: one pending decision's semantic owner paired with the
  * seat authorized to submit it. Mirrors
  * `engine::game::turn_control::DecisionBinding` (serde snake_case keys).
  */
@@ -5327,7 +5346,7 @@ export interface DerivedViews {
   named_choice_suggestions?: string[];
   unique_authorized_submitter?: PlayerId;
   /**
-   * CR 805.5a + CR 723.5: each living seat entitled to answer the live
+   * CR 805.5a + CR 724.5: each living seat entitled to answer the live
    * priority window that has not passed it yet — the parked representative
    * plus unpassed teammates on a shared-team window — paired with its
    * authorized actor. Absent on non-priority windows, when the owners would
@@ -5338,7 +5357,7 @@ export interface DerivedViews {
    */
   priority_decision_bindings?: DecisionBinding[];
   /**
-   * CR 805.10b + CR 723.5: each living seat entitled to submit the combined
+   * CR 805.10b + CR 724.5: each living seat entitled to submit the combined
    * attack declaration — the parked representative plus every living teammate
    * on a shared-turn window — paired with its authorized actor. Absent on
    * non-declaration windows, when the owners would name only the holder
@@ -5508,7 +5527,7 @@ export interface DerivedViews {
    *  own hand (incl. granted). Keyed by hand ObjectId (string). Mirrors
    *  engine::game::derived_views::DerivedViews::web_slinging_costs. */
   web_slinging_costs?: Record<string, ManaCost>;
-  /** CR 709.3 + CR 712.11b: for each card the viewing player may cast whose
+  /** CR 709.3 + CR 712.8b: for each card the viewing player may cast whose
    *  player chooses a spell face at cast time (a split card such as a Room, a
    *  spell//spell MDFC), the live cost of the OTHER face — `spellCosts` reports
    *  the live face only. Keyed by ObjectId (string). Presence is the engine's
@@ -5564,7 +5583,7 @@ export interface DerivedViews {
    */
   mana_ability_payment?: ManaAbilityPaymentView;
   /**
-   * CR 605.3b + CR 723.5: the recorded manual mana taps that the live prompt
+   * CR 605.3b + CR 724.5: the recorded manual mana taps that the live prompt
    * lets the viewing player undo (`UntapLandForMana`) — including a
    * controlled player's taps when the viewer controls that player, and none
    * of the viewer's own while someone else controls them. Each passes the reducer's own
@@ -5594,7 +5613,7 @@ export interface DerivedViews {
    */
   viewer_play_draw?: PlayDrawPosition;
   /**
-   * CR 732.2a: `∞` HUD rows — one per (engine-attributed player, pumped axis)
+   * CR 733.2a: `∞` HUD rows — one per (engine-attributed player, pumped axis)
    * of every unbounded-resource loop. Empty/omitted when no loop is active. The
    * engine also owns the display family, published as `unbounded_families`
    * below; the FE re-derives neither.
@@ -5608,7 +5627,7 @@ export interface DerivedViews {
    */
   unbounded_families?: UnboundedFamilyView[];
   /**
-   * CR 732.2a / CR 110.1: battlefield object IDs forming an accepted object-growth
+   * CR 733.2a / CR 110.1: battlefield object IDs forming an accepted object-growth
    * loop's "∞ pile" (the winning controller's tapped fodder-class members). Engine-
    * authored membership — the FE renders `∞` (not `×N`) on any battlefield group
    * whose members are all in this set, and never re-derives which objects are the pile.
@@ -5616,13 +5635,13 @@ export interface DerivedViews {
    */
   unbounded_pile?: ObjectId[];
   /**
-   * CR 732.2a: the open loop-shortcut window's repetition ceiling. Absent when no window is
+   * CR 733.2a: the open loop-shortcut window's repetition ceiling. Absent when no window is
    * open, or when the engine never narrowed the bound. Render it; never re-derive it.
    * Mirrors `engine::game::derived_views::DerivedViews::bounded_loop_max_repetitions`.
    */
   bounded_loop_max_repetitions?: number;
   /**
-   * CR 122.1 + CR 732.2a: the COMPLETE per-object counter-display projection, keyed by
+   * CR 122.1 + CR 733.2a: the COMPLETE per-object counter-display projection, keyed by
    * ObjectId-as-string — every counter row every display surface renders, for every
    * object that has one, in ANY zone (a Skullbriar-class permanent keeps its counters in
    * the graveyard per CR 113.6b; a suspended card carries time counters in exile per
@@ -5746,7 +5765,7 @@ export interface EpicEffect {
   prototype_id: ObjectId;
 }
 
-/** CR 731: the day/night designation, absent when neither is in effect. */
+/** CR 732: the day/night designation, absent when neither is in effect. */
 export type DayNight = "Day" | "Night";
 
 /**
@@ -5916,7 +5935,7 @@ export interface GameState {
   pending_next_spell_cost_reductions?: PendingSpellCostReduction[];
   /** CR 702.50a: active rest-of-game Epic locks (controller can't cast). */
   epic_effects?: EpicEffect[];
-  /** CR 731: current day/night designation, absent when neither is in effect. */
+  /** CR 732: current day/night designation, absent when neither is in effect. */
   day_night?: DayNight | null;
   command_zone?: ObjectId[];
   auto_pass?: Record<number, AutoPassMode>;
@@ -5943,10 +5962,10 @@ export interface GameState {
     grant_extra_turn_after?: boolean;
   }>;
   debug_mode?: boolean;
-  /** CR 732.2a: opt-in gate for the live combo-detector (default Off). Set from the
+  /** CR 733.2a: opt-in gate for the live combo-detector (default Off). Set from the
    *  match's immutable `MatchConfig` at game creation; not mutable mid-game. */
   loop_detection?: LoopDetectionMode;
-  /** CR 732.2a: the seats holding their loop-recording key under Tournament, each with
+  /** CR 733.2a: the seats holding their loop-recording key under Tournament, each with
    *  the turns its window covers; the engine shows each viewer only its own entry.
    *  Omitted when empty. */
   loop_keys_held?: Record<number, PhaseStopScope>;
@@ -6353,7 +6372,7 @@ export type AutoPassRequest =
   | { type: "UntilTurnBoundary"; until: TurnBoundary; first_pass?: FirstPass };
 
 /**
- * CR 732.2a: user-controllable opt-in gate for the live combo (infinite-loop)
+ * CR 733.2a: user-controllable opt-in gate for the live combo (infinite-loop)
  * detector. `Off` (default) restores pre-detector behavior; `Interactive` enables it;
  * `Tournament` records play only while a seat holds its loop-recording key.
  * Mirrors `engine::types::game_state::LoopDetectionMode`.

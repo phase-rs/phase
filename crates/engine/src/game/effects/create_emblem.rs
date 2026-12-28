@@ -2,14 +2,15 @@ use crate::game::game_object::{EmblemSource, LinkedAbilitySource};
 use crate::game::game_record;
 use crate::game::zones::create_object;
 use crate::types::ability::{
-    AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, ResolvedAbility,
-    StaticDefinition, TriggerDefinition,
+    AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, EmblemCreationKind,
+    ResolvedAbility, StaticDefinition, TriggerDefinition,
 };
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use std::sync::Arc;
 
@@ -145,8 +146,12 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (statics, triggers) = match &ability.effect {
-        Effect::CreateEmblem { statics, triggers } => (statics, triggers),
+    let (kind, statics, triggers) = match &ability.effect {
+        Effect::CreateEmblem {
+            kind,
+            statics,
+            triggers,
+        } => (kind, statics, triggers),
         _ => return Err(EffectError::MissingParam("CreateEmblem".into())),
     };
 
@@ -178,6 +183,18 @@ pub fn resolve(
     emblem.emblem_source = emblem_source;
     emblem.linked_ability_source = linked_ability_source;
 
+    // Old saves and card exports omitted kind on this exact hand-size carrier.
+    // Printed hand-size emblems have an affected-player filter.
+    let legacy_hand_size_carrier = triggers.is_empty()
+        && matches!(statics.as_slice(), [static_def]
+            if static_def.mode == StaticMode::NoMaximumHandSize && static_def.affected.is_none());
+    // CR 114.2: only a rules emblem has an emblem grant to announce.
+    if *kind == EmblemCreationKind::RulesEmblem && !legacy_hand_size_carrier {
+        events.push(GameEvent::EmblemCreated {
+            player_id: emblem.owner,
+            object_id: emblem_id,
+        });
+    }
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -250,6 +267,7 @@ mod tests {
         )));
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![graveyard_play],
                 triggers: Vec::new(),
             },
@@ -273,6 +291,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -319,6 +338,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -347,6 +367,7 @@ mod tests {
         state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -365,6 +386,7 @@ mod tests {
     fn create_test_emblem(state: &mut GameState) -> ObjectId {
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -487,6 +509,7 @@ mod tests {
             .trigger_zones(vec![Zone::Command]);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: Vec::new(),
                 triggers: vec![trig.clone()],
             },
@@ -539,6 +562,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![static_def],
                 triggers: Vec::new(),
             },
@@ -608,6 +632,7 @@ mod tests {
         state.objects.get_mut(&source_id).unwrap().incarnation = 3;
         let mut ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -662,6 +687,7 @@ mod tests {
             );
             let ability = ResolvedAbility::new(
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![ninja_pump_static()],
                     triggers: Vec::new(),
                 },
@@ -777,6 +803,7 @@ mod tests {
         );
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
