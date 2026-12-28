@@ -616,6 +616,40 @@ describe("commit-owned cast and arrival", () => {
     expect(castArcs()[0]?.board?.from).toMatchObject({ x: 30, y: 48 });
   });
 
+  it("falls back to the ordinary arrival flight when an advanced delivery skips board motion", async () => {
+    vi.useFakeTimers();
+    layer.supported = true;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-library-pile", 0, 10, 20);
+    const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
+    const pre = buildGameState({ objects: buildObjectMap(hidden) });
+    const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+    const arrival = { type: "ZoneChanged", data: {
+      object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const adapter = buildEngineAdapterMock(pre, {
+      submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
+      getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+    });
+    useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+    renderOverlay();
+    let run!: Promise<void>;
+    await act(async () => {
+      run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await run;
+    expect(useGameStore.getState().gameState).toBe(post);
+    const offer = layer.present.mock.calls.map(([spec]) => spec).find((spec) => spec.kind === "flight");
+    expect(offer).toMatchObject({
+      kind: "flight", objectId: X, route: { from: "Library", to: "Battlefield" },
+    });
+    expect(offer?.kind === "flight" && offer.board).toBeUndefined();
+    expect(offer?.kind === "flight" && offer.pace > 0).toBe(true);
+    expect(offer?.kind === "flight" && offer.startFace).toBeNull();
+    expect(castArcs()).toEqual([]);
+  });
+
   it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
     const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Graveyard" } } as const;
     const pre = {
@@ -728,15 +762,19 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
-  describe.each(["classic", "webgl"] as const)("refused pile arrivals (%s)", (style) => {
-    it.each([
+  describe.each(["classic", "webgl"] as const)("pile arrivals at a joined or folded pile (%s)", (style) => {
+    it.each(([
       ["a fifth Forest from the library", "Library", "covered"],
       ["five returning Persistent Petitioners", "Graveyard", "representative"],
       ["a creature arriving as the only face in a folded row", "Graveyard", "folded"],
       ["a fifth Forest in a collapsed row", "Library", "summary"],
       ["a fifth Forest in an open battlefield drawer", "Library", "drawer"],
       ["a fifth Forest with no surface before timeout", "Library", "late"],
-    ] as const)("shows main's burst once per card only at a timely joined pile for %s", (_, from, kind) => {
+    ] as const).map(([label, from, kind]) => ({
+      label, from, kind,
+      // New leaves a joined pile or a lone folded face on the ordinary flight; Classic keeps its burst.
+      expectsFlight: style === "webgl" && (kind === "covered" || kind === "representative" || kind === "folded"),
+    })))("$label", ({ from, kind, expectsFlight }) => {
       vi.useFakeTimers();
       layer.supported = true;
       usePreferencesStore.setState({ cardAnimationStyle: style });
@@ -786,7 +824,7 @@ describe("commit-owned cast and arrival", () => {
         row.append(pile, badge);
         container.append(row);
         act(() => claim(pile));
-        expect(particles.summonBurst).toHaveBeenCalledTimes(1);
+        if (!expectsFlight) expect(particles.summonBurst).toHaveBeenCalledTimes(1);
       }
       if (kind === "drawer") {
         const drawer = document.createElement("div");
@@ -797,9 +835,19 @@ describe("commit-owned cast and arrival", () => {
       }
       act(() => { vi.advanceTimersByTime(161); });
       act(() => claim(pile));
-      expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
-      expect(castArcs()).toEqual([]);
-      expect(layer.present).not.toHaveBeenCalled();
+      if (expectsFlight) {
+        const offer = layer.present.mock.calls.map(([spec]) => spec).find((spec) => spec.kind === "flight");
+        expect(offer).toMatchObject({
+          kind: "flight", objectId: arriving[0], route: { from, to: "Battlefield" },
+        });
+        expect(offer?.kind === "flight" && offer.pace > 0).toBe(true);
+        expect(particles.summonBurst).not.toHaveBeenCalled();
+        expect(castArcs()).toEqual([]);
+      } else {
+        expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
+        expect(castArcs()).toEqual([]);
+        expect(layer.present).not.toHaveBeenCalled();
+      }
     });
   });
 
