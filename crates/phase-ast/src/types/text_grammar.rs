@@ -801,7 +801,7 @@ pub fn parse_property_filter(input: &str) -> OracleResult<'_, FilterProp> {
         value(FilterProp::Token, tag("token")),
         value(FilterProp::NonToken, tag("nontoken")),
         value(FilterProp::FaceDown, tag("face down")),
-        // CR 701.27g: "transformed permanent"/"transformed creature" selector.
+        // CR 701.27h: "transformed permanent"/"transformed creature" selector.
         value(FilterProp::Transformed, tag("transformed")),
         value(
             FilterProp::BlockStatus {
@@ -1143,7 +1143,7 @@ pub fn parse_combat_status_prefix(text: &str) -> Option<(FilterProp, usize)> {
                 | FilterProp::IsSaddled
                 | FilterProp::ProtectorMatches { .. }
                 | FilterProp::FaceDown
-                // CR 701.27g: "transformed" is a battlefield designation that appears
+                // CR 701.27h: "transformed" is a battlefield designation that appears
                 // as an adjective prefix in type phrases ("transformed permanent",
                 // Mutagen Connoisseur).
                 | FilterProp::Transformed

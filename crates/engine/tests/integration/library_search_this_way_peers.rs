@@ -122,7 +122,7 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
 }
 
 /// Park the game so the next precombat main phase belongs to P0 again and CR
-/// 714.3c can add the Saga's fourth lore counter (mirrors `issue_5977`).
+/// 715.3c can add the Saga's fourth lore counter (mirrors `issue_5977`).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -141,7 +141,7 @@ fn trigger_chapter_iv_via_saga_lore_counter(runner: &mut GameRunner, saga_id: Ob
     assert_eq!(
         lore_count(runner, saga_id),
         4,
-        "CR 714.3c must add the Saga's fourth lore counter before chapter IV fires"
+        "CR 715.3c must add the Saga's fourth lore counter before chapter IV fires"
     );
     assert!(
         !runner.state().stack.is_empty(),
@@ -302,7 +302,7 @@ fn hunger_tide_case(found: Zone, muzzled: bool) -> (GameRunner, HungerOutcome, O
     scenario.with_library_top(P0, &COVER);
     scenario.with_library_top(P1, &COVER);
     let mut runner = scenario.build();
-    // The Saga entered through the production zone pipeline (CR 714.3a, a
+    // The Saga entered through the production zone pipeline (CR 715.3a, a
     // CR 614.1c replacement, adds its first lore counter); park it at three so
     // the next counter fires chapter IV.
     runner

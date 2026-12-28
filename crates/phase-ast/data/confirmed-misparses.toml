@@ -246,9 +246,9 @@ face = [
   { key = "case of the burning masks", class = "condition_wrong", clauses = ["To solve — Three or more sources you controlled dealt damage this turn.", "Choose one of them."] },
   { key = "case of the gateway express", class = "condition_wrong", clauses = ["To solve — Three or more creatures attacked this turn."] },
   { key = "case of the gorgon's kiss", class = "condition_wrong", clauses = ["To solve — Three or more creature cards were put into graveyards from anywhere this turn."] },
-  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 720.3a: “your end step”; #12873).
   { key = "case of the locked hothouse", class = "trigger_wrong", clauses = ["To solve — You control seven or more lands."] },
-  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 720.3a: “your end step”; #12873).
   { key = "case of the lost witness", class = "trigger_wrong", clauses = ["To solve — You control a legendary Homunculus."] },
   { key = "case of the market melee", class = "condition_wrong", clauses = ["To solve — Three or more creatures are damaged.", "Solved — Whenever you attack with one or more creatures, this Case deals that much damage divided as you choose among any number of targets."] },
   { key = "case of the stashed skeleton", class = "missing_effect", clauses = ["When this Case enters, create a 2/1 black Skeleton creature token and suspect it.", "To solve — You control no suspected Skeletons."] },
@@ -317,7 +317,6 @@ face = [
   { key = "contaminant grafter", class = "trigger_wrong", clauses = ["Whenever one or more creatures you control deal combat damage to one or more players, proliferate."] },
   { key = "convulsing licid", class = "missing_effect", clauses = ["{R}, {T}: This creature loses this ability and becomes an Aura enchantment with enchant creature."] },
   { key = "coralhelm chronicler", class = "dropped_qualifier", clauses = ["When this creature enters, look at the top five cards of your library. You may reveal a card with a kicker ability from among them and put it into your hand."] },
-  { key = "corpse dance", class = "dropped_qualifier", clauses = ["Return the top creature card of your graveyard to the battlefield."] },
   { key = "corpse traders", class = "missing_effect", clauses = ["You choose a card from it.", "That player discards that card."] },
   { key = "corpseweaver prodigy", class = "wrong_object", clauses = ["If a creature an opponent controls would die, exile it instead."] },
   { key = "corpseweft", class = "cost_wrong", clauses = ["{1}{B}, Exile one or more creature cards from your graveyard:"] },
@@ -391,7 +390,6 @@ face = [
   { key = "deathmist raptor", class = "missing_effect", clauses = ["Whenever a permanent you control is turned face up, you may return this card from your graveyard to the battlefield face up or face down."] },
   { key = "decimator beetle", class = "missing_effect", clauses = ["Whenever this creature attacks, remove a -1/-1 counter from target creature you control", "and put a -1/-1 counter on up to one target creature defending player controls."] },
   { key = "decoy gambit", class = "target_wrong", clauses = ["For each opponent, choose up to one target creature that player controls"] },
-  { key = "deep-cavern bat", class = "wrong_object", clauses = ["You may exile a nonland card from it until this creature leaves the battlefield."] },
   { key = "defensive maneuvers", class = "dropped_qualifier", clauses = ["Creatures of the creature type of your choice get +0/+4 until end of turn."] },
   { key = "defossilize", class = "wrong_object", clauses = ["That creature explores, then it explores again."] },
   { key = "delight in the hunt", class = "missing_effect", clauses = ["and prevent all damage that would be dealt to creatures you control this turn."] },
@@ -909,6 +907,7 @@ face = [
   { key = "judge unworthy", class = "wrong_object", clauses = ["Judge Unworthy deals damage equal to that card's mana value to that creature."] },
   { key = "jurin, leading the charge", class = "missing_effect", clauses = ["Jurin must be blocked if able.", "Whenever Jurin attacks, each creature you control attacking a player gets +1/+0 until end of turn for each creature that player controls."] },
   { key = "justice", class = "wrong_object", clauses = ["Whenever a red creature or spell deals damage, this enchantment deals that much damage to that creature's or spell's controller."] },
+  # The trigger now needs an attacked opponent; “attacking that opponent” still lets the controller choose any legal defender.
   { key = "kaalia of the vast", class = "trigger_wrong", clauses = ["Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent."] },
   { key = "kaervek's hex", class = "missing_effect", clauses = ["and an additional 1 damage to each green creature."] },
   { key = "kamahl's will", class = "target_wrong", clauses = ["Choose target creature you don't control.", "Each creature you control deals damage equal to its power to that creature."] },
@@ -1108,7 +1107,6 @@ face = [
   { key = "mikey & mona, mutant sitters", class = "target_wrong", clauses = ["Target player chooses a creature they control and puts two +1/+1 counters on it."] },
   { key = "mila, crafty companion", class = "trigger_wrong", clauses = ["Whenever an opponent attacks one or more planeswalkers you control, put a loyalty counter on each planeswalker you control."] },
   { key = "mimeofacture", class = "wrong_player", clauses = ["Search that player's library for a card with the same name and put it onto the battlefield under your control."] },
-  { key = "mind bomb", class = "wrong_count", clauses = ["Mind Bomb deals damage to each player equal to 3 minus the number of cards they discarded this way."] },
   { key = "mind extraction", class = "missing_effect", clauses = ["and discards all cards of each of the sacrificed creature's colors."] },
   { key = "mind harness", class = "missing_effect", clauses = ["Enchant red or green creature"] },
   { key = "mind spiral", class = "target_wrong", clauses = ["If the gift was promised, tap target creature an opponent controls and put a stun counter on it."] },
@@ -1135,7 +1133,6 @@ face = [
   { key = "mister immortal", class = "wrong_zone", clauses = ["{2}{G}: Return this card from your graveyard or from exile to the battlefield tapped."] },
   { key = "mister negative", class = "condition_wrong", clauses = ["If you lost life this way, draw that many cards."] },
   { key = "mistform mutant", class = "dropped_qualifier", clauses = ["{1}{U}: Choose a creature type other than Wall."] },
-  { key = "mistmoon griffin", class = "dropped_qualifier", clauses = ["then return the top creature card of your graveyard to the battlefield."] },
   { key = "mizzix, replica rider", class = "wrong_object", clauses = ["If the copy is a permanent spell, it gains haste and \"At the beginning of your end step, sacrifice this permanent.\""] },
   { key = "mjölnir, hammer of thor", class = "target_wrong", clauses = ["Equip worthy {1}"] },
   { key = "mnemonic betrayal", class = "wrong_zone", clauses = ["At the beginning of the next end step, if any of those cards remain exiled, return them to their owners' graveyards."] },
@@ -1564,7 +1561,6 @@ face = [
   { key = "shadow of the grave", class = "dropped_qualifier", clauses = ["Return to your hand all cards in your graveyard that you cycled or discarded this turn."] },
   { key = "shadow the hedgehog", class = "dropped_qualifier", clauses = ["Chaos Control — Each spell you cast has split second if mana from an artifact was spent to cast it."] },
   { key = "shakedown heavy", class = "wrong_object", clauses = ["If they do, untap this creature and remove it from combat."] },
-  { key = "shallow grave", class = "dropped_qualifier", clauses = ["Return the top creature card of your graveyard to the battlefield."] },
   { key = "shaman en-kor", class = "wrong_duration", clauses = ["{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.", "{1}{W}: The next time a source of your choice would deal damage to target creature this turn, that damage is dealt to this creature instead."] },
   { key = "shanna, sisay's legacy", class = "extra_effect", clauses = ["Shanna can't be the target of abilities your opponents control."] },
   { key = "shape stealer", class = "wrong_object", clauses = ["Whenever this creature blocks or becomes blocked by a creature, this creature's base power and toughness become equal to that creature's power and toughness until end of turn."] },

@@ -1532,7 +1532,7 @@ pub enum StaticMode {
         who: ProhibitionScope,
         count: u32,
     },
-    /// CR 723.1a + CR 723.5: The newest applicable player-controlling effect
+    /// CR 724.1a + CR 724.5: The newest applicable player-controlling effect
     /// makes decisions for scoped players while they search their own
     /// libraries. This is a non-layer static consumed when a library search is
     /// prepared, before hidden information and decision authority are latched.
@@ -4994,7 +4994,7 @@ impl FromStr for StaticMode {
                     .strip_prefix("ControlPlayersDuringOwnLibrarySearch(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    // CR 723.5: Round-trip of the controlled-player scope.
+                    // CR 724.5: Round-trip of the controlled-player scope.
                     if let Ok(who) = ProhibitionScope::from_str(inner) {
                         return Ok(StaticMode::ControlPlayersDuringOwnLibrarySearch { who });
                     }

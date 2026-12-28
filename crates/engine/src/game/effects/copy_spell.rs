@@ -8,7 +8,7 @@ use crate::game::object_reads::Reader;
 use crate::game::targeting::{TriggeringActivation, TriggeringObservedAbility, TriggeringSpell};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    CopyTargetReferent, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -31,10 +31,11 @@ pub fn resolve(
     if let Some(card) = card_copied_to_be_cast(state, ability) {
         return copy_exiled_card(state, ability, card, events);
     }
-    let Some(copy) = prepare(state, ability)? else {
+    let Some(copy) = prepare(state, ability, None)? else {
         emit_copy_resolved(ability.source_id, events);
         return Ok(());
     };
+    state.next_object_id += 1;
     let copy_id = copy.entry.id;
     let controller = copy.entry.controller;
     let copied_spell = spell_copied_event(&copy);
@@ -200,9 +201,19 @@ pub(crate) fn exiled_card_copies(events: &[GameEvent]) -> impl Iterator<Item = O
     })
 }
 
-fn prepare(
-    state: &mut GameState,
+pub(super) fn specified_copy_is_infeasible(
+    state: &GameState,
     ability: &ResolvedAbility,
+    pending: Option<&StackEntry>,
+) -> bool {
+    ability.effect.specified_copy_target().is_some()
+        && !matches!(prepare(state, ability, pending), Ok(Some(_)))
+}
+
+fn prepare(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&StackEntry>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
     // CR 400.7 + CR 603.7c: a delayed copy whose pinned referent became a new
     // object copies nothing. The trigger DID fire and DID resolve (CR 603.7b) —
@@ -226,7 +237,20 @@ fn prepare(
     // The helper handles explicit object targets (Twincast / Gogo), SelfRef
     // (Casualty triggers whose intermediate stack pushes would make stack.last()
     // wrong), and untargeted fallback (top of stack).
-    let top_entry = match copy_source_entry(state, ability) {
+    // CR 608.2h: Only the cast event identifies the spell, even after it leaves.
+    let source = if ability.effect.specified_copy_target().is_some() {
+        let context = pending
+            .map(|entry| crate::game::targeting::StackTriggerContext::for_entry(state, entry));
+        let Some(spell) = crate::game::targeting::bound_or_current_trigger_event(state, context)
+            .and_then(|event| crate::game::targeting::triggering_spell_for_event(state, event))
+        else {
+            return Ok(None);
+        };
+        copy_source_from_triggering_spell(spell)
+    } else {
+        copy_source_entry(state, ability)
+    };
+    let top_entry = match source {
         CopySourceLookup::Source(source) => source,
         CopySourceLookup::Gone => {
             return Ok(None);
@@ -259,11 +283,15 @@ pub(super) fn prepare_batch_copy(
     } else {
         return Ok(None);
     };
-    prepare_from_source(state, ability, source, Some(sources))
+    let copy = prepare_from_source(state, ability, source, Some(sources))?;
+    if copy.is_some() {
+        state.next_object_id += 1;
+    }
+    Ok(copy)
 }
 
 fn prepare_from_source(
-    state: &mut GameState,
+    state: &GameState,
     ability: &ResolvedAbility,
     top_entry: CopySource,
     batch_sources: Option<&mut Vec<DepartedStackSpell>>,
@@ -320,7 +348,6 @@ fn prepare_from_source(
 
     // Allocate a new stack ID for the copy.
     let copy_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
 
     // CR 205.3m: the live creature-type list the CR 707.9 subtype exceptions
     // resolve against. The copy-exception handler only needs it when an
@@ -385,7 +412,7 @@ fn prepare_from_source(
             );
             return Box::new(copy_obj);
         }
-        // CR 722.3d: the clone intentionally keeps `prepared_copy_source`, so a
+        // CR 723.3d: the clone intentionally keeps `prepared_copy_source`, so a
         // copy of a spell cast as a prepare spell is itself a prepare spell;
         // `FilterProp::PrepareSpell` relies on this inheritance.
         let mut copy_obj = source_obj.clone();
@@ -507,15 +534,42 @@ fn prepare_from_source(
         kind: copy_kind,
     };
 
-    // CR 707.10d: Zada — each copy is put on the stack targeting the current
-    // iteration member; no controller choice to change targets.
-    if matches!(
+    if let Some(referent) = ability.effect.specified_copy_target() {
+        // CR 400.7: Use the trigger's original battlefield incarnation.
+        let required = match referent {
+            CopyTargetReferent::SourcePermanent => ability
+                .trigger_source
+                .as_ref()
+                .filter(|source| {
+                    source.identity.expected_zone == Zone::Battlefield
+                        && source.source_read(state).is_exact_live()
+                })
+                .map(|source| source.identity.reference.object_id),
+        };
+        let (Some(required), Some(candidate)) = (required, object.as_deref()) else {
+            return Ok(None);
+        };
+        // CR 707.10e: Check protection and keyword targets against the copy.
+        let mut view = state.clone();
+        view.objects.insert(copy_id, candidate.clone());
+        view.stack.push_back(entry.clone());
+        crate::game::layers::refresh_spell_copy_preview(&mut view, copy_id);
+        let assigned =
+            match crate::game::engine::mandatory_object_assignment(&view, &entry, required) {
+                Ok(assigned) => assigned,
+                Err(crate::game::engine::EngineError::InvalidAction(_)) => return Ok(None),
+                Err(error) => return Err(EffectError::InvalidParam(error.to_string())),
+            };
+        *entry.ability_mut().expect("validated copy ability") = assigned;
+    } else if matches!(
         ability.effect,
         Effect::CopySpell {
             retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
             ..
         }
     ) {
+        // CR 707.10d: Zada — each copy is put on the stack targeting the current
+        // iteration member; no controller choice to change targets.
         // CR 400.7 + CR 603.7c: sits below the all-stale guard above, so this
         // substitution handles the PARTIAL-stale case the guard does not.
         if let Some(member) = ability
@@ -617,7 +671,7 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 }
 
 /// CR 707.10: put a prepared copy onto the stack. The copy-onto-stack
-/// authority stamps the CR 701.27f copy-creation generation and emits
+/// authority stamps the CR 701.27g copy-creation generation and emits
 /// `StackPushed`.
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
