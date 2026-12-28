@@ -3833,6 +3833,17 @@ impl ResolutionStack {
         }
     }
 
+    /// Every parked counter-additions queue, for load migrations that repair a
+    /// legacy post-action payload in place.
+    pub(crate) fn counter_additions_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut PendingCounterAdditionQueue> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::CounterAdditions(frame) => Some(frame),
+            _ => None,
+        })
+    }
+
     /// Mutable top-only access to the active CounterAdditions queue.
     pub fn active_counter_additions_mut(&mut self) -> Option<&mut PendingCounterAdditionQueue> {
         match self.frames.last_mut() {
