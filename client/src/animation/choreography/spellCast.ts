@@ -212,6 +212,19 @@ export const presentBoardFlight = (
         flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
         return true;
       }
+      // A New pile arrival whose visible destination drawer is already open
+      // keeps the approved short effect: one ring on that drawer copy, never
+      // a flight or an obscured board burst. Authorization and occurrence are
+      // the commit's and the live arrival guard's, never inferred from the DOM.
+      if (pileArrival && newTravel && surface.closest(drawerSelector)) {
+        if (!(admission?.stillThere ?? arrivalGuard)(useGameStore.getState().gameState)) {
+          releaseVeil?.();
+          return false;
+        }
+        releaseVeil?.();
+        flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
+        return true;
+      }
       if (spec.arrivalOnly || !from) {
         playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
         return true;
@@ -282,6 +295,10 @@ export const presentBoardFlight = (
           };
         }
         const surface = visibleArrivalSurface();
+        if (surface && newTravel && surface.closest(drawerSelector)) {
+          arrive(surface, commit, admission);
+          return;
+        }
         if (surface && !usesClassicFallback(surface)
           && (admission || surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface))
           && arrive(surface, commit, admission)) return;
@@ -297,6 +314,10 @@ export const presentBoardFlight = (
           const live = visibleArrivalSurface();
           if (live && live !== destination) arrive(live);
         }
+        return;
+      }
+      if (refused && newTravel && destination.closest(drawerSelector)) {
+        arrive(destination);
         return;
       }
       if (refused && usesClassicFallback(destination)) {
