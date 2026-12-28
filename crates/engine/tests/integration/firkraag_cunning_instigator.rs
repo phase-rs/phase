@@ -64,6 +64,9 @@ const DEMYSTIFY: &str = "Destroy target enchantment.";
 const RELENTLESS_ASSAULT: &str = "Untap all creatures that attacked this turn. After this main phase, there is an additional combat phase followed by an additional main phase.";
 const PREEMINENT_CAPTAIN: &str = "First strike (This creature deals combat damage before creatures without first strike.)\nWhenever this creature attacks, you may put a Soldier creature card from your hand onto the battlefield tapped and attacking.";
 const BOROS_RECRUIT: &str = "({R/W} can be paid with either {R} or {W}.)\nFirst strike";
+const GIDEON_JURA: &str = "[+2]: During target opponent's next turn, creatures that player controls attack Gideon Jura if able.\n[−2]: Destroy target tapped creature.\n[0]: Until end of turn, Gideon Jura becomes a 6/6 Human Soldier creature that's still a planeswalker. Prevent all damage that would be dealt to him this turn.";
+const CONFISCATE: &str = "Enchant permanent\nYou control enchanted permanent.";
+const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const PROPAGANDA: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
 
 fn add_jace(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
@@ -533,6 +536,83 @@ fn a_creature_stopped_from_obeying_a_requirement_still_had_to_attack() {
     assert_eq!(runner.life(P1), 20);
     assert_eq!(runner.life(P2), 18);
     assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
+/// P1 uses Gideon Jura's +2 on P0. On P0's next turn P0 answers Gideon with the free
+/// spell `answer` adds. Returns the game after that, Firkraag, Gideon and P0's Bears.
+fn gideon_answered_by(
+    answer: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut scenario, firkraag) = firkraag_table(2);
+    scenario.with_library_top(P0, &["Forest"]);
+    let gideon = scenario
+        .add_planeswalker_from_oracle(P1, "Gideon Jura", "Gideon", 6, GIDEON_JURA)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let answer = answer(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    runner.activate(gideon, 0).target_player(P0).resolve();
+    play_until(&mut runner, |state| {
+        state.active_player == P0 && state.phase == Phase::PreCombatMain
+    });
+    assert_eq!(
+        runner.state().players[0].library.len(),
+        LIBRARY,
+        "P0 drew the extra card for the turn"
+    );
+    runner.cast(answer).target_object(gideon).resolve();
+    (runner, firkraag, gideon, bears)
+}
+
+/// CR 506.7: P0 takes Gideon Jura with Confiscate, so the Bears can't attack him. His
+/// requirement still applies to them, and they had to attack.
+#[test]
+fn a_creature_required_to_attack_its_controllers_planeswalker_had_to_attack() {
+    let (mut runner, firkraag, gideon, bears) = gideon_answered_by(|scenario| {
+        scenario
+            .add_spell_to_hand(P0, "Confiscate", false)
+            .as_enchantment()
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], CONFISCATE)
+            .with_mana_cost(ManaCost::zero())
+            .id()
+    });
+    let taken = &runner.state().objects[&gideon];
+    assert_eq!(
+        (taken.zone, taken.controller),
+        (Zone::Battlefield, P0),
+        "reach guard: P0 controls Gideon"
+    );
+    runner.advance_to_combat();
+    let rejected = runner
+        .declare_attackers(&[(bears, AttackTarget::Planeswalker(gideon))])
+        .expect_err("P0's creature can't attack P0's planeswalker");
+    assert!(
+        format!("{rejected:?}").contains("can't attack Planeswalker"),
+        "{rejected:?}"
+    );
+
+    declare(&mut runner, &[(bears, AttackTarget::Player(P1))]);
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
+/// CR 506.7: Gideon Jura is in his owner's hand when attackers are declared, so nothing
+/// requires the Bears to attack. The test above is the positive.
+#[test]
+fn a_requirement_to_attack_a_planeswalker_that_left_does_not_count() {
+    let (mut runner, firkraag, gideon, bears) =
+        gideon_answered_by(|scenario| free_spell(scenario, "Boomerang", true, BOOMERANG));
+    assert_eq!(runner.state().objects[&gideon].zone, Zone::Hand);
+    declare(&mut runner, &[(bears, AttackTarget::Player(P1))]);
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(payoffs(&runner, firkraag), 0);
 }
 
 /// CR 603.4 + CR 506.4: Juggernaut is in its owner's hand when the trigger resolves,
