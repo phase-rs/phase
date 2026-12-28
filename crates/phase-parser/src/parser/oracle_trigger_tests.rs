@@ -28643,13 +28643,12 @@ fn ivy_specified_copy_shape() {
     assert!(trigger.optional && trigger.valid_target.is_none());
     let mut other = TypedFilter::creature();
     other.properties.push(FilterProp::Another);
-    let mut card = TypedFilter::default();
-    card.properties = vec![
+    let card = TypedFilter::default().properties(vec![
         FilterProp::TargetsOnly {
             filter: Box::new(TargetFilter::Typed(other)),
         },
         FilterProp::HasSingleTarget,
-    ];
+    ]);
     assert_eq!(trigger.valid_card, Some(TargetFilter::Typed(card)));
     let execute = trigger.execute.as_deref().unwrap();
     assert_eq!(execute.kind, AbilityKind::Spell);
