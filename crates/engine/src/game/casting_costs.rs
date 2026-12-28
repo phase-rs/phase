@@ -8599,6 +8599,10 @@ fn move_cost_objects(
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_at_index).copied(),
+    );
     if start_at_index == 0 {
         ledger.capture_departures(state, chosen);
     }
@@ -8616,7 +8620,7 @@ fn move_cost_objects(
             state,
             ledger.departure_snapshots(),
             object_id,
-            |state| zone_pipeline::move_object(state, request, events),
+            |state| zone_pipeline::move_object_with_prepared_exit_layers(state, request, events),
         ) {
             ZoneMoveResult::Done => {
                 record_untracked_cost_exile(state, completion, object_id, pending.object_id);
@@ -16030,9 +16034,10 @@ pub(super) fn required_additional_cost_can_declare_x(
     else {
         return None;
     };
-    additional_cost_x_max(state, player, object_id, None, &cost)
-        .is_some()
-        .then_some(cost)
+    // CR 107.3a: an {X} in the cost's mana (waterbend {X}) is announced the same way.
+    (ability_cost_has_x(&cost)
+        || additional_cost_x_max(state, player, object_id, None, &cost).is_some())
+    .then_some(cost)
 }
 
 /// CR 601.2b: Some required additional costs announce X before targets are chosen.
@@ -18426,6 +18431,31 @@ fn is_whole_hand_discard(
     )
 }
 
+/// CR 601.2b + CR 601.2f: `pending` priced with the mana of a required `cost` it still
+/// owes, when that mana has an {X} the targets wait for (Waterbender's Restoration).
+/// X is capped and previewed against this total. `None` when the payment step can
+/// announce X instead.
+fn pending_priced_with_x_mana(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    cost: &AbilityCost,
+) -> Result<Option<PendingCast>, EngineError> {
+    if !pending.deferred_target_selection || !ability_cost_has_x(cost) {
+        return Ok(None);
+    }
+    let split =
+        split_declared_mana_addition_and_residual(Some(state), Some(pending), cost.clone())?;
+    if !split.declared.iter().any(cost_has_x) {
+        return Ok(None);
+    }
+    let mut priced = pending.clone();
+    priced.declared_mana_additions.extend(split.declared);
+    priced.additional_cost_payment_mode = split.payment_mode;
+    priced.cost = super::casting::recompute_pending_mana_total(state, player, &priced, None);
+    Ok(Some(priced))
+}
+
 fn pay_additional_cost_with_source(
     state: &mut GameState,
     player: PlayerId,
@@ -18439,27 +18469,42 @@ fn pay_additional_cost_with_source(
         pending.object_cost_origin = cost_source.additional_cost_origin();
     }
     if pending.ability.chosen_x.is_none() {
-        if let Some(cost_max) = additional_cost_x_max(
+        let cost_max = additional_cost_x_max(
             state,
             player,
             pending.object_id,
             pending.ability.context.granting_object,
             &cost,
-        ) {
-            // CR 107.3a + CR 601.2h: one X is announced for the whole cost, so a
-            // spell with {X} in its mana cost also caps it by the mana it can pay.
-            let max = if cost_has_x(&pending.cost) {
-                cost_max.min(max_x_value_beside(
+        );
+        let priced = pending_priced_with_x_mana(state, player, &pending, &cost)?;
+        if cost_max.is_some() || priced.is_some() {
+            // CR 107.3a + CR 601.2h: one X is announced for the whole cost, so {X} in
+            // the spell's mana cost or in this cost's mana also caps it by the mana it
+            // can pay.
+            let mana_max = if let Some(priced) = &priced {
+                with_payment_root(state, Some(priced), |state| {
+                    max_x_value_beside(
+                        state,
+                        player,
+                        &priced.cost,
+                        Some(priced.object_id),
+                        &HashSet::new(),
+                        Some(&cost),
+                    )
+                })
+            } else if cost_has_x(&pending.cost) {
+                max_x_value_beside(
                     state,
                     player,
                     &pending.cost,
                     Some(pending.object_id),
                     &HashSet::new(),
                     Some(&cost),
-                ))
+                )
             } else {
-                cost_max
+                u32::MAX
             };
+            let max = cost_max.map_or(mana_max, |cost_max| cost_max.min(mana_max));
             // CR 601.2b: the announced X's floor has one authority (ability and object floors).
             let min = super::casting::announced_x_floor(state, &pending);
             if min > max {
@@ -18490,8 +18535,13 @@ fn pay_additional_cost_with_source(
             }
             park_required_cost(&mut pending, cost, cost_source);
             state.pending_cast = Some(Box::new(pending.clone()));
-            let x_cost_previews =
-                super::casting::build_choose_x_cost_previews(state, player, &pending, min, max);
+            let x_cost_previews = super::casting::build_choose_x_cost_previews(
+                state,
+                player,
+                priced.as_ref().unwrap_or(&pending),
+                min,
+                max,
+            );
             return Ok(WaitingFor::ChooseXValue {
                 player,
                 min,
@@ -27773,8 +27823,16 @@ fn counted_max_x_value(
     let suspends = activation
         .is_some_and(|pending| super::casting::pending_suspend(pending, player).is_some());
     let spell_id = object_id.filter(|_| !suspends);
-    let tap_payment_mode =
-        spell_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid));
+    // CR 701.67a: a waterbend additional cost brings its own tap payment, which the
+    // payment step uses ahead of the spell's keywords.
+    let tap_payment_mode = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| object_id == Some(pending.object_id))
+        .and_then(|pending| pending.additional_cost_payment_mode)
+        .or_else(|| {
+            spell_id.and_then(|oid| super::casting::spell_tap_payment_mode(state, player, oid))
+        });
     // CR 106.6 + CR 601.2f: The X cap is a payment preview. Restricted mana (for
     // example, Sunken Citadel's two mana usable only for land abilities) must be
     // evaluated against the spell or ability being announced, as it is when spent.

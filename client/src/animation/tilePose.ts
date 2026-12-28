@@ -1,13 +1,27 @@
 /** How a board tile stands on screen, for an effect that starts or ends on it. */
 
-/** The board's scale around a tile, read off a box that never turns: the one the
- *  outermost tile sits in. */
-export function tileZoom(tile: HTMLElement): number {
+/** A board tile on screen: its centre, its own size (not its bounding box) and its angle. */
+export interface TileBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angleDeg: number;
+}
+
+/** The tile an attachment hangs on in the end, or the tile itself. */
+export function outermostTile(tile: HTMLElement): HTMLElement {
   let outer = tile;
   for (let host = tile.parentElement; host; host = host.parentElement) {
     if (host.hasAttribute("data-permanent-card")) outer = host;
   }
-  const box = outer.parentElement;
+  return outer;
+}
+
+/** The board's scale around a tile, read off a box that never turns: the one the
+ *  outermost tile sits in. */
+export function tileZoom(tile: HTMLElement): number {
+  const box = outermostTile(tile).parentElement;
   return (box && box.getBoundingClientRect().width / box.offsetWidth) || 1;
 }
 
@@ -23,4 +37,16 @@ export function tileAngle(tile: HTMLElement): number {
     if (element.hasAttribute("data-permanent-card")) angle += Number(element.dataset.tapAngle ?? 0);
   }
   return angle;
+}
+
+export function tileBox(tile: HTMLElement): TileBox {
+  const rect = tile.getBoundingClientRect();
+  const zoom = tileZoom(tile);
+  return {
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+    w: tile.offsetWidth * zoom,
+    h: tile.offsetHeight * zoom,
+    angleDeg: tileAngle(tile),
+  };
 }

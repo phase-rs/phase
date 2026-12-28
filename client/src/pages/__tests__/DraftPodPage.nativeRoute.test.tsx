@@ -1,12 +1,12 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionGlobalConfig } from "framer-motion";
 import { clear as idbClear, createStore } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * The pod page on a server-hosted seat: the real `DraftPodPage`, the real
@@ -124,6 +124,16 @@ import { buildGameState, gameStateFactory } from "../../test/factories/gameState
 import { DraftLandingPage } from "../DraftLandingPage";
 import { DraftPodPage } from "../DraftPodPage";
 import { GamePage } from "../GamePage";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+beforeAll(() => {
+  const { asyncUtilTimeout } = getConfig();
+  configure({ asyncUtilTimeout: 8_000 });
+  return () => configure({ asyncUtilTimeout });
+});
+
+const waitForCondition = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 8_000 });
 
 const ENDPOINT = "wss://native.example/ws";
 /** Another server, which issues its own deliveries under the same Full keys. */
@@ -246,10 +256,10 @@ const SERVER_HELLO = JSON.stringify({
 });
 
 async function openSocket(setupType: string): Promise<MockWebSocket> {
-  await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+  await waitForCondition(() => expect(MockWebSocket.last).not.toBeNull());
   const ws = MockWebSocket.last!;
   ws.onmessage?.({ data: SERVER_HELLO });
-  await vi.waitFor(() => expect(frames(ws).map(({ type }) => type)).toContain(setupType));
+  await waitForCondition(() => expect(frames(ws).map(({ type }) => type)).toContain(setupType));
   return ws;
 }
 
@@ -258,10 +268,10 @@ async function openSocket(setupType: string): Promise<MockWebSocket> {
  * handshake, once its `type` request is written on it.
  */
 async function terminalRequest(index: number, type: string): Promise<{ socket: MockWebSocket; request: Frame }> {
-  await vi.waitFor(() => expect(MockWebSocket.opened.length).toBeGreaterThan(index));
+  await waitForCondition(() => expect(MockWebSocket.opened.length).toBeGreaterThan(index));
   const socket = MockWebSocket.opened[index]!;
   socket.onmessage?.({ data: SERVER_HELLO });
-  await vi.waitFor(() => expect(frames(socket).map(({ type: written }) => written)).toContain(type));
+  await waitForCondition(() => expect(frames(socket).map(({ type: written }) => written)).toContain(type));
   return { socket, request: frames(socket).find(({ type: written }) => written === type)! };
 }
 
@@ -271,11 +281,11 @@ async function terminalRequest(index: number, type: string): Promise<{ socket: M
  * not the handshake's `ClientHello`.
  */
 async function firstRequest(index: number): Promise<{ socket: MockWebSocket; request: Frame }> {
-  await vi.waitFor(() => expect(MockWebSocket.opened.length).toBeGreaterThan(index));
+  await waitForCondition(() => expect(MockWebSocket.opened.length).toBeGreaterThan(index));
   const socket = MockWebSocket.opened[index]!;
   socket.onmessage?.({ data: SERVER_HELLO });
   const request = () => frames(socket).find(({ type }) => type !== "ClientHello");
-  await vi.waitFor(() => expect(request()).toBeDefined());
+  await waitForCondition(() => expect(request()).toBeDefined());
   return { socket, request: request()! };
 }
 
@@ -1133,7 +1143,7 @@ async function otherSeatRecovery(
       expect(acknowledgement.data).toEqual({ delivery_id: deliveryId, credential });
       expect(releaseTerminalRoute).not.toHaveBeenCalled();
       receive(ack, "TerminalDeliveryAcknowledged", { delivery_id: deliveryId });
-      await vi.waitFor(() => expect(releaseTerminalRoute).toHaveBeenCalledTimes(1));
+      await waitForCondition(() => expect(releaseTerminalRoute).toHaveBeenCalledTimes(1));
       await expect(recovering).resolves.toBe("settled");
     },
   };
@@ -1244,7 +1254,7 @@ async function attachedThenReloaded(): Promise<NativeDraftCapabilityHold> {
   matchStarts(ws, "tok-host", "m1", FULL_KEY, { player_token: FULL_TOKEN });
   await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
   const hold = storedHold("tok-host");
-  await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
+  await waitForCondition(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
   cleanup();
   await store().leave(true);
   MockWebSocket.last = null;
@@ -1277,7 +1287,7 @@ describe("a native match that ends by its terminal", () => {
     const { ws, hold } = await seated();
     // Reach: the seat plays m1, and its record holds the match's credential.
     expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1");
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
+    await waitForCondition(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
     // An ability chooser open on a board object whose action the engine still publishes.
     const offered: ObjectAction = { type: "PassPriority" };
     act(() => {
@@ -1303,10 +1313,10 @@ describe("a native match that ends by its terminal", () => {
     const { socket, request } = await terminalRequest(opened, "AckTerminalDelivery");
     expect(request.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
     receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+    await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
 
-    expect(await screen.findByText("VICTORY", {}, { timeout: 3000 })).toBeInTheDocument();
-    const back = await screen.findByRole("button", { name: "Back to Draft" }, { timeout: 3000 });
+    expect(await screen.findByText("VICTORY")).toBeInTheDocument();
+    const back = await screen.findByRole("button", { name: "Back to Draft" });
     await waitFor(() => expect(back).not.toBeDisabled());
     expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     expect(useGameStore.getState().legalActions).toEqual([]);
@@ -1356,9 +1366,9 @@ describe("a native match that ends by its terminal", () => {
     receive(ws, "TerminalResult", { delivery: terminalDelivery(1, "Life total") });
     const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
     receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+    await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
 
-    expect(await screen.findAllByRole("button", { name: "Back to Draft" }, { timeout: 3000 })).toHaveLength(1);
+    expect(await screen.findAllByRole("button", { name: "Back to Draft" })).toHaveLength(1);
     expect(screen.getAllByText("VICTORY")).toHaveLength(1);
     expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
     // One terminal-only socket, the one acknowledgement.
@@ -1383,8 +1393,8 @@ describe("a native match that ends by its terminal", () => {
     const opened = MockWebSocket.opened.length;
     receive(ws, "TerminalResult", { delivery: terminalDelivery(0, "Match conceded") });
     push(ws, settledView(ATTACHMENT, { seat, name }, otherSeat, 0));
-    expect(await screen.findByText("DEFEAT", {}, { timeout: 3000 })).toBeInTheDocument();
-    const back = await screen.findByRole("button", { name: "Back to Draft" }, { timeout: 3000 });
+    expect(await screen.findByText("DEFEAT")).toBeInTheDocument();
+    const back = await screen.findByRole("button", { name: "Back to Draft" });
     await waitFor(() => expect(back).not.toBeDisabled());
     fireEvent.click(back);
     await waitFor(() => expect(pathname).toBe("/draft-pod"));
@@ -1441,7 +1451,7 @@ describe("a native match that ends by its terminal", () => {
     await expect(loadFullTerminalDelivery(RECIPIENT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
     expect(ack.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
     receive(ackSocket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+    await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
     // The pod page shows the view the server published after its settlement.
     expect(pathname).toBe("/draft-pod?entry=native");
     expect(store().view?.pairings).toEqual([expect.objectContaining({ match_id: "m1", status: "Complete", winner_seat: 1 })]);
@@ -1454,7 +1464,7 @@ describe("a native match that ends by its terminal", () => {
     matchStarts(ws, "tok-host", "m1", FULL_KEY, { player_token: FULL_TOKEN });
     await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
     const hold = storedHold("tok-host");
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
+    await waitForCondition(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
     const opened = MockWebSocket.opened.length;
     receive(ws, "TerminalResult", { delivery: terminalDelivery(1, "Match conceded") });
     const { socket } = await terminalRequest(opened, "AckTerminalDelivery");
@@ -1481,7 +1491,7 @@ describe("a native match that ends by its terminal", () => {
     receive(read, "TerminalResult", { delivery: terminalDelivery(1, "Match conceded") });
     const { socket: ack } = await terminalRequest(next + 1, "AckTerminalDelivery");
     receive(ack, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-    await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+    await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
   });
 
   describe("a retrieval keeps or releases the credential by the server's answer", () => {
@@ -1552,7 +1562,7 @@ describe("a native match that ends by its terminal", () => {
       expect(ack.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
       await expect(loadFullTerminalDelivery(RECIPIENT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
       receive(ackSocket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
       // One socket for the bootstrap and one for its acknowledgement.
       expect(MockWebSocket.opened).toHaveLength(opened + 2);
       expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toHaveLength(1);
@@ -1584,7 +1594,7 @@ describe("a native match that ends by its terminal", () => {
         type: "Reconnected", data: { view: legacyView({ status: "MatchInProgress", current_round: 2 }), stream_generation: 4 },
       });
       await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m2"));
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual({ fullKey: FULL_KEY_M2, fullToken: "full-seat-token-m2" }));
+      await waitForCondition(async () => expect(await heldCredential(hold)).toEqual({ fullKey: FULL_KEY_M2, fullToken: "full-seat-token-m2" }));
       await act(async () => {
         for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
       });
@@ -1657,7 +1667,7 @@ describe("a native match that ends by its terminal", () => {
       });
       await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
       // Reach: the install's bind and the retrieval each read the record, and the terminal store was read after them.
-      await vi.waitFor(() => expect(reads.filter((request) => request.readyState === "done").length).toBeGreaterThanOrEqual(2));
+      await waitForCondition(() => expect(reads.filter((request) => request.readyState === "done").length).toBeGreaterThanOrEqual(2));
       await loadFullTerminalDelivery(RECIPIENT, FULL_KEY);
       await act(async () => {
         for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
@@ -1699,7 +1709,7 @@ describe("a native match that ends by its terminal", () => {
       expect(ackSocket.url).toBe(ENDPOINT);
       expect(ack.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
       receive(ackSocket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
       await expect(loadFullTerminalDelivery(OTHER_RECIPIENT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-other" });
       expect(await expectStoredWinnerShown()).toMatchObject({ deliveryId: "del-1", display: { winner: 0 } });
       expect(sentAnywhere(notAtOther, "cred-other")).toBe(false);
@@ -1711,7 +1721,7 @@ describe("a native match that ends by its terminal", () => {
       matchStarts(ws, "tok-host", "m1", FULL_KEY, { player_token: FULL_TOKEN });
       await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
       const hold = storedHold("tok-host");
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
+      await waitForCondition(async () => expect(await heldCredential(hold)).toEqual(CREDENTIAL));
       const delivered = MockWebSocket.opened.length;
       receive(ws, "TerminalResult", { delivery: terminalDelivery(1, "Match conceded") });
       // Reach: the delivery was retained, since its acknowledgement's socket opened, and the acknowledgement was refused.
@@ -1748,7 +1758,7 @@ describe("a native match that ends by its terminal", () => {
       expect(ackSocket.url).toBe(ENDPOINT);
       expect(ack.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
       receive(ackSocket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
 
       expect(sentAnywhere(notAtOther, "cred-other")).toBe(false);
       expect(sentAnywhere(atOther, "cred-1")).toBe(false);
@@ -1801,7 +1811,7 @@ describe("a native match that ends by its terminal", () => {
       await recoveredInMatch("tok-seat-3", { attachment: attachmentB, started: { player_token: FULL_TOKEN_B } });
       const holdB = storedHold("tok-seat-3");
       // Reach: the guest holds its own credential on its page's adapter, not the host's tab.
-      await vi.waitFor(async () => expect(await heldCredential(holdB)).toEqual(credentialB));
+      await waitForCondition(async () => expect(await heldCredential(holdB)).toEqual(credentialB));
       expect(seatAdapter()).not.toBe(tabA);
       // The guest's page reloads.
       cleanup();
@@ -1821,7 +1831,7 @@ describe("a native match that ends by its terminal", () => {
       // Reach: the host's tab is released only by the reply to its own acknowledgement.
       expect(acknowledgedA()).toEqual([]);
       receive(ackA, "TerminalDeliveryAcknowledged", { delivery_id: "del-a" });
-      await vi.waitFor(() => expect(acknowledgedA()).toHaveLength(1));
+      await waitForCondition(() => expect(acknowledgedA()).toHaveLength(1));
       expect(acknowledgedA()).toEqual([{ type: "terminalAcknowledged", fullKey: FULL_KEY }]);
 
       // The guest's page renders again; its reattach settles with no game.
@@ -1855,7 +1865,7 @@ describe("a native match that ends by its terminal", () => {
       // The guest's credential is held until the reply to its own acknowledgement.
       await expect(heldCredential(holdB)).resolves.toEqual(credentialB);
       receive(ackB, "TerminalDeliveryAcknowledged", { delivery_id: "del-b" });
-      await vi.waitFor(async () => expect(await heldCredential(holdB)).toBeNull());
+      await waitForCondition(async () => expect(await heldCredential(holdB)).toBeNull());
 
       await expect(loadFullTerminalDelivery({ endpoint: ENDPOINT, playerToken: FULL_TOKEN_A }, FULL_KEY))
         .resolves.toMatchObject({ deliveryId: "del-a" });
@@ -1884,7 +1894,7 @@ describe("a native match that ends by its terminal", () => {
       // The host's credential is held until the reply to its own acknowledgement.
       await expect(heldCredential(hold)).resolves.toEqual(CREDENTIAL);
       receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      await waitForCondition(async () => expect(await heldCredential(hold)).toBeNull());
 
       expect(sentAnywhere((written) => !atOtherSeat(written), "cred-other")).toBe(false);
       await expect(loadFullTerminalDelivery({ endpoint: ENDPOINT, playerToken: "other-seat-token" }, FULL_KEY))

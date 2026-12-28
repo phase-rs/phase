@@ -4155,7 +4155,6 @@ are outside the detector's class.
 - Citizen V, Helmut Zemo
 - Crystal Skull, Isu Spyglass
 - Demigod of Revenge
-- Depala, Pilot Exemplar
 - Desert Warfare
 - Dino DNA
 - Director Nick Fury
