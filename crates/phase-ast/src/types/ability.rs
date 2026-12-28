@@ -47852,13 +47852,9 @@ impl TriggerEntry {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum TriggerEntryWire {
-    IdentityBearing {
-        occurrence: TriggerDefinitionOccurrenceRef,
-        definition: TriggerDefinition,
-    },
-    LegacyPayload(TriggerDefinition),
+struct IdentityBearingTriggerEntryWire {
+    occurrence: TriggerDefinitionOccurrenceRef,
+    definition: TriggerDefinition,
 }
 
 impl<'de> Deserialize<'de> for TriggerEntry {
@@ -47866,22 +47862,23 @@ impl<'de> Deserialize<'de> for TriggerEntry {
     where
         D: Deserializer<'de>,
     {
-        match TriggerEntryWire::deserialize(deserializer)? {
-            TriggerEntryWire::IdentityBearing {
-                occurrence,
-                definition,
-            } => Ok(Self {
-                occurrence,
-                definition,
-            }),
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        // Only the identity-bearing form has an `occurrence`. Picking the form by it
+        // keeps the chosen form's own error, which can carry a
+        // `RESTORE_INCOMPATIBLE_*` code.
+        if raw.get("occurrence").is_some() {
+            serde_json::from_value::<IdentityBearingTriggerEntryWire>(raw).map(|wire| Self {
+                occurrence: wire.occurrence,
+                definition: wire.definition,
+            })
+        } else {
             // A later GameState normalization validates this only for a
             // provable printed/base slot. Keeping the marker here preserves the
             // distinction instead of guessing copied/granted provenance from
             // definition bytes at the serde boundary.
-            TriggerEntryWire::LegacyPayload(definition) => {
-                Ok(Self::unmaterialized_legacy(definition))
-            }
+            serde_json::from_value::<TriggerDefinition>(raw).map(Self::unmaterialized_legacy)
         }
+        .map_err(serde::de::Error::custom)
     }
 }
 
