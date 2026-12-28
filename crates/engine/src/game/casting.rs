@@ -880,6 +880,38 @@ pub(crate) fn emit_targeting_events(
     }
 }
 
+/// CR 602.2a + CR 603.3d + CR 113.7a: the ability of `source_id` whose targets
+/// were declared before it had a stack entry is now the entry `placed` names;
+/// record that on `event` if it is one of that declaration's `BecomesTarget`
+/// events. An event that already names its entry is another ability's.
+pub(crate) fn bind_ability_targeter(
+    event: &mut GameEvent,
+    source_id: ObjectId,
+    placed: crate::types::events::AbilityTargeter,
+) {
+    use crate::types::events::{AbilityTargeter, Targeter};
+    let GameEvent::BecomesTarget {
+        source_id: declared_by,
+        targeter,
+        ..
+    } = event
+    else {
+        return;
+    };
+    let unbound = match targeter {
+        Some(Targeter::Ability(AbilityTargeter {
+            kind,
+            stack_entry: None,
+        })) => *kind == placed.kind,
+        // A save paused mid-activation, written before the targeter was recorded.
+        None => true,
+        Some(Targeter::Ability(_) | Targeter::Spell(_)) => false,
+    };
+    if *declared_by == source_id && unbound {
+        *targeter = Some(Targeter::Ability(placed));
+    }
+}
+
 /// CR 601.2a + CR 601.2c: the targeter identity of a spell being cast, read from
 /// the announcement stamped on its object (`announce_spell_on_stack`).
 pub(crate) fn spell_targeter(
@@ -902,7 +934,7 @@ pub(crate) fn pending_cast_targeter(
 ) -> Option<crate::types::events::Targeter> {
     if pending.activation_ability_index.is_some() {
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Activated,
+            crate::types::events::AbilityTargeter::announced_activation(),
         ))
     } else {
         spell_targeter(state, pending.object_id)
@@ -1414,6 +1446,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -15363,8 +15396,13 @@ pub(super) fn build_choose_x_cost_previews(
             // CR 601.2f: when X is how many permanents to sacrifice, they aren't
             // chosen yet, so the total above doesn't count them.
             if let Some(chosen) = sacrifices.get(..x as usize).filter(|_| x > 0) {
-                casting_costs::discount_total_for_sacrifices(
-                    state, player, pending, chosen, &mut total,
+                casting_costs::discount_total_for_chosen(
+                    state,
+                    player,
+                    pending,
+                    chosen,
+                    crate::types::ability::ThisWayCause::Sacrificed,
+                    &mut total,
                 );
             }
             (x, total)
@@ -16110,6 +16148,13 @@ fn collect_self_spell_cost_modifiers(
                     ..
                 },
             ) => casting_costs::chosen_sacrifices_this_way(state, spell_id, quantity),
+            // CR 601.2f: "tapped this way" is likewise what this cast has chosen to
+            // tap for its cost (Explosive Singularity).
+            Some(QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(crate::types::ability::ThisWayCause::Tapped),
+                destination: None,
+            }) => casting_costs::chosen_taps_this_way(state, spell_id, filter),
             Some(quantity) => {
                 let qty_expr = crate::types::ability::QuantityExpr::Ref {
                     qty: quantity.clone(),
@@ -17581,6 +17626,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::AttackedThisTurn { .. }
                 | FilterProp::BlockedThisTurn
                 | FilterProp::FoughtThisTurn
+                | FilterProp::HadToAttackThisCombat
                 | FilterProp::AttackedOrBlockedThisTurn
                 | FilterProp::CountersPutOnThisTurn { .. }
                 | FilterProp::FaceDown
@@ -20712,7 +20758,8 @@ pub(crate) fn take_resolution_cast_cleanup(
     Ok(Some(cleanup))
 }
 
-/// Validate the indexed cleanup receipt without consuming its permission.
+/// Validate the indexed cleanup receipt without consuming its permission. Once the mana value
+/// limit of an offer was checked (CR 702.85a, CR 701.57a), its permission has no limit anymore.
 pub(super) fn resolution_cast_cleanup(
     state: &GameState,
     player: PlayerId,
@@ -20736,7 +20783,11 @@ pub(super) fn resolution_cast_cleanup(
             constraint,
             resolution_cleanup: Some(cleanup),
             ..
-        } if *grantee == player && *constraint == cleanup.face_policy.constraint => cleanup,
+        } if *grantee == player
+            && (constraint.is_none() || *constraint == cleanup.face_policy.constraint) =>
+        {
+            cleanup
+        }
         _ => return Ok(None),
     };
     super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, cleanup)?;
@@ -28187,7 +28238,7 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
-        || optional_sacrifice_makes_prepared_payable(state, player, prepared)
+        || optional_variable_cost_makes_prepared_payable(state, player, prepared)
         // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
         // (Terror of the Peaks), can have a required cost. The checks of such a cost count
         // the mana for every symbol, so they would refuse the cast after the offer.
@@ -28203,18 +28254,19 @@ fn prepared_price_is_payable(
             .is_some())
 }
 
-/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice for
-/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker).
-fn optional_sacrifice_makes_prepared_payable(
+/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice or tap for
+/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker;
+/// Explosive Singularity).
+fn optional_variable_cost_makes_prepared_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
-    let Some(target) = state
+    let Some(choice) = state
         .objects
         .get(&prepared.object_id)
         .and_then(|spell| spell.additional_cost.as_ref())
-        .and_then(casting_costs::optional_variable_sacrifice_target)
+        .and_then(casting_costs::VariableCostChoice::of_optional)
     else {
         return false;
     };
@@ -28229,11 +28281,11 @@ fn optional_sacrifice_makes_prepared_payable(
             ..CastPricing::OFFER
         },
     );
-    casting_costs::optional_sacrifice_reduction_makes_payable(
+    casting_costs::variable_cost_reduction_makes_payable(
         state,
         player,
         &prepared_declaration_pending(prepared, player),
-        target,
+        choice,
         &totals,
         PaymentReservation::NONE,
         &|cost, reserved| {
@@ -36384,7 +36436,7 @@ fn is_sacrifice_cost_candidate(
         )
 }
 
-fn may_sacrifice_for_cost(
+pub(super) fn may_sacrifice_for_cost(
     state: &GameState,
     player: PlayerId,
     id: ObjectId,
@@ -42650,7 +42702,7 @@ fn activate_with_cost_carrier_inner(
                 source_id,
                 player,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated,
+                    crate::types::events::AbilityTargeter::announced_activation(),
                 )),
                 events,
             );
@@ -44708,6 +44760,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown

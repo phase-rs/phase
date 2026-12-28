@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
-use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     AbandonedCast, AbandonedCastDebt, ActiveSearchDecisionAuthority, CastingVariant, CostResume,
@@ -171,8 +170,9 @@ fn is_abandoned_spell(
 
 /// CR 601.2h + CR 616.1: whether the parked replacement choice is about an
 /// event that pays the cost of the cast `pending`, held by `owner`: the counters
-/// of its Blight, or the move of an object chosen for it. A choice inside a
-/// replacement's own effect is not: what it belongs to was already paid.
+/// it puts on a chosen permanent (a Blight, or Lethal Sting's), or the move of an
+/// object chosen for it. A choice inside a replacement's own effect is not: what
+/// it belongs to was already paid.
 fn replacement_choice_holds_payment(
     state: &GameState,
     owner: PendingCastOwner,
@@ -194,7 +194,8 @@ fn replacement_choice_holds_payment(
         )
     };
     match owner {
-        // CR 701.68a: the payer puts the counters on the one creature chosen.
+        // CR 122.1 + CR 701.68a: the payer puts the counters on the one permanent
+        // chosen, of whatever kind the cost names.
         PendingCastOwner::External => matches!(
             (pending.blight_in_flight, event),
             (
@@ -203,7 +204,7 @@ fn replacement_choice_holds_payment(
                     placement: CounterPlacement::Object {
                         actor,
                         object_id,
-                        counter_type: CounterType::Minus1Minus1,
+                        counter_type: _,
                         cause: CounterCause::Other,
                         ability_tag: _,
                     },
@@ -855,6 +856,8 @@ pub(crate) fn resolving_entry_is_restorable_to_stack(
 pub(crate) struct DepartureOutcome {
     pub(crate) resume: DepartureResume,
     pub(crate) looked_back: Option<LookedBackDeparture>,
+    /// CR 601.2h: a spell and its caster, if the departure left one of its costs unpayable.
+    pub(crate) unpayable_cast: Option<(PlayerId, Box<PendingCast>)>,
 }
 
 /// CR 603.10a + CR 603.2c: a departure's look-back collection, held by a caller
@@ -935,6 +938,7 @@ pub(crate) fn eliminate_players(
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
     let mut resume = DepartureResume::Settled;
+    let mut unpayable_cast = None;
     let first_event = events.len();
     let first_record = state.zone_changes_this_turn.len();
     // CR 117.2e + CR 117.5: reconciliation may finish and retire an interrupted
@@ -1175,6 +1179,7 @@ pub(crate) fn eliminate_players(
         return DepartureOutcome {
             resume,
             looked_back: None,
+            unpayable_cast: None,
         };
     }
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
@@ -1412,6 +1417,10 @@ pub(crate) fn eliminate_players(
                 events,
             ) {
                 Ok(settlement) => settlement,
+                Err(EngineError::SpellCastReversed { player, pending }) => {
+                    unpayable_cast = Some((player, pending));
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
                 Err(error) => {
                     tracing::error!(%error, "parked replacement was not reconciled after a departure");
                     debug_assert!(
@@ -2509,6 +2518,7 @@ pub(crate) fn eliminate_players(
     DepartureOutcome {
         resume,
         looked_back,
+        unpayable_cast,
     }
 }
 
@@ -3502,6 +3512,34 @@ fn try_departure_announcement_tail(
     } else {
         Ok(DepartureResume::Settled)
     }
+}
+
+/// CR 104.3a + CR 601.2h + CR 734.1: reverses the cast that a concession left unpayable
+/// ([`DepartureOutcome::unpayable_cast`]). `before` is the game before the concession, which
+/// isn't undone: the inverse of the cast is rebased on it first.
+pub(super) fn reverse_unpayable_cast(
+    state: &mut GameState,
+    before: &GameState,
+    leaver: PlayerId,
+    caster: PlayerId,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> DepartureResume {
+    try_departure_announcement_tail(state, events, |state, events| {
+        super::engine_casting::preserve_independent_cast_action(
+            state,
+            before,
+            leaver,
+            leaver,
+            crate::types::actions::GameAction::Concede { player_id: leaver },
+        )?;
+        super::engine_casting::cancel_pending_cast(state, caster, pending_cast, events)
+    })
+    .unwrap_or_else(|error| {
+        // The payment stays paused, with its choice still open.
+        tracing::debug!(%error, "an unpayable cast could not be reversed after a concession");
+        DepartureResume::Settled
+    })
 }
 
 /// CR 601.2c + CR 601.2e + CR 734.1: reverse an announcement whose required

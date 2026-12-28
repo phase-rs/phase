@@ -3061,6 +3061,81 @@ fn attacked_or_blocked_this_combat_is_the_trigger_condition() {
     }
 }
 
+fn damage_source_had_to_attack() -> TriggerCondition {
+    TriggerCondition::EventDamageSourceMatchesFilter {
+        filter: TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        ),
+    }
+}
+
+/// CR 506.7 + CR 603.4: Firkraag, Cunning Instigator's intervening-if, with its whole
+/// body kept.
+#[test]
+fn had_to_attack_this_combat_is_the_trigger_condition() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag and you draw a card.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.condition, Some(damage_source_had_to_attack()));
+    let body = trigger.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "got {:?}",
+        body.effect
+    );
+    let draw = body.sub_ability.as_deref().expect("the draw");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "got {:?}",
+        draw.effect
+    );
+}
+
+/// SYNTHETIC (Firkraag, Cunning Instigator is the only printed card with this clause):
+/// the clause is read only when the head proves that one creature dealt damage to a
+/// player. Otherwise it stays a strict failure.
+#[test]
+fn had_to_attack_needs_a_head_that_names_the_damage_source() {
+    let equipped = parse_trigger_line(
+        "Whenever equipped creature deals combat damage to a player, if it had to attack this combat, draw a card.",
+        "Synthetic Blade",
+    );
+    assert_eq!(equipped.condition, Some(damage_source_had_to_attack()));
+
+    for line in [
+        "Whenever a creature attacks, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a creature, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player or planeswalker, if that creature had to attack this combat, draw a card.",
+        "Whenever one or more creatures you control deal combat damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a source you control deals damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this turn, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this combat and you control a Dragon, draw a card.",
+    ] {
+        let trigger = parse_trigger_line(line, "Synthetic Instigator");
+        assert_eq!(trigger.condition, None, "{line}");
+        let body = trigger.execute.as_deref().expect("execute ability");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+            "{line}: {:?}",
+            body.effect
+        );
+    }
+}
+
 #[test]
 fn kjeldoran_home_guard_body_is_a_counter_then_a_deserter() {
     let trigger = parse_trigger_line(
@@ -16080,7 +16155,7 @@ fn subtype_intervening_if_dispatches_by_trigger_kind() {
         "",
         None,
         Some((Zone::Battlefield, Zone::Graveyard)),
-        false,
+        None,
         None,
     );
     let zone_change = extraction.condition;
@@ -20826,6 +20901,10 @@ fn attack_head_scope_requires_a_batch_creature_subject() {
     assert!(
         attack_head_scope("whenever one or more creatures attack you").is_some(),
         "the batch 'attacks you' form must satisfy the prover"
+    );
+    // Firkraag, Cunning Instigator's head: the prover does not read "an opponent".
+    assert!(
+        attack_head_scope("whenever one or more dragons you control attack an opponent").is_none()
     );
     for hostile in [
         // Single attacker — no batch quantifier.
@@ -38477,6 +38556,83 @@ fn attack_head_distinguishes_opponent_set_from_each_opponent() {
     );
 }
 
+/// CR 508.3a + CR 603.2c + CR 102.3: "attack(s) an opponent" names the attacked
+/// player with the same per-opponent scope as "one of your opponents".
+#[test]
+fn attack_an_opponent_head_names_each_attacked_opponent() {
+    let each_opponent = Some(TargetFilter::Typed(
+        TypedFilter::default().controller(ControllerRef::Opponent),
+    ));
+
+    let firkraag = parse_trigger_line(
+        "Whenever one or more Dragons you control attack an opponent, goad target creature that player controls.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(firkraag.mode, TriggerMode::Attacks);
+    assert!(firkraag.batched);
+    assert_eq!(firkraag.valid_target, each_opponent);
+    assert_eq!(
+        firkraag.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = firkraag.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Goad {
+            target: TargetFilter::Typed(target),
+        } => assert_eq!(
+            target.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        ),
+        other => panic!("expected Goad with a typed target, got {other:?}"),
+    }
+
+    let kaalia = parse_trigger_line(
+        "Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent.",
+        "Kaalia of the Vast",
+    );
+    assert_eq!(kaalia.mode, TriggerMode::Attacks);
+    assert!(!kaalia.batched);
+    assert_eq!(kaalia.valid_target, each_opponent);
+    assert_eq!(
+        kaalia.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = kaalia.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ChangeZone {
+                enters_attacking: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+}
+
+/// The possessive names something the opponent controls, not the player. No
+/// printed attack head has it; the nearest is Frontier Warmonger ("... attack one
+/// of your opponents or a planeswalker they control, ...").
+#[test]
+fn attacked_opponents_phrase_rejects_the_possessive() {
+    assert_eq!(
+        parse_attacked_opponents("an opponent").ok(),
+        Some(("", AttackedOpponents::Each))
+    );
+    for possessive in [
+        "an opponent's planeswalker",
+        "an opponent\u{2019}s planeswalker",
+    ] {
+        assert!(
+            parse_attacked_opponents(possessive).is_err(),
+            "{possessive}"
+        );
+    }
+}
+
 /// CR 508.3e: a set head with an unmodelled tail, or with a single-creature
 /// subject, stays unsupported. These lines are synthetic; the nearest printed
 /// card is Jolene, the Plunder Queen.
@@ -54128,7 +54284,7 @@ fn intervening_kicker_etb_payment_grammar() {
             "Test",
             Some(&TargetFilter::SelfRef),
             None,
-            true,
+            Some(HeadEvent::EntersBattlefield),
             None,
         );
         let body = expected_remainder.strip_prefix(", ").unwrap();

@@ -403,6 +403,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -1085,6 +1086,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::HasSingleTarget
         | FilterProp::Modal
@@ -1357,6 +1359,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3520,6 +3523,7 @@ fn filter_prop_contains_input(
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -4341,6 +4345,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -5006,6 +5011,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -8086,6 +8092,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -8327,6 +8334,16 @@ pub fn matches_target_filter_on_attack_declaration_record(
     )
 }
 
+/// CR 506.7 + CR 400.7: whether this exact creature had to attack this combat, as
+/// recorded when attackers were declared. False outside combat.
+fn had_to_attack_this_combat(state: &GameState, creature: ObjectIncarnationRef) -> bool {
+    state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .required_attacker_incarnations_this_combat
+            .contains(&creature)
+    })
+}
+
 /// CR 120.1 + CR 400.7: The `DamageRecord` written for one damage event — the
 /// same source incarnation, recipient, amount, and combat class. The newest
 /// matching row wins, so a repeated identical event (a double-strike source
@@ -8433,6 +8450,11 @@ pub fn matches_target_filter_on_damage_record_source(
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.source_mana_value);
     obj.keywords = record.source_keywords.clone();
     obj.color = record.source_colors.clone();
+    // CR 400.7: the reconstructed source is the object that dealt the damage. A record
+    // without its incarnation matches no identity-keyed property.
+    obj.incarnation = record
+        .source_incarnation
+        .unwrap_or(crate::types::identifiers::LEGACY_INCARNATION);
 
     filter_inner_for_object(
         state,
@@ -8473,6 +8495,23 @@ pub fn matches_target_filter_on_lki_snapshot(
     matches_target_filter_on_lki_snapshot_with_incarnation(
         state, object_id, lki, filter, ctx, None, None,
     )
+}
+
+/// CR 608.2h: how many of `snapshots`, the objects a cost was paid with, match
+/// `filter` as they were when the payment recorded them.
+pub(crate) fn count_cost_paid_snapshots(
+    state: &GameState,
+    snapshots: &[crate::types::ability::CostPaidObjectSnapshot],
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> u32 {
+    let count = snapshots
+        .iter()
+        .filter(|paid| {
+            matches_target_filter_on_lki_snapshot(state, paid.object_id, &paid.lki, filter, ctx)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// CR 113.7 + CR 113.7a + CR 400.7: Evaluate a target filter against the last known
@@ -11517,6 +11556,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -12113,6 +12153,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         // CR 122.6: A spell on the stack hasn't received counters as a
         // permanent — fail closed against the spell-cast snapshot.
@@ -14512,6 +14553,10 @@ fn matches_filter_prop(
         FilterProp::FoughtThisTurn => state
             .creatures_fought_this_turn
             .contains(&ObjectIncarnationRef::from_object(obj)),
+        // CR 506.7 + CR 400.7: keyed by exact incarnation.
+        FilterProp::HadToAttackThisCombat => {
+            had_to_attack_this_combat(state, ObjectIncarnationRef::from_object(obj))
+        }
         // CR 508.1a + CR 509.1a: Creature attacked or blocked this turn.
         FilterProp::AttackedOrBlockedThisTurn => {
             state.creatures_attacked_this_turn.contains(&object_id)
@@ -15301,6 +15346,12 @@ fn zone_change_record_matches_property(
             .trigger_source_context()
             .map(|context| context.identity.reference)
             .is_some_and(|candidate| state.creatures_fought_this_turn.contains(&candidate)),
+        // CR 506.7 + CR 608.2h: the record's own departing incarnation; a record
+        // without one fails closed.
+        FilterProp::HadToAttackThisCombat => record
+            .trigger_source_context()
+            .map(|context| context.identity.reference)
+            .is_some_and(|candidate| had_to_attack_this_combat(state, candidate)),
         // CR 508.1a + CR 509.1a + CR 608.2h: disjunction of the two ledgers above.
         FilterProp::AttackedOrBlockedThisTurn => {
             state
@@ -21226,6 +21277,46 @@ mod tests {
             !super::matches_target_filter(&state, hit_them, &to_you, &ctx),
             "a creature that damaged the sacrificing opponent must NOT be eligible"
         );
+    }
+
+    /// CR 400.7: a damage record's source is the object that dealt the damage. The same
+    /// card under another incarnation is not, and a record without one matches nothing
+    /// keyed by identity.
+    #[test]
+    fn damage_record_source_keeps_its_recorded_incarnation() {
+        use crate::types::game_state::DamageRecord;
+
+        let mut state = setup();
+        let creature = add_creature(&mut state, PlayerId(0), "Juggernaut");
+        state.combat = Some(crate::game::combat::CombatState {
+            required_attacker_incarnations_this_combat: HashSet::from([
+                ObjectIncarnationRef::of(creature, 0),
+                ObjectIncarnationRef::of(creature, 3),
+            ]),
+            ..Default::default()
+        });
+        let filter = TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        );
+        for (source_incarnation, expected) in [(Some(3), true), (Some(4), false), (None, false)] {
+            let record = DamageRecord {
+                source_id: creature,
+                source_incarnation,
+                amount: 5,
+                is_combat: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                matches_target_filter_on_damage_record_source(
+                    &state,
+                    &record,
+                    &filter,
+                    &FilterContext::neutral(),
+                ),
+                expected,
+                "{source_incarnation:?}"
+            );
+        }
     }
 
     #[test]
@@ -32843,6 +32934,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::ZoneChangedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown

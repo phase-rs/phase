@@ -1855,6 +1855,8 @@ fn apply_action_boundary_core(
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, 0);
     super::visibility::begin_foreign_library_look_boundary(state, semantic_owner, &action);
+    let mut cast_reversed = false;
+    let mut priority_kept = None;
     let mut result = match if payment_transaction::owns_action(state, &action) {
         // All staged-payment actions enter through this admission point. The
         // authenticated actor is recorded for deterministic replay; the
@@ -1907,6 +1909,10 @@ fn apply_action_boundary_core(
                     |player| EngineError::LifeChangeUnrepresentable { player },
                 ));
             }
+            // CR 734.2: the caster keeps the priority they had. A cast that a resolving effect
+            // offered (CR 608.2g) began without it.
+            priority_kept =
+                (!casting::resolution_cast_is_in_flight(state, &pending)).then_some(player);
             let settlement = (|| {
                 journal_start = state
                     .spell_cast_reversal
@@ -1935,6 +1941,7 @@ fn apply_action_boundary_core(
             };
             state.set_waiting_for(waiting.clone());
             super::play_trace::casting_procedure_reversed(state);
+            cast_reversed = true;
             ActionResult::applied(events, waiting)
         }
         Err(err) => {
@@ -2035,7 +2042,14 @@ fn apply_action_boundary_core(
     // publishes the committed departure (`reject_or_publish_departure`).
     let follow_up_failure =
         'follow_up: {
-            let scan_from = result.events.len();
+            // CR 603.2 + CR 608.2g: only the cast was reversed. The rest of a resolution that
+            // offered it followed in the same action, and nothing has looked for triggers in
+            // those events yet.
+            let scan_from = if cast_reversed {
+                0
+            } else {
+                result.events.len()
+            };
             // CR 510.2 + CR 510.3a + CR 603.3b: a direct-return answer to a parked
             // combat damage batch's choice (`handle_opponent_may_choice`, a
             // concession) finishes the batch here, or hands it its events; when the
@@ -2140,17 +2154,23 @@ fn apply_action_boundary_core(
             let settled_entry_continuation_is_parked =
                 matches!(result.waiting_for, WaitingFor::Priority { .. })
                     && !state.deferred_entry_events.is_empty();
+            // CR 117.5 + CR 734.2: before a player receives priority after a reversed cast, the
+            // game performs what a concession during its payments left (state-based actions,
+            // triggers).
             if ((resumed_combat_damage
                 || resumed_parked_root
                 || reconciled_unless_payment
-                || reconciled_token_replacement)
+                || reconciled_token_replacement
+                || cast_reversed)
                 && matches!(result.waiting_for, WaitingFor::Priority { .. }))
                 || realized_token_entry
                 || settled_entry_batch
                 || owed_spell_final_part_is_due
                 || settled_entry_continuation_is_parked
             {
-                if let Err(err) = run_boundary_convergence_pipeline(state, &mut result, scan_from) {
+                if let Err(err) =
+                    run_boundary_convergence_pipeline(state, &mut result, scan_from, priority_kept)
+                {
                     if committed_departure.is_some() {
                         break 'follow_up Some(err);
                     }
@@ -2650,20 +2670,34 @@ fn parked_token_replacement_repair(
 /// The action boundary's convergence pass: the ordinary post-action pipeline,
 /// scanning only `result.events[scan_from..]`, whose top runs an owed final
 /// part (`run_spell_final_part_if_due`) and whose drain puts the batch on the
-/// stack. The caller restores its own snapshot on `Err`.
+/// stack. `owed` is a player who receives priority after that batch, whoever the
+/// active player is (CR 734.2). The caller restores its own snapshot on `Err`.
 fn run_boundary_convergence_pipeline(
     state: &mut GameState,
     result: &mut ActionResult,
     scan_from: usize,
+    owed: Option<PlayerId>,
 ) -> Result<(), EngineError> {
-    let wf = engine_priority::run_post_action_pipeline_from(
-        state,
-        &mut result.events,
-        scan_from,
-        &result.waiting_for,
-        false,
-        false,
-    )?;
+    let wf = if let Some(owed) = owed {
+        engine_priority::run_post_action_pipeline_after_announcement(
+            state,
+            &mut result.events,
+            scan_from,
+            &result.waiting_for,
+            false,
+            false,
+            owed,
+        )?
+    } else {
+        engine_priority::run_post_action_pipeline_from(
+            state,
+            &mut result.events,
+            scan_from,
+            &result.waiting_for,
+            false,
+            false,
+        )?
+    };
     // The pipeline's terminal return hands back `flush_pending_priority_intercepts(..)` WITHOUT
     // writing `state.waiting_for`, and the drain can raise `OrderTriggers` (CR 603.3b; measured
     // on the Fanatic route). BOTH writes are load-bearing: `finish_action_boundary` copies
@@ -2690,7 +2724,7 @@ fn converge_owed_spell_final_part(
     if !owed_spell_final_part_is_due(state, result) {
         return Ok(false);
     }
-    run_boundary_convergence_pipeline(state, result, scan_from)?;
+    run_boundary_convergence_pipeline(state, result, scan_from, None)?;
     Ok(true)
 }
 
@@ -3898,6 +3932,7 @@ fn finish_action_boundary_with_lifecycle(
                 activation_open,
             )?;
         }
+        super::engine_casting::note_cast_undo_start(state);
         Ok::<_, EngineError>(())
     })();
     if let Err(error) = recording {
@@ -15486,7 +15521,21 @@ fn apply_action(
         // departure's new prohibitions (`settle_after_outside_action`).
         let pre_action = state.payment_transaction.as_ref().map(|_| state.clone());
         let mut events = Vec::new();
-        let departure = super::elimination::concede(state, player_id, &mut events);
+        let mut departure = super::elimination::concede(state, player_id, &mut events);
+        if let (Some((caster, pending)), Some(before)) =
+            (departure.unpayable_cast.take(), action_boundary)
+        {
+            departure.resume = departure
+                .resume
+                .merge(super::elimination::reverse_unpayable_cast(
+                    state,
+                    before,
+                    player_id,
+                    caster,
+                    &pending,
+                    &mut events,
+                ));
+        }
         // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
         // still under way unsettled (`DepartureResume::ResolutionTail`), or it
         // completed/reversed an announcement (`DepartureResume::AnnouncementTail`).
@@ -17645,6 +17694,20 @@ fn apply_non_priority_pass_action(
                             &mut events,
                         )?
                     }
+                    // CR 122.1: Put counters on the chosen permanent (Lethal Sting).
+                    PayCostKind::PutCounters {
+                        counter_type,
+                        count: counters,
+                    } => casting_costs::handle_put_counters_for_cost(
+                        state,
+                        *player,
+                        *pending_cast.clone(),
+                        counter_type.clone(),
+                        *counters,
+                        choices,
+                        &chosen,
+                        &mut events,
+                    )?,
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17812,7 +17875,7 @@ fn apply_non_priority_pass_action(
                     &mut events,
                 )?,
                 // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
-                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
+                // mana ability's cost can't move a card to a library), RemoveCounter, PutCounters, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17821,6 +17884,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
                 | PayCostKind::PutIntoLibrary { .. }
+                | PayCostKind::PutCounters { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17889,6 +17953,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
                 | PayCostKind::PutIntoLibrary { .. }
+                | PayCostKind::PutCounters { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }
@@ -33085,6 +33150,7 @@ mod minted_battlefield_set_tests {
             blocker_to_attacker: [(id, vec![id])].into(),
             creature_attacked_defenders_this_combat: [(id, HashSet::from([PlayerId(1)]))].into(),
             attacking_incarnations_this_combat: [pin(id)].into(),
+            required_attacker_incarnations_this_combat: [pin(id)].into(),
             creature_blocked_attackers_this_combat: [BlockHistoryPair {
                 blocker: pin(id),
                 attacker: pin(id),

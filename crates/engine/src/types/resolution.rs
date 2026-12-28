@@ -7059,6 +7059,11 @@ const LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
 /// member had entered.
 const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
 
+/// The last wire version with a writer that did not record a triggered ability
+/// leaving the stack without resolving. v0.133.0 and v0.134.0 both write it, and
+/// only the later one keeps that record, so it says nothing about which wrote it.
+const LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION: u64 = 16;
+
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
 
@@ -8613,7 +8618,7 @@ impl ResolutionStateWire {
             | LEGACY_UNSTAGED_COPY_ENTRY_RESOLUTION_STATE_WIRE_VERSION
             | 14
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
-            | 16
+            | LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
             | 17
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
@@ -9121,6 +9126,15 @@ impl ResolutionStateWire {
                     && !terminal
                 {
                     refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
+                }
+                if version <= LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
+                    && !terminal
+                {
+                    wire.state
+                        .refuse_unproven_legacy_targeting_events(
+                            crate::types::game_state::DepartureHistory::Partial,
+                        )
+                        .map_err(|error| error.to_string())?;
                 }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION

@@ -405,16 +405,16 @@ fn p0_may_cast_p1s_card(
     permanents: &[&str],
     opposing: &[&str],
 ) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
-    p0_may_cast_p1s_card_with_library(spell, turn, permanents, opposing, &[])
+    p0_may_cast_p1s_card_with(spell, turn, permanents, opposing, |_| {})
 }
 
-/// [`p0_may_cast_p1s_card`], with the cards of `library` in P0's library too.
-fn p0_may_cast_p1s_card_with_library(
+/// [`p0_may_cast_p1s_card`], with what `add_more` adds to the board too.
+fn p0_may_cast_p1s_card_with(
     spell: &str,
     turn: PlayerId,
     permanents: &[&str],
     opposing: &[&str],
-    library: &[&str],
+    add_more: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
     let db = shared_card_db().expect("the integration card fixture is committed");
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -437,9 +437,7 @@ fn p0_may_cast_p1s_card_with_library(
             scenario.add_real_card(player, "Forest", Zone::Library, db);
         }
     }
-    for name in library {
-        scenario.add_real_card(P0, name, Zone::Library, db);
-    }
+    add_more(&mut scenario);
     let mut runner = scenario.build();
     announce(&mut runner, gonti, CastPaymentMode::Auto);
     let at_turn = |state: &GameState| {
@@ -544,15 +542,21 @@ fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<Game
     events
 }
 
-/// CR 800.4a + CR 701.68a: Soul Immolation costs "blight X". Vorinclex and Winding Constrictor
-/// both change how many counters P0 puts, and P0 is choosing which comes first when the spell's
-/// owner leaves. The payment goes with the spell: no counter is put. Vedalken Orrery ("You may cast
-/// spells as though they had flash.") allows it in P2's turn too.
+/// CR 800.4a + CR 122.1 + CR 701.68a: Soul Immolation costs "blight X", and Scarscale Ritual "put a
+/// -1/-1 counter on a creature you control". Vorinclex and Winding Constrictor both change how many
+/// counters P0 puts, and P0 is choosing which comes first when the spell's owner leaves. The payment
+/// goes with the spell: no counter is put. Vedalken Orrery ("You may cast spells as though they had
+/// flash.") allows it in P2's turn too.
 #[test]
-fn an_abandoned_spells_blight_puts_no_counters() {
-    for turn in [P0, P2] {
-        let (mut runner, soul, permanents, _) = p0_may_cast_p1s_card(
-            "Soul Immolation",
+fn an_abandoned_spells_counter_cost_puts_no_counters() {
+    for (name, turn) in [
+        ("Soul Immolation", P0),
+        ("Soul Immolation", P2),
+        ("Scarscale Ritual", P0),
+        ("Scarscale Ritual", P2),
+    ] {
+        let (mut runner, spell, permanents, _) = p0_may_cast_p1s_card(
+            name,
             turn,
             &[
                 "Vorinclex, Monstrous Raider",
@@ -561,17 +565,19 @@ fn an_abandoned_spells_blight_puts_no_counters() {
             ],
             &[],
         );
-        announce(&mut runner, soul, CastPaymentMode::Auto);
+        announce(&mut runner, spell, CastPaymentMode::Auto);
         let vorinclex = permanents[0];
-        runner
-            .act(GameAction::ChooseX { value: 1 })
-            .expect("X can be 1");
+        if name == "Soul Immolation" {
+            runner
+                .act(GameAction::ChooseX { value: 1 })
+                .expect("X can be 1");
+        }
         runner
             .act(GameAction::SelectCards {
                 cards: vec![vorinclex],
             })
-            .expect("P0 may blight Vorinclex");
-        let events = p1_leaves_while_p0_pays(&mut runner, soul);
+            .expect("P0 may put the counters on Vorinclex");
+        let events = p1_leaves_while_p0_pays(&mut runner, spell);
         assert!(!events
             .iter()
             .any(|event| matches!(event, GameEvent::CounterAdded { .. })));
@@ -607,6 +613,50 @@ fn an_abandoned_spells_sacrifice_is_not_made() {
         assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
         assert!(runner.state().battlefield.contains(&bear));
     }
+}
+
+/// The same for two sacrifices, one of them of a creature that leaves too. Anhelo ("The first instant
+/// or sorcery spell you cast each turn has casualty 2") makes Village Rites ask for a second
+/// creature. P0 names Hill Giant and then P1's Bear, which P0 controls. If only the Bear left, the
+/// cast would be reversed (CR 734.1), and P0 would have the card again. But the card is P1's and
+/// leaves as well (CR 800.4a), so Hill Giant stays and there is no spell to take back.
+#[test]
+fn an_abandoned_spells_sacrifice_of_a_departing_creature_is_not_made() {
+    let mut borrowed = None;
+    let (mut runner, rites, permanents, _) = p0_may_cast_p1s_card_with(
+        "Village Rites",
+        P0,
+        &["Hill Giant", "Anhelo, the Painter"],
+        &["Kalitas, Traitor of Ghet", "Rest in Peace"],
+        |scenario| {
+            let mut bear = scenario.add_creature(P1, "Runeclaw Bear", 2, 2);
+            borrowed = Some(bear.controlled_by(P0).id());
+        },
+    );
+    let giant = permanents[0];
+    let bear = borrowed.expect("the Bear was added");
+    announce(&mut runner, rites, CastPaymentMode::Auto);
+    let mut sacrifices = [giant, bear].into_iter();
+    for _ in 0..4 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                cards: vec![sacrifices.next().expect("two sacrifices")],
+            },
+            _ => break,
+        };
+        runner.act(action).expect("P0 may sacrifice the creature");
+    }
+    assert_eq!(sacrifices.next(), None, "reach: both creatures are named");
+    p1_leaves_while_p0_pays(&mut runner, rites);
+    let state = runner.state();
+    assert!(left_the_game(state, bear));
+    assert_eq!(state.objects[&giant].zone, Zone::Battlefield);
+    assert!(state.battlefield.contains(&giant));
+    let mut restored = saved_and_restored(&runner);
+    restored
+        .act(GameAction::PassPriority)
+        .expect("P0 has priority");
 }
 
 /// The same for a discard. Rest in Peace and Leyline of the Void would both exile the card P0
@@ -1761,12 +1811,15 @@ fn a_choice_made_for_an_ability_of_a_departed_source_is_used_by_the_rest_of_it()
 /// taken the spell out of the game (CR 608.2h).
 #[test]
 fn cascade_of_a_departed_spell_still_finds_a_card() {
-    let (mut runner, blast, permanents, _) = p0_may_cast_p1s_card_with_library(
+    let (mut runner, blast, permanents, _) = p0_may_cast_p1s_card_with(
         "Bituminous Blast",
         P0,
         &["Runeclaw Bear"],
         &[],
-        &["Divination"],
+        |scenario| {
+            let db = shared_card_db().expect("the integration card fixture is committed");
+            scenario.add_real_card(P0, "Divination", Zone::Library, db);
+        },
     );
     runner.cast(blast).target_object(permanents[0]).commit();
     assert_eq!(runner.state().stack.len(), 2, "reach: cascade triggered");
