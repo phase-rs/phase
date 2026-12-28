@@ -2003,8 +2003,6 @@ fn expire_passed_departed_players_turn_durations(
             break;
         }
     }
-    // CR 800.4m: End the prohibitions when these seats' turns would have begun.
-    withdraw_next_turn_prohibitions(state, &expiring);
     for departed in expiring {
         expire_departed_player_turn_durations(state, departed);
     }
@@ -2029,6 +2027,7 @@ fn expire_beginning_team_departed_turn_durations(state: &mut GameState, next_act
 fn expire_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
     state.attacked_defenders_last_turn.remove(&departed);
     super::layers::prune_departed_player_turn_durations(state, departed);
+    withdraw_next_turn_prohibitions(state, &[departed]);
 }
 
 /// CR 101.4 + CR 103.1 + CR 500.1 + CR 500.7 + CR 805.4: Display-only turn
@@ -3188,27 +3187,16 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
         matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
     });
     // CR 805.4: The next turn starts for every member of the active team.
-    let active_key = super::topology::normalize_shared_turn_recipient(state, active);
-    let expiring: Vec<_> = state
-        .restrictions
+    let expiring: Vec<PlayerId> = state
+        .players
         .iter()
-        .filter_map(|restriction| match restriction {
-            GameRestriction::ProhibitActivity {
-                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
-                ..
-            } if super::topology::normalize_shared_turn_recipient(state, *player) == active_key => {
-                Some(*player)
-            }
-            _ => None,
-        })
+        .map(|player| player.id)
+        .filter(|&player| super::topology::is_turn_of(state, active, player))
         .collect();
     withdraw_next_turn_prohibitions(state, &expiring);
 }
 
 fn withdraw_next_turn_prohibitions(state: &mut GameState, expiring: &[PlayerId]) {
-    if expiring.is_empty() {
-        return;
-    }
     state.withdraw_restrictions(|restriction| {
         matches!(
             restriction,
@@ -6230,6 +6218,7 @@ mod tests {
     };
     use crate::types::actions::GameAction;
     use crate::types::card_type::{CardType, CoreType, Supertype};
+    use crate::types::format::{ChallengeDeck, FormatConfig};
     use crate::types::game_state::{
         CastOccurrence, DelayedTrigger, PendingContinuation, PendingResolutionCompletion,
         PhaseTransitionDrainState, PhaseTransitionProgress, SpellCastRecord, StackEntry,
@@ -13442,6 +13431,50 @@ card into your hand at the beginning of your next end step.";
                 _ => None,
             })
             .collect()
+    }
+
+    /// CR 805.4: two Horde commanders alternate turns, so each one's "until your
+    /// next turn" ban ends on their own. CR 800.4m: once a commander has left,
+    /// theirs ends as the Horde's next turn begins.
+    #[test]
+    fn horde_commanders_next_turn_bans_end_separately() {
+        let mut state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset()),
+            4,
+            42,
+        );
+        assert_eq!(state.horde_seats, [PlayerId(0), PlayerId(1)]);
+        let ends_with = |player| {
+            prohibit_cast(
+                PlayerId(2),
+                RestrictionExpiry::UntilPlayerNextTurn { player },
+            )
+        };
+        state.restrictions.push(ends_with(PlayerId(0)));
+        state.restrictions.push(ends_with(PlayerId(1)));
+
+        let mut departed = state.clone();
+        departed.active_player = PlayerId(0);
+        departed.players[1].is_eliminated = true;
+        expire_beginning_team_departed_turn_durations(&mut departed, PlayerId(0));
+        assert_eq!(
+            specific_player_expiries(&departed, PlayerId(2)),
+            [RestrictionExpiry::UntilPlayerNextTurn {
+                player: PlayerId(0)
+            }]
+        );
+
+        state.active_player = PlayerId(0);
+        expire_next_turn_durations(&mut state, PlayerId(0));
+        assert_eq!(
+            specific_player_expiries(&state, PlayerId(2)),
+            [RestrictionExpiry::UntilPlayerNextTurn {
+                player: PlayerId(1)
+            }]
+        );
+        state.active_player = PlayerId(1);
+        expire_next_turn_durations(&mut state, PlayerId(1));
+        assert!(specific_player_expiries(&state, PlayerId(2)).is_empty());
     }
 
     /// CR 514.2 + CR 805.4a: the arming pass matches the restricted SEAT through
