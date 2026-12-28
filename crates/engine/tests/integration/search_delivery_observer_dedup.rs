@@ -637,7 +637,7 @@ fn fetch_with_no_legal_target_parks_nothing() {
 //        -> zones.rs:1199 -> emit at zones.rs:1362.
 //      A regression at the other three production emit sites — zones.rs:1430
 //      (`from: None` entries), the `from != Library` path in
-//      `move_to_library_at_index`, or merge.rs:689 (CR 730.3c split) — is NEVER
+//      `move_to_library_at_index`, or merge.rs:689 (CR 731.3c split) — is NEVER
 //      EXECUTED by this fixture and will NOT turn it red. Only the same-library
 //      reorder path is not an emit site: it creates neither a `ZoneChanged` event
 //      nor a ledger row, as covered by `within_library_reposition_does_not_create_a_zone_change`

@@ -61,6 +61,24 @@ const SPLIT_COLLAPSE_GROUPS = 4;
 // bodies — a lone 20-token Saproling swarm shouldn't trip the overflow.
 const MOBILE_COLLAPSE_CREATURE_GROUPS = 6;
 const DESKTOP_COLLAPSE_CREATURE_GROUPS = 12;
+// Collapse decisions remember their current state (hysteresis): group counts
+// jitter as cards tap/untap, take damage, or gain/lose counters, and a pure
+// threshold compare would flip a crowded row between inline cards and summary
+// tiles on every such change. Once collapsed, a row re-expands only after the
+// count falls this far back under the bound. A bound change itself (resize,
+// viewport) re-decides from scratch — those are deliberate, not jitter.
+const COLLAPSE_HYSTERESIS_GROUPS = 2;
+
+function exceedsWithHysteresis(
+  wasExceeded: boolean,
+  metric: number,
+  bound: number,
+  boundChanged: boolean,
+): boolean {
+  if (boundChanged) return metric > bound;
+  if (!wasExceeded) return metric > bound;
+  return metric > bound - COLLAPSE_HYSTERESIS_GROUPS;
+}
 const MANA_COLOR_ORDER: Array<ManaColor | "Colorless"> = [
   "White",
   "Blue",
@@ -120,7 +138,31 @@ export function BattlefieldZoneOverflow({
   // or a crowded row, fits its cards and falls back to the pile.
   const crowded = collapseMetric > threshold;
   const fitted = isCreatures && (multiplayerOpponent || crowded);
-  const collapsed = !isCreatures && (collapseMode === "on" || (collapseMode === "auto" && crowded));
+  // The auto-collapse decision remembers its current state (hysteresis): group
+  // counts jitter as cards tap/untap, take damage, or gain/lose counters, and
+  // a pure threshold compare would flip a crowded row between inline cards and
+  // the summary launcher on every such change. Once collapsed, the row
+  // re-expands only after the count falls back under the bound by
+  // COLLAPSE_HYSTERESIS_GROUPS. A bound change itself (resize, viewport)
+  // re-decides from scratch — those are deliberate, not jitter.
+  const collapsedRef = useRef(false);
+  const prevThresholdRef = useRef<number | null>(null);
+  const thresholdChanged =
+    prevThresholdRef.current === null || prevThresholdRef.current !== threshold;
+  prevThresholdRef.current = threshold;
+  if (collapseMode === "on") {
+    collapsedRef.current = true;
+  } else if (collapseMode === "off") {
+    collapsedRef.current = false;
+  } else {
+    collapsedRef.current = exceedsWithHysteresis(
+      collapsedRef.current,
+      collapseMetric,
+      threshold,
+      thresholdChanged,
+    );
+  }
+  const collapsed = !isCreatures && collapsedRef.current;
 
   useEffect(() => {
     if (!open) return;

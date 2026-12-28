@@ -78,6 +78,20 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
+  it("waits to make a still picture until the attachment lands", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const arriving = container.querySelector("[data-permanent-card]")!;
+    arriving.setAttribute("data-attach-arriving", "");
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+
+    arriving.removeAttribute("data-attach-arriving");
+    await pass(900);
+    expect(container.querySelector("[data-seat-hold]")).not.toBeNull();
+  });
+
   it("keeps a lifted card's original hidden in the still seat", async () => {
     const { container } = render(<Seat strayLand />);
     await pass(5000);

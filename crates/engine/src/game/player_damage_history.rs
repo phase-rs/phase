@@ -74,7 +74,7 @@ fn pool_readers(db: &CardDatabase) -> &[(String, Findings)] {
             .filter_map(|(key, face)| {
                 let scan = ReaderScan::default();
                 scan.face(face);
-                // CR 707.2 + CR 722.2b: the copy carries a prepare spell,
+                // CR 707.2 + CR 723.2b: the copy carries a prepare spell,
                 // but it does not acquire an arbitrary second face.
                 if let Some(prepare) = printed_prepare_face(db, face) {
                     scan.back(&prepare);

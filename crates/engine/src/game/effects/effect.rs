@@ -1,3 +1,4 @@
+use super::force_attack::lower_target_scoped_duration;
 use crate::game::filter;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::{evaluate_condition_with_context, ConditionContext};
@@ -7,7 +8,7 @@ use crate::game::quantity::{
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
     EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
@@ -45,13 +46,13 @@ pub fn resolve(
         //
         // KNOWN DEVIATION (task #129): by CR 611.2a this `UntilEndOfTurn` default is
         // WRONG. A grant that states no duration — Waystone's Guidance ("that spell
-        // gains mobilize 1"), Oko, Lorwyn Liege ("gains all creature types. (This
-        // effect doesn't end.)") — must last until the game ends, i.e. for as long as
+        // gains mobilize 1") — must last until the game ends, i.e. for as long as
         // the affected object exists: CR 611.2c freezes the affected set when the
         // effect begins, and CR 400.7a carries a characteristic-changing grant made to
         // a permanent spell on the stack onto the permanent that spell becomes (CR
         // 109.3: abilities are characteristics). Today such grants are instead pruned
-        // at cleanup.
+        // at cleanup. Clauses that set characteristics are stamped `Permanent` by the
+        // parser; the deviation remains for keyword, quoted-ability and rule grants.
         //
         // The default is retained for now because `None` is OVERLOADED at this seam.
         // It means both "the card states no duration" (CR 611.2a ⇒ permanent) and "the
@@ -121,6 +122,7 @@ pub fn resolve(
                 // continuous effect for the rest of the turn (CR 611.2c).
                 if let ContinuousModification::GrantStaticAbility { definition } = modification {
                     snapshot_granted_cost_modifier(state, ability, definition);
+                    snapshot_granted_combat_tax(ability, definition);
                     // CR 611.2c + CR 608.2h: a granted graveyard cast
                     // permission modifies the rules of the game, so its
                     // card set stays live — but the information its filter
@@ -442,7 +444,12 @@ fn bind_transient_effect(
             };
             &bound_duration
         }
-        _ => duration,
+        // CR 608.2h: "that player's next untap step" names the declared player,
+        // who is fixed as the effect is applied.
+        _ => {
+            bound_duration = lower_target_scoped_duration(state, ability, duration.clone());
+            &bound_duration
+        }
     };
     // CR 109.5: resolve the def's bound subject role once — every arm below
     // installs the same def, so the resolved actor is identical for all of
@@ -772,10 +779,29 @@ fn bind_transient_effect(
     // doesn't untap during its controller's next untap step", CR 608.2k +
     // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
     // so a blinked recipient is not matched by storage id.
-    if let Some(affected) = static_def.affected.clone() {
+    if let Some(mut affected) = static_def.affected.clone() {
         if affected_keeps_live_filter(&affected)
             && modifications.iter().any(is_live_object_rule_effect)
         {
+            // CR 608.2h + CR 611.2c: only the object set stays live. The player
+            // in "creatures and lands target opponent controls" (Exhaustion) is
+            // fixed as the effect is applied, and enforcement has no ability to
+            // read the target from. CR 608.2b: an illegal target names nobody,
+            // so there is no population to affect.
+            if filter::declared_player_refs(&affected)
+                .contains(&filter::DeclaredPlayerRef::TargetPlayer)
+            {
+                let Some(player) = filter::target_player_from_ability_or_root(state, Some(ability))
+                else {
+                    return;
+                };
+                if !filter::bind_declared_player_refs(
+                    &mut affected,
+                    &[(filter::DeclaredPlayerRef::TargetPlayer, player)],
+                ) {
+                    return;
+                }
+            }
             // CR 611.2c: determine rule-changing and characteristic-changing
             // populations independently, even when one definition contains both.
             let (rules, characteristics): (Vec<_>, Vec<_>) = modifications
@@ -1299,7 +1325,7 @@ fn bind_transient_effect(
             }
         }
         // TriggeringSource is handled via early short-circuit to avoid target propagation bugs.
-        // CR 730.3c: the parent's chain set as its finder reads it: the members,
+        // CR 731.3c: the parent's chain set as its finder reads it: the members,
         // then the components this reader finds (D2, D7).
         Some(TargetFilter::ParentTarget) if ability.targets.is_empty() => {
             let tracked = state
@@ -1764,6 +1790,31 @@ fn latch_chosen_text_words(
         .collect()
 }
 
+/// CR 113.7 + CR 400.7 + CR 608.2h: binds "this creature" in a resolving
+/// "can't block this creature" to the exact object whose ability resolved.
+/// The restriction is carried by the blocker, where `SelfRef` would name the
+/// blocker, and a source that leaves and returns is a new object. `None` when
+/// the mode names no source.
+pub fn bind_block_restriction_source(
+    mode: &StaticMode,
+    source: ObjectIncarnationRef,
+) -> Option<StaticMode> {
+    match mode {
+        StaticMode::BlockRestriction {
+            filter: TargetFilter::Not { filter: object },
+        } if matches!(object.as_ref(), TargetFilter::SelfRef) => {
+            Some(StaticMode::BlockRestriction {
+                filter: TargetFilter::Not {
+                    filter: Box::new(TargetFilter::GrantingObject {
+                        bound: Some(source),
+                    }),
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
 /// CR 608.2h + CR 611.2d: the modifications a resolution-created transient effect
 /// installs, with resolution-time values fixed. The single authority shared by
 /// `register_transient_effect` and the CR 611.2e with-entry carrier
@@ -2012,6 +2063,16 @@ pub(crate) fn snapshot_transient_modifications(
                 // Symmetric with the Protection arm above: CR 609.3 + F1.
                 None => modification.clone(),
             },
+            // CR 113.7 + CR 608.2h: "can't block this creature" names this ability's
+            // source, fixed before the mode is grafted onto the blocker. The
+            // incarnation captured at activation answers for a source that has left.
+            ContinuousModification::AddStaticMode { mode } => ability
+                .effect_source_ref(state)
+                .and_then(|source| bind_block_restriction_source(mode, source))
+                .map_or_else(
+                    || modification.clone(),
+                    |mode| ContinuousModification::AddStaticMode { mode },
+                ),
             // CR 608.2d + CR 608.2h: "becomes the creature type / basic land type of
             // your choice" announces its answer while the effect is applied
             // (`persist: false`, so it lives only in `last_named_choice`), and CR 608.2h
@@ -2242,6 +2303,34 @@ fn snapshot_granted_cost_modifier(
     *amount = amount.scaled(multiplier);
 }
 
+/// CR 107.3a + CR 611.2d + CR 608.2h: a granted combat tax of {X} (War Tax,
+/// War Cadence) charges the X announced for the resolving ability. X is fixed
+/// here, once: the tax is read at later declarations, when neither the ability
+/// nor, necessarily, its source still exists.
+fn snapshot_granted_combat_tax(ability: &ResolvedAbility, definition: &mut StaticDefinition) {
+    if let (Some(x), Some(condition)) = (ability.chosen_x, definition.condition.as_mut()) {
+        concretize_combat_tax_x(condition, x);
+    }
+}
+
+fn concretize_combat_tax_x(condition: &mut StaticCondition, x: u32) {
+    match condition {
+        StaticCondition::UnlessPay { cost, scaling, .. } => match scaling {
+            UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => cost.concretize_x(x),
+            // CR 107.3c: the tax's own text defines X.
+            UnlessPayScaling::PerQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedAndQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedWithRef { .. } => {}
+        },
+        StaticCondition::And { conditions } => {
+            for condition in conditions {
+                concretize_combat_tax_x(condition, x);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn defended_scope_uses_source_controller_anchor(
     filter: &crate::types::triggers::AttackTargetFilter,
 ) -> bool {
@@ -2340,6 +2429,36 @@ mod tests {
         assert!(!defended_scope_uses_source_controller_anchor(
             &AttackTargetFilter::Owner
         ));
+    }
+
+    /// CR 113.7 + CR 400.7: only a restriction that names the ability's source is
+    /// bound to it; every other mode is left for its own reader.
+    #[test]
+    fn bind_block_restriction_source_binds_only_the_self_reference() {
+        let source = ObjectIncarnationRef::of(ObjectId(7), 3);
+        let restriction = |object: TargetFilter| StaticMode::BlockRestriction {
+            filter: TargetFilter::Not {
+                filter: Box::new(object),
+            },
+        };
+        assert_eq!(
+            bind_block_restriction_source(&restriction(TargetFilter::SelfRef), source),
+            Some(restriction(TargetFilter::GrantingObject {
+                bound: Some(source)
+            }))
+        );
+        for mode in [
+            StaticMode::CantBlock,
+            // Immortal Obligation: "can't block creatures you control".
+            restriction(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            )),
+            StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+            },
+        ] {
+            assert_eq!(bind_block_restriction_source(&mode, source), None);
+        }
     }
 
     /// CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -3142,6 +3261,7 @@ mod tests {
             ..Default::default()
         });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -4119,6 +4239,7 @@ mod tests {
                 ..Default::default()
             });
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Object(recipient),
                 amount: 2,
@@ -6043,6 +6164,7 @@ mod tests {
     fn snapshot_replaces_event_context_amount_with_die_result() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: Default::default(),

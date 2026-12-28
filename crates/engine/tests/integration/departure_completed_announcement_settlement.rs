@@ -482,7 +482,7 @@ fn t3b_the_ordinary_no_target_answer_keeps_the_non_active_casters_priority() {
 /// set. The engine-fallback reversal must return the cast: no stack entry, no
 /// dead-object prompt, and P0 holds priority. The Pillar is a non-creature
 /// observer, so it also proves the reversed announcement triggers nothing
-/// (CR 733.1).
+/// (CR 734.1).
 ///
 /// Two legal targets are needed to reach the prompt at all: with exactly one,
 /// CR 601.2c auto-selects it and commits the spell without asking. Both remain
@@ -553,13 +553,13 @@ fn t4_a_required_targets_departure_cancels_the_announcement() {
     assert_priority(&runner, P0);
     assert!(
         runner.state().stack.is_empty(),
-        "CR 733.1: the reversed announcement leaves no stack entry: {:?}",
+        "CR 734.1: the reversed announcement leaves no stack entry: {:?}",
         runner.state().stack
     );
     assert_eq!(
         runner.state().objects[&spell].zone,
         Zone::Hand,
-        "CR 733.1: the card is back in its owner's hand"
+        "CR 734.1: the card is back in its owner's hand"
     );
     assert!(
         runner.state().pending_cast.is_none(),
@@ -574,12 +574,12 @@ fn t4_a_required_targets_departure_cancels_the_announcement() {
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),
         mana_before,
-        "CR 733.1: no mana was consumed by the reversed announcement"
+        "CR 734.1: no mana was consumed by the reversed announcement"
     );
     assert_eq!(
         triggered_count(&runner, pillar),
         0,
-        "CR 733.1: an undone announcement triggers nothing"
+        "CR 734.1: an undone announcement triggers nothing"
     );
 }
 
@@ -2770,7 +2770,7 @@ fn r2b_a_reversed_departure_completion_returns_priority_to_the_caster() {
     runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes while Doom Blade announces");
-    assert!(runner.state().stack.is_empty(), "CR 733.1: no stack entry");
+    assert!(runner.state().stack.is_empty(), "CR 734.1: no stack entry");
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::Priority { .. }),
         "no live declaration survives: {:?}",

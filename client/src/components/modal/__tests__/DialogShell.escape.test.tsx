@@ -4,10 +4,13 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogShell } from "../DialogShell.tsx";
+import { PromptDialogCtx } from "../dialogPeekContext.ts";
 import { HelpSheet } from "../../help/HelpSheet.tsx";
 import { PopoverMenu } from "../../menu/PopoverMenu.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
 
 /**
  * Matt's review of PR #12123 (F4) found the Escape keydown listener gated
@@ -158,6 +161,41 @@ describe("DialogShell and HelpSheet Escape layering", () => {
       expect(screen.queryByRole("dialog", { name: "Choose how to pay" })).not.toBeInTheDocument();
     },
   );
+});
+
+describe("HelpSheet over a dialog whose answer is in flight", () => {
+  afterEach(() => {
+    cleanup();
+    useGameStore.setState({ waitingFor: null });
+    useUiStore.setState({ helpSheetOpen: false, answeredPrompt: null });
+  });
+
+  it("closes Help with one press, and the answered dialog takes none", () => {
+    const waitingFor = buildPriorityWaitingFor();
+    const cancelCast = vi.fn();
+    render(<PromptDialogCtx.Provider value><LayeredEscapeHarness cancelCast={cancelCast} /></PromptDialogCtx.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Open prompt" }));
+    act(() => {
+      useGameStore.setState({ waitingFor });
+      useUiStore.setState({ helpSheetOpen: true, answeredPrompt: waitingFor });
+    });
+    const press = () => {
+      fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+      fireEvent.keyUp(document.body, { key: "Escape", code: "Escape" });
+    };
+
+    press();
+    expect(useUiStore.getState().helpSheetOpen).toBe(false);
+    expect(cancelCast).not.toHaveBeenCalled();
+
+    press();
+    expect(cancelCast).not.toHaveBeenCalled();
+
+    // The answer was refused or the next board landed: the dialog answers again.
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+    press();
+    expect(cancelCast).toHaveBeenCalledTimes(1);
+  });
 });
 
 // The other direction: something above Help answers first, as it does without this

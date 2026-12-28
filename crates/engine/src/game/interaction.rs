@@ -181,7 +181,8 @@ enum HumanResponseModel {
 
 /// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
 /// paid, so canceling is the only answer to it. A restored prompt gets here when
-/// split second (CR 702.61a) forbids the activation; see
+/// split second (CR 702.61a) forbids the activation, or when its source or a
+/// creature it listed is phased out (CR 702.26b); see
 /// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
 /// selection projection both ask this, so what is published can be submitted.
 fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
@@ -318,7 +319,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         }
         WaitingFor::RespondToShortcut { .. } => HumanResponseModel::ShortcutReply,
         // Resolve All consent has a finite, engine-authored Grant/Decline or
-        // Revoke domain. It is not a CR 732 shortcut-reply protocol.
+        // Revoke domain. It is not a CR 733 shortcut-reply protocol.
         WaitingFor::ResolveAllConsent { .. } | WaitingFor::ResolveAllReady { .. } => {
             HumanResponseModel::ExactCandidates(AuditedExactCandidates)
         }
@@ -788,10 +789,10 @@ pub(crate) fn interaction_submitter_for_owner(
     frozen.unwrap_or_else(|| turn_control::authorized_submitter_for_player(state, semantic_owner))
 }
 
-/// CR 605.3b + CR 723.5 + CR 805.5a: the recorded manual mana taps `submitter`
+/// CR 605.3b + CR 724.5 + CR 805.5a: the recorded manual mana taps `submitter`
 /// can undo at the live prompt — the board's undo affordance
 /// (`DerivedViews::undoable_mana_taps`). A tap is booked to the seat whose
-/// mana source it activated (CR 723.5a), and the reducer reads that seat's
+/// mana source it activated (CR 724.5a), and the reducer reads that seat's
 /// record for whoever is authorized to submit for it, so the list is each
 /// semantic owner's reducer-accepted undos
 /// (`mana_sources::undoable_mana_taps`), published to that owner's authorized
@@ -1572,12 +1573,20 @@ struct DamageAssignmentProjection {
     has_controller_target: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TargetSequenceAction {
     ChooseTarget,
     SelectObjects,
     SelectTargets,
     Retarget,
+    /// CR 115.7b: the pick names the announced target that changes to
+    /// `new_target`. Candidate `i` is the target at `positions[i]` of the
+    /// `target_count` announced ones.
+    ReplaceOneTarget {
+        new_target: TargetRef,
+        positions: Vec<usize>,
+        target_count: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1686,6 +1695,7 @@ struct OutsideSelectionProjection {
     min: usize,
     max: usize,
     source_id: ObjectId,
+    constraint: SearchSelectionConstraint,
 }
 
 #[derive(Debug, Clone)]
@@ -1710,7 +1720,7 @@ struct ShortcutReplyProjection {
     max_iteration: u32,
 }
 
-/// CR 732.2a: one proposer's declaration, decoded into the vocabulary the OFFER side already
+/// CR 733.2a: one proposer's declaration, decoded into the vocabulary the OFFER side already
 /// projects, so the responder's element is minted by the offer's producers rather than by a
 /// second copy of them.
 ///
@@ -1753,7 +1763,7 @@ struct LoopShortcutPointProjection {
 #[derive(Debug, Clone)]
 struct LoopShortcutProjection {
     count: InteractionShortcutCountSpec,
-    /// CR 732.2a: the certificate's measured per-period signature, carried UNMULTIPLIED.
+    /// CR 733.2a: the certificate's measured per-period signature, carried UNMULTIPLIED.
     /// The count-keyed magnitudes are minted downstream by `loop_shortcut_preview`, which
     /// needs the offer's interaction id to speak the published candidate ids — a binding
     /// this projection's own parameter list is pinned against holding.
@@ -1766,7 +1776,7 @@ struct LoopShortcutProjection {
     suggestion: Option<crate::analysis::decision_template::DecisionTemplate>,
     /// The offer's `ShortcutDecisionSchema::leading_aims`.
     leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
-    /// CR 732.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
+    /// CR 733.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
     /// `None` on a responder's copy, whose outcome rides `ShortcutReply` instead.
     outcome: Option<InteractionShortcutOutcome>,
 }
@@ -1905,11 +1915,7 @@ fn target_sequence_projection(
             legal_new_targets,
             ..
         } => {
-            let keep = match scope {
-                crate::types::game_state::RetargetScope::All => current_targets.clone(),
-                _ => Vec::new(),
-            };
-            let (candidates, count) = match scope {
+            let (candidates, count, keep, action) = match scope {
                 // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review
                 // finding MED-2): admission for a `Single` submission is
                 // `slot_pools[0]` (`engine::apply_retarget`'s `pool_for(0)`),
@@ -1919,18 +1925,45 @@ fn target_sequence_projection(
                 // empty is the deliberate outer-empty compat fallback
                 // (INVARIANT SC), where the union already equals the sole
                 // position's real pool.
-                crate::types::game_state::RetargetScope::Single => (
+                crate::types::game_state::RetargetScope::Single
+                | crate::types::game_state::RetargetScope::OneOf => (
                     slot_pools
                         .first()
                         .cloned()
                         .unwrap_or_else(|| legal_new_targets.clone()),
                     1,
+                    Vec::new(),
+                    TargetSequenceAction::Retarget,
                 ),
-                crate::types::game_state::RetargetScope::All => {
-                    (legal_new_targets.clone(), current_targets.len())
-                }
-                crate::types::game_state::RetargetScope::ForcedTo(target) => {
-                    (vec![target.clone()], 1)
+                crate::types::game_state::RetargetScope::All => (
+                    legal_new_targets.clone(),
+                    current_targets.len(),
+                    current_targets.clone(),
+                    TargetSequenceAction::Retarget,
+                ),
+                // CR 115.7b: the new target is known; the pick is the announced
+                // target that changes to it.
+                crate::types::game_state::RetargetScope::ForcedTo(new_target) => {
+                    let (positions, candidates) = current_targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| {
+                            slot_pools
+                                .get(*position)
+                                .is_some_and(|pool| pool.contains(new_target))
+                        })
+                        .map(|(position, target)| (position, target.clone()))
+                        .unzip();
+                    (
+                        candidates,
+                        1,
+                        Vec::new(),
+                        TargetSequenceAction::ReplaceOneTarget {
+                            new_target: new_target.clone(),
+                            positions,
+                            target_count: current_targets.len(),
+                        },
+                    )
                 }
             };
             TargetSequenceProjection {
@@ -1938,7 +1971,7 @@ fn target_sequence_projection(
                 min: count,
                 max: count,
                 unique: false,
-                action: TargetSequenceAction::Retarget,
+                action,
                 keep,
                 // CR 115.7: retargeting changes an existing spell's targets. The
                 // intent belongs to that spell, not to this choice, and this
@@ -2424,6 +2457,7 @@ fn outside_selection_projection(
         count,
         up_to,
         source_id,
+        constraint,
         ..
     } = waiting_for
     else {
@@ -2435,6 +2469,11 @@ fn outside_selection_projection(
         } else {
             total.checked_add(match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                // Cap the Limited basic-land supply (MTR 7.2) to the
+                // prompt's selection count so `candidate_count` stays small.
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 // CR 400.11b + CR 406.3: a single physical card each.
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
@@ -2467,9 +2506,17 @@ fn outside_selection_projection(
                     }
                 }
                 OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                    OutsideGameSelection::LimitedBasicLand {
+                        land_type: *land_type,
+                    }
+                }
             };
             let copies = match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
                 | OutsideGameChoiceSource::Companion { .. } => 1,
@@ -2485,6 +2532,7 @@ fn outside_selection_projection(
         min: if *up_to { 0 } else { *count },
         max: *count,
         source_id: *source_id,
+        constraint: constraint.clone(),
     }))
 }
 
@@ -2556,7 +2604,7 @@ fn shortcut_reply_projection(waiting_for: &WaitingFor) -> Option<ShortcutReplyPr
     let WaitingFor::RespondToShortcut { proposal, .. } = waiting_for else {
         return None;
     };
-    // CR 732.2b: the proposal states which places it admits; this publishes that range's two
+    // CR 733.2b: the proposal states which places it admits; this publishes that range's two
     // ends verbatim, never a second derivation of them. The engine stays the authority inside
     // that range: a place above the budget it drives is refused at the responder's seam though
     // the published range admits it; `the_published_range_and_the_reducer_agree_below_the_budget_and_part_above_it`
@@ -2608,14 +2656,10 @@ fn mana_payment_direct_actions(
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        super::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-    });
+    let has_delve = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| super::casting::pending_has_delve_payment(state, player, pending));
     let activation_upper_bound = state
         .battlefield
         .iter()
@@ -2867,7 +2911,7 @@ fn direct_choice_projection(
             actions.push(GameAction::BackToManaPayment);
             actions
         }
-        // CR 605.3a + CR 733.1: the window's moves are the mana activations and
+        // CR 605.3a + CR 734.1: the window's moves are the mana activations and
         // withdrawing the pending activation.
         WaitingFor::ManaAbilityManaPayment {
             player,
@@ -2925,7 +2969,7 @@ fn direct_choice_projection(
             {
                 return Err(InteractionReasonCode::PayloadTooLarge);
             }
-            // CR 732.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
+            // CR 733.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
             // the authoritative state: the private route and the responder's real hand are not on
             // a viewer-filtered copy). Only the responder's own opportunity is built from this, so
             // the answer reaches no other seat.
@@ -3393,7 +3437,7 @@ fn preview_key(
     )
 }
 
-/// CR 732.2a: the finished magnitude of repeating `count` cycles of a measured per-period
+/// CR 733.2a: the finished magnitude of repeating `count` cycles of a measured per-period
 /// delta — "the predictable results of the sequence of choices", stated per display family
 /// and per affected seat.
 ///
@@ -3404,7 +3448,7 @@ fn preview_key(
 /// `interaction::preview_interaction`, which answers a different question (is this response
 /// submittable) by cloning the state and applying to the clone. A clone-apply cannot answer
 /// this one anyway — the count may be up to `MAX_SHORTCUT_CYCLES`, and the point of a CR
-/// 732.2a shortcut is that the sequence is *not* played out.
+/// 733.2a shortcut is that the sequence is *not* played out.
 ///
 /// The fold is over families, not axes: `ResourceVector` distinguishes mana by color and
 /// counters by `(kind, bearer class)`, and summing those into one labelled magnitude per seat
@@ -3432,7 +3476,7 @@ fn shortcut_preview_entries(
     };
     let mut totals: BTreeMap<(InteractionShortcutPreviewFamily, Option<u8>), i64> = BTreeMap::new();
     let mut library_losses = Vec::new();
-    // CR 732.2a: each repetition moves what the signature states for it.
+    // CR 733.2a: each repetition moves what the signature states for it.
     for (axis, magnitude) in periodic.total_over(count).axis_components() {
         // The charged seat's life is re-added below, spread across the seats the declaration
         // allocates the count to. Folding it here as well would state it twice.
@@ -3488,7 +3532,7 @@ fn shortcut_preview_entries(
         .collect()
 }
 
-/// CR 732.2a: the counts one offer publishes magnitudes for — a bounded sample of the
+/// CR 733.2a: the counts one offer publishes magnitudes for — a bounded sample of the
 /// picker's own window, not the whole window.
 ///
 /// The window's three stated axes (`min`, `suggested`, `max`) are always in the sample, so
@@ -3532,7 +3576,7 @@ fn shortcut_preview_counts(count: &InteractionShortcutCountSpec) -> Vec<u32> {
     }
 }
 
-/// CR 732.2a + CR 601.2c: the allocation the offer's SUGGESTION states at `count` — its prefix
+/// CR 733.2a + CR 601.2c: the allocation the offer's SUGGESTION states at `count` — its prefix
 /// over repetitions `1..=count`, segment by segment: step `k` of the suggestion's scheduled pin
 /// (`scheduled_announcements`) on the domain point's slot takes `min(count, start_{k+1}) - start_k`
 /// of them (none below), on the choice id of its subject among the point's `candidates`, and a
@@ -3586,7 +3630,7 @@ fn suggested_allocation(
     (!constant_split).then_some(allocation)
 }
 
-/// CR 732.2a + CR 601.2c: the even split of one element's `count` over the announced choices
+/// CR 733.2a + CR 601.2c: the even split of one element's `count` over the announced choices
 /// the declaration names, remainder on the EARLIEST ids so the amounts are non-increasing.
 ///
 /// Empty ids or a zero count return before any division — the first because a `Targets` point
@@ -3644,7 +3688,7 @@ struct VictimCharge {
 /// The `rate` is the identified seat's OWN per-period loss, read from the very life map that
 /// seat was identified in — the published `victim_slot` magnitude is consulted as the GATE
 /// saying this point's slot is one the period charges, and is otherwise discarded. That is what
-/// makes the FOLD's precondition hold by construction rather than by coincidence: CR 732.2a
+/// makes the FOLD's precondition hold by construction rather than by coincidence: CR 733.2a
 /// states a count's magnitudes as the period times the count, and `shortcut_preview_entries`
 /// re-states the charged seat's life by dropping that axis and re-adding each allocated
 /// repetition's own charge, so the substitution preserves the period's life total exactly. The reader is
@@ -3731,7 +3775,7 @@ impl VictimSplit {
         .filter(|split| !split.cycles.is_empty())
     }
 
-    /// CR 732.2a: what the first `n` repetitions charge together, in `PeriodicDelta::total_over`'s
+    /// CR 733.2a: what the first `n` repetitions charge together, in `PeriodicDelta::total_over`'s
     /// closed form.
     fn charged_through(&self, n: u32) -> i64 {
         let n = i64::from(n);
@@ -3862,7 +3906,7 @@ struct ShortcutPreviewBasis<'a> {
     lead: Option<PlayerId>,
 }
 
-/// CR 732.2a: the per-period signature and the announced-choice domain every previewed element
+/// CR 733.2a: the per-period signature and the announced-choice domain every previewed element
 /// is minted over, resolved once per offer rather than once per count.
 ///
 /// Refuses an offer carrying no measured per-period signature, and one whose period states
@@ -3921,10 +3965,10 @@ impl ShortcutPreviewBasis<'_> {
     }
 }
 
-/// CR 732.2a: one previewed element — the basis multiplied by `count`, re-attributed over the
+/// CR 733.2a: one previewed element — the basis multiplied by `count`, re-attributed over the
 /// allocation this element states.
 ///
-/// CR 732.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
+/// CR 733.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
 /// no `GameState`. The single site that mints an element, for the published list and for a
 /// declared one alike, so the two cannot disagree.
 ///
@@ -3954,7 +3998,7 @@ fn shortcut_preview_element(
     }
 }
 
-/// CR 732.2a: what each sampled count actually DOES, published as one element per count.
+/// CR 733.2a: what each sampled count actually DOES, published as one element per count.
 ///
 /// Three things have to hold before there is anything to state, and all three are the offer's
 /// own: a measured per-period signature, a finite count window, and a period that states
@@ -3990,13 +4034,13 @@ fn loop_shortcut_preview(
         .collect()
 }
 
-/// CR 732.2a: the declaration a pin naming NOTHING states — the offer's own split of the
+/// CR 733.2a: the declaration a pin naming NOTHING states — the offer's own split of the
 /// declared count ([`suggested_allocation`], else [`canonical_allocation`]), minted on demand at
 /// any count in the published window.
 ///
 /// The offer's `preview` list is a bounded SAMPLE of that window (`shortcut_preview_counts`),
 /// while the ingress admits every count in it. At an unsampled count there is no published
-/// element to restate, so the pin the client can honestly send names nothing — and CR 732.2a
+/// element to restate, so the pin the client can honestly send names nothing — and CR 733.2a
 /// leaves the count the proposer's to specify regardless of how many the payload published.
 /// This completes that declaration with the same allocation the sampled counts already publish,
 /// so the answer at an unsampled count is the offer's own answer.
@@ -4101,10 +4145,10 @@ fn completed_shortcut_declaration(
     })
 }
 
-/// CR 732.2a: the previewed element for the declaration this response states — its partition,
+/// CR 733.2a: the previewed element for the declaration this response states — its partition,
 /// with magnitudes where `ShortcutPreviewBasis::declared` attributes them.
 ///
-/// CR 732.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
+/// CR 733.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
 /// no `GameState`.
 ///
 /// Fail-closed: a pin NAMING a subject but carrying no `amounts` states no split, so no element
@@ -4176,7 +4220,7 @@ fn declared_object_candidate(
     }
 }
 
-/// CR 732.2a: the announcement sequence a scheduled pin's drive performs — one subject per step,
+/// CR 733.2a: the announcement sequence a scheduled pin's drive performs — one subject per step,
 /// in the order the drive reaches them, beside the iteration each step starts at.
 ///
 /// ONE rule for every schedule shape: `evaluate_schedule` resolves `Ranking::head` and never
@@ -4225,7 +4269,7 @@ fn scheduled_announcements(
     Some((subjects, starts))
 }
 
-/// CR 601.2c + CR 732.1b: the segment lengths a declared count partitions into over the
+/// CR 601.2c + CR 733.1b: the segment lengths a declared count partitions into over the
 /// iterations a decision's announcements start at — successive differences, the last running to
 /// the count.
 ///
@@ -4304,7 +4348,7 @@ fn replacement_order_statement<'a>(
         .collect()
 }
 
-/// CR 732.2b: the declaration a responder is being asked to accept or shorten, decoded into the
+/// CR 733.2b: the declaration a responder is being asked to accept or shorten, decoded into the
 /// OFFER side's own projection vocabulary so every surface below it is minted by the offer's
 /// producers rather than by a second copy of them.
 ///
@@ -4337,11 +4381,11 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
     // The single hidden-information authority has already set this to `None` for a viewer who
     // may not see the declaration, so an identity that authority dropped is unreachable here.
     let mut template = proposal.template.clone()?;
-    // CR 732.2a: a template-free declaration resolves to a suggestion cut at a larger count, and a
+    // CR 733.2a: a template-free declaration resolves to a suggestion cut at a larger count, and a
     // shortening lowers the count under the same template, so the steps past it are cut here.
     template.cut_schedules_at(&proposal.count);
     // The proposal's LIVE count as a degenerate one-point window — the proposer's declaration
-    // until a responder shortens, and that responder's named place afterwards (CR 732.2b), which
+    // until a responder shortens, and that responder's named place afterwards (CR 733.2b), which
     // is what the seats still queued are being asked about. Nothing on this path samples a count
     // — the count sampler is never called here — so reading the proposal's own count is the
     // honest value for a field the offer-side projection requires.
@@ -4355,7 +4399,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
     };
     let declared_count = match proposal.count {
         IterationCount::Fixed(iterations) => Some(iterations),
-        // CR 732.1b: an endless proposal names no count to partition, so every
+        // CR 733.1b: an endless proposal names no count to partition, so every
         // arm below declares an ORDER and no segment.
         IterationCount::WithoutEnd => None,
     };
@@ -4395,7 +4439,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
                 ));
             }
             PinnedDecision::MayChoice { slot, take } => {
-                // CR 603.5 (for the triggered-ability gates it governs) + CR 732.2c: an answered
+                // CR 603.5 (for the triggered-ability gates it governs) + CR 733.2c: an answered
                 // optional decision is published as a STATEMENT, not an option set — `read_only`
                 // is true, so no client picks from this list. Its two candidates are read IN
                 // ORDER as the decision's SUBJECT and the way it went, and the arity is fixed by
@@ -4443,7 +4487,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             // Its own doc records that the concrete creatures are re-bound LIVE each iteration
             // and no per-iteration creature is latched, so the pin states no answer to publish.
             PinnedDecision::ConvokeTaps { .. } | PinnedDecision::CleanupDiscard { .. } => {}
-            // CR 616.1 + CR 732.2b: the order a declaration names for a replacement prompt is
+            // CR 616.1 + CR 733.2b: the order a declaration names for a replacement prompt is
             // stated to every responder, chooser or not, once, at place 0.
             PinnedDecision::Order { slot, pos: 0 }
                 if slot.point == ChoicePoint::ReplacementOrder =>
@@ -4503,10 +4547,10 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
     })
 }
 
-/// CR 732.2a: the previewed element for the declaration a responder is being asked to accept —
+/// CR 733.2a: the previewed element for the declaration a responder is being asked to accept —
 /// its partition, with magnitudes where `ShortcutPreviewBasis::declared` attributes them.
 ///
-/// CR 732.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
+/// CR 733.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
 /// no game state.
 ///
 /// `None` is reserved for a declaration whose PARTITION cannot be stated: no announced-target
@@ -4601,7 +4645,7 @@ fn loop_shortcut_projection(
     }
     let count = match schema.iteration_count {
         crate::analysis::decision_template::IterationCount::Fixed(suggested) => {
-            // CR 732.2a: the picker's ceiling is the capacity this offer published — what the
+            // CR 733.2a: the picker's ceiling is the capacity this offer published — what the
             // declare handler will accept — never the CR 704 threshold its producer measured and
             // never the raw global safety limit. A count above it would specify a sequence
             // containing an elimination, which is a conditional action. The engine owns this
@@ -4625,7 +4669,7 @@ fn loop_shortcut_projection(
             if schema.deliverable_capacity == 0 {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            // CR 732.2a: a count past the repetition at which the offer's game-ending outcome
+            // CR 733.2a: a count past the repetition at which the offer's game-ending outcome
             // lands (`win_kind_at`) names repetitions after the game has ended — the response
             // range stops there too (`ShortcutProposal::shortening_places`) — so the picker stops
             // there. A zero `win_kind_at` bounds nothing a picker could show and is left to the
@@ -4646,7 +4690,7 @@ fn loop_shortcut_projection(
             InteractionShortcutCountSpec::WithoutEnd
         }
     };
-    // CR 732.2a: carry the measured per-period signature forward so the picker's numbers can
+    // CR 733.2a: carry the measured per-period signature forward so the picker's numbers can
     // state their consequence instead of standing alone. The other authority the magnitudes
     // need — a FINITE count — is `count` above.
     let per_cycle = certificate.per_cycle.clone();
@@ -4740,7 +4784,7 @@ fn loop_shortcut_projection(
                 )
             }
             DecisionPointKind::MayChoice => {
-                // CR 732.2a: a recorded take performs the confirmed period's own answer, so its
+                // CR 733.2a: a recorded take performs the confirmed period's own answer, so its
                 // "may" is stated as fixed and neither answer is offered.
                 (
                     InteractionShortcutPointKind::MayChoice,
@@ -4832,7 +4876,7 @@ fn loop_shortcut_projection(
     })
 }
 
-/// CR 732.2a: one repetition's net change — a signature stating every repetition gives its
+/// CR 733.2a: one repetition's net change — a signature stating every repetition gives its
 /// published count-1 element, else itself folded once; any other gives the repetition the
 /// statement's objects describe, folded once; `None` when neither states one.
 fn loop_shortcut_net_change(
@@ -4849,7 +4893,7 @@ fn loop_shortcut_net_change(
     }
 }
 
-/// CR 732.2a: the statement of one repetition, its objects minted from `filtered_state`, which
+/// CR 733.2a: the statement of one repetition, its objects minted from `filtered_state`, which
 /// skips any whose identity the viewer may not see; `None` when it states nothing or exceeds its
 /// own budget.
 fn loop_shortcut_period(
@@ -4913,7 +4957,7 @@ fn shortcut_outcome_kind(
     }
 }
 
-/// CR 732.2a + CR 704.5a: the outcome the ending a declarer selects reaches, stated through
+/// CR 733.2a + CR 704.5a: the outcome the ending a declarer selects reaches, stated through
 /// `loop_check::outcome_at_ending` for the count spec the picker publishes.
 ///
 /// A non-numeric ending is stated unkeyed. Over a fixed picker an outcome is monotone in the
@@ -4950,7 +4994,7 @@ fn loop_shortcut_outcome(
     }
 }
 
-/// CR 732.2a + CR 732.2b: the outcome a pending proposal reaches at its current ending point —
+/// CR 733.2a + CR 733.2b: the outcome a pending proposal reaches at its current ending point —
 /// the declared count, or the place a responder named — stated through the same
 /// `loop_check::outcome_at_ending` authority as the declarer's.
 fn shortcut_reply_outcome(waiting_for: &WaitingFor) -> Option<InteractionShortcutOutcomeKind> {
@@ -5008,7 +5052,8 @@ fn chosen_set_selection_constraint(
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
         | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
-        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. })
+        | Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5182,7 +5227,9 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
-        PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
+        PayCostKind::UnattachFrom { .. } | PayCostKind::PutIntoLibrary { .. } => {
+            InteractionIntentCode::Choose
+        }
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
@@ -5428,6 +5475,7 @@ fn selection_projection(
                 | PayCostKind::Sacrifice
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileFromManaZone { .. }
@@ -7034,6 +7082,11 @@ fn project_action_payload(
                     OutsideGameSelection::Companion => {
                         push_value_surface(surfaces, InteractionRoleCode::Companion, "companion")
                     }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => push_value_surface(
+                        surfaces,
+                        InteractionRoleCode::CardName,
+                        land_type.as_subtype_str(),
+                    ),
                 }
             }
         }
@@ -8761,6 +8814,13 @@ fn outside_selection_choices(
                         &candidate.name,
                     );
                 }
+                OutsideGameSelection::LimitedBasicLand { .. } => {
+                    push_value_surface(
+                        &mut surfaces,
+                        InteractionRoleCode::CardName,
+                        &candidate.name,
+                    );
+                }
             }
             InteractionChoice {
                 id: interaction_choice_id(interaction_id, 'w', index),
@@ -9598,12 +9658,23 @@ fn opportunity_for_slot(
             };
             let min = projection.min.min(u32::MAX as usize) as u32;
             let max = projection.max.min(u32::MAX as usize) as u32;
+            // CR 608.2c: Constrained outside-game prompts require engine-side
+            // set validation (e.g., "with different names"), so emit
+            // `EngineValidatedCount` consistently on BOTH `response` and `surfaces`.
+            let selection_constraint = match projection.constraint {
+                SearchSelectionConstraint::None => SelectionConstraint::Count { min, max },
+                SearchSelectionConstraint::SharesQualities { .. }
+                | SearchSelectionConstraint::TotalManaValue { .. }
+                | SearchSelectionConstraint::MatchEachFilter { .. } => {
+                    SelectionConstraint::EngineValidatedCount { min, max }
+                }
+            };
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
                     response: InteractionOpportunityResponse::Schema {
                         spec: InteractionResponseSpec::Select {
-                            constraint: SelectionConstraint::Count { min, max },
+                            constraint: selection_constraint.clone(),
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates: outside_selection_choices(
@@ -9614,7 +9685,7 @@ fn opportunity_for_slot(
                     },
                     surfaces: std::iter::once(InteractionPresentationSurface::Selection {
                         intent: InteractionIntentCode::Choose,
-                        constraint: SelectionConstraint::Count { min, max },
+                        constraint: selection_constraint,
                         confirm: ConfirmSemantics::Explicit,
                     })
                     .chain(object_surface(
@@ -9678,7 +9749,7 @@ fn opportunity_for_slot(
         HumanResponseModel::ShortcutReply => {
             let projection = shortcut_reply_projection(&filtered_state.waiting_for)
                 .expect("shortcut-reply model requires reply projection");
-            // CR 732.2b: the proposal the responder is being asked to accept or shorten, decoded
+            // CR 733.2b: the proposal the responder is being asked to accept or shorten, decoded
             // from the SAME already-redacted waiting-for state the shorten window is read from.
             // Decoded HERE rather than carried on `ShortcutReplyProjection`: that struct is
             // `Copy` and is also read by `materialize_response` on every INBOUND reply, which
@@ -9910,7 +9981,7 @@ fn opportunity_for_slot(
                     );
                 }
             };
-            // CR 732.2a: the viewer's state carries no statement, so it is read from the offer.
+            // CR 733.2a: the viewer's state carries no statement, so it is read from the offer.
             let WaitingFor::LoopShortcut { certificate, .. } = &authoritative_state.waiting_for
             else {
                 unreachable!("loop-shortcut model matched the wrong authoritative waiting state")
@@ -10250,7 +10321,7 @@ pub fn derive_viewer_interaction(
     // place allowed to decide what an unbounded projection becomes.
     let attachment_views = attachment_views_for_viewer(filtered_state);
     let authorized_submitters = interaction_authorized_submitters(authoritative_state);
-    // CR 723.5: what the viewer's `CancelAutoPass` would withdraw, from the
+    // CR 724.5: what the viewer's `CancelAutoPass` would withdraw, from the
     // authoritative state (the viewer's filtered state carries only its own entry).
     let pass_turn_cancel_seats: Vec<u8> =
         crate::game::priority::pass_turn_cancel_seats(authoritative_state, viewer)
@@ -11095,7 +11166,7 @@ fn bound_outbound_spec(
                 bound_shortcut_period(period)?;
             }
         }
-        // CR 732.2b: the responder's copy of the declaration is the same shape of outbound list
+        // CR 733.2b: the responder's copy of the declaration is the same shape of outbound list
         // of lists the offer publishes, so it is charged on the same cumulative budget rather
         // than crossing uncounted.
         InteractionResponseSpec::ShortcutReply {
@@ -11520,7 +11591,7 @@ fn materialize_target_sequence_response(
     {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let action = match projection.action {
+    let action = match &projection.action {
         TargetSequenceAction::ChooseTarget => match targets.as_slice() {
             [] => GameAction::ChooseTarget { target: None },
             [target] => GameAction::ChooseTarget {
@@ -11539,6 +11610,29 @@ fn materialize_target_sequence_response(
         },
         TargetSequenceAction::SelectTargets => GameAction::SelectTargets { targets },
         TargetSequenceAction::Retarget => GameAction::RetargetSpell { new_targets: picks },
+        TargetSequenceAction::ReplaceOneTarget {
+            new_target,
+            positions,
+            target_count,
+        } => {
+            // Two positions can hold the same target, so the choice id and not
+            // the target says which one changes.
+            let position = positions
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    choice_ids.first() == Some(&interaction_choice_id(interaction_id, 't', *index))
+                })
+                .map(|(_, position)| *position)
+                .ok_or(InteractionReasonCode::UnknownChoice)?;
+            GameAction::RetargetSpell {
+                new_targets: crate::game::effects::change_targets::one_new_target(
+                    *target_count,
+                    position,
+                    new_target,
+                ),
+            }
+        }
     };
     Ok((
         action,
@@ -12113,11 +12207,11 @@ fn materialize_number_response(
 fn materialize_loop_shortcut_response(
     interaction_id: &InteractionId,
     projection: &LoopShortcutProjection,
-    // CR 732.2a: the proposer, the certified period and the offer's own published declaration,
+    // CR 733.2a: the proposer, the certified period and the offer's own published declaration,
     // carried as ONE value because the seat the minted template is OWNED by and the seat the aim
     // walk measures against must be the same one.
     aim: crate::analysis::decision_template::AimContext<'_>,
-    // CR 732.2a: the offer's confirmed period, empty off a recorded offer.
+    // CR 733.2a: the offer's confirmed period, empty off a recorded offer.
     period: &crate::game::period_confirm::ConfirmedPeriod,
     authoritative_schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
     authoritative_state: &GameState,
@@ -12200,7 +12294,7 @@ fn materialize_loop_shortcut_response(
                         color: *color,
                     });
                 }
-                // CR 732.2a: the confirmed period's own answer is the one its take performs.
+                // CR 733.2a: the confirmed period's own answer is the one its take performs.
                 InteractionShortcutPointKind::MayChoice | InteractionShortcutPointKind::Order => {
                     let answer = period
                         .recorded_answers()
@@ -12233,11 +12327,11 @@ fn materialize_loop_shortcut_response(
         let pin = submitted
             .remove(&group)
             .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
-        // CR 732.2a: a SEQUENCED pin answers ONE target position with an ordered announcement
+        // CR 733.2a: a SEQUENCED pin answers ONE target position with an ordered announcement
         // sequence, so its `choice_ids` may exceed the point's `max`. Every other pin decodes
         // exactly as before.
         let sequenced = !pin.amounts.is_empty() || pin.choice_ids.len() > point.max as usize;
-        // CR 732.2a: a SEQUENCED pin is ONE target position's partition of a DECLARED count, and
+        // CR 733.2a: a SEQUENCED pin is ONE target position's partition of a DECLARED count, and
         // nothing else. A multi-position slot needs a per-position carrier a flat list cannot
         // express, so it is refused rather than mis-read. Binding the count here carries "this
         // can only be a `Fixed` partition" in the type instead of in a comment.
@@ -12259,7 +12353,7 @@ fn materialize_loop_shortcut_response(
         {
             return Err(InteractionReasonCode::ConstraintUnsatisfied);
         }
-        // CR 732.2a: `InteractionProgress.selected` counts POSITIONS ANSWERED. A sequenced pin
+        // CR 733.2a: `InteractionProgress.selected` counts POSITIONS ANSWERED. A sequenced pin
         // answers its point's positions, not one per subject in the sequence; charging the
         // sequence length would publish `selected > maximum`. On a flat pin the `.min` is the
         // identity, because the guard above already bounds the length by `point.max`.
@@ -12377,7 +12471,7 @@ fn materialize_loop_shortcut_response(
         key: DecisionGroupKey::from_sources(&sources, DecisionKind::LoopChoice),
     });
     if let Some(template) = &template {
-        // CR 732.2a: validate over the range the ACCEPTED COUNT will drive. This decoder now
+        // CR 733.2a: validate over the range the ACCEPTED COUNT will drive. This decoder now
         // emits `TargetSchedule::Piecewise`, whose value at an index is not its value at index
         // 0, so an index-0-only check would accept a declaration whose driven image leaves the
         // offer's published legal set at an index the count reaches. The helper's precondition
@@ -12388,7 +12482,7 @@ fn materialize_loop_shortcut_response(
         // The `required` slot list is still not derived here: `declaration_conforms` derives it
         // from the SAME `authoritative_schema` this site already passed.
         //
-        // CR 732.2a: the preview and the submit paths share this chokepoint, and it asks the
+        // CR 733.2a: the preview and the submit paths share this chokepoint, and it asks the
         // declare handler's own question with the caller's evidence, so a declaration the handler
         // would refuse on that evidence fails here as this entry's `ConstraintUnsatisfied` rather
         // than the handler's priority handback. Of
@@ -12408,7 +12502,7 @@ fn materialize_loop_shortcut_response(
             return Err(InteractionReasonCode::ConstraintUnsatisfied);
         }
     }
-    // CR 732.2a + CR 608.2b: on an offer whose period carries performances, a declaration
+    // CR 733.2a + CR 608.2b: on an offer whose period carries performances, a declaration
     // conforms iff its pins conform and, performed from the offer frame, it reaches the count.
     if !period.performed.is_empty()
         && !crate::game::engine::performance_conforms(
@@ -12492,7 +12586,7 @@ fn shortcut_announcement_subject(
     }
 }
 
-/// CR 732.2a + CR 601.2c: decode ONE SEQUENCED `Targets` pin — a DECLARED count's partition
+/// CR 733.2a + CR 601.2c: decode ONE SEQUENCED `Targets` pin — a DECLARED count's partition
 /// across an ordered announcement sequence for a SINGLE target position — into the one
 /// `TargetPin` it names.
 ///
@@ -13034,7 +13128,7 @@ fn materialize_response(
             if *proposer != semantic_owner {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            // CR 732.2a: a pin naming nothing over the offer's one announced-target point is
+            // CR 733.2a: a pin naming nothing over the offer's one announced-target point is
             // completed with the offer's own canonical split BEFORE legality, so the preview and
             // the submit paths — which share this chokepoint — answer one question.
             let completed = completed_shortcut_declaration(interaction_id, &projection, response);
@@ -13356,7 +13450,7 @@ fn resolve_with_evidence(
     Ok(action)
 }
 
-/// CR 732.2a: a submitted shortcut declaration is performed once, before the ingress decides it,
+/// CR 733.2a: a submitted shortcut declaration is performed once, before the ingress decides it,
 /// and the receipt that performance leaves is what the ingress and the reducer read.
 fn record_submitted_answer(
     state: &mut GameState,
@@ -13570,7 +13664,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a growing period's preview states the sum of its repetitions — P1 losing 9, then
+    /// CR 733.2a: a growing period's preview states the sum of its repetitions — P1 losing 9, then
     /// 10, 11 and 12 previews −42 over four, not four times the first repetition's −9.
     #[test]
     fn a_growing_period_previews_the_sum_of_its_repetitions() {
@@ -13594,7 +13688,7 @@ mod tests {
         );
     }
 
-    /// CR 119.3 + CR 732.2a: a growing charge lands on each seat as the repetitions the
+    /// CR 119.3 + CR 733.2a: a growing charge lands on each seat as the repetitions the
     /// declaration allocates it, in order — P1 losing 9 a repetition, growing by 1, puts 9 on the
     /// seat of the first repetition and 10, 11 and 12 on the seat of the next three; with the
     /// trigger on the stack latched on P2, P2 takes the first and the last two.
@@ -13861,6 +13955,45 @@ mod tests {
         );
     }
 
+    /// CR 115.7b: "change a target ... to this creature" offers the announced
+    /// targets that can change, and the pick is answered by position, so two
+    /// positions with the same target stay apart. The middle one can't change.
+    #[test]
+    fn retarget_choice_named_target_projection_answers_the_picked_position() {
+        let named = TargetRef::Object(ObjectId(9));
+        let shared = TargetRef::Object(ObjectId(1));
+        let other = TargetRef::Object(ObjectId(2));
+        let pool = vec![named.clone()];
+        let waiting = WaitingFor::RetargetChoice {
+            keep_is_distinct: Vec::new(),
+            player: PlayerId(0),
+            stack_entry_index: 0,
+            stack_entry_id: None,
+            scope: crate::types::game_state::RetargetScope::ForcedTo(named.clone()),
+            current_targets: vec![shared.clone(), other, shared.clone()],
+            slots: vec![],
+            slot_pools: vec![pool.clone(), vec![], pool.clone()],
+            legal_new_targets: pool,
+        };
+        let projection = target_sequence_projection(&waiting)
+            .expect("projection must succeed")
+            .expect("RetargetChoice is a target sequence");
+        assert_eq!(projection.candidates, vec![shared.clone(), shared]);
+        assert_eq!((projection.min, projection.max), (1, 1));
+        let id = InteractionId("1".to_string());
+        for (pick, new_targets) in [
+            (0, vec![Some(named.clone()), None, None]),
+            (1, vec![None, None, Some(named)]),
+        ] {
+            let response = InteractionResponse::Sequence {
+                choice_ids: vec![interaction_choice_id(&id, 't', pick)],
+            };
+            let (action, _) = materialize_target_sequence_response(&id, &projection, &response)
+                .expect("a replaceable target");
+            assert_eq!(action, GameAction::RetargetSpell { new_targets });
+        }
+    }
+
     /// F4 — the preview is budgeted like every other outbound list on the shortcut spec, at
     /// all THREE of the levels it now has: the count-keyed element list, each element's
     /// entries, and each element's allocation.
@@ -13948,7 +14081,7 @@ mod tests {
         assert_eq!(
             bound_outbound_spec(&spec(plain.clone()), &mut budget),
             Err(InteractionReasonCode::PayloadTooLarge),
-            "CR 732.2a: the count-keyed element list is published outbound and charged, so a \
+            "CR 733.2a: the count-keyed element list is published outbound and charged, so a \
              budget sized to its entries alone refuses it"
         );
 
@@ -13968,7 +14101,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the period statement is bounded on a budget of its own, entries and bytes alike,
+    /// CR 733.2a: the period statement is bounded on a budget of its own, entries and bytes alike,
     /// and charges nothing to the response it accompanies.
     #[test]
     fn the_shortcut_period_statement_has_its_own_budget() {
@@ -14192,7 +14325,7 @@ mod tests {
                 .sum::<usize>()),
         );
     }
-    /// CR 732.2a — **the picker's ceiling is the DELIVERABLE CAPACITY, never the CR 704 threshold
+    /// CR 733.2a — **the picker's ceiling is the DELIVERABLE CAPACITY, never the CR 704 threshold
     /// the offer's producer measured.** The capacity is the highest count an accept may legally
     /// specify: the declare handler refuses any `Fixed(n)` above it, so a picker publishing the
     /// measurement would offer a count that handler then hands back.
@@ -14250,6 +14383,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -14359,7 +14495,7 @@ mod tests {
                 max: 12,
                 suggested: 12,
             },
-            "CR 732.2a: the ceiling is the capacity (12), and an over-capacity suggestion (40) is \
+            "CR 733.2a: the ceiling is the capacity (12), and an over-capacity suggestion (40) is \
              clamped down to it rather than published"
         );
 
@@ -14375,7 +14511,7 @@ mod tests {
                 max: MAX_SHORTCUT_CYCLES,
                 suggested: MAX_SHORTCUT_CYCLES,
             },
-            "CR 732.2a: above the budget the deliverable capacity IS the budget, and the picker \
+            "CR 733.2a: above the budget the deliverable capacity IS the budget, and the picker \
              publishes it"
         );
 
@@ -14384,7 +14520,7 @@ mod tests {
         assert_eq!(
             offer_at(IterationCount::WithoutEnd, Some(12), 12),
             InteractionShortcutCountSpec::WithoutEnd,
-            "CR 732.2a: `WithoutEnd` names no count, so there is no ceiling to publish"
+            "CR 733.2a: `WithoutEnd` names no count, so there is no ceiling to publish"
         );
     }
 

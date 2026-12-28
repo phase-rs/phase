@@ -16,13 +16,13 @@ use crate::types::ability::{
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, ManaTapState};
 use crate::types::game_state::{
-    CastPaymentMode, CostResume, GameState, ManaAbilityActivationStage, ManaAbilityCostCursor,
-    ManaAbilityCostParent, ManaAbilityCostParentLifecycle, ManaAbilityCostResolutionMode,
-    ManaAbilityResume, ManaAmountComposition, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    ManaColorChoiceResume, ManaRecipientChoiceResume, ManaTriggerFixedPointResume,
-    PausedCounterCostRemoval, PayCostKind, PayableResource, PendingCostMoveResume,
-    PendingCounterRemoval, PendingManaAbility, ProductionOverride, TapsForManaOccurrence,
-    WaitingFor,
+    CastPaymentMode, CostResume, DeferredObjectReservation, GameState, ManaAbilityActivationStage,
+    ManaAbilityCostCursor, ManaAbilityCostParent, ManaAbilityCostParentLifecycle,
+    ManaAbilityCostResolutionMode, ManaAbilityResume, ManaAmountComposition, ManaChoice,
+    ManaChoiceContext, ManaChoicePrompt, ManaColorChoiceResume, ManaRecipientChoiceResume,
+    ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind, PayableResource,
+    PendingCostMoveResume, PendingCounterRemoval, PendingManaAbility, ProductionOverride,
+    TapsForManaOccurrence, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{
@@ -1568,20 +1568,11 @@ fn begin_mana_ability_activation(
             required_zone
         )));
     }
-    // CR 601.2g + CR 605.3a + CR 107.6 + CR 601.2h: a held creature may
-    // tap for mana and untap before payment. Keep it available on the
-    // battlefield for the commit-time recheck.
-    if cost_removes_self_from_battlefield(&ability_def.cost)
-        && state
-            .pending_cast
-            .as_deref()
-            .or_else(|| state.waiting_for.pending_cast_ref())
-            .is_some_and(|pending| pending.holds_replicate_tap_reservation(source_id))
-    {
-        return Err(EngineError::ActionNotAllowed(
-            "This permanent is reserved for a spell cost".into(),
-        ));
-    }
+    // CR 118.10 + CR 601.2g + CR 605.3a + CR 601.2h: a held permanent may
+    // tap for mana (CR 601.2g) if it stays in its zone, but a mana ability
+    // whose cost removes the source from its zone (sacrifice, return to hand,
+    // exile, discard) would make the pending cast's deferred cost unpayable.
+    refuse_cost_consuming_reserved_source(state, source_id, &ability_def.cost)?;
     if mana_ability_activation_begun(state, source_id, ability_index, ability_def) {
         return Err(EngineError::ActionNotAllowed(
             "A mana ability can't be activated again until it has resolved (CR 605.3c)".to_string(),
@@ -2328,10 +2319,10 @@ pub fn handle_exile_for_mana_ability(
             ));
         }
         // CR 118.10: One payment cannot apply to both this mana ability cost
-        // and a pending spell sacrifice cost.
-        if deferred_spell_sacrifice_reserved(state, *id) {
+        // and a pending spell's deferred object cost.
+        if let Some(reservation) = deferred_spell_object_reservation(state, *id) {
             return Err(EngineError::InvalidAction(
-                "Selected card is already committed to a spell sacrifice cost".to_string(),
+                reservation.refusal("Selected card"),
             ));
         }
     }
@@ -2386,10 +2377,10 @@ pub fn handle_sacrifice_for_mana_ability(
             ));
         }
         // CR 118.10: One payment cannot apply to both this mana ability cost
-        // and a pending spell sacrifice cost.
-        if deferred_spell_sacrifice_reserved(state, *id) {
+        // and a pending spell's deferred object cost.
+        if let Some(reservation) = deferred_spell_object_reservation(state, *id) {
             return Err(EngineError::InvalidAction(
-                "Selected permanent is already committed to a spell sacrifice cost".to_string(),
+                reservation.refusal("Selected permanent"),
             ));
         }
     }
@@ -2409,14 +2400,34 @@ pub fn handle_sacrifice_for_mana_ability(
     continue_mana_ability_activation(state, updated, events)
 }
 
-fn deferred_spell_sacrifice_reserved(state: &GameState, object_id: ObjectId) -> bool {
-    state.pending_cast.as_ref().is_some_and(|pending| {
-        pending.holds_replicate_tap_reservation(object_id)
-            || pending
-                .deferred_sacrificed_permanents
-                .iter()
-                .any(|selection| selection.selected_object() == Some(object_id))
-    })
+/// CR 118.10 + CR 601.2g-h: which of the pending spell's deferred commit-time
+/// object payments (sacrifice, exile, or tap) holds `object_id`, if any.
+fn deferred_spell_object_reservation(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<DeferredObjectReservation> {
+    state
+        .pending_cast
+        .as_deref()
+        .or_else(|| state.waiting_for.pending_cast_ref())
+        .and_then(|pending| pending.deferred_object_reservation(object_id))
+}
+
+fn deferred_spell_object_reserved(state: &GameState, object_id: ObjectId) -> bool {
+    deferred_spell_object_reservation(state, object_id).is_some()
+}
+
+/// CR 118.10: refuse spending `object_id` on a mana ability's cost while the
+/// pending spell holds it; `object` names it in the refusal ("This permanent").
+fn refuse_deferred_spell_object(
+    state: &GameState,
+    object_id: ObjectId,
+    object: &str,
+) -> Result<(), EngineError> {
+    match deferred_spell_object_reservation(state, object_id) {
+        Some(reservation) => Err(EngineError::ActionNotAllowed(reservation.refusal(object))),
+        None => Ok(()),
+    }
 }
 
 pub fn handle_discard_for_mana_ability(
@@ -2444,6 +2455,13 @@ pub fn handle_discard_for_mana_ability(
         if !legal_cards.contains(id) {
             return Err(EngineError::InvalidAction(
                 "Selected card not eligible for mana ability cost".to_string(),
+            ));
+        }
+        // CR 118.10: One payment cannot apply to both this mana ability cost
+        // and a pending spell's deferred object cost.
+        if let Some(reservation) = deferred_spell_object_reservation(state, *id) {
+            return Err(EngineError::InvalidAction(
+                reservation.refusal("Selected card"),
             ));
         }
     }
@@ -2659,6 +2677,15 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
     {
         return false;
     }
+    // CR 118.10 + CR 601.2g-h: planning (auto-tap / affordability) never
+    // simulates, so reject a source whose cost removes a reserved object from
+    // its zone directly here. `Current` mode declines the fast path and
+    // simulates via `legality_simulation_is_redundant`.
+    if payability_mode == ManaPayabilityMode::Planning
+        && cost_consumes_reserved_source(state, source_id, &ability_def.cost)
+    {
+        return false;
+    }
     // CR 107.6: A {Q}-cost mana ability requires a currently-tapped source — an
     // already-untapped permanent can't be untapped to pay the cost (Pili-Pala).
     if mana_sources::has_untap_component(&ability_def.cost) && !obj.tapped {
@@ -2796,11 +2823,11 @@ fn legality_simulation_is_redundant(
         return true;
     }
     mana_sources::has_unambiguous_self_sacrifice_component(cost)
-        // CR 601.2g: a permanent already committed to a pending spell's
-        // additional sacrifice cost is reserved; paying this ability's cost
-        // then errors at `continue_mana_ability_cost_payment_in_node`. Reuses
-        // the payment path's own authority rather than re-deriving it.
-        && !cost_sacrifices_reserved_source(state, source_id, cost)
+        // CR 118.10 + CR 601.2g: a permanent already committed to a pending
+        // spell's deferred object cost is reserved; paying this ability's cost
+        // then errors at `activate_mana_ability`. Reuses the payment path's own
+        // authority rather than re-deriving it.
+        && !cost_consumes_reserved_source(state, source_id, cost)
         // CR 118.3 + CR 601.2h: the readiness gate evaluated
         // `player_cant_sacrifice_as_cost` on the PRE-payment state, but the
         // payment re-evaluates it after this tree's `{T}` component has
@@ -2871,7 +2898,7 @@ pub fn can_activate_mana_ability_now_gated(
     // readiness back, without end.
     if mana_ability_announces_x(&ability_def.cost) {
         return !mana_ability_activation_begun(state, source_id, ability_index, ability_def)
-            && !cost_sacrifices_reserved_source(state, source_id, &ability_def.cost);
+            && !cost_consumes_reserved_source(state, source_id, &ability_def.cost);
     }
     // CR 605.3a + CR 106.12 + CR 107.6: When the cheap gate already conclusively
     // decides payability (no cost, or a {T}/{Q}-only cost whose production +
@@ -3109,14 +3136,10 @@ pub(super) fn advance_mana_ability_activation(
             .as_ref()
             .and_then(|cost| mana_ability_x_announcement(state, &pending, cost))
         {
-            // CR 601.2g: a permanent already committed to a pending spell's
-            // sacrifice cost can't be sacrificed for this ability; refuse
+            // CR 118.10 + CR 601.2g: an object already committed to a pending
+            // spell's deferred cost can't be consumed for this ability; refuse
             // before announcing rather than after X is chosen.
-            if cost_sacrifices_reserved_source(state, pending.source_id, &ability_def.cost) {
-                return Err(EngineError::ActionNotAllowed(
-                    "This permanent is already committed to a spell sacrifice cost".to_string(),
-                ));
-            }
+            refuse_cost_consuming_reserved_source(state, pending.source_id, &ability_def.cost)?;
             let source_id = pending.source_id;
             let player = pending.player;
             return Ok(WaitingFor::PayAmountChoice {
@@ -3392,7 +3415,7 @@ pub(super) fn advance_mana_ability_activation(
             // CR 602.2b + CR 601.2g + CR 605.3a: a manually paid mana ability gives its
             // player the chance to activate mana abilities, and to direct which pool
             // mana pays, before its mana sub-cost is paid (CR 601.2h). Nothing has
-            // been paid yet, so withdrawing it reverses cleanly (CR 733.1).
+            // been paid yet, so withdrawing it reverses cleanly (CR 734.1).
             if super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
                 && sub_cost.mana_value() > 0
             {
@@ -3924,7 +3947,7 @@ fn pay_selected_mana_ability_exile_cost(
                 ));
             }
         } else if selected.iter().any(|object_id| {
-            deferred_spell_sacrifice_reserved(state, *object_id) || !legal.contains(object_id)
+            deferred_spell_object_reserved(state, *object_id) || !legal.contains(object_id)
         }) {
             return Err(EngineError::ActionNotAllowed(
                 "Selected card does not match the exile cost".to_string(),
@@ -3934,6 +3957,13 @@ fn pay_selected_mana_ability_exile_cost(
         cursor.selected_exile_remaining = Some(selected.to_vec());
     }
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        cursor
+            .selected_exile_remaining
+            .iter()
+            .flat_map(|remaining| remaining.iter().copied()),
+    );
     while let Some(object_id) = cursor
         .selected_exile_remaining
         .as_ref()
@@ -3950,7 +3980,7 @@ fn pay_selected_mana_ability_exile_cost(
             .as_mut()
             .expect("selected exile cursor was checked above")
             .remove(0);
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(object_id, Zone::Exile, pending.source_id),
             events,
@@ -4070,6 +4100,7 @@ fn pay_mana_ability_cost_component(
             zone,
             count: 1,
         } => {
+            refuse_deferred_spell_object(state, pending.source_id, "This source")?;
             let required_zone = zone.unwrap_or(Zone::Battlefield);
             let source = state.objects.get(&pending.source_id).ok_or_else(|| {
                 EngineError::InvalidAction("Source object not found for exile cost".to_string())
@@ -4122,11 +4153,7 @@ fn pay_mana_ability_cost_component(
             if matches!(cost.target, TargetFilter::SelfRef)
                 && cost.requirement == crate::types::ability::SacrificeRequirement::count(1) =>
         {
-            if deferred_spell_sacrifice_reserved(state, pending.source_id) {
-                return Err(EngineError::ActionNotAllowed(
-                    "This permanent is already committed to a spell sacrifice cost".to_string(),
-                ));
-            }
+            refuse_deferred_spell_object(state, pending.source_id, "This source")?;
             // CR 118.3: the general bar was evaluated by
             // object_cant_be_sacrificed_by; only the CantPayCost half runs here.
             if super::static_abilities::player_cant_pay_sacrifice_cost(
@@ -5026,9 +5053,9 @@ pub(crate) fn resume_settled_mana_frame(
     }
 }
 
-/// CR 602.2 + CR 733.1: continues a begun mana-ability activation none of whose costs is paid;
+/// CR 602.2 + CR 734.1: continues a begun mana-ability activation none of whose costs is paid;
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
-/// (CR 733.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
+/// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
@@ -5047,7 +5074,7 @@ pub(super) fn continue_mana_ability_activation(
     })
 }
 
-/// CR 401.5 + CR 733.1: retire the cancelled activation before resuming what
+/// CR 401.5 + CR 734.1: retire the cancelled activation before resuming what
 /// it was paying for. An enclosing activation on the same source keeps its look.
 pub(super) fn cancel_mana_ability_activation(
     state: &mut GameState,
@@ -5486,11 +5513,7 @@ fn continue_mana_ability_cost_payment_in_node(
     cost_event_start: usize,
 ) -> Result<WaitingFor, EngineError> {
     let ability_def = mana_ability_definition(state, &pending)?;
-    if cost_sacrifices_reserved_source(state, pending.source_id, &ability_def.cost) {
-        return Err(EngineError::ActionNotAllowed(
-            "This permanent is already committed to a spell sacrifice cost".to_string(),
-        ));
-    }
+    refuse_cost_consuming_reserved_source(state, pending.source_id, &ability_def.cost)?;
     // CR 118.11 + CR 616.1 + CR 602.2b: a counter leg's removal that waited on a
     // replacement choice is settled first: its measured count is this
     // activation's (a modified removal has still been paid), then the leg's
@@ -5720,15 +5743,11 @@ where
     J: Iterator<Item = ObjectId>,
     L: Iterator<Item = ObjectId>,
 {
-    if cost_sacrifices_reserved_source(state, source_id, cost) {
-        return Err(EngineError::ActionNotAllowed(
-            "This permanent is already committed to a spell sacrifice cost".to_string(),
-        ));
-    }
+    refuse_cost_consuming_reserved_source(state, source_id, cost)?;
     let granter = activated_ability_granting_object(state, source_id, ability_index);
 
     match cost {
-        Some(AbilityCost::Tap) => tap_source(state, source_id, events)?,
+        Some(AbilityCost::Tap) => tap_source(state, player, source_id, events)?,
         // CR 605.3a + CR 601.2h: Top-level mana sub-cost (e.g. hypothetical
         // `{R}: Add {G}{G}`). Composite costs route through the Composite arm.
         Some(AbilityCost::Mana { cost }) => {
@@ -5822,6 +5841,7 @@ where
                 ));
             }
             if self_scope.is_source_card() {
+                refuse_deferred_spell_object(state, source_id, "This source")?;
                 match crate::game::effects::discard::discard_as_cost(
                     state, source_id, player, events,
                 ) {
@@ -5856,11 +5876,7 @@ where
             if matches!(cost.target, TargetFilter::SelfRef)
                 && cost.requirement == crate::types::ability::SacrificeRequirement::count(1) =>
         {
-            if deferred_spell_sacrifice_reserved(state, source_id) {
-                return Err(EngineError::ActionNotAllowed(
-                    "This permanent is already committed to a spell sacrifice cost".to_string(),
-                ));
-            }
+            refuse_deferred_spell_object(state, source_id, "This source")?;
             // CR 118.3: the general bar was evaluated by
             // object_cant_be_sacrificed_by; only the CantPayCost half runs here.
             if super::static_abilities::player_cant_pay_sacrifice_cost(state, player, source_id)
@@ -6079,28 +6095,56 @@ enum ManaAbilityCostComponentProgress {
     },
 }
 
-fn cost_sacrifices_reserved_source(
+/// CR 118.10 + CR 601.2g-h: whether this mana ability's cost removes `source_id`
+/// from its current zone (sacrifice, return to hand, exile, discard), which
+/// would make any pending cast reservation on `source_id` unpayable at commit.
+fn cost_removes_self_from_zone(cost: &Option<AbilityCost>) -> bool {
+    cost_removes_self_from_battlefield(cost)
+        || cost_has_component(cost, |c| {
+            matches!(
+                c,
+                AbilityCost::Exile {
+                    filter: Some(TargetFilter::SelfRef),
+                    ..
+                }
+            ) || matches!(
+                c,
+                AbilityCost::Discard { self_scope, .. } if self_scope.is_source_card()
+            )
+        })
+}
+
+fn cost_consumes_reserved_source(
     state: &GameState,
     source_id: ObjectId,
     cost: &Option<AbilityCost>,
 ) -> bool {
-    (deferred_spell_sacrifice_reserved(state, source_id)
-        && cost.as_ref().is_some_and(ability_cost_sacrifices_source))
-        || (state
-            .pending_cast
-            .as_deref()
-            .is_some_and(|pending| pending.holds_replicate_tap_reservation(source_id))
-            && cost_removes_self_from_battlefield(cost))
+    source_consuming_reservation(state, source_id, cost).is_some()
 }
 
-fn ability_cost_sacrifices_source(cost: &AbilityCost) -> bool {
-    match cost {
-        AbilityCost::Sacrifice(cost) => {
-            matches!(cost.target, TargetFilter::SelfRef)
-                && cost.requirement == crate::types::ability::SacrificeRequirement::count(1)
-        }
-        AbilityCost::Composite { costs } => costs.iter().any(ability_cost_sacrifices_source),
-        _ => false,
+/// The pending spell's hold on `source_id` that this mana ability's cost would
+/// break by removing the source from its zone.
+fn source_consuming_reservation(
+    state: &GameState,
+    source_id: ObjectId,
+    cost: &Option<AbilityCost>,
+) -> Option<DeferredObjectReservation> {
+    deferred_spell_object_reservation(state, source_id)
+        .filter(|_| cost_removes_self_from_zone(cost))
+}
+
+/// CR 118.10 + CR 601.2g: refuse a mana ability whose cost would remove a
+/// source the pending spell holds.
+fn refuse_cost_consuming_reserved_source(
+    state: &GameState,
+    source_id: ObjectId,
+    cost: &Option<AbilityCost>,
+) -> Result<(), EngineError> {
+    match source_consuming_reservation(state, source_id, cost) {
+        Some(reservation) => Err(EngineError::ActionNotAllowed(
+            reservation.refusal("This source"),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -6185,12 +6229,18 @@ fn mill_for_mana_cost(
 /// resolution call from reaching the delegated payer. A refused component falls
 /// through to the cost payer's "Unsupported mana ability cost" error.
 ///
+/// An `EffectCost` that puts chosen cards into the library is excluded too: it
+/// needs the payer's choice, and CR 605.1a likewise disqualifies its ability.
+///
 /// The put-counter `EffectCost` stays admitted because Wall of Roots pays
 /// through it, but it does not yet meet that contract: a CR 616.1 replacement
 /// choice on its counter placement pauses without a `Cast` root.
 fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
     match cost {
-        AbilityCost::EffectCost { effect } => !matches!(effect.as_ref(), Effect::Draw { .. }),
+        AbilityCost::EffectCost { effect } => {
+            !matches!(effect.as_ref(), Effect::Draw { .. })
+                && cost.chosen_cards_to_library_cost().is_none()
+        }
         AbilityCost::Untap
         | AbilityCost::Exert
         | AbilityCost::PayEnergy { .. }
@@ -6329,6 +6379,7 @@ fn batch_eligible_siblings(
                 && obj.controller == player
                 && obj.abilities.iter().enumerate().any(|(index, ability)| {
                     ability == ability_def
+                        && !cost_consumes_reserved_source(state, id, &ability_def.cost)
                         && mana_ability_ready_without_simulation(
                             state,
                             player,
@@ -6870,6 +6921,7 @@ fn plan_counter_removals_for_mana_cost(
 /// Tap a permanent as part of paying a mana ability cost.
 fn tap_source(
     state: &mut GameState,
+    player: PlayerId,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -6884,7 +6936,7 @@ fn tap_source(
     }
     // CR 701.26a + CR 508.1f: route the {T} mana-ability tap through the single
     // authority so a "can't become tapped" source is refused.
-    crate::game::restrictions::tap_permanent_for_cost(state, source_id, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, player, source_id, events)?;
     Ok(())
 }
 
@@ -7015,7 +7067,7 @@ fn exile_cost_choice(
     }
     let cards = eligible_exile_cost_objects(state, player, source_id, granter, zone, filter, count)
         .into_iter()
-        .filter(|id| !deferred_spell_sacrifice_reserved(state, *id))
+        .filter(|id| !deferred_spell_object_reserved(state, *id))
         .collect();
     Some((count as usize, zone, cards))
 }
@@ -7085,12 +7137,12 @@ pub(crate) fn sacrifice_cost_choice(
     let count = sacrifice.requirement.fixed_count()?;
     let filter = &sacrifice.target;
     let granter = ability.granting_object;
-    // CR 118.10: a permanent committed to a pending spell sacrifice can't also
-    // pay this cost.
+    // CR 118.10: a permanent committed to a pending spell's deferred object
+    // cost can't also pay this cost.
     let permanents =
         super::casting::find_eligible_sacrifice_targets(state, player, source_id, granter, filter)
             .into_iter()
-            .filter(|id| !deferred_spell_sacrifice_reserved(state, *id))
+            .filter(|id| !deferred_spell_object_reserved(state, *id))
             .collect();
     Some((count as usize, permanents))
 }
@@ -7216,7 +7268,7 @@ fn tap_selected_creature_for_mana_cost(
 
     match direction {
         TapStateChange::Tap => {
-            crate::game::restrictions::tap_permanent_for_cost(state, chosen_id, events)?;
+            crate::game::restrictions::tap_permanent_for_cost(state, player, chosen_id, events)?;
         }
         TapStateChange::Untap => {
             crate::game::restrictions::untap_permanent_for_cost(state, chosen_id, events)?;
@@ -7243,6 +7295,9 @@ fn discard_selected_card_for_mana_cost(
             "Selected card is not eligible to discard for mana ability".to_string(),
         ));
     }
+    // CR 118.10: One payment cannot apply to both this mana ability cost
+    // and a pending spell's deferred object cost.
+    refuse_deferred_spell_object(state, chosen_id, "Selected card")?;
     if let Some(target_filter) = filter {
         if !matches_target_filter(
             state,
@@ -7281,6 +7336,9 @@ fn sacrifice_selected_permanent_for_mana_cost(
             "Selected permanent is not on the battlefield under your control".to_string(),
         ));
     }
+    // CR 118.10: One payment cannot apply to both this mana ability cost
+    // and a pending spell's deferred object cost.
+    refuse_deferred_spell_object(state, chosen_id, "Selected permanent")?;
     if !matches_target_filter(
         state,
         chosen_id,
@@ -7929,8 +7987,9 @@ mod tests {
     fn post_delivery_mana_cost_pause_preserves_its_live_prompt() {
         let mut state = GameState::new_two_player(42);
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,
@@ -8740,7 +8799,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 2 },
                 keep_on_top: QuantityExpr::Fixed { value: 1 },
             },
-            // CR 701.51b + CR 717.2: the Attraction deck is in the command zone.
+            // CR 701.51b + CR 718.2: the Attraction deck is in the command zone.
             Effect::OpenAttractions { count: 1 },
         ];
         for effect in benign {
@@ -8921,6 +8980,7 @@ mod tests {
             (
                 "CreateEmblem",
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![granting_static(draw_one())],
                     triggers: vec![],
                 },
@@ -12109,6 +12169,7 @@ mod tests {
                 origin: Default::default(),
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
+                completed_action: None,
             });
         state.pending_cast = Some(Box::new(pending));
 

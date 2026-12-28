@@ -13,7 +13,7 @@ use crate::game::engine;
 use crate::game::mana_abilities::is_mana_ability;
 use crate::game::mana_sources::object_mana_ability_penalty;
 use crate::game::players::{opponents, team_life_total};
-use crate::game::sba::player_has_cant_lose;
+use crate::game::sba::player_survives_zero_life;
 use crate::game::turn_control::authorized_submitter_for_player;
 use crate::game::x_funding::life_paid_for;
 use crate::types::ability::{
@@ -369,9 +369,10 @@ pub fn preview_commit_life_safety(
     // CR 104.4a: an opponent who loses at the same time can make the game a draw,
     // which can be worth taking.
     if after > 0
-        || player_has_cant_lose(&preview, payer)
+        || player_survives_zero_life(&preview, payer)
         || opponents(state, payer).into_iter().any(|opponent| {
-            team_life_total(&preview, opponent) <= 0 && !player_has_cant_lose(&preview, opponent)
+            team_life_total(&preview, opponent) <= 0
+                && !player_survives_zero_life(&preview, opponent)
         })
     {
         return CandidateLifeSafety::NotUnsafe;
@@ -388,7 +389,7 @@ pub fn preview_commit_life_safety(
 fn announced_life_cost(state: &GameState, payer: PlayerId, action: &GameAction) -> Option<i64> {
     match action {
         GameAction::CastSpell { object_id, .. } => spell_life_cost(state, payer, *object_id),
-        // CR 722.3c: the prepared permanent's linked copy is the spell being cast.
+        // CR 723.3c: the prepared permanent's linked copy is the spell being cast.
         GameAction::CastPreparedCopy { source } => spell_life_cost(
             state,
             payer,
@@ -815,6 +816,9 @@ mod tests {
         WaitingFor::DeclareAttackers {
             player,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

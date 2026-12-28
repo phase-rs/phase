@@ -1253,9 +1253,8 @@ fn node_acted_on(
         }
         Effect::ChangeZone { target, .. } => {
             let filter = targeting::resolve_tracked_set_sentinel(state, target.clone());
-            let ids = super::resolved_effect_object_ids(state, bound, &filter);
-            objects(crate::game::merge::expand_returned_merge_components(
-                state, bound, ids, &filter,
+            objects(super::change_zone::bound_move_members(
+                state, bound, &filter,
             ))
         }
         // CR 608.2b + CR 608.2c: "the owner of target permanent shuffles it into

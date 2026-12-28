@@ -574,6 +574,7 @@ function formatProtection(val: unknown): string {
   if (typeof val === "string") {
     if (val === "Multicolored") return "from multicolored";
     if (val === "ChosenColor") return "from chosen color";
+    if (val === "ChosenPlayer") return "from chosen player";
     if (val === "RingBearers") return "from Ring-bearers";
     return `from ${val.toLowerCase()}`;
   }

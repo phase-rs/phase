@@ -14,7 +14,7 @@
 //!
 //! The Saga uses its printed text; the Room uses the small raw-MTGJSON fixture,
 //! so no installed card database is required. Both lore counters come from the
-//! CR 714.3c turn-based action, and chapter I exiles the cards itself, so the
+//! CR 715.3c turn-based action, and chapter I exiles the cards itself, so the
 //! exile link is the production one.
 
 use engine::game::casting::spell_objects_available_to_cast;
@@ -118,7 +118,7 @@ Splice onto Arcane {1}{U} (As you cast an Arcane spell, you may reveal this card
 and pay its splice cost. If you do, add this card's effects to that spell.)";
 
 /// Park the game at the end of P0's turn, so the next two `advance_to_phase`
-/// calls reach P1's, then P0's, precombat main (CR 714.3c).
+/// calls reach P1's, then P0's, precombat main (CR 715.3c).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -169,6 +169,12 @@ fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
 
 /// Castable: "You gain 3 life." Uncastable while no spell is on the stack
 /// (CR 601.2c): "Counter target spell."
+/// Trinisphere, verbatim.
+const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less \
+than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any \
+color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to \
+cast instead.)";
+
 const GAIN_THREE: &str = "You gain 3 life.";
 const GAIN_ONE: &str = "You gain 1 life.";
 const COUNTERSPELL: &str = "Counter target spell.";
@@ -298,7 +304,7 @@ fn reach_chapter_two_on_with(
     let mut runner = scenario.build();
     seed_unlocked_warped_space(&mut runner);
 
-    // Chapter I: the CR 714.3c lore counter triggers it; it exiles one
+    // Chapter I: the CR 715.3c lore counter triggers it; it exiles one
     // instant or sorcery card from each graveyard.
     to_next_p0_precombat_main(&mut runner);
     assert_eq!(lore(&runner, saga), 1);
@@ -1599,7 +1605,7 @@ fn a_forwarded_linked_exile_pool_casts_at_most_one_card_without_lingering_permis
     }
 }
 
-/// CR 601.2f/h + CR 733.1: targeting Terror adds an unpayable life cost
+/// CR 601.2f/h + CR 734.1: targeting Terror adds an unpayable life cost
 /// after casualty was declared. Reversal settles the entire cast and chapter;
 /// with enough life, the same entry pays the imposed cost and both sacrifices.
 #[test]
@@ -1744,7 +1750,7 @@ fn legacy_pending_save(state: &engine::types::game_state::GameState) -> serde_js
     value
 }
 
-/// CR 733.1: life/discard paid in an earlier answer is restored when the cast
+/// CR 734.1: life/discard paid in an earlier answer is restored when the cast
 /// is canceled, including after save/restore. Deferred casualty stays unpaid.
 #[test]
 fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapter() {
@@ -1768,6 +1774,10 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 card,
                 WarpedSpace::Unspent,
                 |scenario| {
+                    // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's
+                    // {0} to {3}, so the locked total includes a mana payment
+                    // and the mana-ability window this cancellation needs opens.
+                    scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
                     scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                     scenario.add_land_to_hand(P0, "Plains");
                     scenario.add_land_to_hand(P0, "Island");
@@ -1777,7 +1787,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                         .from_oracle_text(GAIN_ONE);
                     let fodder = scenario.add_creature(P0, "Fodder", 3, 3).id();
                     let target = scenario.add_creature(P1, "Target", 3, 3).id();
-                    // Synthetic accepted mana grammar, for CR 733.1's library exception.
+                    // Synthetic accepted mana grammar, for CR 734.1's library exception.
                     let forest = if library_disclosure {
                         scenario
                             .add_land_from_oracle(
@@ -2399,7 +2409,7 @@ fn a_linked_kicker_cast_locks_its_floor_before_replacement_ordering_sacrifices()
     }
 }
 
-/// CR 733.1 + CR 800.4a: undo this spell's prior payment, while a different
+/// CR 734.1 + CR 800.4a: undo this spell's prior payment, while a different
 /// player's independent concession remains settled. Both survive serde restore.
 #[test]
 fn canceling_a_paid_cast_preserves_another_players_concession() {
@@ -2486,7 +2496,7 @@ fn canceling_a_paid_cast_preserves_another_players_concession() {
     }
 }
 
-/// CR 601.2g-h + CR 733.1: reserved casualty fodder cannot pay a second
+/// CR 601.2g-h + CR 734.1: reserved casualty fodder cannot pay a second
 /// sacrifice. A different Blood Vassal can legally pay its mana ability; cancel
 /// returns that payment and the earlier life payment, while completion keeps both.
 #[test]
@@ -2499,6 +2509,10 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
                 cost: ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 1 },
                 text: "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker." },
             WarpedSpace::Unspent, |scenario| {
+                // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's {0}
+                // to {3}, so the locked total includes a mana payment and the
+                // mana-ability window the Blood Vassal activation needs opens.
+                scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
                 scenario.add_land_to_hand(P0, "Forest");
                 scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                 let reserved = scenario.add_creature_from_oracle(P0, "Blood Vassal", 2, 2,
@@ -2639,7 +2653,7 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
     }
 }
 
-/// CR 118.9d + CR 733.1: synthetic no-mana-cost spell with one supported
+/// CR 118.9d + CR 734.1: synthetic no-mana-cost spell with one supported
 /// life cost. The printed Room supplies its sole alternative and Dovin supplies
 /// a mana increase, so the selecting input pays life and leaves payment open.
 #[test]
@@ -2785,7 +2799,7 @@ fn force_next_d6(runner: &mut GameRunner, face: u8) {
     state.rng = GameRng::seed_from_u64(seed);
 }
 
-/// CR 606.3 + CR 733.1: canceling a spell cannot give a planeswalker a
+/// CR 606.3 + CR 734.1: canceling a spell cannot give a planeswalker a
 /// second loyalty activation after its unrelated earlier ability resolved,
 /// and cannot take away Comet's two extra activations granted earlier.
 #[test]

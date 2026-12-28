@@ -18,6 +18,7 @@ import {
 } from "../../game/unTouch.ts";
 import { ArtCropCard, artCropNameFontSize } from "../card/ArtCropCard.tsx";
 import { CardImage } from "../card/CardImage.tsx";
+import { tileFaceOf } from "../card/useTileFace.ts";
 import { FULL_CARD_PT_INSET, PTBox } from "./PTBox.tsx";
 import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
@@ -33,6 +34,7 @@ import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
+import { useFacePhasing } from "../../animation/phasingCues.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -58,6 +60,7 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
 import { PermanentStatuses } from "./PermanentStatuses.tsx";
+import { PhasingDecoration } from "./PhasingDecoration.tsx";
 import {
   boardChoiceMaxSelection,
   buildBoardChoiceAction,
@@ -662,9 +665,13 @@ export const PermanentCard = memo(function PermanentCard({
   // A landing is owed at any speed above zero; the effects pacing slider does not decide it.
   const landingSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const tapped = obj?.tapped === true;
-  const restingRotate = tapped ? tapAngle : 0;
   const incarnation = obj?.incarnation;
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
+  const effectsEnabled = !reduceMotion && effectPace > 0;
+  const canAnimateTap = tapVisible && effectsEnabled;
+  // Only the individual face sweeps, never a counted stand-in.
+  const { isPhasedOut, phaseCue, showPhasedOpacity } = useFacePhasing(obj, effectsEnabled && !countBadge);
+  const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
   // Each surface consumes sequences independently; later batches do not erase
@@ -696,7 +703,7 @@ export const PermanentCard = memo(function PermanentCard({
   const [completedTapTurn, setCompletedTapTurn] = useState<number | null>(null);
   const [expiredTapFlash, setExpiredTapFlash] = useState<number | null>(null);
   const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
-  const tapEdgeEligible = !reduceMotion && effectPace > 0 && tapVisible && previousTap?.visible === true
+  const tapEdgeEligible = canAnimateTap && previousTap?.visible === true
     && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
     && previousTap.rewindCount === rewindCount;
 
@@ -845,7 +852,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const tapFlashActive = tapEdge?.tapped === tapped && tapVisible && !reduceMotion && effectPace > 0;
+  const tapFlashActive = canAnimateTap && tapEdge?.tapped === tapped;
   const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
   const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
   // Keep the last declarative target while the imperative edge owns rotation.
@@ -959,10 +966,17 @@ export const PermanentCard = memo(function PermanentCard({
 
   const landingSeq = useGameStore((s) => s.lastCommittedSeq);
   useLayoutEffect(() => {
-    if (cardRef.current && landingSpeed > 0) {
-      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    const card = cardRef.current;
+    if (!card || !(landingSpeed > 0)) return;
+    // AttachLayer gets first refusal in its layout effect later in this commit.
+    if (isAttachment) {
+      queueMicrotask(() => {
+        if (cardRef.current === card) takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
+      });
+    } else {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
     }
-  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed, isAttachment]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -1099,14 +1113,6 @@ export const PermanentCard = memo(function PermanentCard({
       "ring-2 ring-white shadow-[0_0_8px_2px_rgba(255,255,255,0.6)]";
   }
 
-  // CR 702.26: Per-permanent phasing — phased-out permanents stay on the
-  // battlefield but are treated as though they don't exist (CR 702.26d). We
-  // surface this with the same sky-blue "ethereal plane" tint used for
-  // player-area phasing (PlayerArea.tsx), plus a mild opacity drop so the
-  // card stays readable. Player-area phasing is rendered separately on
-  // PlayerArea; both can be active independently.
-  const isPhasedOut = obj.phase_status?.status === "PhasedOut";
-
   // CR 707.2: A token-copy of a real card (Twinflame, Helm of the Host, or a
   // debug `CreateTokenCopy`) is `is_token` yet keeps `display_source = "Card"`,
   // so it renders pixel-identical to the printed permanent. Generic tokens
@@ -1131,7 +1137,7 @@ export const PermanentCard = memo(function PermanentCard({
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
   // sky-blue tint reads as "ethereal" rather than overpowering the art.
-  const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
+  const tapOpacity = showPhasedOpacity ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;
@@ -1324,7 +1330,9 @@ export const PermanentCard = memo(function PermanentCard({
       }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
       // Reduced motion has no layout projection, so a newly arrived permanent paints at full size.
-      layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
+      // A melded permanent is another card than the one whose id it keeps: its tile stands in its place at once,
+      // open to clicks there, rather than glide over from that card's.
+      layoutId={reduceMotion ? undefined : `permanent-${objectId}${obj.merge_kind === "Meld" ? "-meld" : ""}`}
       // The class keeps the veil: a shared-layout projection resets an inline
       // visibility, and a landing veils the card just after it mounts.
       className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
@@ -1374,6 +1382,7 @@ export const PermanentCard = memo(function PermanentCard({
       {isManaPaymentPreviewSource && (
         <div
           aria-hidden
+          data-live-mark=""
           className="pointer-events-none absolute inset-0 z-[70] rounded-lg outline outline-2 outline-orange-400 shadow-[0_0_12px_3px_rgba(251,146,60,0.55)]"
         />
       )}
@@ -1399,6 +1408,10 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
+              // There is no remaining inline space at left:100%. An auto
+              // width lets the image's max-width:100% shrink a full-card
+              // attachment to its borders. Give it the row's face width.
+              width: useArtCrop ? undefined : "var(--card-w)",
               transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
@@ -1416,6 +1429,7 @@ export const PermanentCard = memo(function PermanentCard({
       {hiddenAttachmentCount > 0 && (
         <button
           type="button"
+          data-live-mark=""
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
           className="game-deco-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
@@ -1438,6 +1452,7 @@ export const PermanentCard = memo(function PermanentCard({
       ))}
       {hiddenExileCount > 0 && (
         <div
+          data-live-mark=""
           className="game-deco-chrome pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
           // The badge's own zoom (game-deco-chrome) scales this offset with it.
           style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
@@ -1451,29 +1466,15 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
-          {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
-              matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
-          {isPhasedOut && (
-            <div
-              data-phased-out="true"
-              className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
-            />
-          )}
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} keepsFace />
+          <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           <BlockedAbilitiesBadge obj={obj} />
         </div>
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
-            {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
-                matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
-            {isPhasedOut && (
-              <div
-                data-phased-out="true"
-                className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
-              />
-            )}
+            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           </div>
 
           {/* P/T box for creatures */}
@@ -1511,6 +1512,7 @@ export const PermanentCard = memo(function PermanentCard({
               at a glance. */}
           {isUnderAttack && (
             <div
+              data-live-mark=""
               className={`absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow${countedCorner ? " tabular-nums" : ""}`}
               style={{
                 zoom: "var(--screen-scale)",
@@ -1531,7 +1533,7 @@ export const PermanentCard = memo(function PermanentCard({
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
-              // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+              // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
               // counter unboundedly — render ∞ instead of the (still-finite) real count.
               const unbounded = isUnbounded(row);
               return (
@@ -1616,6 +1618,7 @@ export const PermanentCard = memo(function PermanentCard({
         <div
           aria-hidden
           data-pile-ring=""
+          data-live-mark=""
           className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${pileRingClass}`}
         />
       )}
@@ -1624,12 +1627,14 @@ export const PermanentCard = memo(function PermanentCard({
         <div
           aria-hidden
           data-card-affordance-highlight="true"
+          data-live-mark=""
           className={`pointer-events-none absolute inset-0 z-30 ${highlightRadiusClass} ${glowClass}`}
         />
       )}
 
       {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
         <div
+          data-live-mark=""
           data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
           className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
         >
@@ -1646,6 +1651,7 @@ export const PermanentCard = memo(function PermanentCard({
         // but-unselected cards get the same opaque label, so the current
         // selection is unambiguous and the badge reads as a toggle.
         <div
+          data-live-mark=""
           style={{ zoom: "var(--screen-scale)" }}
           className={`pointer-events-none absolute ${isUnderAttack ? "right-1 top-7" : "right-1 top-1"} z-40 rounded ${boardChoiceBadgeClass(boardChoice.intent)} px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal shadow-[0_1px_4px_rgba(0,0,0,0.75)] ${isSelectedForBoardChoice ? "ring-1 ring-white/90" : "ring-1 ring-black/70"}`}
         >
@@ -1679,6 +1685,7 @@ export const PermanentCard = memo(function PermanentCard({
       {isDebugHighlighted && (
         <div
           aria-hidden
+          data-live-mark=""
           className="pointer-events-none absolute inset-[-4px] z-40 rounded-xl ring-4 ring-fuchsia-400 shadow-[0_0_22px_6px_rgba(232,121,249,0.7),inset_0_0_18px_4px_rgba(232,121,249,0.45)] animate-pulse"
         />
       )}
@@ -1719,6 +1726,7 @@ export const PermanentCard = memo(function PermanentCard({
       {attachmentFanCardCount > 0 && attachmentsExpanded && (
         <button
           type="button"
+          data-live-mark=""
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
           className="absolute z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{

@@ -6,7 +6,8 @@
     "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
   },
   "animation": {
-    "hiddenCard": "未公开的牌"
+    "hiddenCard": "未公开的牌",
+    "regenerated": "重生"
   },
   "priorZoneChoices": {
     "heading": "先前的选择",
@@ -628,6 +629,8 @@
       "subtitleUpTo_other": "至多选择{{count}}张牌置于{{destination}}",
       "subtitleManaValueUpTo_one": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
       "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
+      "subtitleMatchUpTo_one": "至多选择{{count}}张牌，每项所列描述各一张",
+      "subtitleMatchUpTo_other": "至多选择{{count}}张牌，每项所列描述各一张",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
       "titleGraveyardOrder": "排列将进入你坟墓场的牌",
@@ -861,9 +864,12 @@
       "title": "选择目标"
     },
     "outsideGame": {
+      "subtitleDifferentNames": "选择{{count}}张不同牌名的牌",
       "subtitleExact": "选择{{count}}张",
       "subtitleUpTo": "至多选择{{count}}张",
-      "title": "从备牌中选择"
+      "subtitleUpToDifferentNames": "至多选择{{count}}张不同牌名的牌",
+      "title": "从备牌中选择",
+      "titleRevealed": "从展示的牌中选择"
     },
     "pair": {
       "subtitle": "与你操控的一个未搭档的生物组搭档",
@@ -915,8 +921,8 @@
     },
     "revealUntilBottom": {
       "hint": "拖动以重新排序 · 第1位将位于此牌堆顶部",
-      "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
-      "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
+      "subtitle_one": "将{{count}}张牌置于你的牌库底",
+      "subtitle_other": "将{{count}}张牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
     },
     "libraryArrangement": {
@@ -1326,6 +1332,10 @@
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
+    "shortenExplain": "如果你缩短循环，你指定的位置将成为新的终点。若捷径在该处结束，你必须做出与提议不同的游戏选择；现在无需决定是什么选择。",
+    "watchSubtitle": "{{proposer}} 提议了循环捷径。正在等待 {{responder}} 接受或缩短。",
+    "shortenedBy": "已由 {{player}} 缩短。",
+    "inFlight": "正在更新游戏…",
     "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",
@@ -2315,6 +2325,62 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "choose": "选择费用",
+    "cast": {
+      "mana": "使用法术力费用",
+      "decline": "拒绝此费用",
+      "base": "使用{{cost}}费用",
+      "waive": "不支付法术力费用施放",
+      "other": "使用替代性费用",
+      "energy": "支付{{amount}}点能量",
+      "evidence": "搜证{{amount}}",
+      "life_one": "支付{{count}}点生命",
+      "life_few": "支付{{count}}点生命",
+      "life_many": "支付{{count}}点生命",
+      "life_other": "支付{{count}}点生命",
+      "color": {
+        "one": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        },
+        "two": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        }
+      },
+      "you": {
+        "title": "你要如何施放{{spell}}？",
+        "one": "从你的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "two": "从你的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌"
+      },
+      "player": {
+        "title": "{{player}}要如何施放{{spell}}？",
+        "one": "从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "two": "从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌"
+      }
+    },
     "offspring": {
       "question": "支付繁衍费用{{cost}}？",
       "pay": "支付繁衍费用",
@@ -2430,6 +2496,60 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "payDrawQuestion_one": "支付{{cost}}来抓一张牌？",
+    "payDrawQuestion_few": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawQuestion_many": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawQuestion_other": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_one": "让{{player}}支付{{cost}}来抓一张牌？",
+    "payDrawPlayerQuestion_few": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_many": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_other": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDraw_one": "支付{{cost}}来抓一张牌",
+    "payDraw_few": "支付{{cost}}来抓{{count}}张牌",
+    "payDraw_many": "支付{{cost}}来抓{{count}}张牌",
+    "payDraw_other": "支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_one": "让{{player}}支付{{cost}}来抓一张牌",
+    "payDrawPlayer_few": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_many": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_other": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payGainQuestion_one": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_few": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_many": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_other": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_one": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_few": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_many": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_other": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGain_one": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_few": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_many": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_other": "支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_one": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_few": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_many": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_other": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payUntapQuestion": "支付{{cost}}来重置{{source}}？",
+    "payUntapPlayerQuestion": "让{{player}}支付{{cost}}来重置{{source}}？",
+    "payUntap": "支付{{cost}}来重置{{source}}",
+    "payUntapPlayer": "让{{player}}支付{{cost}}来重置{{source}}",
+    "payTransformQuestion": "支付{{cost}}来转化{{source}}？",
+    "payTransformPlayerQuestion": "让{{player}}支付{{cost}}来转化{{source}}？",
+    "payTransform": "支付{{cost}}来转化{{source}}",
+    "payTransformPlayer": "让{{player}}支付{{cost}}来转化{{source}}",
+    "createTreasure_one": "派出一个珍宝衍生物",
+    "createTreasure_few": "派出{{count}}个珍宝衍生物",
+    "createTreasure_many": "派出{{count}}个珍宝衍生物",
+    "createTreasure_other": "派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_one": "让{{player}}派出一个珍宝衍生物",
+    "letCreateTreasure_few": "让{{player}}派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_many": "让{{player}}派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_other": "让{{player}}派出{{count}}个珍宝衍生物",
+    "payQuestion": "支付{{cost}}？",
+    "payPlayerQuestion": "让{{player}}支付{{cost}}？",
+    "pay": "支付{{cost}}",
+    "dontPay": "不支付",
+    "payPlayer": "让{{player}}支付{{cost}}",
+    "declinePlayer": "让{{player}}拒绝",
     "step": {
       "lookAtTop_one": "检视牌库顶的{{count}}张牌",
       "lookAtTop_few": "检视牌库顶的{{count}}张牌",
@@ -2490,6 +2610,7 @@
     "fromCubeBoosterPack": "来自 Cube 补充包",
     "fromExile": "来自放逐区",
     "fromCompanion": "来自伙伴",
+    "fromBasicLandSupply": "来自基本地供应",
     "fromSideboard": "来自备牌"
   },
   "markers": {
@@ -2863,9 +2984,12 @@
   },
   "retargetChoice": {
     "badgeNewTarget": "新目标",
+    "badgeReplaced": "改为{{target}}",
     "confirm": "确认",
     "keep": "保留",
+    "positionLabel": "目标{{index}}",
     "scopeMulti": "为该咒语选择新目标",
+    "scopeNamed": "选择一个目标改为{{target}}",
     "scopeSingle": "为该咒语选择新目标",
     "slotLabel": "目标{{index}}：{{current}} → {{chosen}}",
     "subtitle": "{{scope}}。当前：{{current}}",

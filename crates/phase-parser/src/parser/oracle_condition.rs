@@ -284,7 +284,7 @@ fn static_condition_to_restriction_condition(
         // "it's not your turn".
         StaticCondition::DuringYourTurn => Some(ParsedCondition::IsYourTurn),
         // CR 102.3 + CR 805.4a: keep the opponent relation distinct from
-        // `Not(IsYourTurn)`, which would incorrectly include a teammate's turn.
+        // `Not(IsYourTurn)`, which also holds on a turn with no active player (CR 800.4j).
         StaticCondition::DuringOpponentsTurn => Some(ParsedCondition::IsOpponentsTurn),
         // CR 903.3 / CR 903.3d: both commander-control phrasings mirror directly onto
         // the `ParsedCondition` variant carrying the same `CommanderOwnership` axis.
@@ -310,7 +310,7 @@ fn static_condition_to_restriction_condition(
         }),
         // Player-state leaves with an exact restriction evaluator.
         StaticCondition::HasCityBlessing => Some(ParsedCondition::HasCityBlessing),
-        // CR 725.1 + CR 109.5: "if you're the monarch" reads the activating
+        // CR 726.1 + CR 109.5: "if you're the monarch" reads the activating
         // player's designation. Crown of Gondor's equip discount uses this
         // condition in an activation instruction (CR 602.1b) applied during
         // total cost determination (CR 602.2b + CR 601.2f). Only the
@@ -449,6 +449,7 @@ fn static_condition_to_restriction_condition(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1 (#5692): "as long as the top card of your library is a <filter>"
         // (Vampire Nocturnus, Conspicuous Snoop). Another filter-carrying condition with

@@ -60,6 +60,7 @@ fn filtered_dig_runner() -> (engine::game::scenario::GameRunner, Vec<ObjectId>) 
         prior_kept: vec![],
         constraint: None,
         explore_completion: None,
+        entry_withheld: None,
     };
     (runner, looked_at)
 }

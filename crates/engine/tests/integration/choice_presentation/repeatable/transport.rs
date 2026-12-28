@@ -28,12 +28,18 @@ use std::sync::Arc;
 pub trait Transport {
     fn install(&mut self, state: GameState);
     fn state(&self) -> GameState;
+    // Local runners have no connection lifecycle.
+    fn reconnect(&mut self, _seat: PlayerId) {}
     fn act(&mut self, actor: PlayerId, action: GameAction) -> bool;
     fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool;
     fn view(&self, state: &GameState, seat: PlayerId) -> Value;
 }
 
-fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> InteractionSubmission {
+pub(crate) fn exact_choice(
+    state: &GameState,
+    seat: PlayerId,
+    expected: &GameAction,
+) -> InteractionSubmission {
     let filtered = filter_state_for_viewer(state, seat);
     let interaction = derive_viewer_interaction(state, &filtered, seat);
     let offer = &interaction.opportunities[0];
@@ -57,7 +63,58 @@ fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> Int
         .unwrap()
 }
 
+fn control_next_turn(r: &mut engine::game::scenario::GameRunner, slaver: ObjectId) {
+    r.act(GameAction::PassPriority).unwrap();
+    r.activate(slaver, 0)
+        .target_player(P0)
+        .pay_with(&[slaver])
+        .resolve();
+    for _ in 0..200 {
+        if r.state().turn_decision_controller == Some(P1)
+            && r.state().active_player == P0
+            && r.state().phase == Phase::PreCombatMain
+        {
+            break;
+        }
+        let action = match r.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            _ => panic!("{}", r.waiting_for_kind()),
+        };
+        r.act(action).unwrap();
+    }
+    assert_eq!(r.state().turn_decision_controller, Some(P1));
+    assert_eq!(
+        (r.state().active_player, r.state().phase),
+        (P0, Phase::PreCombatMain)
+    );
+}
+
+pub mod boards {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/resolution_payment/boards.rs"
+    ));
+}
+pub mod elections {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/casting_cost/transport.rs"
+    ));
+}
+mod resolution {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/resolution_payment/transport.rs"
+    ));
+}
+
 pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
+    resolution::check(t, db);
+    elections::check(t, db);
     for (name, origin, color, budget, hidden, depth) in [
         (
             "Crossover Collaboration",
@@ -272,29 +329,7 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
             bind_interaction_authority(r.state_mut(), InteractionSessionId("repeat".into()))
                 .unwrap();
             if let Some(slaver) = slaver {
-                r.act(GameAction::PassPriority).unwrap();
-                r.activate(slaver, 0)
-                    .target_player(P0)
-                    .pay_with(&[slaver])
-                    .resolve();
-                for _ in 0..200 {
-                    if r.state().turn_decision_controller == Some(P1)
-                        && r.state().active_player == P0
-                        && r.state().phase == Phase::PreCombatMain
-                    {
-                        break;
-                    }
-                    let action = match r.state().waiting_for {
-                        WaitingFor::Priority { .. } => GameAction::PassPriority,
-                        WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
-                            attacks: vec![],
-                            bands: vec![],
-                        },
-                        _ => panic!("{}", r.waiting_for_kind()),
-                    };
-                    r.act(action).unwrap();
-                }
-                assert_eq!(r.state().turn_decision_controller, Some(P1));
+                control_next_turn(&mut r, slaver);
             }
             if let Some(g) = gonti {
                 r.act(GameAction::CastSpell {

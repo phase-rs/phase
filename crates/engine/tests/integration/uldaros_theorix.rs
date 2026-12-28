@@ -2894,7 +2894,7 @@ fn uldaros_theorix_rejects_mind_grind_free_copy_and_casts_sibling() {
     }
 }
 
-/// Row F2-1 (CR 715.2b + CR 715.3 + CR 715.3a + CR 715.3d + CR 704.5e):
+/// Row F2-1 (CR 716.2b + CR 716.3 + CR 716.3a + CR 716.3d + CR 704.5e):
 /// With `Beanstalk Giant // Fertile Footsteps` (7 // 3) + `Divination` (3) +
 /// `Hedron Archive` (4) in graveyard under Uldaros (budget <= 6):
 /// - Over-budget `[beanstalk, hedron_archive]` (3 + 4 = 7 > 6) is rejected.
@@ -3078,7 +3078,7 @@ fn uldaros_theorix_casts_fertile_footsteps_for_three_and_refuses_giant() {
     );
 }
 
-/// Row F2-2 (CR 715.3 + CR 715.3a + CR 715.3d + CR 704.5e + CR 733.1):
+/// Row F2-2 (CR 716.3 + CR 716.3a + CR 716.3d + CR 704.5e + CR 734.1):
 /// With `Bonecrusher Giant // Stomp` (3 // 2) under Uldaros (budget <= 6):
 /// - Both faces fit <= 6, so `WaitingFor::ModalFaceChoice` opens with BOTH
 ///   `ChooseModalFace { back_face: false }` and `ChooseModalFace { back_face: true }` legal.
@@ -3297,7 +3297,7 @@ fn uldaros_theorix_offers_both_bonecrusher_giant_and_stomp() {
     }
 }
 
-/// Row F3-1 integration (CR 205.2a + CR 712.11 + CR 608.2d):
+/// Row F3-1 integration (CR 205.2a + CR 712.8 + CR 608.2d):
 /// Exact 8-card high-MV Uldaros board covering all 8 nonland card types
 /// (`Colossus of Akros`, `Invasion of Fiora // Marchesa, Resolute Monarch`,
 /// `Ghalta, Primal Hunger`, `One with the Multiverse`, `Magma Opus`,

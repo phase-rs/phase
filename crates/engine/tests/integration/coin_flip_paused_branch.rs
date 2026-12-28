@@ -1020,9 +1020,8 @@ fn a_run_goes_on_when_another_player_leaves_at_their_own_discard() {
 }
 
 /// CR 800.4a + CR 614.12a: Mirror March copies Metallic Mimic twice, and P0 concedes while
-/// the first copy asks for its creature type. The second copy, the rest of the trigger and
-/// the run go with P0. (The copy that asked still enters; so does any token paused there,
-/// with or without coins.)
+/// the first copy asks for its creature type. That copy never entered; it, the second copy,
+/// the rest of the trigger and the run go with P0.
 #[test]
 fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
     let db = shared_card_db().expect("printed integration card database");
@@ -1072,7 +1071,7 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
         state.resolution_stack
     );
     assert!(state.resolving_stack_entry.is_none());
-    assert!(tokens(&runner, "Metallic Mimic") <= 1, "no second copy");
+    assert_eq!(tokens(&runner, "Metallic Mimic"), 0, "no copy enters");
     for _ in 0..4 {
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0)
@@ -1086,8 +1085,6 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
 enum AbundancePrompt {
     UseIt,
     LandOrNonland,
-    /// Land was chosen and the reveal is still owed: the engine gives P1 priority here.
-    RevealOwed,
     /// "Put all other cards revealed this way on the bottom of your library in any order."
     BottomOrder,
 }
@@ -1116,41 +1113,16 @@ fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> V
             runner.state().waiting_for
         );
     }
-    if matches!(
-        prompt,
-        AbundancePrompt::RevealOwed | AbundancePrompt::BottomOrder
-    ) {
+    if prompt == AbundancePrompt::BottomOrder {
         runner
             .act(GameAction::ChooseOption {
                 choice: "Land".to_string(),
             })
             .expect("P1 may choose land");
     }
-    if prompt == AbundancePrompt::RevealOwed {
-        assert!(
-            matches!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { player: P1 }
-            ) && !runner.state().resolution_stack.is_empty(),
-            "reach guard: the reveal is owed: {:?}",
-            runner.state().waiting_for
-        );
-    }
     if prompt == AbundancePrompt::BottomOrder {
-        // The next draw of the same instruction asks before the first one's reveal.
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { player: P1, .. }
-        ) {
-            runner
-                .act(GameAction::ChooseReplacement { index: 1 })
-                .expect("P1 may draw the second card as usual");
-        }
-        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            runner
-                .act(GameAction::PassPriority)
-                .expect("P1 goes on to the reveal");
-        }
+        // CR 614.11a + CR 117.2e: the reveal follows the choice, with no draw or
+        // priority in between.
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1245,7 +1217,6 @@ fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
-        AbundancePrompt::RevealOwed,
         AbundancePrompt::BottomOrder,
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
@@ -1325,7 +1296,7 @@ fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
-        AbundancePrompt::RevealOwed,
+        AbundancePrompt::BottomOrder,
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
             |scenario| {
@@ -1350,6 +1321,102 @@ fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
             Zone::Graveyard,
             "{prompt:?}"
         );
+    }
+}
+
+/// CR 614.11a: P0 draws the first card of Divination and uses Abundance on the second, and
+/// the game is saved at the land-or-nonland choice. A version-31 save has the reveal beneath
+/// the draw and no record of the interrupted draw. It loads and finishes with both cards, as
+/// a current save does.
+#[test]
+fn a_version_31_save_inside_a_replaced_draw_finishes() {
+    let db = shared_card_db().expect("printed integration card database");
+    for legacy in [false, true] {
+        let mut scenario = three_players();
+        for card in ["Forest", "Grizzly Bears", "Hill Giant"] {
+            scenario.add_real_card(P0, card, Zone::Library, db);
+        }
+        scenario.add_real_card(P0, "Abundance", Zone::Battlefield, db);
+        add_mana(&mut scenario, P0, &[ManaType::Blue], 3);
+        let spell = scenario.add_real_card(P0, "Divination", Zone::Hand, db);
+        let mut runner = scenario.build();
+        drop(runner.cast(spell).commit());
+        pass_to_prompt(&mut runner);
+        for index in [1, 0] {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .expect("P0 draws the first card and uses Abundance on the second");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+
+        runner.state_mut().capture_rng_word_pos();
+        let mut wire =
+            serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone()))
+                .expect("the paused draw serializes");
+        let frames = wire["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("the wire lists its frames");
+        let kinds: Vec<_> = frames.iter().map(|frame| frame["type"].clone()).collect();
+        assert_eq!(
+            kinds,
+            ["PostReplacement", "MultiDraw", "AbilityContinuation"]
+        );
+        let recorded = frames[0]["data"]["drains"][0]
+            .as_object_mut()
+            .expect("the resident continuation")
+            .remove("interrupted_draw");
+        let recorded = recorded.expect("a current save records the interrupted draw");
+        if legacy {
+            frames.rotate_right(1);
+            wire["resolution_state_version"] = 31.into();
+        } else {
+            frames[0]["data"]["drains"][0]["interrupted_draw"] = recorded;
+        }
+        let restored: ResolutionStateWire =
+            serde_json::from_value(wire).expect("the paused draw restores");
+        *runner.state_mut() = restored.into_game_state();
+        runner.state_mut().rehydrate_rng();
+
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Land".to_string(),
+            })
+            .expect("P0 may choose land");
+        // The earlier writer's order leaves priority before the owed reveal.
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+        let cards = match &runner.state().waiting_for {
+            WaitingFor::RevealUntilBottomOrder {
+                player: P0, cards, ..
+            } => cards.clone(),
+            other => panic!("legacy {legacy}: expected the bottom order, got {other:?}"),
+        };
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("P0 orders the other revealed cards");
+
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "legacy {legacy}: {:?}",
+            state.waiting_for
+        );
+        assert!(state.resolution_stack.is_empty() && state.stack.is_empty());
+        let hand: Vec<_> = state.players[0]
+            .hand
+            .iter()
+            .map(|card| state.objects[card].name.as_str())
+            .collect();
+        assert_eq!(hand, ["Card 3", "Forest"], "legacy {legacy}");
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
     }
 }
 
@@ -1378,7 +1445,11 @@ fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
             "reach guard: Abundance asks P0"
         );
         assert!(
-            runner.state().active_draw_sequence().is_some(),
+            runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| matches!(frame, ResolutionFrame::MultiDraw(_))),
             "reach guard: P1's draw is in flight"
         );
         reload(&mut runner);

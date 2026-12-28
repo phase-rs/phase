@@ -1,5 +1,6 @@
 import { motion, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -12,11 +13,12 @@ import {
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
+import { isAnswerPending } from "../../game/answerPending.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { pressesOverHelp } from "../help/helpPresses.ts";
-import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
+import { useOptionalDialogPeek, PromptDialogCtx } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 import { PEEK_OPTION_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
 
@@ -170,6 +172,7 @@ export function DialogShell({
   // equals its target as nothing to animate) - losing the slide-in.
   const dragX = useMotionValue(0);
   const dragY = useMotionValue(0);
+  const isPrompt = useContext(PromptDialogCtx);
   const wasPresentRef = useRef(isPresent);
   useLayoutEffect(() => {
     if (isPresent && wasPresentRef.current === false) {
@@ -193,14 +196,14 @@ export function DialogShell({
     // answering Escape for a prompt the player can no longer see or reach.
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
-      // A press made over the Help sheet is the sheet's, and an auto-repeat of a
-      // held press belongs to whatever took the press.
-      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e)) return;
+      // A press made over the Help sheet is the sheet's, an auto-repeat of a held
+      // press belongs to whatever took the press, and an answered prompt takes none.
+      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e) || (isPrompt && isAnswerPending())) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, isPresent]);
+  }, [onClose, isPresent, isPrompt]);
 
   // While peeked the focus scope is off, so when the chooser goes away with the
   // Restore tab focused, nothing returns focus and it falls to the page. Every

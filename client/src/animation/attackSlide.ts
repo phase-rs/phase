@@ -2,6 +2,8 @@ import type { Easing } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
 import { PERMANENT_SPRING, springPeakMultiplier } from "../components/board/permanentSpring.ts";
+import { SCROLLPORT } from "../components/board/useTiltClearance.ts";
+import { scrollportRect } from "../utils/visibleRect.ts";
 import { sampleLunge } from "./attackLunge.ts";
 import type { CardLunge, LungeIntent } from "./attackLungeLedger.ts";
 
@@ -130,7 +132,8 @@ export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turned
 
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
- * it leaves its own area, whose edge on that side is the line between the seats.
+ * it leaves its own area, whose edge on that side is the line between the seats,
+ * or the row it is in where that scrolls and cuts it off sooner.
  * No room is reserved for the step, so rows keep their card size and the step
  * shortens instead. `turnedDeg` is the angle the card rests at while attacking: the card's
  * layout box is measured and turned here, so a tap still in flight changes
@@ -156,6 +159,12 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   // The attacker stays on its own side of the table: its area's edge in the direction of the step is the line between the seats.
   const edge = own.getBoundingClientRect();
   let room = direction > 0 ? edge.bottom - front : front - edge.top;
+  // A scrolling row or pile grid cuts the card off sooner than its seat's edge.
+  const scroller = card.closest(SCROLLPORT);
+  if (scroller) {
+    const scrollBox = scrollportRect(scroller);
+    room = Math.min(room, direction > 0 ? scrollBox.bottom - front : front - scrollBox.top);
+  }
   // No other card of the seat is stepped over either: a card in a line in front of this one (the next line of a wrapped row or an open
   // pile; its centre more than half this card's height ahead) with any horizontal overlap ends the room where its painted box begins,
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does

@@ -595,7 +595,7 @@ describe("groupByName", () => {
   });
 
   // DESIGN STEP 4 (∞-pile): groupByName marks a group isUnboundedPile iff EVERY
-  // member is in the engine-authored pile set (CR 732.2a).
+  // member is in the engine-authored pile set (CR 733.2a).
   it("marks a group isUnboundedPile only when all members are in the pile set", () => {
     const tappedFodder = [
       makeGameObject({
@@ -641,7 +641,7 @@ describe("groupByName", () => {
     expect(groupByName(tappedFodder, undefined, new Set(), undefined, false)[0].isUnboundedPile).toBe(false);
   });
 
-  // CR 122.1 + CR 732.2a: the group identity keys on the engine's RENDERED counter rows, so a
+  // CR 122.1 + CR 733.2a: the group identity keys on the engine's RENDERED counter rows, so a
   // collapsed group's representative can never speak for a member that renders differently. This
   // is the live `GroupedPermanent` representative bug — the collapsed branch subscribes the
   // counter projection for `ids[0]` alone.
@@ -683,6 +683,22 @@ describe("groupByName", () => {
       makeGameObject({ id: 2, name: "Pentad Prism", counters: {} }),
     ];
     expect(groupByName(zeroVsAbsent, undefined, undefined, {}, false)).toHaveLength(1);
+  });
+
+  it("separates phased-out copies from phased-in ones, but not by the phase-out cause", () => {
+    const objects = [
+      makeGameObject({ id: 1, name: "Grizzly Bears" }),
+      makeGameObject({ id: 2, name: "Grizzly Bears", phase_status: { status: "PhasedIn" } }),
+      makeGameObject({ id: 3, name: "Grizzly Bears", phase_status: { status: "PhasedOut", cause: "Directly" } }),
+      makeGameObject({ id: 4, name: "Grizzly Bears", phase_status: { status: "PhasedOut", cause: "Indirectly" } }),
+    ];
+
+    const groups = groupByName(objects, undefined, undefined, undefined, false);
+
+    // Absent and PhasedIn look the same; both PhasedOut causes look the same; the two looks split.
+    expect(groups).toHaveLength(2);
+    expect(groups.find((g) => g.count === 2)?.ids).toEqual([1, 2]);
+    expect(groups.find((g) => g.ids.includes(3))?.ids).toEqual([3, 4]);
   });
 });
 

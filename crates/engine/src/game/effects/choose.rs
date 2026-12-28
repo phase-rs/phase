@@ -1,6 +1,7 @@
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
+use crate::game::game_object::LinkedColor;
 use crate::game::players;
 use crate::types::ability::{
     ChoiceType, ChoiceValue, ChosenAttribute, ChosenSubtypeKind, Effect, EffectError, EffectKind,
@@ -10,6 +11,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, NamedChoiceSource, NamedChoiceSourceBinding, TriggerSourceContext, WaitingFor,
 };
+use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaColor;
 use crate::types::player::PlayerId;
 
@@ -350,6 +352,31 @@ pub(crate) fn resolve_random_in_chain(
     true
 }
 
+/// CR 607.2d + CR 707.6: record the color answered for an object that is still
+/// entering, with the ability set that asked. A permanent that has entered keeps
+/// its record: a later choice answers another ability.
+fn record_linked_entry_color(state: &mut GameState, id: ObjectId, color: ManaColor) {
+    // A token entering as a copy (an embalmed Vizier of Many Faces) is asked
+    // while its entry is held only by `pending_token_battlefield_entry`.
+    let entering = crate::game::engine_replacement::entrant_has_not_entered(state, id)
+        || state
+            .pending_token_battlefield_entry
+            .as_ref()
+            .is_some_and(|pending| pending.object_id == id);
+    if !entering {
+        return;
+    }
+    let Some(set) = state
+        .entering_or_live_object(id)
+        .map(|object| object.characteristic_set())
+    else {
+        return;
+    };
+    if let Some(record) = state.linked_color_mut(id) {
+        *record = LinkedColor::Chosen { color, set };
+    }
+}
+
 /// CR 607.2d + CR 613.1 + CR 109.4: Bind a resolved named choice into game
 /// state. Single authority shared by the interactive `ChooseOption` answer
 /// handler and the random `Effect::Choose` resolver so the persist-attribute,
@@ -509,6 +536,13 @@ pub(crate) fn bind_named_choice(
                 // and the anchor-word/Morophon cards keep accumulating per their
                 // own rules.
                 apply_choice_attributes(chosen_attributes, choice_type, choice);
+                if let Some(ChoiceValue::Color(color)) = &answer {
+                    record_linked_entry_color(
+                        state,
+                        source.prompt.identity.reference.object_id,
+                        *color,
+                    );
+                }
                 // CR 607.2d + CR 613.1: Persisted ETB/modal choices (card name,
                 // creature type, card type, color, etc.) can gate
                 // source-dependent continuous or rule effects. Layer evaluation
@@ -1002,9 +1036,12 @@ fn apply_choice_attributes(
     //     `chosen_color()` for a linked anaphoric reader whose own chooser was
     //     suppressed.
     //   - `GameObject::current_chosen_color()` — "the current answer". Newest
-    //     (last match): `game/filter.rs`'s two `IsChosenColor` arms and
+    //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms and
     //     `game/effects/prevent_damage.rs`'s prevention-shield read all want the
     //     most recent choice, not the historical one.
+    //   - `GameObject::linked_color` — CR 607.2d, the answer given as the
+    //     permanent entered. Not in this list: `ChosenColorBy::SourceLinked`
+    //     reads it.
     //
     // CR 400.7 covers why the list can hold more than one entry at all: a spell
     // recast after returning from the graveyard (Wash Out via Regrowth,

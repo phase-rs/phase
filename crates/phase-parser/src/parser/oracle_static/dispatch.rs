@@ -9,7 +9,7 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::{CombatDamageScope, Designation};
+use crate::types::ability::{CombatDamageScope, Designation, ParitySource};
 use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::{all_consuming, peek};
 
@@ -1281,6 +1281,12 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // CR 509.1a + CR 609.4: "Tapped <creatures> can block[ as though they were
+    // untapped]" (Masako the Humorless, Siege Elemental).
+    if let Some(def) = parse_can_block_while_tapped(&tp, &text) {
+        return Some(def);
+    }
+
     // CR 510.1c + CR 609.4 + CR 611.3a: "[As long as <cond>, ]for each <creature class>
     // you control, you may have that creature assign its combat damage as though it
     // weren't blocked" (Siege Behemoth, Zilortha, Ruxa). Must run before the inverted
@@ -1781,7 +1787,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "The monarch controls enchanted creature" (Fealty to the Realm pattern) ---
-    // CR 303.4e + CR 613.1b + CR 725.5: Aura-based DESIGNATION-anchored
+    // CR 303.4e + CR 613.1b + CR 726.5: Aura-based DESIGNATION-anchored
     // control. Structural twin of the Control Magic arm above — same affected
     // filter (`parse_type_phrase_folding` + `EnchantedBy`, so any future
     // "monarch controls enchanted X" printing parses with no new code), but
@@ -2239,9 +2245,19 @@ pub(crate) fn parse_static_line_inner(
                     color_rest_original.trim_start(),
                 )
             } else {
+                // CR 111.1 + CR 205.3m + CR 611.3a: the shared subject authority
+                // reads the remaining clauses (On Wings of Gold: "Creatures you
+                // control that are Zombies and/or tokens get +1/+1 and have
+                // flying."). A clause it cannot read declines the line, so the
+                // qualifier is never dropped.
+                let (subject, _) = nom_primitives::scan_split_at_phrase(
+                    tp.lower,
+                    parse_continuous_predicate_verb,
+                )?;
+                let (subject, predicate) = tp.split_at(subject.len());
                 (
-                    TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                    after_prefix,
+                    parse_continuous_subject_filter(subject.original)?,
+                    predicate.original,
                 )
             }
         } else if let Some((filter, predicate_text)) = parse_qualified_creatures_you_control_suffix(
@@ -2958,6 +2974,38 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // CR 109.5 + CR 509.1b: "your opponents can't block with ..." restricts
+    // the opposing players' blockers, not the source or a class of attackers.
+    // Once recognized, never let an incomplete filter fall through to SelfRef.
+    if let Some((ProhibitionScope::Opponents, predicate)) =
+        strip_casting_prohibition_subject(tp.lower)
+    {
+        if let Some(rest) = nom_tag_lower(predicate, predicate, "can't block with ") {
+            let suffix = nom_tag_lower(rest, rest, "creatures ")?;
+            // CR 202.3: test the prospective blocker's mana value.
+            let (prop, consumed) = parse_mana_value_suffix(suffix, &mut ParseContext::default())?;
+            let FilterProp::ManaValueParity {
+                parity: ParitySource::Fixed(_),
+            } = prop
+            else {
+                return None;
+            };
+            all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(suffix[consumed..].trim())
+                .ok()?;
+            return Some(lower_rule_static(
+                RuleStaticPredicate::CantBlock,
+                None,
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![prop]),
+                ),
+                &text,
+            ));
+        }
+    }
+
     if let Some(def) = parse_subject_combat_rule_static(&text) {
         return Some(def);
     }
@@ -3151,7 +3199,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 723.1a + CR 723.5: search-scoped player control is a non-layer static;
+    // CR 724.1a + CR 724.5: search-scoped player control is a non-layer static;
     // its runtime consumer snapshots the newest applicable authority when the
     // search begins.
     if let Some(def) = parse_control_players_during_own_library_search(&tp, &text) {
@@ -4207,9 +4255,7 @@ pub(crate) fn parse_static_line_inner(
                 .description(text.to_string()),
         );
     }
-    if nom_primitives::scan_contains(tp.lower, "can't lose the game")
-        || nom_primitives::scan_contains(tp.lower, "don't lose the game")
-    {
+    if nom_primitives::scan_contains(tp.lower, "can't lose the game") {
         let affected = parse_player_scope_filter(&tp);
         return Some(
             StaticDefinition::new(StaticMode::CantLoseTheGame)
@@ -4230,6 +4276,16 @@ pub(crate) fn parse_static_line_inner(
     // Sanctum Lurker: the controller-scoped affected filter is checked
     // per-permanent by the zero-loyalty SBA.
     if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "You don't lose the game for having 0 or less life." (CR 704.5a /
+    // CR 704.5b) ---
+    // This path returns one definition, so it takes the bare form only;
+    // `parse_static_line_multi` owns the "no maximum hand size" conjunct form.
+    if let Some(Ok([def])) =
+        parse_loss_exemption_statics(&text, tp.lower).map(<[StaticDefinition; 1]>::try_from)
+    {
         return Some(def);
     }
 

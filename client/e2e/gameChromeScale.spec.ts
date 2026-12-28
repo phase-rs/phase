@@ -3503,30 +3503,25 @@ async function targetGeometry(target: Locator) {
   });
 }
 
+/** The tip of an arrow's head lies on the visible part of its target. A tip under the stack panel counts
+ *  only when the panel holds the whole target card, so that nothing of the card is in view beside it. */
 async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
-  await expect(arrow).toBeVisible();
-  await expect.poll(async () => {
-    const expected = await targetGeometry(target);
-    const endpoint = await arrow.evaluate((element) => {
-      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
-      const point = element.getPointAtLength(element.getTotalLength());
-      return { x: point.x, y: point.y };
-    });
-    return Math.hypot(endpoint.x - expected.x, endpoint.y - expected.y);
-  }).toBeLessThan(0.75);
-}
-
-/** The tip of an attack arrow's head lies on the visible part of its target. */
-async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
   await expect.poll(async () => {
     const g = await targetGeometry(target);
-    const { x, y, left, right } = await arrow.evaluate((element, id) => {
+    const { x, y, left, right, painted, covered } = await arrow.evaluate((element, id) => {
       const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
       const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
-      return { x: head.e, y: head.f, left: box.left, right: box.right };
+      const panel = document.querySelector("[data-stack-panel]")?.getBoundingClientRect();
+      return {
+        x: head.e, y: head.f, left: box.left, right: box.right,
+        painted: Number(element.getAttribute("opacity")) > 0,
+        covered: panel !== undefined && head.e > panel.left && head.e < panel.right && head.f > panel.top && head.f < panel.bottom
+          && !(box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom),
+      };
     }, targetId);
+    if (!painted || covered) return Infinity;
     const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
     const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
     return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
@@ -3555,7 +3550,7 @@ test("compact opponent: Invasion's stack arc tracks the visible Needle or the bo
   const area = page.getByTestId("player-area-1");
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="121"]');
-  const arrow = page.locator('path[marker-end*="stack-arrow-"]');
+  const arrow = page.locator('[data-arrow-key="400-0"]');
   await expect(page.locator('[data-stack-entry="400"]')).toContainText("Invasion of Kamigawa");
   await expect(arrow).toHaveCount(1); // Real WASM-derived chosen target reached the renderer.
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
@@ -3595,16 +3590,16 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
     const g = await targetGeometry(target);
     return g.bandTop - g.bottom;
   }).toBeGreaterThan(1);
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
 
   await partiallyClipTarget(rows, 131, "top");
   const partial = await targetGeometry(target);
   expect(partial.visibleHeight).toBeGreaterThan(0);
   expect(partial.visibleHeight).toBeLessThan(partial.height);
   expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
   await rows.evaluate((element) => { element.scrollTop = 0; });
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
 });
 
 async function supportIsPainted(target: Locator) {
