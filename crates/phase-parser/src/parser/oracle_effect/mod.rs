@@ -8443,18 +8443,24 @@ fn parse_cant_cast_predicate(
     let (spell_filter, remaining) = nom_on_lower(predicate.original, predicate.lower, |input| {
         let (input, _) = (alt((tag("can't"), tag("cannot"))), tag(" cast ")).parse(input)?;
         alt((
-            map(
-                preceded(
-                    tag("spells "),
-                    verify(super::oracle_target::parse_same_name_suffix, |prop| {
-                        matches!(prop, FilterProp::SameNameAsParentTarget)
-                    }),
-                ),
-                |prop| {
-                    Some(TargetFilter::Typed(
-                        TypedFilter::default().properties(vec![prop]),
-                    ))
-                },
+            preceded(
+                tag("spells "),
+                alt((
+                    value(
+                        Some(TargetFilter::HasChosenName),
+                        tag("with the chosen name"),
+                    ),
+                    map(
+                        verify(super::oracle_target::parse_same_name_suffix, |prop| {
+                            matches!(prop, FilterProp::SameNameAsParentTarget)
+                        }),
+                        |prop| {
+                            Some(TargetFilter::Typed(
+                                TypedFilter::default().properties(vec![prop]),
+                            ))
+                        },
+                    ),
+                )),
             ),
             value(
                 None,

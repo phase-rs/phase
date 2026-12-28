@@ -1321,13 +1321,23 @@ fn is_blocked_by_cant_cast_spells(
     is_blocked_by_cant_cast_spells_for(state, caster, spell_obj, false)
 }
 
-fn captured_cast_name_property(prop: &FilterProp) -> bool {
+fn captured_cast_name_property(
+    prop: &FilterProp,
+    spell: &super::game_object::GameObject,
+    fused: bool,
+) -> Option<bool> {
     match prop {
-        FilterProp::Named { .. } => true,
-        FilterProp::AnyOf { props } => {
-            !props.is_empty() && props.iter().all(captured_cast_name_property)
+        FilterProp::Named { name } => {
+            Some(super::filter::spell_has_chosen_name(spell, fused, name))
         }
-        FilterProp::Token
+        FilterProp::AnyOf { props } if !props.is_empty() => {
+            props.iter().try_fold(false, |matched, prop| {
+                let prop_matches = captured_cast_name_property(prop, spell, fused)?;
+                Some(matched || prop_matches)
+            })
+        }
+        FilterProp::AnyOf { .. }
+        | FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
@@ -1430,7 +1440,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::NameMatchesAnyPermanent { .. }
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
-        | FilterProp::Other { .. } => false,
+        | FilterProp::Other { .. } => None,
     }
 }
 
@@ -1479,34 +1489,29 @@ fn is_blocked_by_cant_cast_spells_for(
         caster_affected
             && match spell_filter {
                 Some(filter) => spell_obj.is_some_and(|spell_obj| {
-                    if let Some(source_obj) = state.objects.get(source) {
-                        return cant_cast_filter_matches_for(
-                            state, spell_obj, filter, source_obj, caster, fused, None,
-                        );
-                    }
-
-                    // CR 611.2a + CR 601.3: a captured name keeps prohibiting
-                    // casts for the stated duration even if its source is gone.
-                    let TargetFilter::Typed(TypedFilter {
-                        type_filters,
-                        controller: None,
-                        properties,
-                    }) = filter
-                    else {
-                        return false;
+                    // CR 611.2a + CR 709.4d: Captured names outlive their source
+                    // and match either name of a fused spell.
+                    let captured_match = match filter {
+                        TargetFilter::Typed(TypedFilter {
+                            type_filters,
+                            controller: None,
+                            properties,
+                        }) if type_filters.is_empty() && !properties.is_empty() => {
+                            properties.iter().try_fold(true, |matched, prop| {
+                                let prop_matches =
+                                    captured_cast_name_property(prop, spell_obj, fused)?;
+                                Some(matched && prop_matches)
+                            })
+                        }
+                        _ => None,
                     };
-                    type_filters.is_empty()
-                        && !properties.is_empty()
-                        && properties.iter().all(captured_cast_name_property)
-                        && super::filter::spell_object_matches_filter_from_for(
-                            spell_obj,
-                            spell_obj.zone,
-                            caster,
-                            filter,
-                            caster,
-                            &state.all_creature_types,
-                            fused,
-                        )
+                    captured_match.unwrap_or_else(|| {
+                        state.objects.get(source).is_some_and(|source_obj| {
+                            cant_cast_filter_matches_for(
+                                state, spell_obj, filter, source_obj, caster, fused, None,
+                            )
+                        })
+                    })
                 }),
                 None => true,
             }

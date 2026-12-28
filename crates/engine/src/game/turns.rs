@@ -1958,8 +1958,8 @@ pub(crate) fn select_next_turn_after_completion(
 /// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
 /// turn they would have taken would have begun. Their last-turn attack record
 /// and their transient continuous effects lasting until that turn, or until its
-/// end, expire then. Goad and detain marks, stored restrictions and
-/// replacements, delayed triggers and casting permissions are not covered.
+/// end, expire then. Prohibitions lasting until that turn begins also expire.
+/// Goad and detain marks, replacements, delayed triggers and casting permissions are not covered.
 ///
 /// CR 805.4: on shared team turns a departed member's turn is their team's, so
 /// these expire when that team's next turn begins: not as the walk leaves the
@@ -2003,6 +2003,8 @@ fn expire_passed_departed_players_turn_durations(
             break;
         }
     }
+    // CR 800.4m: End the prohibitions when these seats' turns would have begun.
+    withdraw_next_turn_prohibitions(state, &expiring);
     for departed in expiring {
         expire_departed_player_turn_durations(state, departed);
     }
@@ -3185,14 +3187,36 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     state.withdraw_shields(|r| {
         matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
     });
-    state.withdraw_restrictions(|restriction| match restriction {
-        GameRestriction::ProhibitActivity { expiry, .. } => {
-            matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { player } if *player == active)
-        }
-        // Not untap-anchored — CantEnterBattlefieldFrom expires at cleanup
-        // (CR 514.2), withdrawn by `execute_cleanup`.
-        GameRestriction::DamagePreventionDisabled { .. }
-        | GameRestriction::CantEnterBattlefieldFrom { .. } => false,
+    // CR 805.4: The next turn starts for every member of the active team.
+    let active_key = super::topology::normalize_shared_turn_recipient(state, active);
+    let expiring: Vec<_> = state
+        .restrictions
+        .iter()
+        .filter_map(|restriction| match restriction {
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
+                ..
+            } if super::topology::normalize_shared_turn_recipient(state, *player) == active_key => {
+                Some(*player)
+            }
+            _ => None,
+        })
+        .collect();
+    withdraw_next_turn_prohibitions(state, &expiring);
+}
+
+fn withdraw_next_turn_prohibitions(state: &mut GameState, expiring: &[PlayerId]) {
+    if expiring.is_empty() {
+        return;
+    }
+    state.withdraw_restrictions(|restriction| {
+        matches!(
+            restriction,
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
+                ..
+            } if expiring.contains(player)
+        )
     });
 }
 

@@ -1,7 +1,7 @@
 use crate::types::ability::{
     Effect, EffectError, EffectKind, FilterProp, GameRestriction, PossessionAxis,
     ProhibitedActivity, ResolvedAbility, RestrictionExpiry, RestrictionPlayerScope,
-    RestrictionScope, TargetFilter,
+    RestrictionScope, TargetFilter, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -35,59 +35,33 @@ pub fn resolve(
     }
 }
 
-/// CR 500.7 + CR 514.2 + CR 109.5: Fan out an "each opponent can't … during that
-/// player's next turn" prohibition (Sphinx's Decree, Azor) into one
-/// `SpecificPlayer` restriction per opponent, each anchored on that opponent's
-/// OWN next turn.
-///
-/// A single `OpponentsOfSourceController` restriction carrying the pre-armed
-/// `UntilEndOfNextTurnOf` marker cannot express this: `fill_runtime_fields` has
-/// no single restricted player to anchor on, so it falls back to the controller,
-/// and a controller-anchored marker stays dormant through every opponent's turn
-/// (`casting.rs` skips a still-pre-armed `UntilEndOfNextTurnOf`) and only arms on
-/// the controller's own next turn — when no opponent has a turn — so the ban
-/// never takes force. Splitting per opponent lets each marker arm at the start
-/// of its own player's turn (`turns.rs::begin_next_turn`).
-///
-/// CR 109.5 + CR 611.2a: A blocker cap likewise binds each opponent at
-/// resolution and remains in force for its stated duration.
+/// CR 109.5 + CR 102.3: Bind each opponent of the resolving ability's controller.
+/// This also lets "during their next turn" use each affected player's turn.
 fn expand_per_opponent(
     state: &GameState,
     restriction: &GameRestriction,
     ability: &ResolvedAbility,
 ) -> Vec<GameRestriction> {
-    use crate::types::ability::{Duration, PlayerScope};
-
-    let is_next_turn = matches!(
-        ability.duration,
-        Some(Duration::UntilEndOfNextTurnOf {
-            player: PlayerScope::Controller,
-        })
-    );
-    if let GameRestriction::ProhibitActivity {
-        source,
-        affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
-        expiry,
-        activity,
-    } = restriction
-    {
-        let is_blocker_cap = matches!(activity, ProhibitedActivity::BlockWithMoreThan { .. });
-        if is_next_turn || is_blocker_cap {
-            let opponents = crate::game::players::opponents(state, ability.controller);
-            if is_blocker_cap || !opponents.is_empty() {
-                return opponents
-                    .into_iter()
-                    .map(|opponent| GameRestriction::ProhibitActivity {
-                        source: *source,
-                        affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
-                        expiry: expiry.clone(),
-                        activity: activity.clone(),
-                    })
-                    .collect();
-            }
+    match restriction {
+        GameRestriction::ProhibitActivity {
+            source,
+            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+            expiry,
+            activity,
+        } if !matches!(activity, ProhibitedActivity::ProhibitPlayFromZone { .. }) => {
+            crate::game::players::opponents(state, ability.controller)
+                .into_iter()
+                .map(|opponent| GameRestriction::ProhibitActivity {
+                    source: *source,
+                    affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
+                    expiry: expiry.clone(),
+                    activity: activity.clone(),
+                })
+                .collect()
         }
+        // CR 102.3: The zone-play restriction refers to other players, including teammates.
+        _ => vec![restriction.clone()],
     }
-    vec![restriction.clone()]
 }
 
 /// Fill runtime-bound fields of a restriction using the resolving ability context.
@@ -120,6 +94,27 @@ fn fill_runtime_fields(
     } = restriction
     {
         *source = ability.source_id;
+    }
+
+    // CR 608.2d + CR 611.2a: Capture the choice for the whole ban, even after a copy ceases to exist.
+    if let GameRestriction::ProhibitActivity {
+        activity:
+            ProhibitedActivity::CastSpells {
+                spell_filter: Some(filter @ TargetFilter::HasChosenName),
+            },
+        ..
+    } = restriction
+    {
+        if let Some(name) = state
+            .objects
+            .get(&ability.source_id)
+            .and_then(|source| source.chosen_card_name())
+        {
+            *filter =
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Named {
+                    name: name.to_owned(),
+                }]));
+        }
     }
 
     // CR 201.2a + CR 608.2h: capture the target's names while the resolving
@@ -472,7 +467,7 @@ mod tests {
             &state.restrictions[0],
             GameRestriction::ProhibitActivity {
                 source: ObjectId(9),
-                affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+                affected_players: RestrictionPlayerScope::SpecificPlayer(PlayerId(0)),
                 expiry: RestrictionExpiry::UntilPlayerNextTurn { player: PlayerId(1) },
                 activity: ProhibitedActivity::CastOnlyFromZones { allowed_zones },
             } if allowed_zones == &vec![Zone::Hand]
