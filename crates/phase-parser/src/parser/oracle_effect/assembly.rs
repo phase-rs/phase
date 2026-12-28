@@ -6565,7 +6565,7 @@ mod arena_tests {
     use crate::types::ability::OpponentMayScope;
     use crate::types::ability::{
         AttachmentReferent, CastVariantPaid, DelayedTriggerCondition, FilterProp,
-        LibraryInstructionActor, ObjectScope, ReplacementDefinition, TargetFilter,
+        LibraryInstructionActor, ObjectScope, ReplacementDefinition, TargetFilter, TypeFilter,
     };
     use crate::types::phase::Phase;
     use crate::types::replacements::ReplacementEvent;
