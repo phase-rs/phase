@@ -3061,6 +3061,81 @@ fn attacked_or_blocked_this_combat_is_the_trigger_condition() {
     }
 }
 
+fn damage_source_had_to_attack() -> TriggerCondition {
+    TriggerCondition::EventDamageSourceMatchesFilter {
+        filter: TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        ),
+    }
+}
+
+/// CR 506.7 + CR 603.4: Firkraag, Cunning Instigator's intervening-if, with its whole
+/// body kept.
+#[test]
+fn had_to_attack_this_combat_is_the_trigger_condition() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag and you draw a card.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.condition, Some(damage_source_had_to_attack()));
+    let body = trigger.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "got {:?}",
+        body.effect
+    );
+    let draw = body.sub_ability.as_deref().expect("the draw");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "got {:?}",
+        draw.effect
+    );
+}
+
+/// SYNTHETIC (Firkraag, Cunning Instigator is the only printed card with this clause):
+/// the clause is read only when the head proves that one creature dealt damage to a
+/// player. Otherwise it stays a strict failure.
+#[test]
+fn had_to_attack_needs_a_head_that_names_the_damage_source() {
+    let equipped = parse_trigger_line(
+        "Whenever equipped creature deals combat damage to a player, if it had to attack this combat, draw a card.",
+        "Synthetic Blade",
+    );
+    assert_eq!(equipped.condition, Some(damage_source_had_to_attack()));
+
+    for line in [
+        "Whenever a creature attacks, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a creature, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player or planeswalker, if that creature had to attack this combat, draw a card.",
+        "Whenever one or more creatures you control deal combat damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a source you control deals damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this turn, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this combat and you control a Dragon, draw a card.",
+    ] {
+        let trigger = parse_trigger_line(line, "Synthetic Instigator");
+        assert_eq!(trigger.condition, None, "{line}");
+        let body = trigger.execute.as_deref().expect("execute ability");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+            "{line}: {:?}",
+            body.effect
+        );
+    }
+}
+
 #[test]
 fn kjeldoran_home_guard_body_is_a_counter_then_a_deserter() {
     let trigger = parse_trigger_line(
@@ -16003,7 +16078,7 @@ fn subtype_intervening_if_dispatches_by_trigger_kind() {
         "",
         None,
         Some((Zone::Battlefield, Zone::Graveyard)),
-        false,
+        None,
         None,
     );
     let zone_change = extraction.condition;
@@ -53934,7 +54009,7 @@ fn intervening_kicker_etb_payment_grammar() {
             "Test",
             Some(&TargetFilter::SelfRef),
             None,
-            true,
+            Some(HeadEvent::EntersBattlefield),
             None,
         );
         let body = expected_remainder.strip_prefix(", ").unwrap();

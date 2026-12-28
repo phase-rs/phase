@@ -437,6 +437,17 @@ pub struct CombatState {
         serialize_with = "crate::types::deterministic_serde::hash_set"
     )]
     pub attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
+    /// CR 506.7 + CR 508.1d + CR 400.7: the declared attackers that one or more
+    /// effects were requiring to attack when attackers were declared. A subset of
+    /// `attacking_incarnations_this_combat`, assigned with it. Leaving combat does not
+    /// prune it (CR 506.4), so both CR 603.4 checks read the same answer. A creature
+    /// put onto the battlefield attacking was never declared and is not here
+    /// (CR 508.4c).
+    #[serde(
+        default,
+        serialize_with = "crate::types::deterministic_serde::hash_set"
+    )]
+    pub required_attacker_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
     /// CR 509.1g + CR 400.7: Every blocker/attacker pair created by declaring
     /// blockers this combat, including band members (CR 702.22h), each side
     /// pinned to its exact incarnation. Historical record, not live blocker
@@ -501,6 +512,7 @@ impl PartialEq for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -524,6 +536,8 @@ impl PartialEq for CombatState {
             && creature_attacked_defenders_this_combat
                 == &other.creature_attacked_defenders_this_combat
             && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && required_attacker_incarnations_this_combat
+                == &other.required_attacker_incarnations_this_combat
             && creature_blocked_attackers_this_combat
                 == &other.creature_blocked_attackers_this_combat
             && removed_attackers_this_combat == &other.removed_attackers_this_combat
@@ -561,6 +575,7 @@ impl std::fmt::Debug for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -595,6 +610,10 @@ impl std::fmt::Debug for CombatState {
             .field(
                 "attacking_incarnations_this_combat",
                 attacking_incarnations_this_combat,
+            )
+            .field(
+                "required_attacker_incarnations_this_combat",
+                required_attacker_incarnations_this_combat,
             )
             .field(
                 "creature_blocked_attackers_this_combat",
@@ -708,6 +727,7 @@ impl CombatState {
             attacked_defenders_this_combat: _,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -747,6 +767,9 @@ impl CombatState {
         }
         rekey(creature_attacked_defenders_this_combat, from, to);
         remap(attacking_incarnations_this_combat, |pin| {
+            rename(&mut pin.object_id)
+        });
+        remap(required_attacker_incarnations_this_combat, |pin| {
             rename(&mut pin.object_id)
         });
         remap(creature_blocked_attackers_this_combat, |pair| {
@@ -9701,6 +9724,124 @@ fn team_attacker_eligible(
         && passes_attacker_restriction(state, restriction, obj_id)
 }
 
+/// CR 508.1d + CR 701.15b/c: every requirement effects place on one creature to
+/// attack, against `all_targets`, the declaration's attackable-defender universe. The
+/// single authority for "what requires this creature to attack": the declaration
+/// solver scores these, and CR 506.7's "had to attack" record asks whether there are
+/// any. Requirements only. A restriction does not remove one, and a requirement on the
+/// PLAYER (Trove of Temptation) is not one of the creature's.
+fn attack_requirements_for_creature(
+    state: &GameState,
+    obj: &GameObject,
+    gates: &CombatStaticGates,
+    all_targets: &[AttackTarget],
+) -> Vec<AttackRequirement> {
+    let creature = obj.id;
+    let mut requirements = Vec::new();
+    // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
+    // functioning static whose `affected` filter matches this creature.
+    // The affected filter is the single authority for WHO is required to
+    // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
+    // your opponents control attack each combat") never forces itself.
+    let has_generic_must = gates.has_must_attack
+        && crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::MustAttack,
+            &static_target_ctx(creature),
+        );
+    // CR 508.1d + CR 701.15b: the distinct players this creature must
+    // attack away from (goad designations + spelled-out grants).
+    let avoided = players_to_attack_away_from_gated(state, creature, gates.has_goad);
+    // CR 701.15b (first clause): a creature under the away-from
+    // requirement ALSO "attacks each combat if able" — emit the generic
+    // requirement independently so it is scored even when the second
+    // (attack-a-different-player) clause is unsatisfiable. This is
+    // executor-confirmation #1 implemented by construction rather than
+    // relying on the shared predicate.
+    if has_generic_must || !avoided.is_empty() {
+        requirements.push(AttackRequirement::MustAttackGeneric { creature });
+    }
+    // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
+    // directive, preserving the directive boundary. `Fixed` directives
+    // collapse by attackable defender (multiple sources naming the same
+    // defender are one requirement — CR 508.1d set semantics); each
+    // `Matching` directive stays a single alternative-set requirement
+    // (attack ANY current member), never merged into the fixed set, so a
+    // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
+    let directives = must_attack_defender_directives_for_creature(state, obj);
+    let mut fixed_defenders: Vec<AttackTarget> = directives
+        .iter()
+        .filter_map(|(defender, _)| match defender {
+            ResolvedRequiredDefender::Fixed(defender) => Some(*defender),
+            ResolvedRequiredDefender::Matching(_) => None,
+        })
+        // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
+        // universe (players, planeswalkers, battles), so a Gideon Jura
+        // requirement is gated on the SAME attackability check as a
+        // player-directed lure — one path, no defender-kind special case.
+        .filter(|defender| all_targets.contains(defender))
+        .collect();
+    fixed_defenders.sort_unstable();
+    fixed_defenders.dedup();
+    for defender in fixed_defenders {
+        requirements.push(AttackRequirement::MustAttackDefender { creature, defender });
+    }
+    for (defender, _) in &directives {
+        let ResolvedRequiredDefender::Matching(members) = defender else {
+            continue;
+        };
+        // CR 508.1b: only currently-attackable members can satisfy the
+        // directive; an all-unattackable class contributes no obeyable
+        // requirement (mirrors the `Fixed` attackable gate above).
+        let mut defenders: Vec<AttackTarget> = members
+            .iter()
+            .copied()
+            .filter(|defender| all_targets.contains(defender))
+            .collect();
+        defenders.sort_unstable();
+        defenders.dedup();
+        if !defenders.is_empty() {
+            requirements.push(AttackRequirement::MustAttackAnyOf {
+                creature,
+                defenders,
+            });
+        }
+    }
+    let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
+    avoided_list.sort_unstable_by_key(|p| p.0);
+    for avoided_player in avoided_list {
+        requirements.push(AttackRequirement::AttackAwayFrom {
+            creature,
+            avoided: avoided_player,
+        });
+    }
+    requirements
+}
+
+/// CR 506.7: the creatures in `attacks` that had to attack. Read it from the validated
+/// declaration, before attackers are tapped (CR 508.1f) and before any attack cost is
+/// paid (CR 508.1h-j). Whether the declaration obeys a requirement does not matter.
+pub(super) fn required_attackers(
+    state: &GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+) -> Vec<ObjectIncarnationRef> {
+    if attacks.is_empty() {
+        return Vec::new();
+    }
+    let gates = CombatStaticGates::compute(state);
+    // Uncounted sweep: this runs once per declaration, outside the model build whose
+    // sweep count is asserted.
+    let all_targets = get_valid_attack_targets(state);
+    attacks
+        .iter()
+        .filter_map(|(id, _)| state.objects.get(id))
+        .filter(|obj| {
+            !attack_requirements_for_creature(state, obj, &gates, &all_targets).is_empty()
+        })
+        .map(ObjectIncarnationRef::from_object)
+        .collect()
+}
+
 impl AttackDeclarationConstraints {
     /// CR 508.1a–d: build the model from live state.
     pub(crate) fn build(state: &GameState) -> Self {
@@ -9733,86 +9874,12 @@ impl AttackDeclarationConstraints {
             let Some(obj) = state.objects.get(&cid) else {
                 continue;
             };
-            // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
-            // functioning static whose `affected` filter matches this creature.
-            // The affected filter is the single authority for WHO is required to
-            // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
-            // your opponents control attack each combat") never forces itself.
-            let has_generic_must = gates.has_must_attack
-                && crate::game::static_abilities::check_static_ability(
-                    state,
-                    StaticMode::MustAttack,
-                    &static_target_ctx(cid),
-                );
-            // CR 508.1d + CR 701.15b: the distinct players this creature must
-            // attack away from (goad designations + spelled-out grants).
-            let avoided = players_to_attack_away_from_gated(state, cid, gates.has_goad);
-            // CR 701.15b (first clause): a creature under the away-from
-            // requirement ALSO "attacks each combat if able" — emit the generic
-            // requirement independently so it is scored even when the second
-            // (attack-a-different-player) clause is unsatisfiable. This is
-            // executor-confirmation #1 implemented by construction rather than
-            // relying on the shared predicate.
-            if has_generic_must || !avoided.is_empty() {
-                requirements.push(AttackRequirement::MustAttackGeneric { creature: cid });
-            }
-            // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
-            // directive, preserving the directive boundary. `Fixed` directives
-            // collapse by attackable defender (multiple sources naming the same
-            // defender are one requirement — CR 508.1d set semantics); each
-            // `Matching` directive stays a single alternative-set requirement
-            // (attack ANY current member), never merged into the fixed set, so a
-            // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
-            let directives = must_attack_defender_directives_for_creature(state, obj);
-            let mut fixed_defenders: Vec<AttackTarget> = directives
-                .iter()
-                .filter_map(|(defender, _)| match defender {
-                    ResolvedRequiredDefender::Fixed(defender) => Some(*defender),
-                    ResolvedRequiredDefender::Matching(_) => None,
-                })
-                // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
-                // universe (players, planeswalkers, battles), so a Gideon Jura
-                // requirement is gated on the SAME attackability check as a
-                // player-directed lure — one path, no defender-kind special case.
-                .filter(|defender| all_targets.contains(defender))
-                .collect();
-            fixed_defenders.sort_unstable();
-            fixed_defenders.dedup();
-            for defender in fixed_defenders {
-                requirements.push(AttackRequirement::MustAttackDefender {
-                    creature: cid,
-                    defender,
-                });
-            }
-            for (defender, _) in &directives {
-                let ResolvedRequiredDefender::Matching(members) = defender else {
-                    continue;
-                };
-                // CR 508.1b: only currently-attackable members can satisfy the
-                // directive; an all-unattackable class contributes no obeyable
-                // requirement (mirrors the `Fixed` attackable gate above).
-                let mut defenders: Vec<AttackTarget> = members
-                    .iter()
-                    .copied()
-                    .filter(|defender| all_targets.contains(defender))
-                    .collect();
-                defenders.sort_unstable();
-                defenders.dedup();
-                if !defenders.is_empty() {
-                    requirements.push(AttackRequirement::MustAttackAnyOf {
-                        creature: cid,
-                        defenders,
-                    });
-                }
-            }
-            let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
-            avoided_list.sort_unstable_by_key(|p| p.0);
-            for avoided_player in avoided_list {
-                requirements.push(AttackRequirement::AttackAwayFrom {
-                    creature: cid,
-                    avoided: avoided_player,
-                });
-            }
+            requirements.extend(attack_requirements_for_creature(
+                state,
+                obj,
+                &gates,
+                &all_targets,
+            ));
             // CR 506.5: CombatAlone classification.
             for sd in super::functioning_abilities::active_static_definitions(state, obj) {
                 if let StaticMode::CombatAlone {
@@ -11303,7 +11370,8 @@ pub fn declare_attackers_with_bands(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
     validate_attack_declaration(state, attacks, bands)?;
-    commit_attack_declaration(state, attacks, bands, events);
+    let required = required_attackers(state, attacks);
+    commit_attack_declaration(state, attacks, bands, &required, events);
     Ok(())
 }
 
@@ -11311,6 +11379,8 @@ pub fn declare_attackers_with_bands(
 /// mark chosen creatures attacking, populate `CombatState`, emit `AttackersDeclared`,
 /// and record per-turn tracking. Pure mutation; NO validation (the caller has
 /// already run `validate_attack_declaration`, or resolved a snapshot).
+/// `required_attackers` is the CR 506.7 answer taken from the validated declaration;
+/// it is recorded, never recomputed.
 ///
 /// CR 508.1f note: the tap is modeled here at commit time. On the tax path this is
 /// AFTER the CR 508.1i mana-ability window, which PRESERVES CURRENT SHIPPED
@@ -11324,6 +11394,7 @@ pub(super) fn commit_attack_declaration(
     state: &mut GameState,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
+    required_attackers: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) {
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
@@ -11369,9 +11440,16 @@ pub(super) fn commit_attack_declaration(
         .iter()
         .filter_map(|(id, target)| bind_attack_target(state, *target).map(|pin| (*id, pin)))
         .collect();
-    let attacking_incarnations_this_combat = attacker_ids
+    let attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef> = attacker_ids
         .iter()
         .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    // CR 506.7 + CR 400.7: keep only creatures that really became attackers; a paused
+    // declaration can lose some before it commits.
+    let required_attacker_incarnations_this_combat = required_attackers
+        .iter()
+        .copied()
+        .filter(|required| attacking_incarnations_this_combat.contains(required))
         .collect();
     let combat = state.combat.get_or_insert_with(CombatState::default);
     // R3-F1: a new attack declaration starts a new combat — drop any
@@ -11423,6 +11501,7 @@ pub(super) fn commit_attack_declaration(
         .map(|attacker| (attacker.object_id, attacker.defending_player))
         .collect();
     combat.attacking_incarnations_this_combat = attacking_incarnations_this_combat;
+    combat.required_attacker_incarnations_this_combat = required_attacker_incarnations_this_combat;
     combat.attacked_defenders_this_combat.clear();
     combat.creature_attacked_defenders_this_combat.clear();
     for (attacker_id, defending_player) in &creature_attacked_defenders {
@@ -11526,6 +11605,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
         AttackTarget,
     )],
     snapshot_bands: &[Vec<crate::types::identifiers::ObjectIncarnationRef>],
+    snapshot_required: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> Vec<(ObjectId, AttackTarget)> {
     let active_team = active_attacking_team(state);
@@ -11552,7 +11632,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
             band.iter().any(|&id| has_banding(state, id))
         })
         .collect();
-    commit_attack_declaration(state, &attacks, &bands, events);
+    commit_attack_declaration(state, &attacks, &bands, snapshot_required, events);
     attacks
 }
 
@@ -20610,7 +20690,7 @@ mod tests {
     /// declaration ledger (`attacked_defenders_this_combat`) is written too.
     fn commit_attacks(state: &mut GameState, attacks: &[(ObjectId, AttackTarget)]) {
         let mut events = Vec::new();
-        commit_attack_declaration(state, attacks, &[], &mut events);
+        commit_attack_declaration(state, attacks, &[], &[], &mut events);
     }
 
     /// CR 508.6 + CR 506.3: a creature attacking the enchanted player's
@@ -28957,6 +29037,66 @@ mod tests {
             &mut vec![],
         );
         assert!(attacks_non_owner.is_ok());
+    }
+
+    /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to,
+    /// even if a restriction stopped it from obeying. A requirement naming only a player
+    /// who can't be attacked required nothing. No printed pair isolates this (Xantcha,
+    /// Sleeper Agent has the restriction with a generic requirement).
+    #[test]
+    fn required_attackers_ignore_restrictions_but_not_missing_defenders() {
+        let mut state = setup_multiplayer_combat(4);
+        state.eliminated_players.push(PlayerId(3));
+        let lure = |player: u8| {
+            StaticDefinition::new(StaticMode::MustAttackDefender {
+                defender: PlayerId(player).into(),
+            })
+        };
+        let barred = create_creature(&mut state, PlayerId(1), "Owner-Restricted Bear", 2, 2);
+        let obj = state.objects.get_mut(&barred).unwrap();
+        obj.controller = PlayerId(0);
+        obj.static_definitions.push(lure(1));
+        obj.static_definitions.push(
+            StaticDefinition::new(StaticMode::CantAttack)
+                .affected(TargetFilter::SelfRef)
+                .attack_defended(Some(crate::types::triggers::AttackTargetFilter::Owner)),
+        );
+        let stray = create_creature(&mut state, PlayerId(0), "Lured Bear", 2, 2);
+        state
+            .objects
+            .get_mut(&stray)
+            .unwrap()
+            .static_definitions
+            .push(lure(3));
+
+        let mut at_owner = state.clone();
+        assert!(
+            declare_attackers(
+                &mut at_owner,
+                &[(barred, AttackTarget::Player(PlayerId(1)))],
+                &mut vec![],
+            )
+            .is_err(),
+            "reach guard: the restriction stops the required attack"
+        );
+
+        declare_attackers(
+            &mut state,
+            &[
+                (barred, AttackTarget::Player(PlayerId(2))),
+                (stray, AttackTarget::Player(PlayerId(2))),
+            ],
+            &mut vec![],
+        )
+        .expect("both may attack P2");
+        assert_eq!(
+            state
+                .combat
+                .as_ref()
+                .unwrap()
+                .required_attacker_incarnations_this_combat,
+            HashSet::from([ObjectIncarnationRef::from_object(&state.objects[&barred])])
+        );
     }
 
     #[test]

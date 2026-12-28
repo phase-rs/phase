@@ -19552,6 +19552,11 @@ pub enum CombatTaxPending {
         /// `band_id` via `commit_attack_declaration_from_snapshot` and groups the
         /// band for blocking (CR 702.22h).
         bands: Vec<Vec<crate::types::identifiers::ObjectIncarnationRef>>,
+        /// CR 506.7: which of the attackers had to attack, as answered when they were
+        /// declared. Carried, not recomputed: paying the cost can remove the effect
+        /// that required the attack. A legacy save has none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        required_attackers: Vec<ObjectIncarnationRef>,
     },
     /// CR 400.7 + CR 509.1d: Both sides of each proposed block pair are
     /// snapshotted. A blocker or attacker that leaves and re-enters during the
@@ -57776,6 +57781,8 @@ impl GameState {
         }
         // CR 400.7 + CR 104.4b: bounded participant ledgers. The full damage
         // journal above also needs ranking for its joins, despite its growth.
+        // CR 506.7: `required_attacker_incarnations_this_combat` adds no incarnation;
+        // it is a subset of the attack ledger read here.
         if let Some(combat) = self.combat.as_ref() {
             for reference in combat
                 .attacking_incarnations_this_combat
@@ -58193,6 +58200,10 @@ impl GameState {
         if let Some(combat) = self.combat.as_mut() {
             combat.attacking_incarnations_this_combat = rank_hash_set(
                 std::mem::take(&mut combat.attacking_incarnations_this_combat),
+                &mut |reference| rank_incarnation(reference),
+            );
+            combat.required_attacker_incarnations_this_combat = rank_hash_set(
+                std::mem::take(&mut combat.required_attacker_incarnations_this_combat),
                 &mut |reference| rank_incarnation(reference),
             );
             for reference in combat.attacked_permanents.values_mut() {
@@ -58926,6 +58937,7 @@ impl GameState {
             let crate::game::combat::CombatState {
                 // RANKED:
                 attacking_incarnations_this_combat: _,
+                required_attacker_incarnations_this_combat: _,
                 attacked_permanents: _,
                 creature_blocked_attackers_this_combat: _,
                 removed_attacker_defenders: _,
@@ -76643,6 +76655,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             CarrierKind::Attacking => {
                 state.combat = Some(CombatState {
                     attacking_incarnations_this_combat: HashSet::from([reference]),
+                    required_attacker_incarnations_this_combat: HashSet::from([reference]),
                     ..CombatState::default()
                 });
             }

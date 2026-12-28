@@ -8130,6 +8130,9 @@ fn eq_except_growable(
             combat
                 .attacking_incarnations_this_combat
                 .retain(|attacker| kept(&attacker.object_id));
+            combat
+                .required_attacker_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
         }
         frame.0.creatures_attacked_this_turn.retain(kept);
         frame
