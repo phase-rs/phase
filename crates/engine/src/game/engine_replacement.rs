@@ -1260,7 +1260,18 @@ pub(crate) fn settle_replacement_after_departure(
         effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
             .map(|()| replacement_departure_settlement(state))
     } else if let Some(interrupted) = interrupted {
-        settle_replacement_after_departure_inner(state, interrupted, &mut resumed)
+        // CR 601.2h + CR 734.1: a cast whose sacrifices can't go on after the departure is
+        // reversed by the caller. Until then the payment stays paused where it was.
+        let paused = state.clone();
+        let lifecycle = super::lifecycle::enter_action_frame();
+        let settled = settle_replacement_after_departure_inner(state, interrupted, &mut resumed);
+        if matches!(settled, Err(EngineError::SpellCastReversed { .. })) {
+            lifecycle.discard();
+            *state = paused;
+            return settled;
+        }
+        lifecycle.commit_into_parent();
+        settled
     } else {
         return Ok(DepartureSettlement::NotSettled);
     };

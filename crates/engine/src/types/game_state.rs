@@ -15364,6 +15364,11 @@ pub(crate) struct SpellCastReversal {
     pub cost_mutations: bool,
     #[serde(default)]
     pub library_undo_forbidden: bool,
+    /// CR 616.1 + CR 734.1: undoing the cast takes back every payment for it. Not so if the inverse
+    /// begins while a payment waits for a choice, or after one that went on as a player left the
+    /// game. An older save doesn't say.
+    #[serde(default)]
+    pub undoes_every_payment: bool,
 }
 
 impl SpellCastReversal {
@@ -15378,6 +15383,7 @@ impl SpellCastReversal {
             comparison_undo: Some(Vec::new()),
             cost_mutations: false,
             library_undo_forbidden: false,
+            undoes_every_payment: true,
         }
     }
 }
@@ -15397,12 +15403,14 @@ impl PartialEq for SpellCastReversal {
             comparison_undo,
             cost_mutations,
             library_undo_forbidden,
+            undoes_every_payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
             && *journal_start == other.journal_start
             && *cost_mutations == other.cost_mutations
             && *library_undo_forbidden == other.library_undo_forbidden
+            && *undoes_every_payment == other.undoes_every_payment
             && match (comparison_undo, &other.comparison_undo) {
                 (Some(mine), Some(theirs)) => mine == theirs,
                 (None, None) => *undo == other.undo,
