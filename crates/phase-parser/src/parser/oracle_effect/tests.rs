@@ -16874,13 +16874,22 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
     };
     // Synthetic: Perch Protection's clause minus its "until your next turn, "
     // window. Perch Protection is the nearest printed card, and the only one that
-    // prints "phase out, and …". No earlier arm cuts this ", and <subject> …"
-    // conjunct, so only the leading-duration recognizer could, and it must not
-    // without a window.
-    assert_eq!(
-        texts("all permanents you control phase out, and your life total can't change"),
-        vec!["all permanents you control phase out, and your life total can't change"]
+    // prints "phase out, and …". The leading-duration guard does not cut it
+    // without a window; the second conjunct is a life-lock instruction in its own
+    // right (CR 608.2c + CR 119.7/119.8), so the bare-"and" life-lock rule cuts
+    // it into its own chunk with the `Comma` boundary the old guard would use.
+    let windowless = split_clause_sequence(
+        "all permanents you control phase out, and your life total can't change",
     );
+    let windowless_texts: Vec<&str> = windowless.iter().map(|chunk| chunk.text.as_str()).collect();
+    assert_eq!(
+        windowless_texts,
+        vec![
+            "all permanents you control phase out",
+            "your life total can't change",
+        ]
+    );
+    assert_eq!(windowless[0].boundary_after, Some(ClauseBoundary::Comma));
     assert_eq!(
         texts(
             "target creature gains flying until end of turn, or until any player rolls a 1, \
@@ -16900,6 +16909,25 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
         2,
         "the prefix clause keeps the outer split whole up to the bare \" and \" conjunct"
     );
+}
+
+/// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss conjunct ("can't be
+/// changed") is neither a life-lock clause nor a leading-duration conjunct, so
+/// it stays one chunk; the genuine windowed positive still splits.
+#[test]
+fn windowless_non_life_lock_conjunct_is_not_cut_by_leading_duration_guard() {
+    let chunks = split_clause_sequence(
+        "all permanents you control phase out, and their life total can't be changed",
+    );
+    assert_eq!(chunks.len(), 1, "{chunks:#?}");
+    assert_eq!(
+        chunks[0].text,
+        "all permanents you control phase out, and their life total can't be changed"
+    );
+    let positive = split_clause_sequence(
+        "all permanents you control phase out, and until your next turn, your life total can't change",
+    );
+    assert_eq!(positive.len(), 2, "{positive:#?}");
 }
 
 /// CR 611.2a + CR 608.2c + CR 702.174k: Perch Protection keeps its gift-gated
@@ -134330,6 +134358,718 @@ mod declared_player_generic_effect_binding_tests {
             generic_affected(else_ref),
             vec![Some(TargetFilter::ParentTarget)],
             "the else-ability recursion preserves an existing ParentTarget"
+        );
+    }
+}
+
+mod life_lock_clause_and_splitter_tests {
+    use super::*;
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+    use nom::Parser;
+
+    fn opponent_class_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+    }
+
+    fn you_class_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You))
+    }
+
+    fn all_players_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default())
+    }
+
+    fn generic_parts(
+        effect: &Effect,
+    ) -> (
+        &[StaticDefinition],
+        Option<&TargetFilter>,
+        Option<&Duration>,
+    ) {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = effect
+        else {
+            panic!("expected GenericEffect, got {effect:?}");
+        };
+        (static_abilities, target.as_ref(), duration.as_ref())
+    }
+
+    fn assert_life_lock_statics(
+        static_abilities: &[StaticDefinition],
+        expected_affected: &TargetFilter,
+        label: &str,
+    ) {
+        assert_eq!(static_abilities.len(), 2, "{label}: {static_abilities:#?}");
+        for expected_mode in [StaticMode::CantGainLife, StaticMode::CantLoseLife] {
+            let found = static_abilities.iter().any(|static_def| {
+                static_def.mode == expected_mode
+                    && static_def.affected.as_ref() == Some(expected_affected)
+                    && static_def.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddStaticMode { mode }
+                                if *mode == expected_mode
+                        )
+                    })
+            });
+            assert!(
+                found,
+                "{label}: missing {expected_mode:?} with affected {expected_affected:?}: {static_abilities:#?}"
+            );
+        }
+        for static_def in static_abilities {
+            assert_eq!(
+                static_def.affected.as_ref(),
+                Some(expected_affected),
+                "{label}: {static_def:#?}"
+            );
+        }
+    }
+
+    fn assert_chain_has_no_unimplemented(root: &AbilityDefinition, label: &str) {
+        let nodes = chain_nodes(root);
+        assert!(
+            nodes
+                .iter()
+                .all(|node| !matches!(*node.effect, Effect::Unimplemented { .. })),
+            "{label}: {nodes:#?}"
+        );
+    }
+
+    fn effect_has_life_lock_static(effect: &Effect) -> bool {
+        match effect {
+            Effect::GenericEffect {
+                static_abilities, ..
+            } => static_abilities.iter().any(|static_def| {
+                matches!(
+                    static_def.mode,
+                    StaticMode::CantGainLife | StaticMode::CantLoseLife
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn has_life_lock_static(root: &AbilityDefinition) -> bool {
+        chain_nodes(root)
+            .iter()
+            .any(|node| effect_has_life_lock_static(&node.effect))
+    }
+
+    fn declared_ctx(group: ChosenGroupId) -> ParseContext {
+        ParseContext {
+            declared_player_scope: Some(ControllerRef::DeclaredPlayer { group }),
+            prior_player_declaration: true,
+            ..ParseContext::default()
+        }
+    }
+
+    /// CR 608.2c + CR 115.1a + CR 119.7 + CR 119.8: Teferi's Reproach's middle
+    /// sentence (verbatim, minus its not-yet-supported leading duration) splits
+    /// at the bare `and`; protection and the life lock both bind the declared
+    /// group, with the life lock carrying both statics on `DeclaredPlayer`.
+    #[test]
+    fn life_lock_declared_chain_splits_protection_and_binds_both_clauses() {
+        let root = parse_effect_chain(
+            "Choose target opponent. They gain protection from everything and their life total can't change.",
+            AbilityKind::Spell,
+        );
+        assert_chain_has_no_unimplemented(&root, "declared chain");
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: the declaration tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause follows the declaration");
+        let (protection_statics, protection_target, protection_duration) =
+            generic_parts(&protection.effect);
+        assert!(protection_target.is_none(), "{protection_target:?}");
+        assert!(protection_duration.is_none(), "{protection_duration:?}");
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        assert!(protection_statics[0]
+            .modifications
+            .iter()
+            .any(|modification| matches!(
+                modification,
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Protection(ProtectionTarget::Everything)
+                }
+            )));
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life lock follows protection");
+        let (life_lock_statics, life_lock_target, life_lock_duration) =
+            generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert!(life_lock_duration.is_none(), "{life_lock_duration:?}");
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "declared chain life lock",
+        );
+        assert!(life_lock.sub_ability.is_none());
+    }
+
+    /// CR 608.2c + CR 115.1a + CR 702.26a: the clause after the declared life
+    /// lock ("All nonland permanents they control phase out.") still sees the
+    /// declaring group; the life-lock GenericEffect carries the declaration
+    /// walk.
+    #[test]
+    fn life_lock_declared_chain_keeps_group_through_life_lock_to_phase_out() {
+        let root = parse_effect_chain(
+            "Choose target opponent. They gain protection from everything and their life total can't change. All nonland permanents they control phase out.",
+            AbilityKind::Spell,
+        );
+        assert_chain_has_no_unimplemented(&root, "declared three-clause chain");
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause");
+        let (protection_statics, _, _) = generic_parts(&protection.effect);
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life-lock clause");
+        let (life_lock_statics, life_lock_target, _) = generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "three-clause chain life lock",
+        );
+        let phase_out = life_lock
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: phase-out clause");
+        let Effect::PhaseOut { target, scope } = &*phase_out.effect else {
+            panic!("expected PhaseOut, got {:?}", phase_out.effect);
+        };
+        assert_eq!(*scope, EffectScope::All);
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer { group }),
+                properties: vec![],
+            })
+        );
+    }
+
+    /// CR 608.2c + CR 115.1a: every anaphoric possessor form in a declared
+    /// chain binds the declaring group (including curly apostrophes and
+    /// "Choose target player.").
+    #[test]
+    fn life_lock_declared_possessors_bind_declared_group() {
+        let rows: [(&str, TargetFilter); 6] = [
+            (
+                "Choose target opponent. Their life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That player's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That player\u{2019}s life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target player. That player's life total can't change.",
+                TargetFilter::Player,
+            ),
+        ];
+        for (text, expected_target) in rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            let Effect::TargetOnly { target } = &*root.effect else {
+                panic!("{text}: expected TargetOnly root, got {:?}", root.effect);
+            };
+            assert_eq!(*target, expected_target, "{text}");
+            let group = root
+                .declares_chosen_group
+                .unwrap_or_else(|| panic!("{text}: declaration tags its group"));
+            let life_lock = root
+                .sub_ability
+                .as_deref()
+                .unwrap_or_else(|| panic!("{text}: life lock follows the declaration"));
+            let (statics, life_lock_target, _) = generic_parts(&life_lock.effect);
+            assert!(life_lock_target.is_none(), "{text}: {life_lock_target:?}");
+            assert_life_lock_statics(statics, &TargetFilter::DeclaredPlayer { group }, text);
+        }
+    }
+
+    /// CR 611.2a + CR 608.2c + CR 115.1a: with the already-supported "Until
+    /// your next turn," leading duration, the split protection and life-lock
+    /// clauses each carry the distributed controller duration and the declared
+    /// group, with no parse warnings.
+    #[test]
+    fn life_lock_declared_chain_distributes_supported_until_your_next_turn_window() {
+        let parsed = parse_oracle_text(
+            "Choose target opponent. Until your next turn, they gain protection from everything and their life total can't change.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let printed = Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        });
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause");
+        assert_eq!(protection.duration, printed);
+        let (protection_statics, protection_target, protection_embedded_duration) =
+            generic_parts(&protection.effect);
+        assert!(protection_target.is_none(), "{protection_target:?}");
+        assert_eq!(protection_embedded_duration, printed.as_ref());
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life-lock clause");
+        assert_eq!(life_lock.duration, printed);
+        let (life_lock_statics, life_lock_target, life_lock_embedded_duration) =
+            generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert_eq!(life_lock_embedded_duration, printed.as_ref());
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "until-your-next-turn chain life lock",
+        );
+        assert!(life_lock.sub_ability.is_none());
+    }
+
+    /// CR 115.1 + CR 115.1a + CR 119.7 + CR 119.8: targeted possessors
+    /// ("target player's"/"target opponent's", straight/curly) produce a
+    /// targeted GenericEffect (`target: Some(..)`, statics `ParentTarget`) and
+    /// carry the standard explicit-player-target group tag; class-wide
+    /// possessors keep `target: None` and no tag.
+    #[test]
+    fn life_lock_targeted_possessors_declare_player_target_with_parent_target_effect() {
+        let rows: [(&str, TargetFilter); 4] = [
+            (
+                "Target player's life total can't change.",
+                TargetFilter::Player,
+            ),
+            (
+                "Target player\u{2019}s life totals cannot change.",
+                TargetFilter::Player,
+            ),
+            (
+                "Target opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Target opponent\u{2019}s life totals can't change.",
+                opponent_class_filter(),
+            ),
+        ];
+        let expected_group = Some(ChosenGroupId::declared_player(0));
+        for (text, expected_target) in &rows {
+            let parsed = parse_oracle_text(text, "Row", &[], &["Instant".to_string()], &[]);
+            assert!(
+                parsed.parse_warnings.is_empty(),
+                "{text}: {:?}",
+                parsed.parse_warnings
+            );
+            assert_eq!(parsed.abilities.len(), 1, "{text}: {parsed:#?}");
+            let root = &parsed.abilities[0];
+            assert_eq!(root.declares_chosen_group, expected_group, "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert_eq!(target, Some(expected_target), "{text}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert!(root.duration.is_none(), "{text}");
+            assert_life_lock_statics(statics, &TargetFilter::ParentTarget, text);
+        }
+        for (text, expected_target) in &rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert_eq!(root.declares_chosen_group, expected_group, "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert_eq!(target, Some(expected_target), "{text}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert!(root.duration.is_none(), "{text}");
+            assert_life_lock_statics(statics, &TargetFilter::ParentTarget, text);
+        }
+        // Negative sibling: class-wide possessors declare no target and carry
+        // no explicit-player-target group tag.
+        for text in [
+            "Opponent's life total can't change.",
+            "An opponent's life total can't change.",
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert!(root.declares_chosen_group.is_none(), "{text}");
+            let (statics, target, _) = generic_parts(&root.effect);
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert_life_lock_statics(statics, &opponent_class_filter(), text);
+        }
+    }
+
+    /// CR 119.7 + CR 119.8 + CR 102.1 + CR 102.2: legacy/plural/curly class
+    /// possessors keep their class scopes; `your` is Typed(You), opponent-class
+    /// forms are Typed(Opponent), and each-player/players forms are all players.
+    #[test]
+    fn life_lock_legacy_and_plural_possessors_keep_class_scopes() {
+        let rows: [(&str, TargetFilter); 18] = [
+            ("your life total can't change.", you_class_filter()),
+            ("your life totals cannot change.", you_class_filter()),
+            (
+                "an opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "an opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each opponent's life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponent\u{2019}s life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponents' life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponents\u{2019} life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponents' life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponents\u{2019} life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each player's life total can't change.",
+                all_players_filter(),
+            ),
+            (
+                "each player\u{2019}s life totals cannot change.",
+                all_players_filter(),
+            ),
+            ("players' life totals can't change.", all_players_filter()),
+            (
+                "players\u{2019} life totals can't change.",
+                all_players_filter(),
+            ),
+        ];
+        for (text, expected_affected) in rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert!(root.declares_chosen_group.is_none(), "{text}");
+            assert!(root.duration.is_none(), "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert_life_lock_statics(statics, &expected_affected, text);
+        }
+    }
+
+    /// A strict plural possessive view rejects a singular `'s` after a plural
+    /// stem; the malformed clauses never produce a life-lock effect or statics,
+    /// while the corrected rows parse.
+    #[test]
+    fn malformed_plural_possessive_marker_is_rejected() {
+        for text in [
+            "your opponents's life totals can't change.",
+            "players's life totals can't change.",
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert!(
+                matches!(*root.effect, Effect::Unimplemented { .. }),
+                "{text}: expected a fail-closed root, got {:?}",
+                root.effect
+            );
+            assert!(!has_life_lock_static(&root), "{text}");
+        }
+        for (text, expected) in [
+            (
+                "your opponents' life totals can't change.",
+                opponent_class_filter(),
+            ),
+            ("players' life total can't change.", all_players_filter()),
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            let (statics, _, _) = generic_parts(&root.effect);
+            assert_life_lock_statics(statics, &expected, text);
+        }
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: an anaphoric possessor with no
+    /// antecedent fails closed through the direct clause/chain entries; a
+    /// declared or relative antecedent binds it.
+    #[test]
+    fn life_lock_no_antecedent_fails_closed() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        for text in [
+            "their life total can't change.",
+            "that player's life total can't change.",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(text, &mut ctx);
+            let (statics, _, _) = generic_parts(&clause.effect);
+            assert_life_lock_statics(statics, &declared, text);
+        }
+        let mut relative_ctx = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..ParseContext::default()
+        };
+        let clause =
+            parse_effect_clause("that player's life total can't change.", &mut relative_ctx);
+        let (statics, _, _) = generic_parts(&clause.effect);
+        assert_life_lock_statics(statics, &TargetFilter::TriggeringPlayer, "relative scope");
+
+        for text in [
+            "their life total can't change.",
+            "that player's life total can't change.",
+            "that opponent's life total can't change.",
+        ] {
+            let mut ctx = ParseContext::default();
+            let clause = parse_effect_clause(text, &mut ctx);
+            assert!(
+                matches!(clause.effect, Effect::Unimplemented { .. }),
+                "{text}: must fail closed, got {:?}",
+                clause.effect
+            );
+            assert!(
+                !effect_has_life_lock_static(&clause.effect),
+                "{text}: must not emit life-lock statics"
+            );
+        }
+        let root = parse_effect_chain("Their life total can't change.", AbilityKind::Spell);
+        assert!(
+            matches!(*root.effect, Effect::Unimplemented { .. }),
+            "standalone chain root must fail closed: {:?}",
+            root.effect
+        );
+        assert!(!has_life_lock_static(&root));
+        // Positive reach guard through parse_effect_chain: a declared chain binds.
+        let declared_chain = parse_effect_chain(
+            "Choose target opponent. Their life total can't change.",
+            AbilityKind::Spell,
+        );
+        let chain_group = declared_chain
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let sub = declared_chain
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life lock follows the declaration");
+        let (statics, _, _) = generic_parts(&sub.effect);
+        assert_life_lock_statics(
+            statics,
+            &TargetFilter::DeclaredPlayer { group: chain_group },
+            "declared chain positive guard",
+        );
+    }
+
+    /// CR 608.2c + CR 611.2a: whole-clause consumption rejects trailing
+    /// instructions in the direct clause entry rather than silently swallowing
+    /// them; the clause shell's trailing-duration peel still yields a
+    /// legitimate declared life lock for "this turn".
+    #[test]
+    fn life_lock_whole_clause_consumption_keeps_trailing_instruction_unswallowed() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        for positive in [
+            "their life total can't change.",
+            "their life total can't change",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(positive, &mut ctx);
+            let (statics, _, _) = generic_parts(&clause.effect);
+            assert_life_lock_statics(statics, &declared, positive);
+        }
+        for text in [
+            "their life total can't change, and draw a card",
+            "their life total can't change, draw a card",
+            "their life total can't change and draw a card",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(text, &mut ctx);
+            assert!(
+                matches!(clause.effect, Effect::Unimplemented { .. }),
+                "{text}: must not drop the tail into a life lock: {:?}",
+                clause.effect
+            );
+            assert!(!effect_has_life_lock_static(&clause.effect), "{text}");
+        }
+        let mut ctx = declared_ctx(group);
+        let clause = parse_effect_clause("their life total can't change this turn", &mut ctx);
+        assert_eq!(clause.duration, Some(Duration::UntilEndOfTurn));
+        let (statics, target, embedded_duration) = generic_parts(&clause.effect);
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(embedded_duration, Some(&Duration::UntilEndOfTurn));
+        assert_life_lock_statics(statics, &declared, "this turn");
+    }
+
+    /// CR 119.7 + CR 119.8 + CR 608.2c: the bare-`and` splitter recognizes a
+    /// life-lock conjunct on already-lowercase input (and via its lowercasing
+    /// wrapper), and rejects trailing tails and malformed markers.
+    #[test]
+    fn life_lock_conjunct_is_a_bare_and_clause_start() {
+        for accepted in [
+            "their life total can't change",
+            "their life totals cannot change",
+            "your life total can't change",
+            "your opponents' life totals can't change",
+            "players\u{2019} life totals can't change",
+            "Their Life Total Can't Change",
+        ] {
+            assert!(starts_bare_and_clause(accepted), "{accepted:?}");
+        }
+        for rejected in [
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+            "their life total can't be changed",
+            "they lose 6 life",
+            "your opponents's life totals can't change",
+        ] {
+            assert!(!starts_bare_and_clause(rejected), "{rejected:?}");
+        }
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a coordinated bare-`and` life-lock
+    /// conjunct splits off with the `Comma` boundary, without an `and ` prefix
+    /// and preserving lowercase chunk text.
+    #[test]
+    fn life_lock_conjunct_splits_at_bare_and_with_comma_boundary() {
+        let chunks = split_clause_sequence(
+            "they gain protection from everything and their life total can't change",
+        );
+        let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "they gain protection from everything",
+                "their life total can't change",
+            ]
+        );
+        assert_eq!(chunks[0].boundary_after, Some(ClauseBoundary::Comma));
+        assert_eq!(chunks[1].boundary_after, None);
+        for chunk in &chunks {
+            assert!(
+                nom::bytes::complete::tag::<_, _, crate::parser::oracle_nom::error::OracleError<'_>>(
+                    "and "
+                )
+                .parse(chunk.text.as_str())
+                .is_err(),
+                "no leading and: {chunk:?}"
+            );
+            assert_eq!(chunk.text, chunk.text.to_lowercase(), "{chunk:?}");
+        }
+        let curly = split_clause_sequence(
+            "they gain protection from everything and that opponent\u{2019}s life total can't change",
+        );
+        let curly_texts: Vec<&str> = curly.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(
+            curly_texts,
+            vec![
+                "they gain protection from everything",
+                "that opponent\u{2019}s life total can't change",
+            ]
+        );
+        assert_eq!(curly[0].boundary_after, Some(ClauseBoundary::Comma));
+    }
+
+    /// CR 608.2c: a non-life-lock conjunction ("have vigilance") stays one
+    /// chunk; the paired positives prove the splitter still recognizes and
+    /// splits a genuine life-lock conjunct.
+    #[test]
+    fn non_life_lock_conjunct_does_not_split() {
+        let chunks = split_clause_sequence(
+            "creatures you control get +1/+1 and have vigilance until end of turn",
+        );
+        assert_eq!(chunks.len(), 1, "{chunks:#?}");
+        assert!(starts_bare_and_clause("their life total can't change"));
+        assert_eq!(
+            split_clause_sequence(
+                "they gain protection from everything and their life total can't change"
+            )
+            .len(),
+            2
         );
     }
 }

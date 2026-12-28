@@ -4505,6 +4505,12 @@ fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> 
 
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
+    // CR 119.7 + CR 119.8 + CR 608.2c: "<instruction> and <possessor> life
+    // total(s) can't/cannot change" is two instructions; the second is a
+    // subject-predicate life-lock clause, not a continuation of the first.
+    if super::subject::starts_life_lock_clause(s) {
+        return true;
+    }
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
     // were mana of any color to cast that spell" (Curse of Hospitality) — the
     // mana rider joined without a comma is the same conjunct the comma path cuts
@@ -22397,6 +22403,40 @@ mod leading_duration_guard_tests_7923 {
             .len(),
             1,
             "a serial-list subject is one clause"
+        );
+    }
+
+    /// CR 611.2a: the leading-duration conjunct guard fires only when the
+    /// conjunct actually opens with a parseable leading duration.
+    #[test]
+    fn leading_duration_window_guard_requires_a_leading_window() {
+        assert!(starts_leading_duration_conjunct(
+            "and until your next turn, your life total can't change"
+        ));
+        assert!(!starts_leading_duration_conjunct(
+            "and your life total can't change"
+        ));
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss life-lock
+    /// conjunct ("can't be changed") is not cut by the leading-duration guard
+    /// and is not a life-lock clause; the genuine windowed positive still splits.
+    #[test]
+    fn windowless_near_miss_life_lock_conjunct_stays_one_chunk() {
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and their life total can't be changed"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and until your next turn, your life \
+                 total can't change"
+            )
+            .len(),
+            2
         );
     }
 }
