@@ -168,6 +168,7 @@ mod aveline_that_many_counters_705;
 mod awaken_runtime;
 mod azog_morias_ruin_amass_lki;
 mod azors_gateway_transform_condition;
+mod back_for_more_returned_fighter;
 mod backup_becomes_target_trigger;
 mod balance_equalization;
 mod balance_library_of_leng_multi_discard_7510;
