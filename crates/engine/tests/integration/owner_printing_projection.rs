@@ -8,10 +8,10 @@
 //! the authority their displayed name comes from.
 //!
 //! Concealment: a card that can hide its name (turned face down before it enters, CR 708.3 and
-//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 730.2a, CR 730.2e, CR 730.2f)
+//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 731.2a, CR 731.2e, CR 731.2f)
 //! forgets its printing on the authoritative object, and no later face write puts one back, so a
 //! concealed printing is gone for the rest of the game. The one exception is a reversal: the
-//! cast reversal (CR 733.1) and the action-rejection snapshot restore replay the exact recorded
+//! cast reversal (CR 734.1) and the action-rejection snapshot restore replay the exact recorded
 //! values, which returns the pre-cast printing to a card that is back in hand face up.
 //!
 //! Sentinels: these historical privacy fixtures stamp each card by hand with its
@@ -483,6 +483,7 @@ fn captures_take_the_live_printing() {
     // The emblem source of a face-up planeswalker.
     let ability = ResolvedAbility::new(
         Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![],
             triggers: vec![],
         },
@@ -730,7 +731,7 @@ fn projection_clears_printing_with_the_name() {
     board.assert_exposure_rule("projection");
 }
 
-/// CR 723.4: a player who controls another player's turn sees what that player sees, so
+/// CR 724.4: a player who controls another player's turn sees what that player sees, so
 /// the controlling player receives the controlled player's hand printings; the opponent
 /// still does not.
 #[test]
@@ -2113,7 +2114,7 @@ fn cancelled_face_down_cast_returns_the_card_to_hand_without_resurrecting_a_prin
     board.assert_nowhere("CNCL", "after the cancel");
 }
 
-/// CR 702.37a + CR 708.2 + CR 733.1: a face-down cast cancelled during mana payment reports
+/// CR 702.37a + CR 708.2 + CR 734.1: a face-down cast cancelled during mana payment reports
 /// `SpellCastCancelled` once to the caster, the opponent and a spectator, and the event does not
 /// show the opponent or spectator which card it was. The cast is driven only through the
 /// public `CastSpell` and `ChooseAlternativeCast` actions with manual payment.
@@ -2896,8 +2897,8 @@ impl HiddenBoard {
 }
 
 /// `GameAction::Transform` is refused on the merged survivor and on an unmerged face-down
-/// permanent: neither is represented by a double-faced card or token (CR 701.27c), and the pile
-/// contains no double-faced component that could turn (CR 730.2i), so no stored face — and no
+/// permanent: neither is represented by a double-faced card or token (CR 701.27d), and the pile
+/// contains no double-faced component that could turn (CR 731.2i), so no stored face — and no
 /// concealed printing — is applied. A never-hidden double-faced card transformed the same way keeps its
 /// own printing, beside its back face's name.
 ///
@@ -2918,7 +2919,7 @@ fn transform_cannot_write_a_concealed_printing_back() {
                 h.board.runner.act(GameAction::Transform { object_id }),
                 Err(EngineError::InvalidAction(msg)) if msg == "This permanent can't transform"
             ),
-            "CR 701.27c: {object_id:?} isn't represented by a double-faced card or token"
+            "CR 701.27d: {object_id:?} isn't represented by a double-faced card or token"
         );
         assert!(!h.board.state().objects[&object_id].transformed);
     }

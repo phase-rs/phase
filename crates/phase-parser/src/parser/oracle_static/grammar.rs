@@ -823,11 +823,13 @@ pub(crate) fn parse_enchanted_equipped_predicate(
     let pred_lower = predicate.to_lowercase();
     let pred_tp = TextPair::new(predicate, &pred_lower);
 
-    // --- PATTERN 3b: ". Otherwise, [it] has <kw>" turn-gated alternative ---
-    // CR 604.1 + CR 611.3a + CR 613.1f: head clause gated DuringYourTurn (via the
-    // standard predicate path's `strip_suffix_turn_condition`), companion gated
-    // Not(DuringYourTurn). Hunter's Blowgun: "Equipped creature has deathtouch
-    // during your turn. Otherwise, it has reach."
+    // --- PATTERN 3b: "<head>. Otherwise, [it] <tail>" alternative ---
+    // CR 508.1c + CR 509.1b + CR 604.1 + CR 611.3a + CR 613.1f: the head keeps
+    // its own gate and every definition of the tail is gated on the complement.
+    // The head's gate is a turn window (Hunter's Blowgun: "Equipped creature has
+    // deathtouch during your turn. Otherwise, it has reach.") or an "as long as"
+    // condition (Bonds of Faith: "Enchanted creature gets +2/+2 as long as it's a
+    // Human. Otherwise, it can't attack or block.").
     // (The `type VE<'a>` alias this function carried was consumed only by the
     // CR 702.3b two-`tag` `alt` that now delegates to the shared recognizer.)
     if let Some((head_tp, tail_tp)) = pred_tp
@@ -863,9 +865,9 @@ pub(crate) fn parse_enchanted_equipped_predicate(
                 // The head def retains its own gating condition: for the turn case
                 // re-assert it; for the as-long-as case it is already preserved.
                 primary.condition = Some(head_condition.clone());
-                // The tail may start with "it " / "it has " — strip both to reach the
-                // bare continuous predicate, then re-add "has " so
-                // `parse_continuous_gets_has` sees a verb.
+                // The tail may start with "it " / "it has " — strip both to reach
+                // the bare attached predicate, then re-add "has " so the grant
+                // grammar sees a verb.
                 let tail_lower = tail_tp.lower;
                 let tail_orig = tail_tp.original;
                 let tail_predicate =
@@ -883,29 +885,43 @@ pub(crate) fn parse_enchanted_equipped_predicate(
                 // gate (Burden of Proof's "… and can't block Detectives"); it must not
                 // ride the companion's modifications as a layer-6 grant, which a later
                 // ability-removing effect would erase (CR 613.1f).
-                let (continuous_tail, restriction_modes) =
+                let (companion_tail, restriction_modes) =
                     split_trailing_restriction_conjunct(&tail_pair)
                         .unwrap_or((tail_pair, Vec::new()));
-                if let Some(mut companion) = parse_continuous_gets_has(
-                    continuous_tail.original,
+                // The tail is an attached predicate like any other, so RE-ENTER
+                // this function on it: a sentence that is entirely a restriction
+                // ("can't attack or block" — Bonds of Faith) comes back as
+                // source-hosted statics. The input is strictly shorter, so the
+                // recursion ends. An unread tail returns an empty vec; fall
+                // through then, so that Armament of Nyx ("Otherwise, prevent
+                // all damage that would be dealt by enchanted creature.")
+                // keeps its `Unrecognized` condition as a visible gap.
+                let mut companions = parse_enchanted_equipped_predicate(
+                    companion_tail.original,
                     affected.clone(),
                     description,
-                    PrintedSubject::Other,
-                ) {
-                    // CR 611.3a + CR 613.1f: companion is the strict complement gate
-                    // of the head's effective condition. Mutually exclusive so the
-                    // two clauses never apply simultaneously.
+                );
+                if !companions.is_empty() {
+                    companions.extend(restriction_modes.into_iter().map(|mode| {
+                        StaticDefinition::new(mode)
+                            .affected(affected.clone())
+                            .description(description.to_string())
+                    }));
+                    // CR 611.3a: every companion is gated on the strict complement
+                    // of the head's effective condition, conjoined with any
+                    // condition of its own, so the two sentences never apply
+                    // simultaneously.
                     let otherwise = StaticCondition::Not {
                         condition: Box::new(head_condition),
                     };
-                    companion.condition = Some(otherwise.clone());
-                    let mut defs = vec![primary, companion];
-                    for mode in restriction_modes {
-                        let mut restriction = StaticDefinition::new(mode)
-                            .affected(affected.clone())
-                            .description(description.to_string());
-                        attach_gated_condition(&mut restriction, otherwise.clone(), head);
-                        defs.push(restriction);
+                    let mut defs = vec![primary];
+                    for mut companion in companions {
+                        if let Some(gate) =
+                            combine_conditions(companion.condition.take(), Some(otherwise.clone()))
+                        {
+                            attach_gated_condition(&mut companion, gate, head);
+                        }
+                        defs.push(companion);
                     }
                     return defs;
                 }
@@ -1437,9 +1453,12 @@ pub(crate) fn scale_pt_quantity(amount: i32, quantity: &QuantityExpr) -> Quantit
     }
 }
 
-/// A member of a "loses all [other] abilities, card types, creature types, and
-/// land types" enumeration (or the "has/have no abilities" form). Parser-local — maps to one `ContinuousModification`
-/// each.
+/// What a "lose(s) <object>" predicate (or the "has/have no abilities" form)
+/// names. Parser-local — maps to one `ContinuousModification` each.
+///
+/// Two object shapes share the one lose-verb head: the "all [other] abilities,
+/// card types, creature types, and land types" enumeration, and the singular
+/// CR 113.10 self-reference "this ability".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LossMember {
     Abilities,
@@ -1448,37 +1467,65 @@ pub(crate) enum LossMember {
     /// CR 205.3i: land types (Alpine Moon, Lithoform Blight, Ultima, Origin of
     /// Oblivion — "loses all land types and abilities").
     LandTypes,
+    /// CR 113.10 + CR 602.1: the ONE activated ability whose own resolution says
+    /// so — "this creature loses this ability". Produced today by the thirteen
+    /// Licids, where it heads the compound "loses this ability and becomes an
+    /// Aura enchantment with enchant creature" (Flanking Licid's "becomes a
+    /// creature enchantment that reads \"…\" instead of a creature" variant
+    /// included). Great Fang Chroniclers prints the same clause as an
+    /// intra-sentence ", then this creature loses this ability" tail, which
+    /// `split_comma_clause_boundary` does not yet cut, so it reaches this arm
+    /// only through the two-sentence parser tests in
+    /// `oracle_effect/tests.rs`.
+    /// CR 113.10 is the authorizing rule and names this exact predicate: "an
+    /// effect that removes an ability will state that the object 'loses' that
+    /// ability." Singular where `Abilities` is total.
+    ThisAbility,
 }
 
-/// CR 205.1a + CR 205.3i + CR 613.1d/f: Parse a "loses all [other] <list>"
-/// enumeration at the start of `input` (lowercase). The list is a comma-and
-/// enumeration of `abilities` / `card types` / `creature types` / `land types`
-/// in any subset and order, so `separated_list1` over a four-way `alt` covers
-/// every combination — the literal substrings "loses all other card types"
-/// never appear contiguously in the Oxford-comma form, so whole-phrase `tag()`
-/// arms would be dead code. None of the four tags share a prefix, so `alt`
-/// ordering carries no hazard. "has/have no abilities" (Xu-Ifit, Osteoharmonist)
-/// is the "has" form of the same ability removal and yields `LossMember::Abilities`.
+/// CR 205.1a + CR 205.3i + CR 613.1d/f: Parse a "lose(s) <object>" predicate at
+/// the start of `input` (lowercase).
+///
+/// The lose-verb head is factored out of both objects it can take, so the
+/// conjugation axis is matched once:
+///
+/// * "all [other] <list>" — a comma-and enumeration of `abilities` /
+///   `card types` / `creature types` / `land types` in any subset and order, so
+///   `separated_list1` over a four-way `alt` covers every combination. The
+///   literal substrings "loses all other card types" never appear contiguously
+///   in the Oxford-comma form, so whole-phrase `tag()` arms would be dead code.
+///   None of the four tags share a prefix, so `alt` ordering carries no hazard.
+/// * "this ability" — CR 113.10's singular self-reference (the thirteen Licids;
+///   Great Fang Chroniclers once its ", then" tail is chunked). CR 113.10: "An
+///   effect that removes an ability will state that the object 'loses' that
+///   ability." Disjoint from the "all " head, so the two arms cannot shadow
+///   each other.
+///
+/// "has/have no abilities" (Xu-Ifit, Osteoharmonist) is the "has" form of the
+/// same ability removal and yields `LossMember::Abilities`.
 pub(crate) fn parse_loss_enumeration(input: &str) -> OracleResult<'_, Vec<LossMember>> {
     alt((
         preceded(
+            alt((tag("loses "), tag("lose "))),
             alt((
-                tag("loses all other "),
-                tag("lose all other "),
-                tag("loses all "),
-                tag("lose all "),
+                preceded(
+                    alt((tag("all other "), tag("all "))),
+                    separated_list1(
+                        // Oxford-comma tolerant: longest separator first so ", and "
+                        // is not pre-consumed by ", ".
+                        alt((tag(", and "), tag(" and "), tag(", "))),
+                        alt((
+                            value(LossMember::Abilities, tag("abilities")),
+                            value(LossMember::CardTypes, tag("card types")),
+                            value(LossMember::CreatureTypes, tag("creature types")),
+                            value(LossMember::LandTypes, tag("land types")),
+                        )),
+                    ),
+                ),
+                // CR 113.10 + CR 602.1: the singular form names the one printed
+                // activated ability the clause belongs to, not a category.
+                value(vec![LossMember::ThisAbility], tag("this ability")),
             )),
-            separated_list1(
-                // Oxford-comma tolerant: longest separator first so ", and "
-                // is not pre-consumed by ", ".
-                alt((tag(", and "), tag(" and "), tag(", "))),
-                alt((
-                    value(LossMember::Abilities, tag("abilities")),
-                    value(LossMember::CardTypes, tag("card types")),
-                    value(LossMember::CreatureTypes, tag("creature types")),
-                    value(LossMember::LandTypes, tag("land types")),
-                )),
-            ),
         ),
         value(vec![LossMember::Abilities], parse_has_no_abilities),
     ))

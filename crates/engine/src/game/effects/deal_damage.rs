@@ -6923,6 +6923,7 @@ fn keep_chain_identity(
 ) -> ResolvedAbility {
     node.context = ability.context.clone();
     node.ability_index = ability.ability_index;
+    node.inherit_announced_usage_key(ability.announced_usage_key.as_deref());
     // CR 608.2f + CR 700.1: a remaining portion of a simultaneous batch keeps the guards
     // the batch read; nothing else is such a portion (`apply_parent_chain_context`).
     node.context.settled_damage_guards = replacement::settled_damage_guards(state).into();
@@ -9390,11 +9391,15 @@ fn collect_matching_players(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -9830,11 +9835,15 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -10781,6 +10790,43 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let restored: (DamageOccurrence, DamageRow) = serde_json::from_value(encoded).unwrap();
             assert_eq!(restored, (hit, row));
         }
+    }
+
+    /// No printed card reads an announced key after a parked damage node; Comet, Stellar
+    /// Pup's 4–5 row is the nearest printed parking.
+    #[test]
+    fn parked_damage_node_keeps_the_chain_ability_identity() {
+        use crate::types::game_state::AbilityUsageKey;
+
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let key = AbilityUsageKey {
+            source,
+            provenance: None,
+            description: Some("Ashling the Pilgrim".to_string()),
+            fingerprint: "ashling".to_string(),
+            grant_chain: Vec::new(),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::unimplemented("chain probe", "chain probe"),
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.ability_index = Some(3);
+        ability.announced_usage_key = Some(Box::new(key.clone()));
+        let node = keep_chain_identity(
+            &state,
+            ResolvedAbility::new(
+                Effect::unimplemented("parked probe", "parked probe"),
+                vec![],
+                source,
+                PlayerId(0),
+            ),
+            &ability,
+        );
+        assert_eq!(node.ability_index, Some(3));
+        assert_eq!(node.announced_usage_key.as_deref(), Some(&key));
     }
 
     #[test]
@@ -16496,6 +16542,58 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             state.players[other_opponent.0 as usize].life,
             life_other_before - 5,
             "non-triggering opponent must receive the source's damage"
+        );
+    }
+
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` recipients are every
+    /// player of the triggering event batch, for both player-damage effects.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn damage_to_triggering_players_hits_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(1000), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let lives_after = |effect: Effect, resolve: fn(&mut GameState, &ResolvedAbility)| {
+            let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+            state.current_trigger_event = Some(occurrence(1));
+            state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+            let ability = ResolvedAbility::new(effect, vec![], ObjectId(1000), PlayerId(0));
+            resolve(&mut state, &ability);
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            lives_after(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::TriggeringPlayer,
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_each_player(state, ability, &mut Vec::new())
+                        .expect("DamageEachPlayer resolves");
+                },
+            ),
+            [20, 17, 17, 20]
+        );
+        assert_eq!(
+            lives_after(
+                Effect::DamageAll {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    player_filter: Some(PlayerFilter::TriggeringPlayer),
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_all(state, ability, &mut Vec::new()).expect("DamageAll resolves");
+                },
+            ),
+            [20, 17, 17, 20]
         );
     }
 

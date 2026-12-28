@@ -214,7 +214,7 @@ fn stolen_esper_origins_returns_under_its_owners_control() {
     assert_eq!(runner.life(P0), 20);
     assert_eq!(runner.life(P1), 22);
 
-    // CR 714.3a + CR 714.2b: the lore counter on entry triggers chapter I.
+    // CR 715.3a + CR 715.2b: the lore counter on entry triggers chapter I.
     let stack = &runner.state().stack;
     assert_eq!(stack.len(), 1, "Maduin's chapter I must be on the stack");
     let chapter = stack.back().expect("Maduin's chapter I");

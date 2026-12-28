@@ -1,7 +1,7 @@
 //! §6 R8 — THE OFFER-WRITER SURFACE TRIPWIRE, AS A TRACKED TEST RATHER THAN A
 //! WRITTEN NUMBER.
 //!
-//! CR 732.2a: only the player with priority may suggest a shortcut, and the
+//! CR 733.2a: only the player with priority may suggest a shortcut, and the
 //! engine's record of a live suggestion is a `WaitingFor::LoopShortcut` write.
 //! The 5d period machinery adds certification paths, so the standing question
 //! "did a new path learn to certify without declaring or driving?" needs an
@@ -355,7 +355,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
     assert_eq!(
         (production.len(), in_test.len()),
         (38, 28),
-        "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
+        "CR 733.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
          offer) and `offer_draw` (its mandatory-span arm), both in \
@@ -476,7 +476,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
         gates
             .iter()
             .any(|g| g.file == consumer.file && g.line.abs_diff(consumer.line) <= 2),
-        "CR 732.2a: validating pin VALUES without also running `predictability_gate`'s \
+        "CR 733.2a: validating pin VALUES without also running `predictability_gate`'s \
          COVERAGE check can accept a proposal that leaves a published choice unpinned — the \
          certifies-without-declaring shape §10 condition (2) names. Unpaired: {consumer:?}; \
          gates: {gates:?}"

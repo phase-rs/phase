@@ -3415,7 +3415,7 @@ pub(super) fn advance_mana_ability_activation(
             // CR 602.2b + CR 601.2g + CR 605.3a: a manually paid mana ability gives its
             // player the chance to activate mana abilities, and to direct which pool
             // mana pays, before its mana sub-cost is paid (CR 601.2h). Nothing has
-            // been paid yet, so withdrawing it reverses cleanly (CR 733.1).
+            // been paid yet, so withdrawing it reverses cleanly (CR 734.1).
             if super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
                 && sub_cost.mana_value() > 0
             {
@@ -3957,6 +3957,13 @@ fn pay_selected_mana_ability_exile_cost(
         cursor.selected_exile_remaining = Some(selected.to_vec());
     }
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        cursor
+            .selected_exile_remaining
+            .iter()
+            .flat_map(|remaining| remaining.iter().copied()),
+    );
     while let Some(object_id) = cursor
         .selected_exile_remaining
         .as_ref()
@@ -3973,7 +3980,7 @@ fn pay_selected_mana_ability_exile_cost(
             .as_mut()
             .expect("selected exile cursor was checked above")
             .remove(0);
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(object_id, Zone::Exile, pending.source_id),
             events,
@@ -5046,9 +5053,9 @@ pub(crate) fn resume_settled_mana_frame(
     }
 }
 
-/// CR 602.2 + CR 733.1: continues a begun mana-ability activation none of whose costs is paid;
+/// CR 602.2 + CR 734.1: continues a begun mana-ability activation none of whose costs is paid;
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
-/// (CR 733.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
+/// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
@@ -5067,7 +5074,7 @@ pub(super) fn continue_mana_ability_activation(
     })
 }
 
-/// CR 401.5 + CR 733.1: retire the cancelled activation before resuming what
+/// CR 401.5 + CR 734.1: retire the cancelled activation before resuming what
 /// it was paying for. An enclosing activation on the same source keeps its look.
 pub(super) fn cancel_mana_ability_activation(
     state: &mut GameState,
@@ -6225,7 +6232,9 @@ fn mill_for_mana_cost(
 /// An `EffectCost` that puts chosen cards into the library is excluded too: it
 /// needs the payer's choice, and CR 605.1a likewise disqualifies its ability.
 ///
-/// The put-counter `EffectCost` stays admitted because Wall of Roots pays
+/// So is one that puts counters on a permanent the payer chooses.
+///
+/// The self put-counter `EffectCost` stays admitted because Wall of Roots pays
 /// through it, but it does not yet meet that contract: a CR 616.1 replacement
 /// choice on its counter placement pauses without a `Cast` root.
 fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
@@ -6233,6 +6242,7 @@ fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
         AbilityCost::EffectCost { effect } => {
             !matches!(effect.as_ref(), Effect::Draw { .. })
                 && cost.chosen_cards_to_library_cost().is_none()
+                && cost.counters_on_chosen_permanent_cost().is_none()
         }
         AbilityCost::Untap
         | AbilityCost::Exert
@@ -8792,7 +8802,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 2 },
                 keep_on_top: QuantityExpr::Fixed { value: 1 },
             },
-            // CR 701.51b + CR 717.2: the Attraction deck is in the command zone.
+            // CR 701.51b + CR 718.2: the Attraction deck is in the command zone.
             Effect::OpenAttractions { count: 1 },
         ];
         for effect in benign {
@@ -8973,6 +8983,7 @@ mod tests {
             (
                 "CreateEmblem",
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![granting_static(draw_one())],
                     triggers: vec![],
                 },

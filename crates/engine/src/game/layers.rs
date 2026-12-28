@@ -1035,6 +1035,12 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
 /// Also clears `goaded_by` entries for the active player on all battlefield objects,
 /// per CR 701.15a: goad expires at the beginning of the goading player's next turn.
 pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: PlayerId) {
+    // CR 805.4: on shared team turns the whole team takes the turn that begins,
+    // so it is every member's "your next turn", not only `active_player`'s.
+    let is_their_turn = |state: &GameState, player: PlayerId| {
+        super::topology::is_turn_of(state, active_player, player)
+    };
+
     // CR 514.2: "until the end of your next turn" effects are *armed* when the
     // controller's next turn begins — convert them to `UntilEndOfTurn` so the
     // cleanup-step prune (`prune_end_of_turn_effects`) ends them at THIS turn's
@@ -1042,6 +1048,12 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     // turn's own cleanup because that turn's untap step already passed before
     // the effect was created, so this is the controller's *next* turn. CR 613.7b:
     // the armed effect keeps the timestamp it was created with.
+    let armed: Vec<PlayerId> = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&player| is_their_turn(state, player))
+        .collect();
     state.rewrite_continuous_effects(|e| {
         // CR 514.2 + CR 109.4: the player whose next turn ends this effect. The
         // `Controller` scope reads the effect's own controller ("until the end of
@@ -1058,18 +1070,18 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
             } => Some(id),
             _ => None,
         };
-        if armed_for == Some(active_player) {
+        if armed_for.is_some_and(|player| armed.contains(&player)) {
             e.duration = Duration::UntilEndOfTurn;
         }
     });
 
-    state.retire_and_journal_continuous_effects(|_, e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         matches!(
             e.duration,
             Duration::UntilNextTurnOf {
                 player: PlayerScope::Controller
             }
-        ) && e.controller == active_player
+        ) && is_their_turn(state, e.controller)
     });
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
@@ -1082,6 +1094,23 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
             obj.detained_by.remove(&active_player);
         }
     }
+}
+
+/// CR 800.4m: a departed player's "until your next turn" effects last until the
+/// turn they would have taken begins, and so does "until the end of your next
+/// turn", which has no turn to run through. Called as turn order passes that
+/// player's seat or, on shared team turns, as their team's next turn begins.
+pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
+            e.duration,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller
+            } | Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller
+            }
+        ) && e.controller == departed
+    });
 }
 
 /// CR 502.3: Prune "until controller's next untap step" transient effects
@@ -1388,7 +1417,7 @@ pub fn prune_affected_object_left_effects(state: &mut GameState, departed_id: Ob
 /// CR 611.2b + CR 613.1b: a control swap of the captured source ends the
 /// can't-untap continuous effect permanently; remove the gated def from
 /// base+live and from the stored face so a later swap-back cannot revive it
-/// (CR 611.2a; a transformed permanent is the same object, CR 712.18, so its
+/// (CR 611.2a; a transformed permanent is the same object, CR 712.15, so its
 /// lock can be in the face that is not up). A replay whose
 /// `StoredFaceCleanupRules` predates the stored-face format keeps the stored
 /// face as it was. Runs inside
@@ -1486,7 +1515,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 /// stored-face clean-up format. The engine restores the destination-zone characteristics
 /// before this sweep, which can move the old battlefield face into storage, so an effect
 /// installed on it is in the stored face by now and would come back when the new object
-/// turns over. CR 712.8a and CR 710.4 describe the card after departure.
+/// turns over. CR 712.6a and CR 710.4 describe the card after departure.
 pub(crate) fn prune_controller_controls_source_on_leave(
     state: &mut GameState,
     departed_id: ObjectId,
@@ -1753,8 +1782,8 @@ pub(crate) fn evaluate_condition_with_recipient(
     )
 }
 
-/// CR 725.5: a monarch-dependent static effect does nothing while nobody is
-/// monarch. CR 726 gives no equivalent vacancy rule for initiative, so this
+/// CR 726.5: a monarch-dependent static effect does nothing while nobody is
+/// monarch. CR 727 gives no equivalent vacancy rule for initiative, so this
 /// answer is explicitly per designation.
 fn designation_is_held(state: &GameState, designation: Designation) -> bool {
     match designation {
@@ -1762,7 +1791,7 @@ fn designation_is_held(state: &GameState, designation: Designation) -> bool {
     }
 }
 
-/// CR 109.4 + CR 725.5: refuse the whole condition when its designation
+/// CR 109.4 + CR 726.5: refuse the whole condition when its designation
 /// subject cannot be bound or the designation is vacant. Refusing at entry
 /// prevents `Not` from inverting a missing answer into an applied restriction.
 /// `NoMonarch` carries no designation subject and remains independently true
@@ -2894,7 +2923,7 @@ fn source_condition_gate_passes(
     }
 }
 
-/// CR 109.4 + CR 725.5: the designation-anchor entry gate, applied here so the
+/// CR 109.4 + CR 726.5: the designation-anchor entry gate, applied here so the
 /// anchored entry point is guarded exactly like `evaluate_condition` and
 /// `evaluate_condition_with_recipient`. The And/Or/Not recursions deliberately
 /// bypass it by calling `evaluate_condition_inner` — preserving the pre-existing
@@ -3023,7 +3052,7 @@ fn evaluate_condition_inner(
         StaticCondition::Not { condition } => {
             !evaluate_condition_inner(state, condition, controller, source_id, context)
         }
-        // CR 731.1: True when the game has the requested day/night designation.
+        // CR 732.1: True when the game has the requested day/night designation.
         StaticCondition::DayNightIs {
             state: DayNight::Day,
         } => state.day_night == Some(DayNight::Day),
@@ -3081,7 +3110,7 @@ fn evaluate_condition_inner(
             .recipient
             .map(|id| eval_recipient_attacking_owner_target(state, id, target))
             .unwrap_or(false),
-        // CR 716.2a + CR 716.3: Level abilities are active at or above the specified
+        // CR 717.2a + CR 717.3: Level abilities are active at or above the specified
         // level. No battlefield zone guard here — the functioning-abilities machinery
         // already constrains source availability before this static is evaluated.
         StaticCondition::ClassLevelGE { level } => eval_class_level_ge(state, source_id, *level),
@@ -3335,7 +3364,7 @@ fn evaluate_condition_inner(
             .objects
             .get(&source_id)
             .is_some_and(|obj| obj.harnessed),
-        // CR 719.3b + CR 702.169b: True when the source permanent has the solved
+        // CR 720.3b + CR 702.169b: True when the source permanent has the solved
         // designation. Same read as `ActivationRestriction::IsSolved`
         // (`restrictions::check_activation_restrictions`).
         StaticCondition::SourceIsSolved => state
@@ -3473,8 +3502,8 @@ fn evaluate_condition_inner(
                 .find(|a| a.object_id == source_id)
                 .is_some_and(|a| a.blocked)
         }),
-        // CR 725.1: monarch identity; CR 109.5 and CR 303.4m provide the
-        // source and recipient subjects. CR 725.5 vacancy is handled at the
+        // CR 726.1: monarch identity; CR 109.5 and CR 303.4m provide the
+        // source and recipient subjects. CR 726.5 vacancy is handled at the
         // entry gate, before `Not` can invert a missing designation.
         StaticCondition::IsMonarch { player } => {
             designation_player(state, player, controller, source_id, context)
@@ -3518,9 +3547,9 @@ fn evaluate_condition_inner(
             designation_player(state, player, controller, source_id, context)
                 .is_some_and(|player| crate::game::players::team_poison_total(state, player) >= 1)
         }
-        // CR 726.3: True when the controller has the initiative.
+        // CR 727.3: True when the controller has the initiative.
         StaticCondition::IsInitiative => eval_is_initiative(state, controller),
-        // CR 725.1: True when no player holds the monarch designation.
+        // CR 726.1: True when no player holds the monarch designation.
         StaticCondition::NoMonarch => eval_no_monarch(state),
         // CR 702.131a: True when the controller has the city's blessing.
         StaticCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
@@ -3854,7 +3883,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // (The door-gated Room NAME is derived at layer-1 exit, in
     // `derive_room_battlefield_name`, from the post-copy effective form.)
     obj.copied_room_halves = None;
-    // CR 722.2b + CR 613.1a: likewise the copied prepare spell.
+    // CR 723.2b + CR 613.1a: likewise the copied prepare spell.
     obj.copied_prepare_face = None;
     obj.copied_solve_condition = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
@@ -3868,33 +3897,9 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
-    obj.reset_keywords_to_base();
-    // CR 613.1: Reset live ability fields to the printed-card baseline.
-    // Post Commit 2 of Arc-share migration: both sides are `Arc<Vec<T>>`
-    // (via `Definitions<T>`-holds-`Arc`), so this reset is a refcount
-    // bump — no deep copy of ability data per layer pass per permanent.
-    // Subsequent layer effects that mutate `obj.abilities` / definitions
-    // trigger copy-on-write via `Arc::make_mut`.
-    obj.abilities = Arc::clone(&obj.base_abilities);
-    // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
-    // `abilities`; layer 1 and layer 6 re-establish it this pass.
-    obj.granted_abilities_from = None;
+    // CR 613.1a: the layer-1 copy marker is layer-derived with the copied values.
     obj.layer1_copy_effect = None;
-    obj.materialize_base_trigger_definitions();
-    // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
-    // continuous effects across the reset. See
-    // `game_object::reseed_replacements_carrying_resolution_effects`. This single
-    // edit covers ALL THREE call sites of `seed_live_characteristics_from_base`:
-    // both `reset_recipient_to_base` reach paths (the full-board pass and the
-    // incremental flush) and the CR 613.2b Layer-1b face-down reseed, which calls
-    // this function directly rather than through `reset_recipient_to_base`.
-    obj.replacement_definitions =
-        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
-            &obj.replacement_definitions,
-            &obj.base_replacement_definitions,
-        );
-    obj.static_definitions = Arc::clone(&obj.base_static_definitions).into();
-    obj.static_grant_timestamps.clear();
+    reset_ability_characteristics_to_base(obj);
     obj.color = obj.base_color.clone();
     // Reset the display-identity pointer to its baseline; the Copy layer
     // re-applies the copied source's `printed_ref` below for objects
@@ -3939,33 +3944,70 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     }
 }
 
-/// CR 613.1d + CR 613.1e + CR 613.4: Recover the off-battlefield objects whose
-/// types, colours or power/toughness were derived in the preceding evaluation
-/// (the layers `layer_restored_on_remote_objects` names). The cache is normally
-/// populated directly by the layer application pipeline. Attribution is its
-/// persisted, derived fallback after a save/load boundary, before the first
-/// new pass repopulates the cache.
-fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> {
+/// CR 613.1 + CR 613.1f: Recover the off-battlefield objects whose types,
+/// colours or power/toughness were derived in the preceding evaluation (the
+/// layers `layer_restored_on_remote_objects` names), together with the remote
+/// recipients whose Layer-6 ability characteristics were derived there. Each
+/// cache is normally populated directly by the layer application pipeline.
+/// Attribution is its persisted, derived fallback after a save/load boundary,
+/// before the first new pass repopulates the cache.
+fn take_remote_layer_recipients(
+    state: &mut GameState,
+) -> (im::HashSet<ObjectId>, im::HashSet<ObjectId>) {
     let mut recipients = std::mem::take(&mut state.remote_type_layer_recipients);
-    if recipients.is_empty() {
-        recipients.extend(
-            state
-                .attribution
-                .iter()
-                .filter(|(id, attribution)| {
-                    state
-                        .objects
-                        .get(*id)
-                        .is_some_and(|object| object.zone != Zone::Battlefield)
-                        && attribution
-                            .by_layer
-                            .keys()
-                            .any(|layer| layer_restored_on_remote_objects(*layer))
-                })
-                .map(|(id, _)| *id),
-        );
+    let mut ability_recipients = std::mem::take(&mut state.remote_ability_layer_recipients);
+    let rebuild_recipients = recipients.is_empty();
+    let rebuild_ability_recipients = ability_recipients.is_empty();
+    if rebuild_recipients || rebuild_ability_recipients {
+        for (id, attribution) in state.attribution.iter() {
+            let Some(object) = state.objects.get(id) else {
+                continue;
+            };
+            if object.zone == Zone::Battlefield {
+                continue;
+            }
+            if rebuild_recipients
+                && attribution
+                    .by_layer
+                    .keys()
+                    .any(|layer| layer_restored_on_remote_objects(*layer))
+            {
+                recipients.insert(*id);
+            }
+            if rebuild_ability_recipients
+                && remote_ability_layer_tracks_zone(object.zone)
+                && attribution.by_layer.contains_key(&Layer::Ability)
+            {
+                ability_recipients.insert(*id);
+            }
+        }
     }
-    recipients
+    (recipients, ability_recipients)
+}
+
+/// CR 613.1f + CR 611.3b: The off-battlefield zones whose Layer-6 ability
+/// characteristics can be materialized by the layer pass and must therefore
+/// be restored on the next pass. Battlefield objects are reset board-wide by
+/// Step 1. Stack objects keep independent cast-time state (such as a pending
+/// uncounterable grant) and their pass-owned keyword seed; Hand objects'
+/// keywords are reset by the hand loop. Library, graveyard, exile and command
+/// have no other live ability reset.
+fn remote_ability_layer_tracks_zone(zone: Zone) -> bool {
+    matches!(
+        zone,
+        Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Command
+    )
+}
+
+/// CR 707.2 + CR 613.1: The preview cloned a layered object under a new ID.
+/// Reset it with the previous recipients, then apply effects to the copy.
+pub(super) fn refresh_spell_copy_preview(view: &mut GameState, copy: ObjectId) {
+    let (mut recipients, ability_recipients) = take_remote_layer_recipients(view);
+    recipients.insert(copy);
+    view.remote_type_layer_recipients = recipients;
+    view.remote_ability_layer_recipients = ability_recipients;
+    mark_layers_full(view);
+    flush_layers(view);
 }
 
 /// The layers whose effects reach an off-battlefield object and are undone by
@@ -3978,6 +4020,11 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
 /// `Copy` has its own machinery, a stack object's `Control` is reseeded by the
 /// stack loop of the pass, `Text` is the Layer 3 pre-pass, and `Ability` is
 /// served on demand for Library/Graveyard/Exile and keyword-reset for Hand/Stack.
+/// Layer-6 ability state that DOES materialize off the battlefield (for example
+/// a graveyard-targeting `RemoveAllAbilities` static) is tracked and restored
+/// separately by `remote_ability_layer_tracks_zone` and
+/// `reset_remote_layer_recipients` (through `reset_ability_characteristics_to_base`)
+/// so the on-demand authority and this predicate keep their existing split.
 fn layer_restored_on_remote_objects(layer: Layer) -> bool {
     match layer {
         // CR 613.1d, CR 613.1e, CR 613.4a-d: types, colours and power/toughness.
@@ -3999,13 +4046,21 @@ fn layer_restored_on_remote_objects(layer: Layer) -> bool {
 /// a spell's cast-time `CantBeCountered` grant or a searched card's pre-existing
 /// subtype.
 ///
-/// CR 123.8 + CR 613.4b + CR 718.3b: a sticker-only carrier (a P/T sticker
+/// CR 123.8 + CR 613.4b + CR 719.3b: a sticker-only carrier (a P/T sticker
 /// carrier off the battlefield that no genuine remote effect reached) gets only
 /// its P/T baseline reset to its object-state P/T (prototype values for a
 /// prototyped spell); the ordered SetPT pass reapplies any eligible sticker.
 /// Its independent type, colour, keyword and static state is untouched, and it
 /// never enters the genuine-recipient cache.
-fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<ObjectId>) {
+///
+/// Layer-6 remote recipients (`ability_recipients`) go through the shared
+/// `reset_ability_characteristics_to_base` baseline before the pass re-gathers,
+/// matching the battlefield seed's ability-layer authority.
+fn reset_remote_layer_recipients(
+    state: &mut GameState,
+    recipients: im::HashSet<ObjectId>,
+    ability_recipients: im::HashSet<ObjectId>,
+) {
     let sticker_only_carriers: Vec<ObjectId> = crate::game::stickers::public_zone_sticker_carriers(
         state,
         crate::types::stickers::StickerKind::PowerToughness,
@@ -4018,6 +4073,27 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
             continue;
         };
         crate::game::stickers::reset_pt_to_object_baseline(object);
+    }
+    for id in ability_recipients {
+        let being_cast = crate::game::casting::is_spell_being_cast(state, id);
+        let Some(object) = state.objects.get_mut(&id) else {
+            continue;
+        };
+        if !remote_ability_layer_tracks_zone(object.zone) {
+            continue;
+        }
+        let cast_prohibition = being_cast
+            .then(|| crate::game::zones::cast_counterprohibition(object))
+            .flatten();
+        reset_ability_characteristics_to_base(object);
+        restore_cast_counterprohibition(object, cast_prohibition);
+        // CR 123.5 + CR 123.7 + CR 613.1f: retained stickers in a public zone
+        // keep applying after the Layer-6 baseline reset. P/T stickers ride the
+        // ordered SetPT pass; name stickers were never reset here; ability
+        // stickers must be re-applied to the live ability characteristics.
+        if crate::game::stickers::zone_retains_stickers(object.zone) {
+            crate::game::stickers::apply_ability_stickers(object);
+        }
     }
     let mut reset_ids = Vec::new();
     for id in recipients {
@@ -4039,9 +4115,153 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
     // Object state the pass does not regenerate off the battlefield is re-applied
     // after the restore, in the order the battlefield pass applies it (before any
     // colour or power/toughness effect).
-    // CR 718.3b: a prototyped spell has only its alternative power, toughness and
+    // CR 719.3b: a prototyped spell has only its alternative power, toughness and
     // mana cost, and is the colour of that cost.
     apply_prototype_characteristics(state, reset_ids);
+}
+
+/// CR 400.7 + CR 613.1f: whether a zone mover must flush tracked departing
+/// recipients' real Layer-6 state before snapshotting the zone-change record,
+/// or whether its enclosing instruction already flushed that group once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitLayersFlush {
+    /// Single-card move or unprepared group: flush before the exit snapshot.
+    BeforeExit,
+    /// The caller already flushed the real layers once for this whole group;
+    /// per-card zone movers must not repeat a full pass when exits dirty layers.
+    GroupAlreadyFlushed,
+}
+
+impl ExitLayersFlush {
+    pub(crate) fn flushes_before_exit(self) -> bool {
+        match self {
+            Self::BeforeExit => true,
+            Self::GroupAlreadyFlushed => false,
+        }
+    }
+}
+
+/// CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: before one zone-change
+/// instruction moves its departing objects, bring the real Layer-6 ability
+/// state of tracked-zone recipients up to date once if pending layer work can
+/// change them. The live flush makes the zone-change record and the LKI
+/// snapshot read the same derived keywords and abilities, and one flush for
+/// the whole group avoids repeating the work for every tracked card that
+/// leaves.
+pub(crate) fn flush_remote_ability_recipients_before_zone_exit(
+    state: &mut GameState,
+    departing: impl IntoIterator<Item = ObjectId>,
+) {
+    if !state.layers_dirty.is_dirty() {
+        return;
+    }
+    let has_tracked_recipient = departing.into_iter().any(|object_id| {
+        state.remote_ability_layer_recipients.contains(&object_id)
+            && state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| remote_ability_layer_tracks_zone(object.zone))
+    });
+    if !has_tracked_recipient {
+        return;
+    }
+    state.layers_dirty.mark_full();
+    flush_layers(state);
+}
+
+/// CR 400.7 + CR 123.5 + CR 613.1f: An object in a tracked zone whose live
+/// Layer-6 ability characteristics were installed by a remote continuous effect
+/// becomes a new object when it changes zones. Restore its printed ability
+/// baseline before the destination's own state is applied, re-apply retained
+/// ability stickers when the destination keeps them, and drop the spent cache
+/// entry so the next pass does not reset the new incarnation again.
+pub(crate) fn restore_remote_ability_recipient_on_zone_exit(
+    state: &mut GameState,
+    object_id: ObjectId,
+    to: Zone,
+) {
+    if state
+        .remote_ability_layer_recipients
+        .remove(&object_id)
+        .is_none()
+    {
+        return;
+    }
+    let Some(object) = state.objects.get_mut(&object_id) else {
+        return;
+    };
+    if !remote_ability_layer_tracks_zone(object.zone) {
+        return;
+    }
+    reset_remote_ability_recipient_to_base(object, to);
+    if crate::game::stickers::zone_retains_stickers(to) {
+        // CR 123.5 + CR 123.7: retained stickers continue to apply to the new
+        // object in a public destination; name stickers were not reset here.
+        crate::game::stickers::apply_ability_stickers(object);
+    }
+}
+
+fn reset_remote_ability_recipient_to_base(
+    object: &mut crate::game::game_object::GameObject,
+    to: Zone,
+) {
+    let cast_prohibition = (to == Zone::Stack)
+        .then(|| crate::game::zones::cast_counterprohibition(object))
+        .flatten();
+    reset_ability_characteristics_to_base(object);
+    restore_cast_counterprohibition(object, cast_prohibition);
+}
+
+/// CR 101.2 + CR 112.1 + CR 400.7: A cast-bound "can't be countered" rules
+/// modification follows the spell onto the stack and is not a printed
+/// characteristic the Layer-6 baseline may erase. Re-install it after a reset
+/// that runs while the spell is still in its origin zone or leaving it for the
+/// stack.
+fn restore_cast_counterprohibition(
+    object: &mut crate::game::game_object::GameObject,
+    prohibition: Option<crate::types::ability::StaticDefinition>,
+) {
+    if let Some(prohibition) = prohibition {
+        if !object
+            .static_definitions
+            .iter_all()
+            .any(|definition| *definition == prohibition)
+        {
+            object.static_definitions.push(prohibition);
+        }
+    }
+}
+
+/// CR 613.1 + CR 613.1f + CR 611.3b: Restore an object's live Layer-6 ability
+/// characteristics to its printed-card baseline. `seed_live_characteristics_from_base`
+/// uses this for battlefield objects at the top of every pass; the remote
+/// recipient reset uses it for off-battlefield objects whose ability
+/// characteristics were written by a continuous effect, so an effect that stops
+/// applying (for example Yixlid Jailer leaving the battlefield) restores them.
+/// Callers re-gather active effects later in the same evaluation.
+fn reset_ability_characteristics_to_base(object: &mut crate::game::game_object::GameObject) {
+    object.reset_keywords_to_base();
+    // CR 613.1: Reset live ability fields to the printed-card baseline.
+    // Both sides are `Arc<Vec<T>>` (via `Definitions<T>`-holds-`Arc`), so this
+    // reset is a refcount bump — no deep copy of ability data per layer pass per
+    // object. Subsequent layer effects that mutate `object.abilities` /
+    // definitions trigger copy-on-write via `Arc::make_mut`.
+    object.abilities = Arc::clone(&object.base_abilities);
+    // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
+    // `abilities`; layer 1 and layer 6 re-establish it this pass.
+    object.granted_abilities_from = None;
+    object.materialize_base_trigger_definitions();
+    // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
+    // continuous effects across the reset. See
+    // `game_object::reseed_replacements_carrying_resolution_effects`. Both this
+    // helper's battlefield seed and remote reset callers use the same carry-over.
+    object.replacement_definitions =
+        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
+            &object.replacement_definitions,
+            &object.base_replacement_definitions,
+        );
+    object.static_definitions = Arc::clone(&object.base_static_definitions).into();
+    object.static_grant_timestamps.clear();
 }
 
 /// Unconditional full layer evaluation (CR 613.1).
@@ -4130,7 +4350,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // `im::HashMap::clear()` drops the cleared map's own root Arc; clones
     // taken by AI search or snapshot diffing retain their own roots, so this
     // does not break structural sharing across `GameState` clones.
-    let remote_layer_recipients = take_remote_layer_recipients(state);
+    let (remote_layer_recipients, remote_ability_recipients) = take_remote_layer_recipients(state);
     state.attribution.clear();
     let mut abilities_suppressed = HashSet::new();
     // CR 702.26b + CR 702.26e: Phased-out permanents are treated as though
@@ -4171,7 +4391,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
             obj.reset_keywords_to_base();
         }
     }
-    reset_remote_layer_recipients(state, remote_layer_recipients);
+    reset_remote_layer_recipients(state, remote_layer_recipients, remote_ability_recipients);
 
     // CR 613.1 + CR 611.2c: Stack-zone continuous effects grant keywords to objects ON THE
     // STACK — a spell that "gains rebound" (Taigam, Ojutai Master; CR 702.88a: rebound
@@ -4268,7 +4488,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // that is neither Battlefield nor Stack and snapshots the at-exit
     // controller into `state.lki_cache` first (CR 608.2h). The class that
     // needed it is the NON-RESOLVING stack exit — a stolen spell countered and
-    // exiled (Dissipate), the CR 724.1b "end the turn" / CR 724.2b "end the
+    // exiled (Dissipate), the CR 725.1b "end the turn" / CR 725.2b "end the
     // combat phase" stack exiles, and stack-exile riders. A stolen spell that
     // exiles ON RESOLUTION (rebound, CR 702.88a) is NOT that class: the
     // mid-resolution flush re-seeds the object from
@@ -4314,7 +4534,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     );
 
     // CR 613.2b + CR 708.2a + CR 708.10: Layer 1b. After Layer-1a copiable effects
-    // (copy per CR 707, merge per CR 730) are applied, re-set each face-down
+    // (copy per CR 707, merge per CR 731) are applied, re-set each face-down
     // permanent's characteristics to its CR 708.2a profile (persisted in base_*),
     // overriding the copy/merge. A Mirrorweaved/cloned face-down permanent stays a
     // face-down 2/2 (or its FaceDownProfile, e.g. disguise/cloak ward {2}). Scoped to
@@ -4868,7 +5088,7 @@ pub(crate) fn publish_layer_control_changes(
     published
 }
 
-/// CR 506.4 + CR 733: retire the incoming attacked relations of each exact
+/// CR 506.4 + CR 734: retire the incoming attacked relations of each exact
 /// permanent incarnation in `changed`, journaled under a live layer settlement
 /// and replayed verbatim under an attachment command (whose own journal entry
 /// owns the settlement), exactly as [`remove_controller_changed_from_combat`]
@@ -5424,7 +5644,7 @@ pub(crate) enum LayerInvalidationDimension {
     TopOfLibrary,
     /// CR 119: life-family readers.
     LifeTotal,
-    /// CR 725.5: monarch-designation readers (designation-anchored
+    /// CR 726.5: monarch-designation readers (designation-anchored
     /// modifications + `IsMonarch` / `NoMonarch` gates).
     Monarch,
     /// CR 122.1 + CR 107.14: player-counter readers (poison, experience, rad, ticket, energy).
@@ -5600,7 +5820,8 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::SpellsCastThisGame { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => filter
+        | QuantityRef::AttackedThisTurn { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
 
@@ -5710,7 +5931,6 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::CostXPaid
@@ -5863,6 +6083,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
@@ -5940,6 +6161,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -6218,7 +6440,7 @@ fn any_active_static_reads_player_state(
     found
 }
 
-/// CR 611.3a + CR 613.1 + CR 725.5: Does a static condition read the monarch
+/// CR 611.3a + CR 613.1 + CR 726.5: Does a static condition read the monarch
 /// designation? Structural mirror of `static_condition_reads_player_state` with
 /// exactly two leaves flipped: `IsMonarch { .. }` (Dawnglade class — a monarch
 /// change flips the gate) and `NoMonarch` (vacancy flips on crowning and on
@@ -6227,7 +6449,7 @@ fn any_active_static_reads_player_state(
 /// here instead of silently under-including a live reader.
 fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
     match condition {
-        // CR 725.1: monarch identity and vacancy — the only condition leaves a
+        // CR 726.1: monarch identity and vacancy — the only condition leaves a
         // monarch change can flip.
         StaticCondition::IsMonarch { .. } | StaticCondition::NoMonarch => true,
         // Recursive combinators (mirror of the life walk).
@@ -6312,7 +6534,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
     }
 }
 
-/// CR 611.3a + CR 613.1 + CR 725.5: Does a CONTINUOUS static definition depend
+/// CR 611.3a + CR 613.1 + CR 726.5: Does a CONTINUOUS static definition depend
 /// on the monarch designation through its enabling condition or a
 /// designation-anchored modification? Two surfaces (mirrors
 /// `static_definition_reads_player_state` minus the affected-filter surface:
@@ -6356,7 +6578,7 @@ fn any_active_static_reads_monarch(state: &GameState) -> bool {
     if found {
         return true;
     }
-    // CR 611.3a + CR 725.5 (Matt M3): live TRANSIENT modifications and their
+    // CR 611.3a + CR 726.5 (Matt M3): live TRANSIENT modifications and their
     // gates are readers too — a transient `ChangeControllerToDesignation` or
     // monarch-gated buff can be the sole reader, and after its initial
     // evaluation a crowning would otherwise leave layers Clean with the
@@ -7304,7 +7526,7 @@ fn modification_characteristic_writes_at(
         // between controller-keyed populations, which is the read this gate
         // protects.
         ContinuousModification::ChangeController => CharacteristicKinds::CONTROLLER,
-        // CR 613.1b + CR 725.5: designation-anchored control moves the object
+        // CR 613.1b + CR 726.5: designation-anchored control moves the object
         // between the same populations — same gate.
         ContinuousModification::ChangeControllerToDesignation { .. } => {
             CharacteristicKinds::CONTROLLER
@@ -7339,6 +7561,15 @@ fn modification_characteristic_writes_at(
         | ContinuousModification::RetainPrintedTriggerFromSource { .. }
         | ContinuousModification::RetainPrintedAbilityFromSource { .. }
         | ContinuousModification::RetainAllOtherAbilitiesFromSource
+        // CR 613.1f + CR 604.3: the exact inverse of the retain above, and
+        // narrower than `RemoveAllAbilities`' ALL. The apply arm touches ONLY
+        // `obj.abilities`, whose entries are printed ACTIVATED abilities
+        // (`AbilityKind` has no static variant and `AbilityDefinition` carries
+        // no `characteristic_defining` flag). A CR 604.3 characteristic-defining
+        // ability is a STATIC ability and lives in `static_definitions`, which
+        // this removal never touches — so no stripped CDA can second-order
+        // rewrite another kind, and the write is bounded to Abilities.
+        | ContinuousModification::RemoveSourceAbility { .. }
         // Battlefield application is a no-op (the real write happens on off-zone
         // characteristics), but the truthful kind is still Abilities.
         | ContinuousModification::AddKeywordWithDerivedCost { .. }
@@ -7423,7 +7654,7 @@ fn active_effects_force_incremental_escalation(
             let you = active_effect_condition_controller(state, e);
             if entered_ids.iter().any(|id| {
                 state.objects.get(id).is_some_and(|obj| {
-                    // CR 718.3b: saved prototype colors are intrinsic and reapplied after reset.
+                    // CR 719.3b: saved prototype colors are intrinsic and reapplied after reset.
                     crate::game::keywords::is_controlled_color_contributor(obj, you)
                         && (!obj.color.is_empty()
                             || obj
@@ -8599,7 +8830,7 @@ fn gather_active_effects_for_layer(state: &GameState, layer: Layer) -> Vec<Activ
         .collect()
 }
 
-/// CR 718.3b: A prototyped spell and the permanent it becomes have only their
+/// CR 719.3b: A prototyped spell and the permanent it becomes have only their
 /// alternative mana cost and P/T characteristics. If that mana cost contains
 /// colored mana symbols, the spell/permanent is those colors. Reapply this after
 /// layer reset or ordinary printed-face refresh, using the saved prototype form.
@@ -8617,7 +8848,7 @@ pub(crate) fn apply_prototype_characteristics(
         obj.mana_cost = form.mana_cost;
         obj.set_power_with_perpetual_bonus(form.power);
         obj.set_toughness_with_perpetual_bonus(form.toughness);
-        // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+        // CR 208.4b + CR 719.3b: base power and toughness are the prototype's.
         obj.set_layer_base_power(Some(form.power));
         obj.set_layer_base_toughness(Some(form.toughness));
         obj.color = form.colors;
@@ -9826,7 +10057,7 @@ impl LateGrantPassSteps {
         let mut kinds = CharacteristicKinds::EMPTY;
         // The `Layer::Type` hooks run at the end of that layer's iteration.
         if start > Layer::Type {
-            // CR 718.3b: a prototyped permanent has only its alternative mana cost
+            // CR 719.3b: a prototyped permanent has only its alternative mana cost
             // and power/toughness, and is that cost's colors.
             if self.prototype {
                 kinds = kinds
@@ -10033,7 +10264,7 @@ fn late_grant_writable_kinds(
 /// gate — those for battlefield objects that do not match the host filter at
 /// collection. A carrier can still enter the grant's affected set only through
 /// a kind its host filter reads that something before the group's first layer
-/// can write (`late_grant_writable_kinds`, including CR 718.3b prototype values
+/// can write (`late_grant_writable_kinds`, including CR 719.3b prototype values
 /// rewritten after layer 4). Objects that cannot join get no late children; a
 /// host filter that reads no kind fixes membership after layer 1 and gets none
 /// at all.
@@ -11635,6 +11866,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -11715,6 +11947,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -11808,6 +12041,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetDynamicToughness { .. }
             | ContinuousModification::SetPowerDynamic { .. }
@@ -13411,6 +13645,9 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
             | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::RemoveAllAbilities
+            // CR 613.1f + CR 613.8a: removing ONE printed ability changes the
+            // ability set a dependent filter reads, exactly like the total wipe.
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::GrantStaticAbility { .. }
             | ContinuousModification::RetainPrintedTriggerFromSource { .. }
@@ -13698,6 +13935,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -13902,26 +14140,33 @@ fn record_attribution(
     }
 }
 
-/// CR 613.1d + CR 613.1e + CR 613.4: Record remote recipients of the layers
-/// `layer_restored_on_remote_objects` names for the next full evaluation.
-/// This derived-state bookkeeping deliberately sits beside effect application,
-/// rather than in display attribution, because it controls the narrow baseline
-/// reset when a static effect changes or expires.
+/// CR 613.1 + CR 613.1f: Record remote recipients of the layers
+/// `layer_restored_on_remote_objects` names, and the remote Layer-6 ability
+/// recipients restored by `remote_ability_layer_tracks_zone`, for the next
+/// full evaluation. This derived-state bookkeeping deliberately sits beside
+/// effect application, rather than in display attribution, because it controls
+/// the narrow baseline reset when a static effect changes or expires.
 fn record_remote_layer_recipients(
     state: &mut GameState,
     effect: &ActiveContinuousEffect,
     affected_ids: &[ObjectId],
 ) {
-    if !layer_restored_on_remote_objects(effect.layer) || setpt_producer_lacks_origin(effect) {
+    let track_type_state = layer_restored_on_remote_objects(effect.layer);
+    let track_ability_state = effect.layer == Layer::Ability;
+    if (!track_type_state && !track_ability_state)
+        || (track_type_state && setpt_producer_lacks_origin(effect))
+    {
         return;
     }
     for &target in affected_ids {
-        if state
-            .objects
-            .get(&target)
-            .is_some_and(|object| object.zone != Zone::Battlefield)
-        {
+        let Some(object) = state.objects.get(&target) else {
+            continue;
+        };
+        if track_type_state && object.zone != Zone::Battlefield {
             state.remote_type_layer_recipients.insert(target);
+        }
+        if track_ability_state && remote_ability_layer_tracks_zone(object.zone) {
+            state.remote_ability_layer_recipients.insert(target);
         }
     }
 }
@@ -15256,7 +15501,7 @@ fn apply_continuous_effect_filtered(
     let modification = stamped_modification
         .as_ref()
         .unwrap_or(&effect.modification);
-    // CR 613.1b + CR 725.5: pre-read the monarch for designation-anchored
+    // CR 613.1b + CR 726.5: pre-read the monarch for designation-anchored
     // control — a `Copy` scalar read before the per-recipient loop (same
     // pattern as `all_creature_types` above), so the apply arm below never
     // borrows `state` under the `obj` mutable borrow. Conditional like the
@@ -15583,6 +15828,104 @@ fn apply_continuous_effect_filtered(
                 obj.clear_keywords();
                 abilities_suppressed.insert(id);
             }
+            // CR 113.10 + CR 613.1f: Layer 6 removal of ONE named activated
+            // ability. CR 113.10 is the authorizing rule — "an effect that
+            // removes an ability will state that the object 'loses' that
+            // ability" — and CR 613.1f is the layer it applies in. Written by
+            // "<object> loses this ability" (twelve Licids, not Flanking Licid;
+            // Great Fang Chroniclers once its ", then" tail is chunked).
+            //
+            // CR 602.2a + CR 113.7a: the identity is the activated ability as it
+            // was ANNOUNCED, bound into the modification on the stack object by
+            // `casting::record_activation_announcement`. This arm therefore
+            // compares STRUCTURALLY and reads no index: a printed slot number
+            // cannot name a GAINED ability (Agatha's Soul Cauldron donating a
+            // Licid's ability to another creature, Necrotic Ooze, Experiment
+            // Kraj, Myr Welder …), and the source's live list may have changed
+            // while the ability waited on the stack (Turn to Frog, Mirrorweave).
+            // See the variant doc.
+            //
+            // CR 609.3 — "if an effect attempts to do something impossible, it
+            // does only as much as possible" — is the fail-closed state for a
+            // modification that never reached that binding: a printed
+            // `StaticDefinition` carrying it (gathered by `def_index`), a
+            // card-data value, or an unstamped clause. All resolve to nothing.
+            //
+            // Deliberately surgical where `RemoveAllAbilities` above is total:
+            // `trigger_definitions`, `static_definitions`,
+            // `replacement_definitions` and `keywords` are untouched (Great Fang
+            // Chroniclers keeps Double team), and `granted_abilities_from` is
+            // NOT reset to `Some(0)` — abilities gained before this removal stay
+            // gained. It also does NOT join `abilities_suppressed`: that set
+            // (CR 613.6) stops an unstarted effect generated by a STATIC
+            // ability the removal wiped, and this arm never touches
+            // `static_definitions`, so no generator is suppressed.
+            //
+            // CR 113.10b ("effects that remove an ability remove all instances
+            // of it") is why this `retain`s every instance, whichever object it
+            // was acquired from (`AbilityDefinition::without_acquisition`).
+            // A later identical grant with an EARLIER timestamp than this
+            // removal is also stripped, while one with a LATER timestamp re-adds
+            // it (CR 613.7 timestamp order) — the same ordering
+            // `RemoveAllAbilities` gets. The removal is idempotent across layer
+            // passes: the pass reseeds `abilities` from the printed/copied set
+            // and reapplies this effect against the same bound definition.
+            //
+            // Removing a slot shifts every later live slot down one. That is
+            // harmless for the CR 602.5b activation limits: the turn and game
+            // tallies are keyed by `AbilityUsageKey` (the acquisition and the
+            // definition's fingerprint, never the index), so a surviving
+            // restricted ability keeps its own budget. Quicksilver Elemental
+            // holding Calming Licid's and Wall of Roots' abilities ("Activate
+            // only once each turn") is the printed witness, driven by
+            // `quicksilver_losing_a_gained_licid_ability_keeps_wall_of_roots_budget`
+            // in `tests/integration/loses_this_ability_removal.rs`. (A static
+            // grant hosted on the recipient, such as Necrotic Ooze, re-adds the
+            // removed ability: the attached Aura's new timestamp (CR 613.7e)
+            // carries its static grant past the removal (CR 613.7a).)
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: _,
+                ability,
+            } => {
+                // CR 608.2c + CR 113.10: the bound ability is the ability of THIS
+                // effect's own source, so only that object can lose it. An
+                // effect whose affected set reaches any other object
+                // ("enchanted creature loses this ability") would otherwise
+                // strip a structurally-equal ability off an unrelated
+                // permanent. No corpus card produces that shape; the gate keeps
+                // it closed.
+                if id != effect.source_id {
+                    continue;
+                }
+                if let Some(resolved) = ability.as_deref() {
+                    let named = resolved.clone().without_acquisition();
+                    let is_instance = |candidate: &AbilityDefinition| {
+                        candidate.clone().without_acquisition() == named
+                    };
+                    // Counted before the retain, over the characteristic prefix
+                    // only: CR 613.1f appends layer-6 grants after
+                    // `granted_abilities_from`, so only instances in front of
+                    // the boundary move it.
+                    let removed_before_boundary = obj
+                        .granted_abilities_from
+                        .map(|from| {
+                            obj.abilities
+                                .iter()
+                                .take(from)
+                                .filter(|candidate| is_instance(candidate))
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    // CR 113.10b: remove ALL instances of the ability.
+                    Arc::make_mut(&mut obj.abilities).retain(|candidate| !is_instance(candidate));
+                    // CR 613.1f: the characteristic/granted boundary is an index
+                    // into the same live vector, so it shifts down by the number
+                    // of characteristic slots removed in front of it.
+                    if let Some(from) = obj.granted_abilities_from.as_mut() {
+                        *from = from.saturating_sub(removed_before_boundary);
+                    }
+                }
+            }
             // CR 122.1 + CR 614.1c: One-shot counter placement is consumed at
             // copy resolution by token_copy::resolve / become_copy::resolve.
             // Reaching this arm means a wiring bug.
@@ -15896,10 +16239,10 @@ fn apply_continuous_effect_filtered(
             ContinuousModification::ChangeController => {
                 obj.controller = control_recipient;
             }
-            // CR 613.1b (Layer 2) + CR 725.5: designation-anchored control.
+            // CR 613.1b (Layer 2) + CR 726.5: designation-anchored control.
             // The holder is the LIVE designation pre-read above — deliberately
             // NOT `effect.controller` (the holder changes without the source
-            // changing, so a queued snapshot would go stale). CR 725.5: a
+            // changing, so a queued snapshot would go stale). CR 726.5: a
             // vacant designation is a no-op, never a default. Exhaustive over
             // `Designation`: a future leaf breaks the build here by design.
             ContinuousModification::ChangeControllerToDesignation { designation } => {
@@ -16217,6 +16560,7 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::SetDynamicPower { .. }
         | ContinuousModification::SetDynamicToughness { .. }
         | ContinuousModification::SetPowerDynamic { .. }
@@ -16273,6 +16617,7 @@ fn land_type_set_by<'a>(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -16429,7 +16774,7 @@ pub(crate) fn compute_current_copiable_values(
     compute_copiable_values_where(state, object_id, |_| true)
 }
 
-/// CR 613.2a + CR 613.7 + CR 730.2a: copiable values at the merge effect's own
+/// CR 613.2a + CR 613.7 + CR 731.2a: copiable values at the merge effect's own
 /// position in layer 1a: every earlier copy effect, none after it or the merge itself.
 pub(crate) fn compute_copiable_values_preceding(
     state: &GameState,
@@ -16626,6 +16971,13 @@ fn compute_copiable_values_where(
 
 #[cfg(test)]
 mod tests {
+
+    /// CR 205.3g + CR 205.3j: Communicator is an artifact type and Sifa is a planeswalker type.
+    #[test]
+    fn new_artifact_and_planeswalker_types_own_their_subtype_sets() {
+        assert_eq!(subtype_set_of("Communicator"), SubtypeSet::Artifact);
+        assert_eq!(subtype_set_of("Sifa"), SubtypeSet::Planeswalker);
+    }
 
     /// CR 500.8 + CR 506.1 + CR 506.2 + CR 611.3a (structural review round 4):
     /// the static "As long as it's the first combat phase of your turn" gate
@@ -19537,6 +19889,139 @@ mod tests {
         assert_eq!(obj.granted_abilities_from, None);
         assert_eq!(obj.layer1_copy_effect, None);
         assert_eq!(obj.activated_ability_provenance(0), own);
+    }
+
+    /// CR 602.2a: the removal as `casting::record_activation_announcement`
+    /// binds it — the announced ability's definition, which is the only
+    /// identity the layer arm reads. `ability_index` rides along as the parse-time/card-data
+    /// representation and is deliberately NOT what the arm consults.
+    fn removal_of(resolved: AbilityDefinition) -> ContinuousModification {
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: Some(0),
+            ability: Some(Box::new(resolved)),
+        }
+    }
+
+    /// CR 609.3: a removal that never reached the resolution snapshot — a
+    /// printed static carrying the modification, a card-data value, or a
+    /// triggered ability's "this ability" (which lives in
+    /// `base_trigger_definitions`, CR 603.1, and leaves `ability_index` unbound)
+    /// — removes nothing rather than stripping a slot by number.
+    ///
+    /// No printed card leaves an announced removal unbound: only an announced activated
+    /// ability is bound, and no printed static says 'loses this ability'.
+    /// Nearest printed card: Calming Licid.
+    #[test]
+    fn remove_source_ability_without_a_resolution_snapshot_is_a_no_op() {
+        let mut state = setup();
+        let host =
+            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
+        install_until_end_of_turn(
+            &mut state,
+            host,
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: Some(0),
+                ability: None,
+            },
+        );
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&host].abilities.as_slice(),
+            &[draw_ability(1), draw_ability(2)],
+            "a stamped printed index alone must not remove anything"
+        );
+        // Paired positive: the SAME fixture carrying the snapshot does remove,
+        // so the negative above is not vacuous.
+        let mut state = setup();
+        let host =
+            creature_with_abilities(&mut state, "Host", vec![draw_ability(1), draw_ability(2)]);
+        install_until_end_of_turn(&mut state, host, removal_of(draw_ability(1)));
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&host].abilities.as_slice(),
+            &[draw_ability(2)],
+        );
+    }
+
+    /// CR 608.2c + CR 113.10: the snapshot is the ability of the effect's OWN
+    /// source, so an effect whose affected set reaches a DIFFERENT object
+    /// removes nothing there — even when that object carries a structurally
+    /// identical ability.
+    ///
+    /// Revert probe: delete the `id != effect.source_id` guard in the apply arm
+    /// and the bystander loses its matching ability.
+    ///
+    /// No printed card's removal affects an object other than its source.
+    /// Nearest printed card: Calming Licid.
+    #[test]
+    fn remove_source_ability_refuses_an_affected_object_that_is_not_its_source() {
+        let mut state = setup();
+        let source = creature_with_abilities(&mut state, "Source", vec![draw_ability(1)]);
+        let bystander = creature_with_abilities(
+            &mut state,
+            "Bystander",
+            vec![draw_ability(1), draw_ability(2)],
+        );
+        state
+            .add_transient_continuous_effect(
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: bystander },
+                vec![removal_of(draw_ability(1))],
+                None,
+            )
+            .expect("the fixture's duration begins");
+        relayer(&mut state);
+        // The bystander carries a structurally IDENTICAL ability, so a missing
+        // gate would strip it through the structural match.
+        assert_eq!(
+            state.objects[&bystander].abilities.as_slice(),
+            &[draw_ability(1), draw_ability(2)],
+            "an effect sourced elsewhere must not remove this object's ability"
+        );
+        assert_eq!(
+            state.objects[&source].abilities.as_slice(),
+            &[draw_ability(1)],
+            "and the source keeps its own: the effect never affected it"
+        );
+
+        // Paired positive: the SAME snapshot with the affected set = the source.
+        let mut state = setup();
+        let source = creature_with_abilities(&mut state, "Source", vec![draw_ability(1)]);
+        install_until_end_of_turn(&mut state, source, removal_of(draw_ability(1)));
+        relayer(&mut state);
+        assert!(
+            state.objects[&source].abilities.is_empty(),
+            "reach: the gate admits the source itself"
+        );
+    }
+
+    /// CR 113.10: an object with an empty printed list still loses a gained ability.
+    /// Hand-built layer twin of Phyrexian Rager losing the Calming Licid ability Grell Philosopher gave it.
+    #[test]
+    fn remove_source_ability_works_with_an_empty_printed_ability_list() {
+        let mut state = setup();
+        let ooze = creature_with_abilities(&mut state, "Ooze", vec![]);
+        install_until_end_of_turn(
+            &mut state,
+            ooze,
+            ContinuousModification::GrantAbility {
+                definition: Box::new(draw_ability(5)),
+            },
+        );
+        relayer(&mut state);
+        assert_eq!(
+            state.objects[&ooze].abilities.as_slice(),
+            &[draw_ability(5)],
+            "reach: the grant is the object's only ability"
+        );
+        install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
+        relayer(&mut state);
+        assert!(
+            state.objects[&ooze].abilities.is_empty(),
+            "CR 113.10: the gained ability is lost even with no printed track"
+        );
     }
 
     fn add_unspent_blue_mana(state: &mut GameState, player: PlayerId, count: usize) {
@@ -28120,7 +28605,10 @@ mod tests {
         let effect = crate::parser::oracle_effect::parse_effect(
             "You get an emblem with \"Mountains you control have '{T}: This land deals 1 damage to any target.'\"",
         );
-        let crate::types::ability::Effect::CreateEmblem { statics, triggers } = effect else {
+        let crate::types::ability::Effect::CreateEmblem {
+            statics, triggers, ..
+        } = effect
+        else {
             panic!("expected CreateEmblem effect from Koth's emblem text");
         };
         assert!(triggers.is_empty(), "Koth emblem is a static grant");
@@ -30311,7 +30799,7 @@ mod tests {
         }
     }
 
-    /// CR 109.4 + CR 725.5: layer evaluation has no triggering event and no
+    /// CR 109.4 + CR 726.5: layer evaluation has no triggering event and no
     /// combat anchor, so a SCOPED monarch subject is unanswerable there. It must
     /// be false in BOTH polarities.
     ///
@@ -34345,7 +34833,7 @@ mod tests {
         );
     }
 
-    // -- CR 613.1b + CR 725.5 designation-anchored control (Phase 5b S1) --
+    // -- CR 613.1b + CR 726.5 designation-anchored control (Phase 5b S1) --
     //
     // Helper: add a Layer 2 ChangeControllerToDesignation effect targeting
     // `target_id`. The queued effect's controller is caller-chosen so tests
@@ -34368,7 +34856,7 @@ mod tests {
         )
     }
 
-    /// CR 613.1b + CR 725.3: the enchanted creature's controller is the live
+    /// CR 613.1b + CR 726.3: the enchanted creature's controller is the live
     /// monarch. The queued effect's controller (P0) differs from the holder
     /// (P1) — a snapshot-at-install arm would leave control at P0.
     #[test]
@@ -34393,7 +34881,7 @@ mod tests {
         );
     }
 
-    /// CR 725.5: with no monarch the designation-anchored effect does
+    /// CR 726.5: with no monarch the designation-anchored effect does
     /// nothing — control stays at base even though the queued effect's
     /// controller (P1) differs. A defaulting arm would hand control to P1.
     #[test]
@@ -34414,11 +34902,11 @@ mod tests {
         assert_eq!(
             state.objects[&bear].controller,
             PlayerId(0),
-            "vacant designation must not move control (CR 725.5)"
+            "vacant designation must not move control (CR 726.5)"
         );
     }
 
-    /// CR 725.5 liveness: the effect applies once a monarch is crowned
+    /// CR 726.5 liveness: the effect applies once a monarch is crowned
     /// WITHOUT reinstalling the Aura — P1 crowned → P1; crown passes
     /// (vacant) → base P0; P1 crowned again → P1.
     #[test]
@@ -34456,7 +34944,7 @@ mod tests {
         );
     }
 
-    // -- CR 611.3a + CR 725.5 monarch invalidation guard (Phase 5b S3) --
+    // -- CR 611.3a + CR 726.5 monarch invalidation guard (Phase 5b S3) --
     //
     // Helper: attach a CONTINUOUS static `def` to a fresh 1/1 creature (mirrors
     // `make_life_static_source`).
@@ -34581,7 +35069,7 @@ mod tests {
         let initiative = StaticDefinition::continuous().condition(C::IsInitiative);
         assert!(
             !static_definition_reads_monarch(&initiative),
-            "initiative is a different designation (CR 726)"
+            "initiative is a different designation (CR 727)"
         );
         let turn_gate = StaticDefinition::continuous().condition(C::DuringYourTurn);
         assert!(!static_definition_reads_monarch(&turn_gate));
@@ -34766,7 +35254,7 @@ mod tests {
         }
     }
 
-    /// CR 611.3a + CR 725.5 (Matt M3): a live TRANSIENT
+    /// CR 611.3a + CR 726.5 (Matt M3): a live TRANSIENT
     /// designation-anchored effect is a monarch reader — the guard must
     /// escalate even though no static definition reads the monarch.
     /// Pre-fix this stays Clean: the predicate scans statics only.
@@ -34779,7 +35267,7 @@ mod tests {
         assert_full_escalation_on_monarch_guard(&mut state);
     }
 
-    /// CR 611.3a + CR 725.5 (Matt M3): a transient whose monarch gate is
+    /// CR 611.3a + CR 726.5 (Matt M3): a transient whose monarch gate is
     /// currently OFF still counts — a crowning may be exactly what flips it
     /// (mirrors the characteristic-reads transient walk, which includes OFF
     /// gates for the same reason).
@@ -34831,7 +35319,7 @@ mod tests {
         );
     }
 
-    /// CR 725.5 (Matt M3): production crowning invalidates transient monarch
+    /// CR 726.5 (Matt M3): production crowning invalidates transient monarch
     /// readers with NO manual dirty marking. Vacancy/later-crowning control:
     /// vacant → crown P1 (designation control + gated buff flip) → crown P0
     /// back (both revert). Pre-fix the first crowning leaves layers Clean and
@@ -36755,7 +37243,7 @@ mod tests {
             "power host, no writer"
         );
 
-        // 5. Clause 3: the CR 718.3b prototype hook writes power at layer 4.
+        // 5. Clause 3: the CR 719.3b prototype hook writes power at layer 4.
         let (mut state, host, recipient, artifact) = late_grant_board();
         push_static_def(&mut state, host, grant_of(power_at_least_three(), &inner));
         state.objects.get_mut(&artifact).unwrap().prototype_form = Some(red_prototype_form());
@@ -36890,7 +37378,7 @@ mod tests {
 
     /// Restricted collector: a late child carried outside the slice is kept
     /// only when it can reach a recipient; a recipient's own late children
-    /// follow the window independently (here, the CR 718.3b prototype hook).
+    /// follow the window independently (here, the CR 719.3b prototype hook).
     #[test]
     fn restricted_collector_keeps_only_reaching_outside_late_children() {
         let creature_you_control =
@@ -39804,6 +40292,10 @@ mod tests {
                 replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::DamageDone)),
             },
             ContinuousModification::RemoveAllAbilities,
+            ContinuousModification::RemoveSourceAbility {
+                ability_index: None,
+                ability: None,
+            },
             ContinuousModification::AddStaticMode {
                 mode: StaticMode::Continuous,
             },
@@ -41037,6 +41529,39 @@ mod declared_zone_self_static_tests {
         id
     }
 
+    const UNDERWORLD_BREACH_ORACLE: &str = "Each nonland card in your graveyard has escape. The escape cost is equal to the card's mana cost plus exile three other cards from your graveyard. (You may cast cards from your graveyard for their escape cost.)\nAt the beginning of the end step, sacrifice this enchantment.";
+    const YIXLID_JAILER_ORACLE: &str = "Cards in graveyards lose all abilities.";
+    const LEVITATION_ORACLE: &str = "Creatures you control have flying.";
+
+    /// A printed permanent with its verbatim Oracle text parsed into static
+    /// definitions, for tests that need the real card's Layer-6 behavior.
+    fn printed_permanent_from_oracle(
+        state: &mut GameState,
+        name: &str,
+        oracle: &str,
+        types: &[&str],
+        subtypes: &[&str],
+        core_type: CoreType,
+    ) -> ObjectId {
+        let id = create_object(state, CardId(0), P0, name.into(), Zone::Battlefield);
+        let types: Vec<String> = types.iter().map(|value| (*value).to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|value| (*value).to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        assert!(
+            !parsed.statics.is_empty(),
+            "{name} must parse its printed static"
+        );
+        let ts = state.next_timestamp();
+        let object = state.objects.get_mut(&id).unwrap();
+        object.card_types.core_types.push(core_type);
+        object.card_types.subtypes.extend(subtypes);
+        object.base_card_types = object.card_types.clone();
+        object.timestamp = ts;
+        object.sync_missing_base_characteristics();
+        install_statics(state, id, parsed.statics);
+        id
+    }
+
     fn permanent_from_oracle(
         state: &mut GameState,
         name: &str,
@@ -41424,7 +41949,7 @@ mod declared_zone_self_static_tests {
         id
     }
 
-    /// L5b (CR 718.3b): a remote-recipient reset does not strip a prototyped
+    /// L5b (CR 719.3b): a remote-recipient reset does not strip a prototyped
     /// spell's prototype characteristics.
     #[test]
     fn prototyped_spell_keeps_prototype_characteristics_under_a_remote_recipient_reset() {
@@ -42323,6 +42848,289 @@ mod declared_zone_self_static_tests {
         full_pass(&mut state);
         assert_grist_is_creature_card(&state, a, Zone::Graveyard);
         assert_grist_is_only_a_planeswalker(&state, b);
+    }
+
+    /// CR 613.1f + CR 611.3b: a Layer-6 ability-removal effect that reaches
+    /// graveyard cards is restored when its source stops applying it (Yixlid
+    /// Jailer leaving before the upkeep), while a still-live effect keeps
+    /// stripping them.
+    #[test]
+    fn remote_graveyard_ability_removal_restores_after_source_loses_effect() {
+        let mut state = GameState::new_two_player(7);
+        let jailer = creature_card(
+            &mut state,
+            "Yixlid Jailer",
+            Zone::Battlefield,
+            2,
+            1,
+            ManaColor::Black,
+        );
+        let dead = creature_card(
+            &mut state,
+            "Dead Trigger Card",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Black,
+        );
+        let dead_second = creature_card(
+            &mut state,
+            "Second Dead Trigger Card",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Black,
+        );
+        for id in [dead, dead_second] {
+            let object = state.objects.get_mut(&id).unwrap();
+            let ability = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            Arc::make_mut(&mut object.base_abilities).push(ability.clone());
+            object.abilities = Arc::clone(&object.base_abilities);
+            let trigger = crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::Phase,
+            );
+            Arc::make_mut(&mut object.base_trigger_definitions).push(trigger);
+            object.materialize_base_trigger_definitions();
+            object.base_keywords.push(Keyword::Flying);
+            object.keywords.push(Keyword::Flying);
+        }
+        let graveyard_cards =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
+                zone: Zone::Graveyard,
+            }]));
+        install_statics(
+            &mut state,
+            jailer,
+            vec![StaticDefinition::continuous()
+                .affected(graveyard_cards)
+                .modifications(vec![ContinuousModification::RemoveAllAbilities])],
+        );
+
+        let assert_stripped = |branch: &GameState| {
+            for id in [dead, dead_second] {
+                assert!(branch.objects[&id].abilities.is_empty());
+                assert!(branch.objects[&id].trigger_definitions.is_empty());
+                assert!(!branch.objects[&id].has_keyword(&Keyword::Flying));
+                assert!(branch.remote_ability_layer_recipients.contains(&id));
+            }
+            assert_eq!(branch.remote_ability_layer_recipients.len(), 2);
+        };
+        let assert_restored = |branch: &GameState| {
+            for id in [dead, dead_second] {
+                assert_eq!(branch.objects[&id].abilities.len(), 1);
+                assert_eq!(branch.objects[&id].trigger_definitions.len(), 1);
+                assert!(branch.objects[&id].has_keyword(&Keyword::Flying));
+                assert!(!branch.remote_ability_layer_recipients.contains(&id));
+            }
+            assert!(branch.remote_ability_layer_recipients.is_empty());
+        };
+
+        full_pass(&mut state);
+        assert_stripped(&state);
+
+        // The effect still applies on a second pass: the reset before the
+        // gather restores, then the live Jailer strips again.
+        full_pass(&mut state);
+        assert_stripped(&state);
+
+        // A save/load boundary drops both derived recipient caches; the
+        // persisted attribution must still restore every object once the
+        // Jailer is gone before the first post-restore evaluation.
+        for trusted in [false, true] {
+            let restored = persisted_restore(&state, trusted, |restored| {
+                assert!(restored.remote_ability_layer_recipients.is_empty());
+                for id in [dead, dead_second] {
+                    assert!(restored.attribution[&id]
+                        .by_layer
+                        .contains_key(&Layer::Ability));
+                    assert!(restored.objects[&id].abilities.is_empty());
+                    assert!(restored.objects[&id].trigger_definitions.is_empty());
+                }
+                install_statics(restored, jailer, vec![]);
+                restored.layers_dirty.mark_full();
+            });
+            assert_restored(&restored);
+        }
+
+        // Jailer leaves (its source loses the static): the next pass restores
+        // the printed ability-layer characteristics and records no recipient.
+        install_statics(&mut state, jailer, vec![]);
+        full_pass(&mut state);
+        assert_restored(&state);
+    }
+
+    /// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a printed
+    /// graveyard card survive Underworld Breach's Layer-6 escape grant and
+    /// Yixlid Jailer's later Layer-6 ability removal, then return when both
+    /// effects end.
+    #[test]
+    fn remote_ability_reset_keeps_retained_public_zone_ability_stickers() {
+        let mut state = GameState::new_two_player(7);
+        let stickered = creature_card(
+            &mut state,
+            "Grizzly Bears",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Green,
+        );
+        let flying_stamp = state.next_timestamp();
+        let looting_stamp = state.next_timestamp();
+        {
+            let object = state.objects.get_mut(&stickered).unwrap();
+            object.stickers.push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Ancestral Hot Dog Minotaur".into(),
+                    index: 7,
+                },
+                ticket_cost: 3,
+                text: "Flying".into(),
+                timestamp: flying_stamp,
+            });
+            object.stickers.push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Playable Delusionary Hydra".into(),
+                    index: 6,
+                },
+                ticket_cost: 2,
+                text: "{T}: Draw a card, then discard a card.".into(),
+                timestamp: looting_stamp,
+            });
+            crate::game::stickers::rebuild_public_zone_stickers(object);
+        }
+        // CR 613.7 + CR 613.7k: both printed sources arrive after the stickers,
+        // and Yixlid Jailer arrives after Underworld Breach so its removal wins
+        // within Layer 6.
+        let breach = printed_permanent_from_oracle(
+            &mut state,
+            "Underworld Breach",
+            UNDERWORLD_BREACH_ORACLE,
+            &["Enchantment"],
+            &[],
+            CoreType::Enchantment,
+        );
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert!(object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(state.remote_ability_layer_recipients.contains(&stickered));
+        }
+
+        let jailer = printed_permanent_from_oracle(
+            &mut state,
+            "Yixlid Jailer",
+            YIXLID_JAILER_ORACLE,
+            &["Creature"],
+            &["Zombie", "Wizard"],
+            CoreType::Creature,
+        );
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(!object.has_keyword(&Keyword::Flying));
+            assert!(!object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
+            assert!(object.abilities.is_empty());
+        }
+
+        move_to_zone(&mut state, jailer, Zone::Exile, &mut Vec::new());
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert!(object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(state.remote_ability_layer_recipients.contains(&stickered));
+        }
+
+        move_to_zone(&mut state, breach, Zone::Graveyard, &mut Vec::new());
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(!state.remote_ability_layer_recipients.contains(&stickered));
+        }
+    }
+
+    /// CR 400.7 + CR 123.5 + CR 613.1f: Levitation's battlefield Layer-6
+    /// grant attribution is discarded with the departing incarnation, so a
+    /// stickered creature that dies (or is restored from a save made after the
+    /// death) is not misread as an off-battlefield ability recipient and keeps
+    /// its retained sticker grants.
+    #[test]
+    fn zone_change_drops_stale_battlefield_layer_six_attribution() {
+        let mut state = GameState::new_two_player(7);
+        let stickered = creature_card(
+            &mut state,
+            "Grizzly Bears",
+            Zone::Battlefield,
+            2,
+            2,
+            ManaColor::Green,
+        );
+        let stamp = state.next_timestamp();
+        state
+            .objects
+            .get_mut(&stickered)
+            .unwrap()
+            .stickers
+            .push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Ancestral Hot Dog Minotaur".into(),
+                    index: 7,
+                },
+                ticket_cost: 3,
+                text: "Flying".into(),
+                timestamp: stamp,
+            });
+        printed_permanent_from_oracle(
+            &mut state,
+            "Levitation",
+            LEVITATION_ORACLE,
+            &["Enchantment"],
+            &[],
+            CoreType::Enchantment,
+        );
+        full_pass(&mut state);
+        assert!(state.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(state.attribution[&stickered]
+            .by_layer
+            .contains_key(&Layer::Ability));
+
+        let mut moved = state.clone();
+        move_to_zone(&mut moved, stickered, Zone::Graveyard, &mut Vec::new());
+        assert!(moved.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(!moved.attribution.contains_key(&stickered));
+        full_pass(&mut moved);
+        assert!(moved.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(!moved.remote_ability_layer_recipients.contains(&stickered));
+
+        for trusted in [false, true] {
+            let mut restored = persisted_restore(&moved, trusted, |restored| {
+                restored.layers_dirty.mark_full();
+            });
+            assert!(restored.objects[&stickered].has_keyword(&Keyword::Flying));
+            assert!(!restored.attribution.contains_key(&stickered));
+            assert!(!restored
+                .remote_ability_layer_recipients
+                .contains(&stickered));
+            full_pass(&mut restored);
+            assert!(restored.objects[&stickered].has_keyword(&Keyword::Flying));
+            assert!(!restored
+                .remote_ability_layer_recipients
+                .contains(&stickered));
+        }
     }
 
     /// The layers the remote-recipient bookkeeping restores are exactly types,

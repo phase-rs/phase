@@ -4873,7 +4873,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const active = await adapter.getState();
       expect(active.waiting_for).toEqual(wait);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
-      expect(wait.data.player).toBe(0);
+      expect(wait.data.player).toBe(name === "CastGuest" ? 1 : 0);
       expect(active.derived?.choice_presentation).toEqual(view);
       mocks.getState.mockResolvedValueOnce(active as unknown as Awaited<ReturnType<typeof mocks.getState>>);
       mocks.getLegalActions.mockResolvedValueOnce({
@@ -7629,7 +7629,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     return { adapter, conn };
   }
 
-  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated"] as const)
+  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated", "CastDelegated"] as const)
     .flatMap(name => kickerActions.map(action => [name, action] as const)))(
     "sends the delegated %s answer once through the guest %j",
     async (name, action) => {
@@ -8025,6 +8025,65 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await expect(pending).rejects.toThrow("refused");
       expect(settled).not.toHaveBeenCalled();
       expect(failed).toHaveBeenCalledOnce();
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("publishes a guest emblem state update once across duplicate delivery", async () => {
+    const { adapter, conn } = await joinedGuest();
+    try {
+      const updates: P2PAdapterEvent[] = [];
+      adapter.onEvent((event) => {
+        if (event.type === "stateChanged") updates.push(event);
+      });
+      const emblem = buildGameObject({
+        id: 271,
+        name: "Emblem",
+        owner: 0,
+        controller: 0,
+        zone: "Command",
+        is_emblem: true,
+      });
+      const state: GameState = {
+        ...remoteState("emblem created"),
+        objects: { [emblem.id]: emblem },
+        command_zone: [emblem.id],
+      };
+      const events: GameEvent[] = [
+        { type: "EmblemCreated", data: { player_id: emblem.owner, object_id: emblem.id } },
+      ];
+      const logEntries: GameLogEntry[] = [{
+        seq: 1,
+        turn: 1,
+        phase: "PreCombatMain",
+        category: "Special",
+        segments: [
+          { type: "PlayerName", value: { name: "Host", player_id: emblem.owner } },
+          { type: "Text", value: " gets an emblem" },
+        ],
+        presentation: { importance: "Context", tone: "Positive", boundary: "None", visibility: "Public" },
+      }];
+      const frame: P2PMessage = {
+        type: "state_update",
+        revision: 5,
+        state,
+        events,
+        logEntries,
+        legalActions: [],
+        autoPassRecommended: false,
+      };
+
+      await conn.simulateData(frame);
+      expect(updates).toEqual([expect.objectContaining({
+        type: "stateChanged",
+        snapshot: expect.objectContaining({ state }),
+        events,
+        logEntries,
+      })]);
+
+      await conn.simulateData(frame);
+      expect(updates).toHaveLength(1);
     } finally {
       adapter.dispose();
     }

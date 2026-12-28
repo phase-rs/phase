@@ -1139,7 +1139,7 @@ fn braids_saga_board(db: &CardDatabase) -> BraidsSagaBoard {
     }
 }
 
-/// Cast the Saga and drive the whole card: CR 702.155b + CR 714.3b — the
+/// Cast the Saga and drive the whole card: CR 702.155b + CR 715.3b — the
 /// as-enters chapter choice is answered "3", so the Saga enters with three
 /// lore counters and, per CR 702.155a, only chapter III triggers.
 fn cast_braids(runner: &mut GameRunner, saga: ObjectId, mut answers: Answers) -> Record {
@@ -1166,13 +1166,13 @@ fn braids_three_player_board(db: &CardDatabase) -> (GameRunner, ObjectId) {
     (scenario.build(), saga)
 }
 
-/// T-BFR-w — CR 714.3b + CR 702.155a/b + CR 118.12 + CR 115.1d: the printed
+/// T-BFR-w — CR 715.3b + CR 702.155a/b + CR 118.12 + CR 115.1d: the printed
 /// chapter III is "Target opponent may sacrifice a nonland, nontoken
 /// permanent of their choice. If they don't, they lose 2 life and you draw a
 /// card." The ability announces ONE target opponent, so only that opponent is
 /// asked; the old fan-out asked every opponent. P0 picks P2: only P2 is asked,
 /// P2 loses 2 life once, P1 is untouched, and P0 draws exactly one card.
-/// CR 714.4: once chapter III has left the stack, the Saga is sacrificed.
+/// CR 715.4: once chapter III has left the stack, the Saga is sacrificed.
 #[test]
 fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
     let Some(db) = shared_card_db() else {
@@ -1223,7 +1223,7 @@ fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
         p0_hand,
         "cast -1, then exactly one draw"
     );
-    // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
+    // CR 715.4: chapter III has left the stack, so the Saga is sacrificed.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -1325,7 +1325,7 @@ fn braids_frightful_return_iii_swamp_only_opponent_gets_no_prompt() {
         p0_hand,
         "cast -1, then exactly one draw"
     );
-    // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
+    // CR 715.4: chapter III has left the stack, so the Saga is sacrificed.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -1743,7 +1743,7 @@ fn read_ahead(runner: &mut GameRunner, saga: ObjectId, chapter: &str) {
         |runner| matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
         None,
     );
-    // CR 714.3b: the chapter is chosen as the Saga enters.
+    // CR 715.3b: the chapter is chosen as the Saga enters.
     runner
         .act(GameAction::ChooseOption {
             choice: chapter.to_owned(),
@@ -1897,7 +1897,7 @@ fn braids_iii_picker_departure_declines() {
     );
     assert_eq!(hand_len(&runner, P0), p0_hand + 1);
     assert_picker_completed(&runner);
-    // CR 714.4: the finished last chapter costs P0 the Saga, not a Captive Audience.
+    // CR 715.4: the finished last chapter costs P0 the Saga, not a Captive Audience.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 

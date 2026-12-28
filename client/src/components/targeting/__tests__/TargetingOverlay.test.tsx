@@ -1961,6 +1961,44 @@ describe("TargetingOverlay", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
+  it("names the counter a cost puts on the chosen permanent", () => {
+    const gameState = createGameState({
+      objects: buildObjectMap(
+        buildGameObjectWithCoreTypes(["Creature"], {
+          id: 7,
+          name: "Memnite",
+          zone: "Battlefield",
+        }),
+      ),
+      waiting_for: {
+        type: "PayCost",
+        data: {
+          player: 0,
+          kind: { type: "PutCounters", counter_type: "M1M1", count: 1 },
+          choices: [7],
+          count: 1,
+          min_count: 1,
+          resume: { type: "Spell", Spell: buildPendingCast({ object_id: 5, card_id: 10 }) },
+        },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        legalActions: [],
+      });
+    });
+
+    render(<TargetingOverlay />);
+
+    expect(screen.getByText("Put a -1/-1 counter on a permanent you control")).toBeInTheDocument();
+    expect(screen.queryByText(/Blight/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
   it("shows the Ward Blight amount and lets only the payer decline", () => {
     const choice = {
       counters: 2,
@@ -2004,7 +2042,7 @@ describe("TargetingOverlay", () => {
   // CR 608.2d + CR 115.10a: a single-pick `ChooseObjectsSelection` (`max: 1`) is a
   // choice made while the effect resolves, not a target. The overlay must not call
   // it one, must offer no Cancel (the spell or ability is already resolving, so
-  // there is nothing to back out of — CR 733.1), and offers Skip only when the
+  // there is nothing to back out of — CR 734.1), and offers Skip only when the
   // engine's `min` admits choosing nothing.
   describe("single-pick object selection", () => {
     function mountSelection(data: { min: number; max?: number }) {

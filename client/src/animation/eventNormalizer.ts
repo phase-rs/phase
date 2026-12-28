@@ -8,7 +8,7 @@ import {
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
-import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
+import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS, repeatDepartures } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,
   combatStrikeBandForEvent,
@@ -55,12 +55,13 @@ const NON_VISUAL_EVENTS = new Set([
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
+  "EmblemCreated",
   "StackResolved",
   // CR 701.17a: the paired ZoneChanged already animates the card leaving the
   // library — same reason CombatDamageDealtToPlayer is non-visual beside
   // DamageDealt. Without this a Mill 5 queues five extra empty steps.
   "Milled",
-  // CR 714.2: same class as StackResolved — the chapter ability's own effects
+  // CR 715.2: same class as StackResolved — the chapter ability's own effects
   // are what the player sees; this event exists for meta-triggers.
   "SagaChapterAbilityResolved",
   // CR 603.2: bookkeeping for observer triggers, same class as
@@ -90,6 +91,11 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
+  // The attachment moves on the board once the update commits (AttachLayer).
+  "Attached",
+  "Unattached",
+  // PermanentCard paints this on the committed tile, not as a queued beat.
+  "ControllerChanged",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */
@@ -1292,6 +1298,7 @@ export function normalizeEvents(
   }
   const pacingMultipliers = options?.pacingMultipliers ?? defaultPacingMultipliers();
   const departurePairs = pairBattlefieldDepartures(events);
+  const repeats = repeatDepartures(events);
   // One band decision per combat hit, from the state before this batch.
   const strikeBands = new Map<GameEvent, CombatStrikeBand>();
   for (const event of events) {
@@ -1439,6 +1446,7 @@ export function normalizeEvents(
     if (event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed") {
       effect.reportedBattlefieldExit = departure?.move.data.to ?? null;
     }
+    if (repeats.has(event)) effect.repeatDeparture = true;
 
     if (destructionTail && index <= destructionTail.until) {
       destructionTail.step.effects.push(effect);
