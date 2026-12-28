@@ -5710,6 +5710,90 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
     }
 }
 
+/// Lightning-Rig Crew: "{T}: This creature deals 1 damage to each opponent." In a three-player
+/// free-for-all, Earthquake for 19 leaves every player at 1 life before the Crew is deployed.
+/// Activating the Crew deals 1 damage to both opponents at once, so both lose in one check and
+/// each departure names the Crew for its own hit (CR 608.2f: actions on multiple players are
+/// processed simultaneously; CR 120.4b + CR 120.4c: damage is dealt before its results are
+/// processed; CR 704.5a: a player with 0 or less life loses the game).
+#[test]
+fn lightning_rig_crew_names_both_opponents_it_kills_at_once() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let earthquake = in_hand(&mut scenario, P0, "Earthquake");
+    let crew = in_hand(&mut scenario, P0, "Lightning-Rig Crew");
+    let mut runner = scenario.build();
+    assert_eq!(
+        (runner.life(P0), runner.life(P1), runner.life(P2)),
+        (20, 20, 20),
+        "reach guard: three-player free-for-all starts at 20 life"
+    );
+    let mut mana = [ManaType::Colorless; 20];
+    mana[0] = RED;
+    ready(&mut runner, P0, &mana);
+    runner.cast(earthquake).x(19).resolve();
+    assert_eq!(
+        (runner.life(P0), runner.life(P1), runner.life(P2)),
+        (1, 1, 1),
+        "reach guard: Earthquake left every player at 1 life"
+    );
+    assert!(
+        runner.state().players.iter().all(|seat| !seat.is_eliminated),
+        "reach guard: nobody has left the game after Earthquake"
+    );
+
+    ready(&mut runner, P0, &[RED, ManaType::Colorless, ManaType::Colorless]);
+    runner.cast(crew).resolve();
+    assert_eq!(
+        runner.state().objects[&crew].zone,
+        Zone::Battlefield,
+        "reach guard: the Crew is deployed after the Earthquake"
+    );
+    assert_eq!(runner.state().objects[&crew].name, "Lightning-Rig Crew");
+
+    next_round(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        (state.turn_number, state.active_player, state.phase),
+        (5, P0, Phase::PreCombatMain),
+        "reach guard: P0's turn 5 begins"
+    );
+    assert_eq!(
+        (runner.life(P0), runner.life(P1), runner.life(P2)),
+        (1, 1, 1),
+        "reach guard: every player is still at 1 life"
+    );
+    let deployed = &state.objects[&crew];
+    assert_eq!(deployed.name, "Lightning-Rig Crew");
+    assert!(!deployed.tapped, "reach guard: the Crew is untapped");
+    assert!(
+        !engine::game::combat::has_summoning_sickness(deployed),
+        "reach guard: the Crew is not summoning sick"
+    );
+
+    ping(&mut runner, crew);
+    assert!(
+        runner.state().objects[&crew].tapped,
+        "reach guard: the Crew tapped for its ability"
+    );
+    play_until(&mut runner, "both opponents leave", |runner| {
+        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(runner.life(P0), 1, "the Crew does not hit its controller");
+    for player in [P1, P2] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(hit_amounts(state, crew, player), [1]);
+        assert_eq!(
+            final_blow(state, player),
+            blow("Lightning-Rig Crew", P0, BlowCause::Damage, 1, Some(player)),
+            "{player:?} must name the Crew that dealt its lethal damage"
+        );
+    }
+}
+
 /// Orcish Artillery's two damage clauses resolve on either side of the Lich's exile choice.
 /// The copy has the Artillery's name for the first clause. If its Aura leaves at the choice,
 /// the second clause can kill the controller after the creature has reverted to Grizzly Bears.
