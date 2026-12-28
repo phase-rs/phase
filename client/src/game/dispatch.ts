@@ -1037,6 +1037,11 @@ async function runAction(
           positions,
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
+          // A still arrival (reduced motion or minimal effects) keeps its pile
+          // marker for the still ring; a delivered reply otherwise takes the
+          // ordinary arrival.
+          skipPileArrivals: result.delivery !== undefined
+            && !skipsDrawMotion() && usePreferencesStore.getState().vfxQuality !== "minimal",
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
     const steps = normalized ?? [];

@@ -146,6 +146,9 @@ interface NormalizeEventsOptions {
   postEventState?: GameState | null;
   positions?: PositionSnapshot;
   skipDrawMotion?: boolean;
+  /** A reply whose `delivery` moved the board on takes the ordinary arrival
+   *  presentation instead of a commit-landed pile flight. */
+  skipPileArrivals?: boolean;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
@@ -1591,8 +1594,8 @@ export function normalizeEvents(
       }
       if (effect.event.type !== "ZoneChanged") continue;
       // Played lands already own a board flight, including any drag release.
-      if (after && options?.positions && effect.boardFlightPacing === undefined && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX
-        && movedOnce?.get(effect.event.data.object_id)) {
+      if (after && options?.positions && !options?.skipPileArrivals && effect.boardFlightPacing === undefined
+        && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after, options.positions);
         if (pose) {
           effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };

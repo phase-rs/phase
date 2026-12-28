@@ -1,6 +1,6 @@
 import {
-  boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
-  viewportCardPose, type CardPose,
+  boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, permanentSurface,
+  sourceElement, viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { arrivalArtAim } from "../arrivalArt.ts";
@@ -10,7 +10,7 @@ import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
 import { takeRelease } from "../releaseOrigin.ts";
 import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose, stackEntryHidden } from "../stackAnchor.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { type GameStore, useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
 import type { BoardArcRequest, BoardLaunchPlacement, Choreography } from "../presenters/types.ts";
@@ -142,10 +142,7 @@ export const presentBoardFlight = (
       if (!context.presentationLifetime?.aborted && accepts(commit.gameState, commit.presentedEvents)
         && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
-    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      if (refused && (surface.dataset.groupedIds?.trim().includes(" ")
-        || surface.closest('[data-battlefield-drawer], [data-pile-layout]:not([data-pile-layout="scroll"])')
-        || drawerPermanentSurface(objectId))) return refused();
+    const arrive = (surface: HTMLElement) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
@@ -165,11 +162,37 @@ export const presentBoardFlight = (
         }
         const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
           && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
-        const artAim = alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
+        // A joined pile or a sibling's tile is not this card's own slot: it does not borrow its art.
+        const sharedSurface = pileArrival && (surface.dataset.permanentCard !== String(objectId)
+          || surface.hasAttribute("data-grouped-ids"));
+        const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
         launch(() => viewportCardPose(surface), artAim);
       }
-    }, releaseVeil, refused);
+    };
+    // New flies onto a joined pile's or folded row's own card tile; a summary
+    // button or a drawer surface keeps Classic's burst.
+    const newTravel = context.cardVfx.available && !still;
+    // A grouped or folded card may never mount its own node: New still flies it
+    // to the tile standing in for it, where Classic keeps its burst.
+    const unclaimed = refused ? (commit: GameStore) => {
+      const surface = permanentSurface(objectId);
+      if (newTravel && surface && viewportCardPose(surface)
+        && !surface.closest('[data-battlefield-drawer], [role="dialog"]')
+        && (surface.hasAttribute("data-grouped-ids")
+          || surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null)) return arrive(surface);
+      refused(commit);
+    } : undefined;
+    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
+      if (refused) {
+        const drawer = surface.closest("[data-battlefield-drawer]") !== null || drawerPermanentSurface(objectId) !== null;
+        const folded = surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;
+        if (newTravel
+          ? drawer || surface.dataset.permanentCard === undefined
+          : drawer || folded || surface.dataset.groupedIds?.trim().includes(" ") === true) return refused();
+      }
+      arrive(surface);
+    }, releaseVeil, unclaimed);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or
     // drops at the 160 ms landing timeout): no flight is shown yet, so the
