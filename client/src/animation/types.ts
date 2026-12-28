@@ -83,6 +83,8 @@ export interface StepEffect {
   quietRemoval?: QuietRemovalTiming | null;
   /** The paired move's destination, including across step boundaries. */
   reportedBattlefieldExit?: Zone | null;
+  /** This departure is of a card that had already left and returned in the batch. */
+  repeatDeparture?: true;
   /** Category pacing for an uncovered departure; zero means commit without motion. */
   quietRemovalPacing?: number;
   /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */

@@ -5,6 +5,7 @@ import type { AttackerInfo, GameObject, GameState, KeywordView, PermanentStatusV
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
@@ -101,6 +102,7 @@ function renderGroup(options: {
   group?: GroupedPermanentType;
   rowType?: BattlefieldRowType;
   onExpand?: () => void;
+  renderMode?: ReturnType<typeof getGroupRenderMode>;
 } = {}) {
   const group = options.group ?? makeGroup();
   return render(
@@ -124,7 +126,7 @@ function renderGroup(options: {
       <GroupedPermanentDisplay
         group={group}
         rowType={options.rowType ?? "creatures"}
-        renderMode={getGroupRenderMode(group, {
+        renderMode={options.renderMode ?? getGroupRenderMode(group, {
           manualExpanded: false,
           containsBlockableAttackerDuringBlockers: false,
         })}
@@ -325,6 +327,73 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     } else {
       expect(list.getByText("Goaded by You")).toBeVisible();
       expect(list.queryByText(/of 5|Saproling #/)).not.toBeInTheDocument();
+    }
+  });
+
+  it("counts only the cards that have not left the pile yet", () => {
+    renderGroup({ group: makeGroup([1, 2, 3, 4, 5, 6, 7, 8]) });
+    const count = () => document.querySelector("[data-permanent-count]")?.textContent;
+    try {
+      expect(count()).toBe("×8");
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 4]) }));
+      expect(count()).toBe("×6");
+      // The commit takes the same cards out of the group: the number does not change again.
+      cleanup();
+      renderGroup({ group: makeGroup([2, 3, 5, 6, 7, 8]) });
+      expect(count()).toBe("×6");
+    } finally {
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
+    }
+  });
+
+  it.each(["collapsed", "staggered"] as const)("counts the statuses of the cards that are left in a %s pile", (renderMode) => {
+    const gameState = useGameStore.getState().gameState!;
+    const goaded: PermanentStatusView = { kind: "goaded", players: [0] };
+    useGameStore.setState({ gameState: {
+      ...gameState, derived: { battlefield_statuses: { 1: [goaded], 2: [goaded], 3: [goaded] } },
+    } });
+    renderGroup({ renderMode });
+    const status = (count: string) => screen.getByRole("button", { name: `Statuses of Saproling: Goaded, ${count}` });
+    try {
+      expect(status("3 of 5")).toBeInTheDocument();
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 2]) }));
+      expect(status("1 of 3")).toBeInTheDocument();
+    } finally {
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
+    }
+  });
+
+  it("draws no count once every card has been seen leaving, and keeps the same card", () => {
+    renderGroup();
+    const card = document.querySelector("[data-permanent-card]");
+    try {
+      expect(document.querySelector("[data-permanent-count]")).not.toBeNull();
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 2, 3, 4, 5]) }));
+      expect(document.querySelector("[data-permanent-count]")).toBeNull();
+      expect(document.querySelector("[data-permanent-card]")).toBe(card);
+    } finally {
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
+    }
+  });
+
+  it.each(["expanded", "staggered"] as const)("hides the picture of a departed card in an %s pile, which keeps its place and its clicks", (renderMode) => {
+    const cards = () => [...document.querySelectorAll<HTMLElement>("[data-permanent-card]")];
+    const room = () => document.querySelector<HTMLElement>("[data-staggered-group]")?.style.paddingRight;
+    try {
+      renderGroup({ renderMode });
+      const before = cards();
+      const roomBefore = room();
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 4]) }));
+      expect(cards()).toHaveLength(5);
+      expect(cards().every((card, index) => card === before[index])).toBe(true);
+      expect(cards().map((card) => card.closest<HTMLElement>("[style*=opacity]:not([data-permanent-card])")?.style.opacity ?? "")).toEqual(["0", "", "", "0", ""]);
+      expect(room()).toBe(roomBefore);
+      fireEvent.click(cards()[3]);
+      expect(useUiStore.getState().selectedObjectId).toBe(4);
+      if (renderMode === "staggered") expect(screen.getByRole("button", { name: "Expand Saproling group" })).toHaveTextContent("3");
+    } finally {
+      cleanup();
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
     }
   });
 

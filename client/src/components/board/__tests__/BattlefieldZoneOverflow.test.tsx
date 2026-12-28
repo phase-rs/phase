@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { forgetPassPresses } from "../../../game/passPressState.ts";
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -13,6 +13,7 @@ import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -283,9 +284,13 @@ describe("BattlefieldZoneOverflow", () => {
 
   it("opens and closes the drawer from the summary tile", () => {
     renderOverflow();
+    act(() => usePileLossStore.setState({ departedIds: new Set([9]) }));
+    onTestFinished(() => usePileLossStore.setState({ departedIds: new Set() }));
+    const tile = screen.getByRole("button", { name: /open lands drawer/i });
+    expect(tile).toHaveAccessibleName(/\(8 lands\)/);
 
-    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
-    expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
+    fireEvent.click(tile);
+    expect(screen.getByRole("dialog", { name: "Lands (8)" })).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[1]);
     expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
@@ -519,6 +524,10 @@ describe("BattlefieldZoneOverflow", () => {
       lane = new DOMRect(0, 0, 120, 90);
       act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
       expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveTextContent("Creatures · 13");
+      act(() => usePileLossStore.setState({ departedIds: new Set([12, 13]) }));
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveTextContent("Creatures · 11");
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveAccessibleName(/\(11 creatures\)/);
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
       expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveAttribute("data-creature-pile-launcher");
       expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
       expect(container.querySelector('[data-object-id="1"]')).not.toBeNull();
@@ -646,8 +655,19 @@ describe("BattlefieldZoneOverflow", () => {
       expect(Array.from(scroll.querySelectorAll("[data-object-id]"), element => Number(element.getAttribute("data-object-id"))))
         .toEqual([12, 13, ...Array.from({ length: 11 }, (_, i) => i + 1)]);
       expect(container.querySelector("[data-creature-pile-launcher]")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      // Two of them have been seen leaving: every number for these cards says so.
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 2]) }));
+      onTestFinished(() => usePileLossStore.setState({ departedIds: new Set() }));
+      const overview = within(container.querySelector<HTMLElement>("[data-creature-overview]")!);
+      expect(overview.getByText("11")).toBeInTheDocument();
+      expect(overview.getByText("22/22")).toBeInTheDocument();
+      const open = screen.getByRole("button", { name: /open creatures drawer/i });
+      expect(open).toHaveAccessibleName(/\(11 creatures\)/);
+      fireEvent.click(open);
+      const drawer = screen.getByRole("dialog");
+      expect(drawer).toHaveAccessibleName("Creatures (11)");
+      expect(within(drawer).getByRole("heading", { name: "Creatures (11)" })).toBeInTheDocument();
+      expect(within(drawer).getByText("22/22")).toBeInTheDocument();
     });
 
     it.each(["selected", "committed", "blocker", "committedBlocker", "incoming"] as const)(

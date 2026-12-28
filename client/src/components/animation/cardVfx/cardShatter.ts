@@ -23,6 +23,7 @@ import type { CardPose } from "./cardAnchors.ts";
 import type { CardVfxTier } from "./cardFlight.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
 import { CORNER_MASK_GLSL, VALUE_NOISE_GLSL } from "./glslChunks.ts";
+import { type KeepClear, keepPassesClear, keptClearPasses } from "./keepClear.ts";
 
 /** The slow-motion crack, in seconds before pace. */
 export const SHATTER_CRACK_S = 0.46;
@@ -505,6 +506,14 @@ export interface CardShatterParams {
   /** When the break starts, on the frame clock (`performance.now()`); until
    *  then the card lies whole. `null` starts it on its first frame. */
   startMs: number | null;
+  /** Runs with the first frame drawn, when a copy of the card may go. */
+  onFirstFrame?(): void;
+  /** Runs when the effect is dropped before its end, as with a lost context. */
+  onLost?(): void;
+  /** Ends the shatter at its next frame once true. */
+  cancelled?(): boolean;
+  /** What the pieces may not paint over. */
+  keepClear?: KeepClear;
   /** Runs once the last shard has faded. */
   onDone(): void;
 }
@@ -561,23 +570,28 @@ function createFlakeMaterial(uniforms: ShaderMaterial["uniforms"], pixelRatio: n
   });
 }
 
+// One shard with every pass's material.
+function warmUpPasses(host: EffectHost) {
+  const { geometry, edges } = buildShards(4, 4, 2, 2, 2);
+  const shards = new Mesh(geometry, createShardMaterial(host.placeholderTexture, 4, 4, 0, new Vector2(2, 2)));
+  shards.name = "card-shatter-warmup";
+  const shadow = new Mesh(geometry, createShadowMaterial(shards.material.uniforms));
+  shadow.name = "card-shatter-shadow-warmup";
+  const flakes = new Points(buildFlakes(edges, 1), createFlakeMaterial(shards.material.uniforms, 1));
+  flakes.name = "card-shatter-flakes-warmup";
+  return [shards, shadow, flakes];
+}
+
 export const cardShatterKind: SceneEffectKind = {
-  // One shard with every pass's material, so init compiles each program.
-  warmUp(host: EffectHost) {
-    const { geometry, edges } = buildShards(4, 4, 2, 2, 2);
-    const shards = new Mesh(geometry, createShardMaterial(host.placeholderTexture, 4, 4, 0, new Vector2(2, 2)));
-    shards.name = "card-shatter-warmup";
-    const shadow = new Mesh(geometry, createShadowMaterial(shards.material.uniforms));
-    shadow.name = "card-shatter-shadow-warmup";
-    const flakes = new Points(buildFlakes(edges, 1), createFlakeMaterial(shards.material.uniforms, 1));
-    flakes.name = "card-shatter-flakes-warmup";
-    return [shards, shadow, flakes];
-  },
+  // Every program an effect can use, those that keep clear of plates too.
+  warmUp: (host: EffectHost) => [...warmUpPasses(host), ...keptClearPasses(warmUpPasses(host))],
 };
 
 class CardShatter implements SceneEffect {
   private readonly group = new Group();
   private startMs: number | null;
+  private drawn = false;
+  private readonly writeKeepClear?: ReturnType<typeof keepPassesClear>;
   private readonly shards: Mesh<BufferGeometry, ShaderMaterial>;
   private readonly extras: (Mesh<BufferGeometry, ShaderMaterial> | Points<BufferGeometry, ShaderMaterial>)[] = [];
 
@@ -615,6 +629,7 @@ class CardShatter implements SceneEffect {
         this.extras.push(extra);
       }
     }
+    if (params.keepClear) this.writeKeepClear = keepPassesClear([this.shards, ...this.extras].map(({ material }) => material));
     // Canvas-local CSS px, y flipped; the pose angle turns clockwise on screen.
     this.group.position.set(pose.x, -pose.y, 0);
     this.group.rotation.z = -MathUtils.degToRad(pose.angleDeg);
@@ -623,6 +638,9 @@ class CardShatter implements SceneEffect {
   }
 
   update(nowMs: number): boolean {
+    const { cancelled, keepClear } = this.params;
+    if (cancelled?.()) return false;
+    if (keepClear) this.writeKeepClear?.(keepClear, this.host.canvasOrigin());
     this.startMs ??= nowMs;
     const t = Math.max(0, (nowMs - this.startMs) / 1000 / this.params.pace);
     const spreadS = SHATTER_CRACK_S * CRACK_SPREAD_FRACTION;
@@ -642,6 +660,12 @@ class CardShatter implements SceneEffect {
     return t < SHATTER_CRACK_S + SHATTER_FALL_S + SHATTER_TAIL_S;
   }
 
+  rendered() {
+    if (this.drawn) return;
+    this.drawn = true;
+    this.params.onFirstFrame?.();
+  }
+
   dispose(silent: boolean) {
     this.host.scene.remove(this.group);
     this.shards.geometry.dispose();
@@ -651,7 +675,8 @@ class CardShatter implements SceneEffect {
       if (extra.geometry !== this.shards.geometry) extra.geometry.dispose();
       extra.material.dispose();
     }
-    if (!silent) this.params.onDone();
+    if (silent) this.params.onLost?.();
+    else this.params.onDone();
   }
 }
 
