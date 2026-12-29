@@ -175,10 +175,10 @@ fn assert_named_ban(card: &str, zone: Zone) {
     });
     let mut runner = start(scenario);
 
-    let name = if zone == Zone::Graveyard {
-        "Comply"
+    let (name, keywords) = if zone == Zone::Graveyard {
+        ("Comply", vec!["Aftermath".to_string()])
     } else {
-        card
+        (card, vec![])
     };
     let mut face = shared_card_db()
         .unwrap()
@@ -194,7 +194,7 @@ fn assert_named_ban(card: &str, zone: Zone) {
     let parsed = parse_oracle_text(
         face.oracle_text.as_deref().unwrap(),
         &face.name,
-        &[],
+        &keywords,
         &types,
         &face.card_type.subtypes,
     );
@@ -405,7 +405,7 @@ fn stolen_comply_keeps_its_answer_when_the_owner_concedes_at_the_prompt() {
     ));
 
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
-    assert!(!runner.state().objects.contains_key(&spell));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
     runner
         .act(GameAction::ChooseOption {
             choice: "Lightning Bolt".into(),
