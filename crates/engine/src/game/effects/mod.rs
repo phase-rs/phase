@@ -44611,13 +44611,10 @@ mod tests {
 
     /// A triggered-ability resolution carrier with a two-event batch.
     ///
-    /// The values are synthetic: no supported loop card is batched or rolls a
-    /// die. The nearest printed cards are Sword of Dungeons & Dragons ("... roll
-    /// a d20 (a twenty-sided die). If you roll a 20, repeat this process.") for
-    /// the die and Scalpelexis ("Whenever this creature deals combat damage to a
-    /// player, that player exiles the top four cards of their library. If two or
-    /// more of those cards have the same name, repeat this process.") for the
-    /// batch; both keep their repeat as `Unimplemented`.
+    /// The values are synthetic. No printed supported loop card has a batched
+    /// trigger. The nearest printed card for the die value is Sword of Dungeons &
+    /// Dragons ("... roll a d20 (a twenty-sided die). If you roll a 20, repeat
+    /// this process.").
     fn carried_context_fixture(
         source_departed: bool,
     ) -> (GameState, ResolvedAbility, [GameEvent; 2]) {

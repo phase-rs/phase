@@ -109482,6 +109482,28 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
     );
     assert_eq!(parsed.triggers.len(), 1, "{parsed:?}");
     assert_eq!(parsed.abilities.len(), 1, "{parsed:?}");
+    assert_eq!(
+        parsed.triggers[0].valid_card,
+        Some(TargetFilter::SelfRef),
+        "{parsed:?}"
+    );
+    let Some(AbilityCost::Composite { costs }) = &parsed.abilities[0].cost else {
+        panic!("expected a composite cost: {parsed:?}");
+    };
+    let mana_costs: Vec<_> = costs
+        .iter()
+        .filter(|cost| matches!(cost, AbilityCost::Mana { .. }))
+        .collect();
+    assert_eq!(
+        mana_costs,
+        vec![&AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 3,
+            },
+        }],
+        "{parsed:?}"
+    );
     let root = parsed.triggers[0].execute.as_deref().expect("the ETB body");
     assert!(matches!(*root.effect, Effect::Token { .. }), "{root:?}");
     assert!(!root.optional, "{root:?}");
@@ -109538,8 +109560,9 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
 /// `repeat_process_unverified_gate` gap: no directive and no loop.
 ///
 /// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
-/// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). Each differs from the admitted control ("You
-/// may exile a card from your graveyard.") in one of these conjuncts of
+/// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). The
+/// last row has no preceding instruction at all. Each of the others differs from the
+/// admitted control ("You may exile a card from your graveyard.") in one of these conjuncts of
 /// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
 /// is made on resolution, its minimum is not zero ("any number of", "up to three"), its
 /// minimum is a fixed number ("that many"), it moves the card to exile, and it picks by
@@ -109587,7 +109610,7 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
         "{control:?}"
     );
 
-    let rows: [(&str, usize, Antecedent); 8] = [
+    let rows: [(&str, usize, Antecedent); 9] = [
         (
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             1,
@@ -109684,6 +109707,11 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
                     && def.multi_target.is_none()
             },
         ),
+        // Synthetic (nearest printed card: Insatiable Frugivore): no preceding clause, so
+        // the root is the gap itself.
+        ("If you do, repeat this process.", 0, |def| {
+            matches!(*def.effect, Effect::Unimplemented { .. }) && def.sub_ability.is_none()
+        }),
     ];
     for (text, antecedent_index, is_antecedent) in rows {
         let def = parse_effect_chain(text, AbilityKind::Spell);
