@@ -4632,6 +4632,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             instruction_join: _,
             effect_context_object,
             amassed_army_object,
+            sacrificed_object,
             ability_index: _,
             may_trigger_origin,
             target_selection_mode: _,
@@ -4692,6 +4693,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
         cost_paid_objects.operands(f);
         effect_context_object.operands(f);
         amassed_army_object.operands(f);
+        sacrificed_object.operands(f);
         may_trigger_origin.operands(f);
     }
     if head && ability.trigger_source.is_some() {
