@@ -292,10 +292,7 @@ fn riches_board(seats: &[PlayerId]) -> (GameScenario, ObjectId, Vec<ObjectId>, V
     let first = if seats.contains(&P1) {
         vec![
             scenario.add_creature(P1, "Other creature", 2, 2).id(),
-            scenario
-                .add_creature(P1, "Hexproof creature", 2, 2)
-                .with_keyword(Keyword::Hexproof)
-                .id(),
+            scenario.add_creature(P1, "Second creature", 2, 2).id(),
         ]
     } else {
         vec![]
@@ -309,7 +306,7 @@ fn riches_board(seats: &[PlayerId]) -> (GameScenario, ObjectId, Vec<ObjectId>, V
 }
 
 fn resolve_riches(runner: &mut GameRunner, spell: ObjectId) {
-    // CR 115.10a + CR 608.2d: the cast has no targets or declared choices.
+    // CR 115.10a + CR 608.2d: Riches has no targets. Opponents choose creatures during resolution.
     let cast = runner.cast(spell).modal_back_face(true).commit();
     assert_eq!(cast.state().objects[&spell].name, "Riches");
     let ability = cast.state().stack.last().unwrap().ability().unwrap();
@@ -329,28 +326,31 @@ fn assert_riches_finished(runner: &GameRunner, spell: ObjectId, taken: &[ObjectI
 
 #[test]
 fn riches_takes_the_hexproof_creature_and_the_other_pick_together() {
-    let (scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
+    let (mut scenario, spell, _, _) = riches_board(&[]);
+    let db = crate::support::shared_card_db().unwrap();
+    let zidane = scenario.add_real_card(P2, "Zidane, Tantalus Thief", Zone::Battlefield, db);
+    // CR 603.10d: Each opponent's loss triggers an ability that retains its event observation.
+    let other = scenario.add_real_card(P1, "Zidane, Tantalus Thief", Zone::Battlefield, db);
+    let scout = scenario.add_real_card(P1, "Gladecover Scout", Zone::Battlefield, db);
     let mut runner = scenario.build();
     resolve_riches(&mut runner, spell);
-    assert_prompt(&runner.state().waiting_for, P1, &first, &[]);
+    assert_prompt(&runner.state().waiting_for, P1, &[other, scout], &[]);
     // CR 101.4 + CR 702.11b: hexproof does not prevent a choice, and both
     // opponents choose before either creature changes control.
     let before = runner
-        .act(GameAction::SelectCards {
-            cards: vec![first[1]],
-        })
+        .act(GameAction::SelectCards { cards: vec![scout] })
         .unwrap();
-    assert_prompt(&before.waiting_for, P2, &second, &[(P1, first[1])]);
+    assert_prompt(&before.waiting_for, P2, &[zidane], &[(P1, scout)]);
     assert!(!before
         .events
         .iter()
         .any(|event| matches!(event, GameEvent::ControllerChanged { .. })));
-    assert_eq!(runner.state().objects[&first[1]].controller, P1);
-    assert_eq!(runner.state().objects[&second[0]].controller, P2);
+    assert_eq!(runner.state().objects[&scout].controller, P1);
+    assert_eq!(runner.state().objects[&zidane].controller, P2);
 
     let after = runner
         .act(GameAction::SelectCards {
-            cards: vec![second[0]],
+            cards: vec![zidane],
         })
         .unwrap();
     let changes: Vec<_> = after
@@ -361,16 +361,30 @@ fn riches_takes_the_hexproof_creature_and_the_other_pick_together() {
                 object_id,
                 old_controller,
                 new_controller,
-                ..
-            } => Some((*object_id, *old_controller, *new_controller)),
+                evidence,
+            } => {
+                // CR 603.10d + CR 608.2e: Both events see the same pre-transfer controller.
+                let observation = runner
+                    .state()
+                    .control_change_observation(*evidence)
+                    .unwrap();
+                let watcher = observation
+                    .watchers
+                    .iter()
+                    .find(|watcher| watcher.identity.reference.object_id == zidane)
+                    .unwrap();
+                assert_eq!(watcher.lki.controller, P2);
+                Some((*object_id, *old_controller, *new_controller))
+            }
             _ => None,
         })
         .collect();
     assert_eq!(changes.len(), 2);
-    assert!(changes.contains(&(first[1], P1, P0)));
-    assert!(changes.contains(&(second[0], P2, P0)));
-    assert_riches_finished(&runner, spell, &[first[1], second[0]]);
-    assert_eq!(runner.state().objects[&first[0]].controller, P1);
+    assert!(changes.contains(&(scout, P1, P0)));
+    assert!(changes.contains(&(zidane, P2, P0)));
+    runner.advance_until_stack_empty();
+    assert_riches_finished(&runner, spell, &[scout, zidane]);
+    assert_eq!(runner.state().objects[&other].controller, P1);
 }
 
 #[test]
@@ -424,6 +438,24 @@ fn riches_skips_empty_opponents_and_resolves_when_every_pool_is_empty() {
 fn riches_control_survives_cleanup_until_the_casters_next_turn() {
     let (scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
     let mut runner = scenario.build();
+    let db = crate::support::shared_card_db().unwrap();
+    let riches = db.get_face_by_name("Riches").unwrap();
+    let parsed = phase_parser::parser::oracle::parse_oracle_text(
+        riches.oracle_text.as_deref().unwrap(),
+        &riches.name,
+        &["Aftermath".into()],
+        &["Sorcery".into()],
+        &[],
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&spell)
+        .unwrap()
+        .back_face
+        .as_mut()
+        .unwrap()
+        .abilities = parsed.abilities;
     resolve_riches(&mut runner, spell);
     assert_prompt(&runner.state().waiting_for, P1, &first, &[]);
     runner

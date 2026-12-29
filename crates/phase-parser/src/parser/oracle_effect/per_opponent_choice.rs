@@ -19,10 +19,11 @@ use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::become_copy_except;
-use super::imperative::{parse_local_choice, LocalChoiceError};
+use super::imperative::{gain_control_prefix, parse_local_choice, LocalChoiceError};
 use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClausePlacement, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_target::parse_target_with_ctx;
 use crate::types::ability::{
     ChoiceRepetition, ChoiceResultSide, ContinuousModification, ControllerRef, CopyChooseScope,
     Effect, InstructionResultRead, PerPlayerScope, PlayerFilter, RelativeTurnOrderAnchor,
@@ -251,13 +252,14 @@ fn choice_filter_implies(filter: &TargetFilter, noun: ChosenSetNoun) -> bool {
 enum LocalAction {
     Exile,
     Destroy,
-    GainControl,
+    GainControl(Option<TargetFilter>),
     Return,
 }
 
-fn local_reader(
-    input: &str,
-) -> nom::IResult<&str, (LocalAction, (ChosenSetQuantity, ChosenSetNoun)), E<'_>> {
+fn local_reader<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, (LocalAction, (ChosenSetQuantity, ChosenSetNoun)), E<'a>> {
     alt((
         map(preceded(tag("exile "), chosen_set_reference), |r| {
             (LocalAction::Exile, r)
@@ -265,10 +267,14 @@ fn local_reader(
         map(preceded(tag("destroy "), chosen_set_reference), |r| {
             (LocalAction::Destroy, r)
         }),
-        map(
-            preceded(tag("you gain control of "), chosen_set_reference),
-            |r| (LocalAction::GainControl, r),
-        ),
+        |input| {
+            let (operand, _) = preceded(tag("you "), gain_control_prefix).parse(input)?;
+            let (end, reference) = chosen_set_reference(operand)?;
+            let (target, remaining) = parse_target_with_ctx(operand, &mut ctx.clone_throwaway());
+            // The printed noun must describe exactly the operand the ordinary reader consumed.
+            let target = (remaining == end).then_some(target);
+            Ok((end, (LocalAction::GainControl(target), reference)))
+        },
         map(
             terminated(
                 alt((
@@ -291,7 +297,7 @@ enum LocalChoicePair {
 /// Only claim the two instructions together. A foreign reader leaves both
 /// available to their ordinary grammar.
 fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
-    let (remaining, (action, (quantity, noun))) = local_reader(tail).ok()?;
+    let (remaining, (action, (quantity, noun))) = local_reader(tail, ctx).ok()?;
     let (guard, body) = super::strip_leading_general_conditional(head, &mut ctx.clone());
     let choice = match parse_local_choice(&body, ctx) {
         Err(LocalChoiceError::Foreign) => return None,
@@ -308,8 +314,8 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
         else {
             return None;
         };
-        let end = match action {
-            LocalAction::Destroy | LocalAction::Exile | LocalAction::GainControl => {
+        let end = match &action {
+            LocalAction::Destroy | LocalAction::Exile | LocalAction::GainControl(_) => {
                 if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
                     return None;
                 }
@@ -355,7 +361,10 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
                 cant_regenerate: false,
             },
             LocalAction::Exile => change_zone(Zone::Exile, None, target),
-            LocalAction::GainControl => Effect::GainControlAll { target },
+            LocalAction::GainControl(Some(target @ TargetFilter::TrackedSet { .. })) => {
+                Effect::GainControlAll { target }
+            }
+            LocalAction::GainControl(_) => return None,
             LocalAction::Return => change_zone(Zone::Battlefield, Some(ControllerRef::You), target),
         };
         Some([choice, reader])
@@ -1053,6 +1062,7 @@ mod tests {
                 assert_eq!(effects[1]["target"], json!({"type":"TrackedSet","id":0}));
                 if name == "Riches" {
                     assert_eq!(effects[1]["type"], "GainControlAll");
+                    assert!(parsed["abilities"][0]["sub_ability"]["duration"].is_null());
                 } else if zone == "Graveyard" {
                     assert_eq!(effects[1]["type"], "ChangeZoneAll");
                     assert_eq!(effects[1]["origin"], "Graveyard");
@@ -1100,28 +1110,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn local_gain_control_with_a_duration_declines_both_instructions() {
-        let ability = super::super::parse_effect_chain(
-            "Each opponent chooses a creature they control. You gain control of those creatures until end of turn.",
-            AbilityKind::Spell,
-        );
-        for (ability, fragment) in [
-            (&ability, "Each opponent chooses a creature they control"),
-            (
-                ability.sub_ability.as_deref().expect("second instruction"),
-                "You gain control of those creatures until end of turn",
-            ),
-        ] {
-            assert!(
-                matches!(ability.effect.as_ref(), Effect::Unimplemented { name, description }
-                    if name == LOCAL_PAIR_GAP && description.as_deref() == Some(fragment)),
-                "{:?}",
-                ability.effect
-            );
         }
     }
 

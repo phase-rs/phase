@@ -2563,6 +2563,17 @@ pub(super) fn parse_counted_discard<'a>(
     ))
 }
 
+// CR 613.1b: Detect a mass transfer while leaving the quantifier for the target parser.
+pub(super) fn gain_control_prefix(input: &str) -> OracleResult<'_, bool> {
+    preceded(
+        tag("gain control of "),
+        map(peek(opt(alt((tag("all "), tag("each "))))), |mass| {
+            mass.is_some()
+        }),
+    )
+    .parse(input)
+}
+
 pub(super) fn parse_targeted_action_ast(
     text: &str,
     lower: &str,
@@ -3562,9 +3573,7 @@ pub(super) fn parse_targeted_action_ast(
             });
         }
     }
-    if let Some((_, rest)) = nom_on_lower(text, lower, |input| {
-        value((), tag("gain control of ")).parse(input)
-    }) {
+    if let Some((all, rest)) = nom_on_lower(text, lower, gain_control_prefix) {
         // Check for ControlNextTurn suffix first (rare phrasing combining both
         // forms) before falling back to the standard GainControl effect.
         if let Some((target, grant_extra_turn_after, window)) =
@@ -3576,18 +3585,6 @@ pub(super) fn parse_targeted_action_ast(
                 window,
             });
         }
-        // CR 613.1b: "gain control of all/each <filter>" is the untargeted mass
-        // form (Hellkite Tyrant) — mirrors "destroy all". Detect the mass
-        // pluralizer; `parse_target_with_ctx` still consumes the "all "/"each "
-        // prefix into the population filter, so only the flag is threaded.
-        let all = nom_on_lower(text, lower, |input| {
-            value(
-                (),
-                alt((tag("gain control of all "), tag("gain control of each "))),
-            )
-            .parse(input)
-        })
-        .is_some();
         // CR 115.1d + CR 601.2c: Preserve the target count instead of discarding
         // it. Exact counts ("X target", "two target") must be tried before the
         // optional prefixes, because an exact count makes every slot mandatory:
