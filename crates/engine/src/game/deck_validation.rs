@@ -2453,6 +2453,11 @@ fn evaluate_brawl(
         }
     }
 
+    // CR 702.139a/b + CR 903.11a: match `quick_brawl_check` (via
+    // `quick_commander_check`) by enforcing companion count, condition, and
+    // color identity on the full Brawl / Historic Brawl validator too.
+    validate_commander_companion(db, request, format_rules, &mut reasons);
+
     CompatibilityCheck {
         compatible: reasons.is_empty(),
         reasons,
@@ -10099,6 +10104,100 @@ mod tests {
             .selected_format_reasons
             .iter()
             .any(|r| r.contains("Banned as Tiny Leader") && r.contains("Ajani")));
+    }
+
+    #[test]
+    fn brawl_validates_companion_on_full_and_summary_paths() {
+        let json = serde_json::json!({
+            "legal commander": {
+                "name": "Legal Commander",
+                "mana_cost": { "type": "Cost", "shards": ["White"], "generic": 1 },
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Human"] },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "color_identity": ["White"],
+                "scryfall_oracle_id": null,
+                "legalities": { "brawl": "legal", "standardbrawl": "legal" }
+            },
+            "gyruda, doom of depths": {
+                "name": "Gyruda, Doom of Depths",
+                "mana_cost": { "type": "Cost", "shards": ["BlueBlack", "BlueBlack"], "generic": 4 },
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Demon", "Kraken"] },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [{ "Companion": { "type": "EvenManaValues" } }],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "color_identity": ["Blue", "Black"],
+                "scryfall_oracle_id": null,
+                "legalities": { "brawl": "legal", "standardbrawl": "legal" }
+            },
+            "plains": {
+                "name": "Plains",
+                "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": ["Basic"], "core_types": ["Land"], "subtypes": ["Plains"] },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "color_identity": ["White"],
+                "scryfall_oracle_id": null,
+                "legalities": { "brawl": "legal", "standardbrawl": "legal" }
+            }
+        });
+        let db = CardDatabase::from_json_str(&json.to_string()).unwrap();
+        let request = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 59),
+            commander: vec!["Legal Commander".to_string()],
+            companion: vec!["Gyruda, Doom of Depths".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::HistoricBrawl)),
+            player_count: default_player_count(),
+            ..Default::default()
+        };
+
+        let full = evaluate_deck_compatibility(&db, &request);
+        assert_eq!(full.selected_format_compatible, Some(false));
+        assert!(full
+            .selected_format_reasons
+            .iter()
+            .any(|r| r.contains("Gyruda, Doom of Depths") && r.contains("not a legal companion")));
+
+        let summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..request
+            },
+        );
+        assert_eq!(summary.selected_format_compatible, Some(false));
     }
 
     #[test]

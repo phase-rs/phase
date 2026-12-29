@@ -2921,42 +2921,63 @@ fn capitalize_first(s: &str) -> String {
 fn parse_companion_condition(text: &str) -> Option<CompanionCondition> {
     let lower = text.to_lowercase();
     let (condition, ()) = companion_condition_lead(&lower).ok()?;
+    parse_companion_condition_body(condition)
+}
+
+fn parse_companion_condition_body(condition: &str) -> Option<CompanionCondition> {
     match parse_companion_creature_restriction(condition) {
         Ok((_, subtypes)) => return Some(CompanionCondition::CreatureTypeRestriction(subtypes)),
         Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
         Err(nom::Err::Error(_)) => {}
     }
 
-    if let Ok((_, over)) = parse_companion_deck_size_over(&lower) {
-        return Some(CompanionCondition::MinDeckSizeOver(over));
-    }
-
-    if parse_companion_singleton(&lower).is_ok() {
-        return Some(CompanionCondition::Singleton);
-    }
-
-    Some(
-        if lower.contains("even mana value") || lower.contains("even converted mana cost") {
-            CompanionCondition::EvenManaValues
-        } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
-            CompanionCondition::OddManaValues
-        } else if lower.contains("no two nonland") || lower.contains("singleton") {
-            CompanionCondition::Singleton
-        } else if lower.contains("share a card type") {
-            CompanionCondition::SharedCardType
-        } else if lower.contains("has an activated ability") {
-            CompanionCondition::PermanentsHaveActivatedAbilities
-        } else if lower.contains("more than one of the same mana symbol") {
-            CompanionCondition::NoRepeatedManaSymbols
-        } else if lower.contains("mana value 3 or greater") {
-            CompanionCondition::MinManaValue(3)
-        } else if lower.contains("mana value 2 or less") {
-            CompanionCondition::MaxPermanentManaValue(2)
-        } else {
-            // Fallback: attempt to identify by partial matching
-            CompanionCondition::SharedCardType
-        },
-    )
+    alt((
+        parse_companion_deck_size_over.map(CompanionCondition::MinDeckSizeOver),
+        value(CompanionCondition::Singleton, parse_companion_singleton),
+        preceded(
+            tag("your starting deck contains only cards with "),
+            alt((
+                value(
+                    CompanionCondition::EvenManaValues,
+                    terminated(
+                        alt((tag("even mana value"), tag("even converted mana cost"))),
+                        opt(tag("s")),
+                    ),
+                ),
+                value(
+                    CompanionCondition::OddManaValues,
+                    terminated(
+                        alt((tag("odd mana value"), tag("odd converted mana cost"))),
+                        opt(tag("s")),
+                    ),
+                ),
+                delimited(tag("mana value "), parse_number, tag(" or greater"))
+                    .map(CompanionCondition::MinManaValue),
+            )),
+        ),
+        preceded(
+            tag("each permanent card in your starting deck has "),
+            alt((
+                delimited(tag("mana value "), parse_number, tag(" or less"))
+                    .map(CompanionCondition::MaxPermanentManaValue),
+                value(
+                    CompanionCondition::PermanentsHaveActivatedAbilities,
+                    tag("an activated ability"),
+                ),
+            )),
+        ),
+        value(
+            CompanionCondition::SharedCardType,
+            tag("each nonland card in your starting deck shares a card type"),
+        ),
+        value(
+            CompanionCondition::NoRepeatedManaSymbols,
+            tag("no card in your starting deck has more than one of the same mana symbol"),
+        ),
+    ))
+    .parse(condition)
+    .ok()
+    .map(|(_, parsed)| parsed)
 }
 
 /// CR 702.139a + CR 702.139b: the deck-size companion condition, written
@@ -5053,6 +5074,70 @@ mod tests {
     // Synthetic shape: no printed companion uses the "an <subtype> card" form.
     // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
     // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn parse_companion_condition_covers_all_printed_forms_and_rejects_unknown() {
+        let cases = [
+            (
+                "Companion — Your starting deck contains only cards with even mana values. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+                CompanionCondition::EvenManaValues,
+            ),
+            (
+                "Companion — Your starting deck contains only cards with odd mana values and land cards.",
+                CompanionCondition::OddManaValues,
+            ),
+            (
+                "Companion — Your starting deck contains only cards with mana value 3 or greater and land cards.",
+                CompanionCondition::MinManaValue(3),
+            ),
+            (
+                "Companion — Your starting deck contains only cards with mana value 4 or greater and land cards.",
+                CompanionCondition::MinManaValue(4),
+            ),
+            (
+                "Companion — Each permanent card in your starting deck has mana value 2 or less.",
+                CompanionCondition::MaxPermanentManaValue(2),
+            ),
+            (
+                "Companion — Each permanent card in your starting deck has an activated ability.",
+                CompanionCondition::PermanentsHaveActivatedAbilities,
+            ),
+            (
+                "Companion — Each nonland card in your starting deck shares a card type.",
+                CompanionCondition::SharedCardType,
+            ),
+            (
+                "Companion — No card in your starting deck has more than one of the same mana symbol in its mana cost.",
+                CompanionCondition::NoRepeatedManaSymbols,
+            ),
+            (
+                "Companion — Each nonland card in your starting deck has a different name.",
+                CompanionCondition::Singleton,
+            ),
+            (
+                "Companion — Your starting deck contains at least twenty cards more than the minimum deck size.",
+                CompanionCondition::MinDeckSizeOver(20),
+            ),
+            (
+                "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card.",
+                CompanionCondition::CreatureTypeRestriction(vec![
+                    "Cat".to_owned(),
+                    "Elemental".to_owned(),
+                    "Nightmare".to_owned(),
+                    "Dinosaur".to_owned(),
+                    "Beast".to_owned(),
+                ]),
+            ),
+        ];
+        for (raw, expected) in cases {
+            let text = raw.strip_prefix("Companion").unwrap();
+            assert_eq!(parse_companion_condition(text), Some(expected), "{raw}");
+        }
+        assert_eq!(
+            parse_companion_condition(" — Some future unrecognized deckbuilding rule."),
+            None
+        );
+    }
+
     #[test]
     fn companion_creature_restriction_colon_form_accepts_an() {
         let keyword = "Companion:Each creature card in your starting deck is an Elf card.";
