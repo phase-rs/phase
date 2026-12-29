@@ -2969,6 +2969,13 @@
       "lookAtTopPlayer_many": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
       "lookAtTopPlayer_other": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen"
     },
+    "searchQuestion": "Deine Bibliothek durchsuchen?",
+    "searchPlayerQuestion": "Die Bibliothek von {{player}} durchsuchen?",
+    "searchBasicQuestion": "Deine Bibliothek nach einem Standardland durchsuchen?",
+    "searchBasicPlayerQuestion": "Die Bibliothek von {{player}} nach einem Standardland durchsuchen?",
+    "search": "Deine Bibliothek durchsuchen",
+    "searchPlayer": "Die Bibliothek von {{player}} durchsuchen",
+    "dontSearch": "Nicht durchsuchen",
     "shuffleQuestion": "Deine Bibliothek mischen?",
     "shufflePlayerQuestion": "Die Bibliothek von {{player}} mischen?",
     "keepOrder": "Reihenfolge beibehalten",

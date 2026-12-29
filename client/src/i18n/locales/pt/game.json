@@ -2969,6 +2969,13 @@
       "lookAtTopPlayer_many": "Olhar {{count}} cards do topo do grimório de {{player}}",
       "lookAtTopPlayer_other": "Olhar {{count}} cards do topo do grimório de {{player}}"
     },
+    "searchQuestion": "Procurar em seu grimório?",
+    "searchPlayerQuestion": "Procurar no grimório de {{player}}?",
+    "searchBasicQuestion": "Procurar um terreno básico em seu grimório?",
+    "searchBasicPlayerQuestion": "Procurar um terreno básico no grimório de {{player}}?",
+    "search": "Procurar em seu grimório",
+    "searchPlayer": "Procurar no grimório de {{player}}",
+    "dontSearch": "Não procurar",
     "shuffleQuestion": "Embaralhar seu grimório?",
     "shufflePlayerQuestion": "Embaralhar o grimório de {{player}}?",
     "keepOrder": "Manter esta ordem",

@@ -2969,6 +2969,13 @@
       "lookAtTopPlayer_many": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
       "lookAtTopPlayer_other": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}"
     },
+    "searchQuestion": "Chercher dans votre bibliothèque ?",
+    "searchPlayerQuestion": "Chercher dans la bibliothèque du joueur {{player}} ?",
+    "searchBasicQuestion": "Chercher un terrain de base dans votre bibliothèque ?",
+    "searchBasicPlayerQuestion": "Chercher un terrain de base dans la bibliothèque du joueur {{player}} ?",
+    "search": "Chercher dans votre bibliothèque",
+    "searchPlayer": "Chercher dans la bibliothèque du joueur {{player}}",
+    "dontSearch": "Ne pas chercher",
     "shuffleQuestion": "Mélanger votre bibliothèque ?",
     "shufflePlayerQuestion": "Mélanger la bibliothèque de {{player}} ?",
     "keepOrder": "Garder cet ordre",
