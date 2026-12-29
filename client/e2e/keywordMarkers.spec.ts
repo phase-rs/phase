@@ -168,6 +168,35 @@ const database = {
   "flickering ward": printedCard("f", "flickering ward"),
   "black knight": printedCard("b", "black knight"),
   "mother of runes": printedCard("m", "mother of runes"),
+  // Dissident is parser-backed and excluded from the JSONL shards. Supply its
+  // two printed activations here and let the WASM adapter determine legality.
+  "dawnhand dissident": {
+    name: "Dawnhand Dissident", mana_cost: { type: "Cost", generic: 0, shards: ["Black"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Warlock"] },
+    power: "1", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "{T}, Blight 1: Surveil 1.\n{T}, Blight 2: Exile target card from a graveyard.\nDuring your turn, you may cast creature spells from among cards you own exiled with this creature by removing three counters from among creatures you control in addition to paying their other costs.",
+    triggers: [], static_abilities: [], replacements: [], keywords: [],
+    abilities: [
+      {
+        kind: "Activated", description: "{T}, Blight 1: Surveil 1.",
+        cost: { type: "Composite", costs: [{ type: "Tap" }, { type: "Blight", count: 1 }] },
+        effect: { type: "Surveil", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+        sub_ability: null, duration: null, target_prompt: null, condition: null,
+        optional_targeting: false, optional: false, forward_result: false,
+      },
+      {
+        kind: "Activated", description: "{T}, Blight 2: Exile target card from a graveyard.",
+        cost: { type: "Composite", costs: [{ type: "Tap" }, { type: "Blight", count: 2 }] },
+        effect: {
+          type: "ChangeZone", origin: "Graveyard", destination: "Exile",
+          target: { type: "Typed", type_filters: ["Card"], controller: null, properties: [{ type: "InZone", zone: "Graveyard" }] },
+          owner_library: false, enter_transformed: false, enter_tapped: false, enters_attacking: false,
+        },
+        sub_ability: null, duration: null, target_prompt: null, condition: null,
+        optional_targeting: false, optional: false, forward_result: false,
+      },
+    ],
+  },
   "deadeye navigator": printedCard("d", "deadeye navigator"),
   "invasion of kamigawa": {
     name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
@@ -207,6 +236,7 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   "silver knight": { cardId: 21, color: ["White"] },
   "apostle's blessing": { cardId: 22, color: ["White"] },
   "marchesa, the black rose": { cardId: 23, color: ["Blue", "Black", "Red"] },
+  "dawnhand dissident": { cardId: 24, color: ["Black"] },
 };
 
 const SERRA = 101;
@@ -219,7 +249,7 @@ const MOUNTAIN_FAN = 310;
 const BARBARIAN_CLASS = 320;
 const SERRA_PRINTED_REF = { oracle_id: "4b7ac066-e5c7-43e6-9e7e-2739b24a905d", face_name: "Serra Angel" };
 
-function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Library" | "Command" | "Hand", overrides: Record<string, unknown> = {}) {
+function boardObject(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Library" | "Command" | "Hand" | "Graveyard", overrides: Record<string, unknown> = {}) {
   const card = database[key];
   const identity = identities[key];
   const power = card.power === null ? null : Number(card.power);
@@ -380,6 +410,24 @@ async function expectMountainUnderSerra(page: Page) {
       && Math.min(land.right, face.right) - Math.max(land.left, face.left) > 0.5;
   }, SERRA), { message: "the first Mountain must sit below and horizontally overlap Serra's face" }).toBe(true);
 }
+
+test("clicking Dawnhand Dissident offers both blight abilities", async ({ page }) => {
+  const source = 330;
+  const target = 331;
+  await loadBoard(page, 2, { customize(state) {
+    state.objects[source] = boardObject("dawnhand dissident", source, 0, "Battlefield", {
+      summoning_sick: false, base_characteristics_initialized: true, base_controller: 0,
+    });
+    state.battlefield.push(source);
+    state.objects[target] = boardObject("grizzly bears", target, 0, "Graveyard", { entered_battlefield_turn: null });
+    Object.assign(state.players[0], { graveyard: [target] });
+    Object.assign(state, { phase: "PreCombatMain", active_player: 0, priority_player: 0 });
+  } });
+  await card(page, source).click();
+  const chooser = page.getByRole("dialog", { name: "Dawnhand Dissident" });
+  await expect(chooser.getByRole("button", { name: /Surveil 1/i })).toBeVisible();
+  await expect(chooser.getByRole("button", { name: /Exile target card from a graveyard/i })).toBeVisible();
+});
 
 test("the sword on a counted, attacked Siege takes a mouse click as a spell target", { tag: "@smoke" }, async ({ page }) => {
   const [siege, otherSiege, attacker, bolt, mountain] = [330, 331, 332, 333, 334];

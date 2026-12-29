@@ -3622,8 +3622,19 @@ fn pay_ability_cost_inner(
         // this resume runs, so this arm is an idempotent no-op (mirrors the
         // non-self Exile/Sacrifice interactive-cost arms).
         | AbilityCost::UnattachFrom { .. } => {}
-        AbilityCost::Blight { .. } => {
-            return Ok(payment_failed("Blight requires a creature choice"));
+        AbilityCost::Blight { count } => {
+            // CR 601.2g + CR 602.2b: an activation's mana comes first, so its dry
+            // run looks at the simulated board again: a creature sacrificed for
+            // mana can't take the counters (CR 118.3 + CR 701.68b). Only a spell
+            // can announce a blight X. The `BlightChoice` prompt removes this leg,
+            // so a real payment that still holds it fails instead of being free.
+            if !dry_run
+                || !matches!(scope, PaymentScope::Activation { .. })
+                || !matches!(count, crate::types::ability::BlightCount::Fixed(n)
+                    if super::effects::blight::can_pay_blight(state, player, *n))
+            {
+                return Ok(payment_failed("Blight requires a creature choice"));
+            }
         }
         // CR 614.12a + CR 118.3 + CR 701.4a: resolution-time single-object
         // Behold costs either auto-pay their sole candidate or pause for a
@@ -6290,6 +6301,36 @@ mod tests {
                 Err(EngineError::ActionNotAllowed(reason)) if reason.contains("not chosen")
             ),
             "got {outcome:?}"
+        );
+        assert!(scenario.state.objects[&source]
+            .counters(Reader::Outside)
+            .is_empty());
+        assert!(events.is_empty());
+    }
+
+    // CR 118.3 + CR 701.68a: pin the internal activation payer. In play the
+    // prompt removes Blight before this payer receives the remaining costs.
+    #[test]
+    fn unchosen_blight_fails_at_activation() {
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let cost = AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(1),
+        };
+        assert!(can_pay_activation(&scenario.state, source, &cost));
+        let mut events = Vec::new();
+        let activation = pay_ability_cost_for_activation(
+            &mut scenario.state,
+            P0,
+            source,
+            &cost,
+            None,
+            &mut None,
+            &mut events,
+        );
+        assert!(
+            matches!(activation, Err(EngineError::ActionNotAllowed(reason))
+            if reason.contains("Blight requires a creature choice"))
         );
         assert!(scenario.state.objects[&source]
             .counters(Reader::Outside)

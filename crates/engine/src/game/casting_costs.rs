@@ -14500,13 +14500,15 @@ pub(crate) fn target_first_activation_defers_interactive_costs_to_payment_bounda
 
     (matches!(handoff, TargetFirstPaymentHandoff::BeforeManaPayment)
         && extract_mana_leg(cost).is_some_and(|(mana_cost, _)| !mana_cost.is_without_paying_mana())
-        // CR 601.2g-h: This established class keeps non-self battlefield
-        // removal after the mana window. Other interactive residuals (such as
+        // CR 601.2g + CR 602.2b + CR 701.68b: defer non-self battlefield
+        // removal and blight until after the mana window. A creature sacrificed
+        // for mana can no longer take the counters. Other interactive costs (such as
         // exile from hand and unattach) retain their dispatcher order — except
         // for a manually paid activation, whose mana window precedes every
         // non-mana component (CR 601.2g: mana abilities are activated before
         // costs are paid).
         && (super::casting::find_non_self_battlefield_removal_cost(cost).is_some()
+            || activation_blight_cost(cost).is_some()
             || super::casting::activation_pays_mana_manually(pending)
             || super::casting::has_untap_direction_tap_creatures_cost(cost)))
         || (matches!(pending.activation_residual, ActivationResidual::XMana)
@@ -15441,11 +15443,7 @@ fn surface_next_interactive_activation_cost_leg(
         return Ok(Some(state.waiting_for.clone()));
     }
 
-    if let Some(AbilityCost::Blight { count }) =
-        first_activation_cost_component_matching(cost, |cost| {
-            matches!(cost, AbilityCost::Blight { .. })
-        })
-    {
+    if let Some(AbilityCost::Blight { count }) = activation_blight_cost(cost) {
         let crate::types::ability::BlightCount::Fixed(count) = *count else {
             return Err(EngineError::ActionNotAllowed(
                 "An activation cannot announce a bounded Blight cost".to_string(),
@@ -15641,6 +15639,10 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     Ok(None)
+}
+
+pub(super) fn activation_blight_cost(cost: &AbilityCost) -> Option<&AbilityCost> {
+    first_activation_cost_component_matching(cost, |leg| matches!(leg, AbilityCost::Blight { .. }))
 }
 
 fn first_activation_cost_component_matching(

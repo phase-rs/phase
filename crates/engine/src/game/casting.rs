@@ -42124,12 +42124,15 @@ fn activate_with_cost_carrier_inner(
 
         let loyalty_no_targets =
             crate::types::ability::is_loyalty_ability_cost(cost) && !has_effect_targets;
+        // CR 601.2g + CR 602.2b + CR 701.68b: a blight leg waits for the mana
+        // too, so its prompt leaves out a creature sacrificed for mana.
         // CR 601.2g + CR 602.2b: a manually paid activation hoists its mana leg
         // through the shared residual dispatcher below, whatever its non-mana
         // suffix, so its opportunity follows its selected total.
         if !has_effect_targets
             && !payment_mode_pays_mana_manually(payment_mode)
             && (find_non_self_battlefield_removal_cost(cost).is_some()
+                || casting_costs::activation_blight_cost(cost).is_some()
                 || loyalty_no_targets
                 || has_untap_direction_tap_creatures_cost(cost))
         {
