@@ -10,7 +10,7 @@ const countClass = "flex h-6 min-w-7 shrink-0 items-center justify-center rounde
 
 // Allow for the tab's 6px overlap. The extension is narrower in portrait and smaller on short landscape to leave card taps.
 const tabRowClass = "flex w-max shrink-0 items-center gap-px touch-phone:relative "
-  + "touch-phone:before:absolute touch-phone:before:top-full touch-phone:before:left-1/2 touch-phone:before:-translate-x-1/2 "
+  + "touch-phone:before:absolute touch-phone:before:top-0 touch-phone:before:left-1/2 touch-phone:before:-translate-x-1/2 "
   + "touch-phone:before:w-[17px] touch-phone:portrait:min-[375px]:before:w-[19px] touch-phone:portrait:min-[390px]:before:w-[22px] touch-phone:landscape:sm:before:w-[44px] "
   + "touch-phone:before:bottom-[calc(100%-50px)] touch-phone:landscape:max-sm:before:bottom-[calc(100%-23px)]";
 

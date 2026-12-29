@@ -195,7 +195,7 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
 
 async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: number, singleBadge: boolean) {
   const hit = await row.evaluate((button, { badgeDepth, badgeWidth }) => {
-    const { left, top, bottom, width } = button.getBoundingClientRect();
+    const { left, top, width } = button.getBoundingClientRect();
     const tab = button.closest("[data-hud-tab-badges]")!.parentElement!.querySelector(":scope > button[data-player-hud]")!;
     const center = left + width / 2;
     const foot = top + 6 + badgeDepth;
@@ -203,9 +203,9 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
     const hits = Array.from({ length: 6 + badgeDepth }, (_, dy) => document.elementFromPoint(center, top + dy + 0.5));
     const overlap = hits.findIndex((element) => button.contains(element));
 
-    // Measure below the face, which is wider than the extension on a three-badge row.
+    // From under the tab's 6px to the foot, beside a narrow face as well as below it.
     let missingExtensionPoints = 0;
-    for (let y = bottom + 0.25; y <= foot - 0.25; y += 0.5) {
+    for (let y = top + 6.25; y <= foot - 0.25; y += 0.5) {
       for (let x = center - badgeWidth / 2 + 0.25; x < center + badgeWidth / 2; x += 0.5) {
         if (!landsOnRow(x, y)) missingExtensionPoints++;
       }
