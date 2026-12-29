@@ -49664,6 +49664,8 @@ pub enum ReplacementPurpose {
     /// CR 400.7h + CR 614.1a: Redirect a spell cast through a grant when it
     /// would move from the stack to a graveyard.
     CastGrantedGraveyardRedirect,
+    /// CR 702.27a: Return a spell with paid buyback as it resolves.
+    PaidBuyback,
 }
 
 /// CR 700.1 + CR 615.5: the event that a prevention rider applies to.

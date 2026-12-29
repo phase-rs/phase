@@ -141,7 +141,8 @@ pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_ACTION_ORDER_FORMAT_VERSION;
 /// First format version with separately scoped actions resolved in rounds.
 pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 23;
 
-/// First format version with the shared stack-exit exile replacement.
+/// First format version with shared stack-exit replacements and ownership-aware
+/// graveyard and library cast origins.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.

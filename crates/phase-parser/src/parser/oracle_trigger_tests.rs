@@ -15443,15 +15443,20 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
     );
 }
 
-/// Of these phrases, only "your library" and "a graveyard" are printed on cast
-/// triggers. The opponent's graveyard and the refused phrases are synthetic.
 #[test]
 fn cast_trigger_origin_preserves_the_zone_owner() {
     for (phrase, zone, owner) in [
         ("your library", Zone::Library, Some(ControllerRef::You)),
+        ("any library", Zone::Library, None),
         ("a graveyard", Zone::Graveyard, None),
+        ("a player's graveyard", Zone::Graveyard, None),
         (
             "an opponent's graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+        (
+            "an opponent’s graveyard",
             Zone::Graveyard,
             Some(ControllerRef::Opponent),
         ),

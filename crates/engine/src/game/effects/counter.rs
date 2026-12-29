@@ -600,8 +600,6 @@ fn apply_source_static(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::casting_costs::stamp_cast_occurrence_on_stack_spell;
-    use crate::game::restrictions::record_spell_cast_from_zone;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         ContinuousModification, ControllerRef, Duration, Effect, FilterProp, KeywordAction,
@@ -612,19 +610,6 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::statics::StaticMode;
-
-    fn stamp_graveyard_cast(state: &mut GameState, object_id: ObjectId, variant: CastingVariant) {
-        let object = state.objects[&object_id].clone();
-        let occurrence = record_spell_cast_from_zone(
-            state,
-            object.controller,
-            &object,
-            Zone::Graveyard,
-            variant,
-        )
-        .expect("test spell has a cast occurrence");
-        stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, None).unwrap();
-    }
 
     /// CR 614.6: a graveyard→exile `Moved` redirect (Rest in Peace / Leyline of
     /// the Void class): "if a card would be put into a graveyard from anywhere,
@@ -850,7 +835,6 @@ mod tests {
                 actual_mana_spent: 0,
             },
         });
-        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let ability = ResolvedAbility::new(
             Effect::Counter {
@@ -1504,7 +1488,6 @@ mod tests {
             "Flashback Spell".to_string(),
             Zone::Stack,
         );
-        let casting_variant = CastingVariant::Flashback;
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
@@ -1512,11 +1495,10 @@ mod tests {
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
-                casting_variant,
+                casting_variant: CastingVariant::Flashback,
                 actual_mana_spent: 0,
             },
         });
-        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let counter_ability = ResolvedAbility::new(
             Effect::Counter {
@@ -1550,7 +1532,6 @@ mod tests {
             "Jump-start Spell".to_string(),
             Zone::Stack,
         );
-        let casting_variant = CastingVariant::JumpStart;
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
@@ -1558,11 +1539,10 @@ mod tests {
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
-                casting_variant,
+                casting_variant: CastingVariant::JumpStart,
                 actual_mana_spent: 0,
             },
         });
-        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let counter_ability = ResolvedAbility::new(
             Effect::Counter {
