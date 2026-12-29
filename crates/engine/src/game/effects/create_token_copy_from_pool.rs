@@ -121,7 +121,7 @@ pub fn resolve(
         }
     };
 
-    // 6. CR 707.2 + CR 722.2b: Build copiable values directly from the face (no
+    // 6. CR 707.2 + CR 723.2b: Build copiable values directly from the face (no
     // battlefield source object exists for a pool pick); a preparation creature's
     // prepare spell comes from the database's sibling face.
     let values = copiable_values_from_face(&face, printed_prepare_face(&db, &face));
@@ -236,7 +236,7 @@ pub fn face_is_eligible(
 /// - CR 111.5: a token copy of a non-creature card makes no creature, and the
 ///   caller's pool is creature-only; instants/sorceries are excluded explicitly
 ///   so a future caller's `type_filter` cannot admit them.
-/// - CR 202.1b + CR 202.3b + CR 712.8a: `face_headers_in_scan_order` yields BOTH faces
+/// - CR 202.1b + CR 202.3b + CR 712.6a + CR 713.5a: `face_headers_in_scan_order` yields BOTH faces
 ///   of every multi-face card, so a transform/flip/meld BACK face (no printed
 ///   mana cost -> `ManaCost::NoCost`, mana value 0) would otherwise be drawable
 ///   at mana value 0. Outside the battlefield a DFC has only its front face's

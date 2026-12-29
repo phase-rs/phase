@@ -531,7 +531,7 @@ describe("normalizeEvents", () => {
 
   it("queues one board-flight step for a cancelled cast", () => {
     // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
-    // CR 733.1: an undone cast returns its card to its origin zone.
+    // CR 734.1: an undone cast returns its card to its origin zone.
     const cancelled: GameEvent = {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: 20, returned_to: "Hand" },

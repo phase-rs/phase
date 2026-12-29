@@ -242,7 +242,7 @@ function ForgePiece({
  * CR 701.42a: the two cards of a meld pair become one permanent. They are
  * forged together — gathered over an anvil, hammered white-hot, fused into one
  * blank — and the blank turns over to reveal the combined oversized card face
- * (CR 712.4a).
+ * (CR 713.1a).
  */
 export function MeldForgeAnimation({
   center,

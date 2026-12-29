@@ -62,13 +62,12 @@ function VisibleTopCard({ object }: { object: GameObject }) {
     },
   );
 
-  if (isLoading) {
-    return (
-      <div className="h-full w-full animate-pulse rounded-lg border border-gray-600 bg-gray-700" />
-    );
-  }
   if (!src) {
-    return <CardArtFallback name={object.name} className="h-full w-full rounded-lg" />;
+    return isLoading ? (
+      <div className="h-full w-full animate-pulse rounded-lg border border-gray-600 bg-gray-700" />
+    ) : (
+      <CardArtFallback name={object.name} className="h-full w-full rounded-lg" />
+    );
   }
 
   return (

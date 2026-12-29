@@ -1518,7 +1518,7 @@ fn lighthouse_chronologist() {
 // Spacecraft threshold lines (Plan 05b, T2 witness)
 // ---------------------------------------------------------------------------
 
-/// Both Spacecraft static arms on one card (CR 702.184a / CR 721.2).
+/// Both Spacecraft static arms on one card (CR 702.184a / CR 722.2).
 ///
 /// `2+ | Other creatures you control get +1/+1.` takes the
 /// `parse_static_line` arm of `oracle_spacecraft`'s `parse_body`; `12+ | Flying,
@@ -2744,7 +2744,7 @@ fn case_of_the_crimson_pulse() {
     insta::assert_json_snapshot!("case_of_the_crimson_pulse_lowered", &lowered);
 }
 
-/// CR 719.3c: the **activated** `"Solved — {cost}: {effect}"` shape, which the
+/// CR 720.3c: the **activated** `"Solved — {cost}: {effect}"` shape, which the
 /// sibling `case_of_the_crimson_pulse` fixture above does NOT reach — its Solved
 /// clause is a triggered ability, so it never passes `find_activated_colon`.
 ///
@@ -2759,7 +2759,7 @@ fn case_of_the_crimson_pulse() {
 /// Case of the Stashed Skeleton is chosen because its trailing "Activate only as
 /// a sorcery." makes `strip_activated_constraints` yield a **non-empty**
 /// `constraints.restrictions`. The snapshot therefore pins both halves of the
-/// vector *and their order* — implicit `IsSolved` first (CR 719.3c), parsed
+/// vector *and their order* — implicit `IsSolved` first (CR 720.3c), parsed
 /// `AsSorcery` second (CR 602.5d) — which is the one property of this recognizer
 /// that T8's shell conversion could silently normalize away, since the Power-up
 /// recognizer composes the same vector in the opposite order.
@@ -3042,7 +3042,7 @@ fn wizard_class() {
 // Preprocessor-assembled triggers (Plan 05b, T5b witnesses)
 // ---------------------------------------------------------------------------
 
-/// CR 714 Saga chapter triggers, including the CR 714.2c multi-numeral line.
+/// CR 715 Saga chapter triggers, including the CR 715.2c multi-numeral line.
 ///
 /// The Saga preprocessor hand-builds one `TriggerDefinition` per numeral and
 /// stamps `description = "Chapter {n}"` — deliberately NOT the printed line, so
@@ -3051,7 +3051,7 @@ fn wizard_class() {
 /// conversion is snapshot-invisible.
 ///
 /// `I, II — …` shares one source line between two chapters; the emitted pair
-/// must keep ascending ordinals on that shared line key (CR 714.2c).
+/// must keep ascending ordinals on that shared line key (CR 715.2c).
 #[test]
 fn history_of_benalia() {
     let (ir, lowered) = parse_two_layer(
@@ -3064,7 +3064,7 @@ fn history_of_benalia() {
     insta::assert_json_snapshot!("history_of_benalia_lowered", &lowered);
 }
 
-/// CR 717 Attraction visit trigger.
+/// CR 718 Attraction visit trigger.
 ///
 /// The Attraction preprocessor hand-builds a `VisitAttraction` trigger and
 /// leaves `description` at `None` — the opposite of the Saga stamp, and the

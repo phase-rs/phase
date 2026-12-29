@@ -2,7 +2,7 @@
 //!
 //! In the formats whose own rules positively restrict nothing (Freeform,
 //! Freeform Commander), a normal venture offers Baldur's Gate Wilderness
-//! alongside the AFR trio (CR 701.49a), and taking the initiative (CR 726.2)
+//! alongside the AFR trio (CR 701.49a), and taking the initiative (CR 727.2)
 //! offers it as an alternative to Undercity instead of auto-entering the
 //! Undercity. Every other format offers only the printed pool.
 //!

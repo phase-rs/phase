@@ -1102,6 +1102,19 @@ pub(crate) fn parse_static_line_inner(
     let lower = text.to_lowercase();
     let tp = TextPair::new(&text, &lower);
 
+    // A line with an ordinal cast subject ("the first spell you cast each
+    // turn") belongs to the readers below. A line they refuse stays unparsed: every
+    // later arm would drop the ordinal or its qualifier.
+    if !matches!(
+        parse_nth_qualified_spell_filter(tp.lower),
+        NthQualifiedSpell::NotApplicable
+    ) {
+        return parse_conditional_static(&text)
+            .or_else(|| parse_spells_have_keyword(&tp, &text))
+            .or_else(|| try_parse_cost_modification(&text, &lower, None))
+            .or_else(|| parse_cast_as_though_flash_static(&tp, &text));
+    }
+
     if let Ok((_, (combat_scope, source_filter))) =
         parse_damage_prevention_disabled_static(lower.trim())
     {
@@ -1787,7 +1800,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "The monarch controls enchanted creature" (Fealty to the Realm pattern) ---
-    // CR 303.4e + CR 613.1b + CR 725.5: Aura-based DESIGNATION-anchored
+    // CR 303.4e + CR 613.1b + CR 726.5: Aura-based DESIGNATION-anchored
     // control. Structural twin of the Control Magic arm above — same affected
     // filter (`parse_type_phrase_folding` + `EnchantedBy`, so any future
     // "monarch controls enchanted X" printing parses with no new code), but
@@ -3199,7 +3212,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 723.1a + CR 723.5: search-scoped player control is a non-layer static;
+    // CR 724.1a + CR 724.5: search-scoped player control is a non-layer static;
     // its runtime consumer snapshots the newest applicable authority when the
     // search begins.
     if let Some(def) = parse_control_players_during_own_library_search(&tp, &text) {

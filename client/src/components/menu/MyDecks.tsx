@@ -1520,7 +1520,7 @@ export function MyDecks({
           commander: { compatible: candidate.knownFormat === "Commander", reasons: [] },
           // Mirror engine deck_validation: a deck that declares a commander is
           // never BO3-ready — its sideboard slot is the builder's Maybeboard
-          // (CR 903.5e), dropped at game load. Keep this in sync with
+          // (CR 903.5f), dropped at game load. Keep this in sync with
           // `evaluate_deck_compatibility` in deck_validation.rs.
           bo3_ready:
             candidate.deck.sideboard.length > 0 &&

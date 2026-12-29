@@ -4,6 +4,7 @@ use rand::seq::SliceRandom;
 
 use crate::game::effects::change_zone::publish_finalized_owner_library_subjects;
 use crate::game::quantity::resolve_quantity_with_targets;
+use crate::game::stack;
 use crate::game::zone_pipeline::{self, ZoneMoveRequest};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, LibraryPosition, QuantityExpr, ResolvedAbility,
@@ -267,7 +268,7 @@ pub fn resolve(
         let effective_filter =
             crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
-        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4);
+        // CR 731.3c: the members, then the components this reader finds (D2, D7, D4);
         // the library retain below keeps the reader's own zone scope.
         let scans_object_map = !matches!(
             effective_filter,
@@ -646,8 +647,15 @@ pub fn resolve(
     let requests = placement_order
         .into_iter()
         .map(|object_id| {
-            ZoneMoveRequest::effect(object_id, Zone::Library, ability.source_id)
-                .at_library_position(position.clone())
+            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell can be
+            // exiled instead (Commit on a flashback or aftermath spell).
+            let destination = stack::destination_from_stack(state, object_id, Zone::Library);
+            let request = ZoneMoveRequest::effect(object_id, destination, ability.source_id);
+            if destination == Zone::Library {
+                request.at_library_position(position.clone())
+            } else {
+                request
+            }
         })
         .collect();
     let removed_exile_links = if target_filter.references_exiled_by_source() {

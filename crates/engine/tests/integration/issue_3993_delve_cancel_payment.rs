@@ -1,7 +1,7 @@
 //! Regression for issue #3993: cancelling during delve mana payment leaves the
 //! delved graveyard cards where they were.
 //!
-//! CR 601.2h + CR 733.1: the delve exile is paid with the total cost, so a
+//! CR 601.2h + CR 734.1: the delve exile is paid with the total cost, so a
 //! cancelled cast has no exile to undo.
 //!
 //! https://github.com/phase-rs/phase/issues/3993
@@ -552,7 +552,7 @@ impl DistributionWitness {
     }
 }
 
-/// CR 601.2h + CR 733.1: the post-payment distribution precedes the delve exile, so a
+/// CR 601.2h + CR 734.1: the post-payment distribution precedes the delve exile, so a
 /// cancel there restores the graveyard order and moves nothing.
 fn delve_fuel_stays_until_post_payment_distribution_cancels(shard: ManaCostShard) {
     let mut witness = DistributionWitness::at_prompt(shard);
@@ -881,7 +881,7 @@ fn x_delve_max_excludes_spell_cast_from_graveyard() {
 }
 
 /// CR 118.3a: with Dimir Signet's mana ability activated mid-payment (CR 601.2g),
-/// the pool-mana choices follow pool order, and cancelling (CR 733.1) leaves the
+/// the pool-mana choices follow pool order, and cancelling (CR 734.1) leaves the
 /// graveyard in its pre-cast order (CR 404.2), not the delve markers' pool order.
 #[test]
 fn a_mana_ability_before_cancel_keeps_pool_order_for_choices_and_graveyard_order() {

@@ -345,7 +345,7 @@ describe("ArtCropCard", () => {
     // The engine blanks a face-down permanent's live face (CR 708.2a), so the
     // TILE always shows the cause marker — the controller's peek lives in the
     // hover preview, not here. The stored real face must not raise the DFC
-    // badge either: a face-down permanent cannot be a DFC (CR 712.16).
+    // badge either: a face-down permanent cannot be a DFC (CR 712.13).
     mockUseCardImage.mockReturnValue({
       src: "morph-marker.png",
       isLoading: false,
@@ -471,7 +471,7 @@ describe("ArtCropCard", () => {
     expect(screen.getByText("/")).toBeInTheDocument();
   });
 
-  // CR 732.2a / CR 701.34a: art-crop is a SECOND battlefield display mode; the ∞-counter
+  // CR 733.2a / CR 701.34a: art-crop is a SECOND battlefield display mode; the ∞-counter
   // render must live here too or an accepted counter-growth loop silently shows its finite
   // count in this mode (the exact missed-render-site bug this pair guards). Matched pair:
   // marked ⇒ ∞ (not the count); unmarked ⇒ the count (not ∞) — reverting the render flip fails (1).
@@ -491,7 +491,7 @@ describe("ArtCropCard", () => {
     };
   }
 
-  it("renders ∞ for a counter the engine marks unbounded (CR 732.2a art-crop mode)", () => {
+  it("renders ∞ for a counter the engine marks unbounded (CR 733.2a art-crop mode)", () => {
     mockUseCardImage.mockReturnValue({ src: "card.png", isLoading: false, isRotated: false, isFlip: false });
     const permanent = pentadWithCharge();
     useGameStore.setState({
@@ -554,7 +554,7 @@ describe("ArtCropCard", () => {
     expect(screen.queryByText("∞")).not.toBeInTheDocument();
   });
 
-  // LOW-4 (CR 732.2a / CR 701.34a): the ∞ pill and its TOOLTIP must agree. Before the fix the
+  // LOW-4 (CR 733.2a / CR 701.34a): the ∞ pill and its TOOLTIP must agree. Before the fix the
   // badge showed ∞ while the tooltip interpolated the raw finite count ("… : 2"), contradicting
   // the pill. The tooltip summary must say ∞, not leak the count.
   it("tooltip renders ∞ and hides the finite count when the counter is unbounded", () => {
