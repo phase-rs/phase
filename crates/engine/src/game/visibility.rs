@@ -3032,6 +3032,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 condition: _,
                 duration_subject: _,
                 duration_event_source,
+                // The direction is announced publicly and carries no hidden member.
+                chosen_direction: _,
                 end_permission: _,
                 // An id-only incarnation reference, not a payment carrier.
                 granting_object: _,
@@ -9099,6 +9101,7 @@ mod tests {
                 condition: None,
                 duration_subject: None,
                 duration_event_source: record.trigger_source_context.clone().map(Box::new),
+                chosen_direction: None,
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),
@@ -9981,6 +9984,7 @@ mod tests {
                 condition: None,
                 duration_subject: None,
                 duration_event_source: record.trigger_source_context.clone().map(Box::new),
+                chosen_direction: None,
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),

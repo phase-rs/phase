@@ -1135,11 +1135,13 @@ export type TapCreaturesAggregate = {
 // externally-tagged representation: unit variants are bare strings, the
 // newtype variant is `{ "Aggregate": <payload> }`). `Fixed`/`VariableX` are
 // the count-bounded forms (existing `confirmedCountSelection` mapping
-// applies); `Aggregate` is the Crew/Saddle/Teamwork "total power N or
+// applies), as is `AnyNumber` (Burn at the Stake: any subset, including none);
+// `Aggregate` is the Crew/Saddle/Teamwork "total power N or
 // greater" shape and must gate confirmation on summed power, not count.
 export type TapCreaturesSelectionMode =
   | "Fixed"
   | "VariableX"
+  | "AnyNumber"
   | { Aggregate: TapCreaturesAggregate };
 
 // CR 701.26a + CR 701.26b: mirrors `crate::types::ability::TapStateChange`
@@ -1162,6 +1164,9 @@ export type PayCostKind =
   // the top or bottom of their library. The `SelectCards` order is the owner's
   // arrangement: the first card ends up nearest the top.
   | { type: "PutIntoLibrary"; zone: ExileCostSourceZone; position: LibraryPosition }
+  // CR 118.3 + CR 122.1: `count` counters go on the one chosen permanent (Lethal
+  // Sting). `PayCost.count` is the number of permanents, always 1.
+  | { type: "PutCounters"; counter_type: CounterType; count: number }
   // CR 702.167a/b: Craft materials exile across the battlefield/graveyard union.
   // `materials` is the engine-side `TargetFilter` the choices were drawn from;
   // the modal only renders `choices`, so it is opaque pass-through here.
@@ -1175,7 +1180,7 @@ export type PayCostKind =
   | { type: "ExileFromManaZone"; zone: Zone }
   | { type: "RemoveCounter"; counter_type: CounterMatch; count: number; selection: CounterCostSelection }
   // CR 601.2b + CR 107.3a + CR 208.1: `mode` is the single authority for
-  // which of the three `TapCreaturesRequirement` selection semantics this
+  // which of the `TapCreaturesRequirement` selection semantics this
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
   | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }

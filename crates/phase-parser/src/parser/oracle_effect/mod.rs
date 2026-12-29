@@ -4151,7 +4151,7 @@ fn lower_whenever_event<'a>(
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     // An intervening "if" in a delayed body is read by the chain parser below,
     // so it does not take part in this pin.
-    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.condition_object_antecedent = source_pin
         .is_none()
@@ -8094,19 +8094,16 @@ pub(super) fn player_held_static_grant(
     }
 }
 
-/// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until
-/// your next turn, each player may attack only the nearest opponent in the last
-/// chosen direction and planeswalkers controlled by that opponent." A
-/// duration-bound directional attack restriction — grant the same
-/// `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier print,
-/// but only until the controller's next turn (CR 611.2a: a continuous effect
-/// from a resolving ability lasts as long as stated by that ability, here the
-/// specified "until your next turn" duration — NOT a cleanup-step "until end of
-/// turn" effect, so CR 514.2 does not govern its expiry; CR 611.2c fixes the
-/// affected object set at the time the effect begins). The prefix strip
-/// discriminates the temporary grant from a printed static; the shared static
-/// authority (`parse_static_line`) does the actual line recognition so both
-/// wordings ("the chosen" / "the last chosen") flow through one parser.
+/// CR 508.1c + CR 611.2a + CR 611.2c + CR 113.7a: Teyo, Geometric Tactician's
+/// [−2]: "Until your next turn, each player may attack only the nearest opponent
+/// in the last chosen direction and planeswalkers controlled by that opponent."
+/// The `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier
+/// print, held by the controller until their next turn. It changes the rules of
+/// combat, not any object's characteristics, so CR 611.2c fixes no object set
+/// and it outlives its source. The prefix strip discriminates the temporary
+/// grant from a printed static; the shared static authority (`parse_static_line`)
+/// does the line recognition, so both wordings ("the chosen" / "the last
+/// chosen") flow through one parser.
 fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     let (_, rest_orig) = nom_on_lower(tp.original, tp.lower, |input| {
         value((), tag::<_, _, OracleError<'_>>("until your next turn, ")).parse(input)
@@ -8117,35 +8114,12 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
         return None;
     }
 
-    let duration = Duration::UntilNextTurnOf {
-        player: PlayerScope::Controller,
-    };
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                }])],
-            duration: Some(duration.clone()),
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: Some(duration),
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }),
+    ))
 }
 
 /// CR 611.2a + CR 611.2c + CR 701.26a + CR 508.1f: "Until your next turn, those
@@ -8154,10 +8128,9 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
 /// "can't become tapped" continuous effect over the parent ability's chosen
 /// objects (the goaded creatures — `ParentTarget`), lifted only by attacker
 /// declaration (CR 508.1f: tapping a creature as it's declared an attacker isn't
-/// a cost). Modeled exactly like `try_parse_temporary_attack_only_neighbor` (a
-/// `GenericEffect` that grants a `StaticMode` static until the controller's next
-/// turn), except the subject is `ParentTarget` (the inherited goad targets) and
-/// the granted static is `StaticMode::CantTap`.
+/// a cost). Modeled as a `GenericEffect` that grants the `StaticMode::CantTap`
+/// static to `ParentTarget` (the inherited goad targets) until the controller's
+/// next turn.
 ///
 /// The subject phrase and the declared-as-attackers exemption are hand-rolled
 /// here rather than delegated to `parse_static_line`: "those creatures" →
@@ -18775,8 +18748,9 @@ fn fold_retained_type_into_animation(
         .iter_mut()
         .filter(|definition| static_changes_types(definition))
     {
-        // Appended, never prepended: a `SetCardTypes` before it would drop the
-        // retained type again.
+        // CR 205.1b: the sentence keeps every prior card type, not only the one
+        // it names. Prior creature types are still dropped (#12924).
+        animation::restore_added_card_types(&mut definition.modifications);
         for modification in &retained.modifications {
             if !definition.modifications.contains(modification) {
                 definition.modifications.push(modification.clone());
@@ -34104,9 +34078,9 @@ fn clause_announces_player(effect: &Effect) -> bool {
 }
 
 /// CR 608.2c: Variant of `has_typed_target` that accepts compound filter
-/// shapes (`And` / `Or` wrapping a `Typed`). Effect-kind whitelist mirrors
-/// `has_typed_target` exactly — only the filter-shape recognition is
-/// widened. Used by the chain walk so a `ChangeZone` whose target is
+/// shapes (`And` / `Or` wrapping a `Typed`). Takes every effect kind
+/// `has_typed_target` takes, plus `GiveControl`, `Regenerate`, `SetLifeTotal`
+/// and `TurnFaceUp`. Used by the chain walk so a `ChangeZone` whose target is
 /// `And[Typed(Creature), ExiledBySource]` (Emperor of Bones) counts as
 /// introducing the moved card as the anaphor referent.
 ///
@@ -34127,6 +34101,9 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         }
         | Effect::Bounce { target, .. }
         | Effect::GainControl { target, .. }
+        // CR 608.2c: in "target opponent gains control of <target>. ... it ...", "it" is the
+        // object given away.
+        | Effect::GiveControl { target, .. }
         | Effect::Attach { target, .. }
         | Effect::UnattachAll { target, .. }
         | Effect::ChangeZone { target, .. }
@@ -34299,9 +34276,9 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
             return true;
         }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
-        // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
-        // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
-        // filter as a typed-referent introducer (Emperor of Bones'
+        // `has_typed_target_widened` takes every effect kind `has_typed_target`
+        // takes and a few more, and also accepts a compound (`And` / `Or` over
+        // `Typed`) filter as a typed-referent introducer (Emperor of Bones'
         // `And[Typed(Creature), ExiledBySource]`). The narrower
         // `has_typed_target` is still used at its other call sites
         // (immediate-prior-clause anaphor rewrite) because they depend on
@@ -48619,7 +48596,11 @@ macro_rules! mass_population_filter_arms {
             | Effect::PutCounterAll { target, .. }
             | Effect::DoublePTAll { target, .. } => Some(target),
             Effect::ExploreAll { filter } => Some(filter),
-            Effect::SetTapState {
+            Effect::RemoveFromCombat {
+                target,
+                scope: EffectScope::All,
+            }
+            | Effect::SetTapState {
                 target,
                 scope: EffectScope::All,
                 ..
@@ -50301,14 +50282,16 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
         )
     };
 
-    // CR 608.2c + CR 701.24a: An ordinary all-player wheel lowers each private
-    // origin as a consecutive terminal-shuffle-suppressed move. Validate the
-    // complete marked chain before changing any target so an unrelated library
-    // move or concrete/anaphoric player target cannot be partially rebound.
+    // CR 608.2c + CR 701.24a + CR 701.24d: An ordinary all-player wheel lowers
+    // each named origin (hand, graveyard, or both) as a consecutive
+    // terminal-shuffle-suppressed move, and every player's library is shuffled
+    // even if that player had no cards there. Validate the complete marked chain
+    // before changing any target so an unrelated library move or
+    // concrete/anaphoric player target cannot be partially rebound.
     if !matches!(
         def.effect.as_ref(),
         Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
+            origin: Some(_),
             destination: Zone::Library,
             target,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50355,12 +50338,20 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
                     *target = TargetFilter::ScopedPlayer;
                 }
                 if let Some(draw) = current.sub_ability.as_deref_mut() {
+                    // CR 608.2c + CR 109.5: "then draws" carries the "each player"
+                    // scope. "then you draw" is a step without it, so it stays the
+                    // controller's. A separate sentence resolves once after the loop,
+                    // so either target gives the controller the draw.
+                    let rebinds_draw = draw.player_scope == Some(PlayerFilter::All)
+                        || draw.sub_link == SubAbilityLink::SequentialSibling;
                     if let Effect::Draw {
                         count: QuantityExpr::Fixed { .. },
                         target,
                     } = draw.effect.as_mut()
                     {
-                        if matches!(target, TargetFilter::Controller | TargetFilter::Any) {
+                        if rebinds_draw
+                            && matches!(target, TargetFilter::Controller | TargetFilter::Any)
+                        {
                             *target = TargetFilter::ScopedPlayer;
                         }
                     }
@@ -55790,6 +55781,20 @@ struct SearchDeliveryEvidence {
     actor: SearchActorCarry,
     /// The put's parsed entry counters; empty for the search and the shuffle.
     entry_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
+// CR 608.2c: "that token" must come from the instruction just before the copy.
+fn copy_producer<'a>(clauses: &[&'a ClauseIr]) -> Option<&'a Effect> {
+    let [copy, producer, ..] = clauses else {
+        return None;
+    };
+    (matches!(copy.parsed.effect, Effect::CopySpell { .. })
+        && copy.disposition.is_plain_emit()
+        && is_plain_effect_clause(copy)
+        && producer.boundary == Some(ClauseBoundary::Then)
+        && producer.disposition.is_plain_emit()
+        && is_plain_effect_clause(producer))
+    .then_some(&producer.parsed.effect)
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
@@ -63587,11 +63592,12 @@ fn parse_effect_chain_ir_body(
             let mut followup_continuation = effective_prev_effect
                 .as_ref()
                 .and_then(|eff| {
-                    sequence::parse_followup_continuation_ast_with_search_destination(
+                    sequence::parse_followup_continuation_ast_with_provenance(
                         normalized_text,
                         eff,
                         ctx,
                         effective_prev_is_search_destination_exile,
+                        copy_producer(&non_absorbed),
                     )
                     .or_else(|| {
                         let previous = *non_absorbed.first()?;
@@ -73878,6 +73884,40 @@ mod search_closing_shuffle_tests {
             .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
+    }
+
+    /// CR 608.2c: after "target opponent gains control of <target>", a later "it" names the
+    /// object given away (Jon Irenicus, Shattered One). Giving away the source itself (Humble
+    /// Defector) chooses no object.
+    #[test]
+    fn a_target_given_away_is_the_chain_referent() {
+        let source = chain_clauses("Target opponent gains control of ~.");
+        assert!(
+            matches!(
+                source.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{source:?}"
+        );
+        assert!(!chain_has_prior_typed_referent(&source, false));
+
+        let chosen = chain_clauses(
+            "Target opponent gains control of up to one target creature you control.",
+        );
+        assert!(
+            matches!(
+                chosen.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                })
+            ),
+            "{chosen:?}"
+        );
+        assert!(chain_has_prior_typed_referent(&chosen, false));
     }
 
     /// CR 400.7j + CR 608.2c: only a single-card battlefield put from among a

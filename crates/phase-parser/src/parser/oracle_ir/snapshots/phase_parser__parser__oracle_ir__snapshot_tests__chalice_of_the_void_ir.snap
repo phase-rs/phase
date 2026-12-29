@@ -91,9 +91,7 @@ expression: "&ir"
               "execute": null,
               "valid_card": {
                 "type": "Typed",
-                "type_filters": [
-                  "Card"
-                ],
+                "type_filters": [],
                 "controller": null,
                 "properties": [
                   {

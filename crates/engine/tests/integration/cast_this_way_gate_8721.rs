@@ -394,9 +394,9 @@ fn zemo_pays_out_the_counter_once_the_granted_spell_is_actually_cast() {
 /// MEASURED, seven cards print "when you cast that spell," and only ONE of them
 /// reaches this recognizer. The rest carry it inside parenthetical reminder text
 /// (Crackling Spellslinger, Dark Apostle, "Elda, Conjurer of Spectacle",
-/// "TARDIS Bay", The Twelfth Doctor) or lower through `parse_static_ability`,
-/// which never reaches `parse_effect_chain_ir` ("Yume, Chronicler of Valor",
-/// whose printing is NOT reminder text). The one that does reach it is Ogre
+/// "TARDIS Bay", The Twelfth Doctor) or go to `parse_static_line_multi`, not to
+/// `parse_effect_chain_ir` ("Yume, Chronicler of Valor", whose printing is NOT
+/// reminder text). The one that does reach it is Ogre
 /// Battlecaster, whose consequent is "+X/+0 … where X is that spell's mana
 /// value" — measured end to end in `ogre_battlecaster_8775.rs`; the stand-in
 /// stays because a counter is the plainer witness for the WORDING.

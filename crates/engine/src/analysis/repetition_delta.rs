@@ -1025,6 +1025,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         legacy_unmarked_placement_queue,
         legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
+        legacy_unrecorded_attack_requirements,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
         ring_level,
@@ -1196,7 +1197,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
-        missing_player_damage_history,
+        missing_player_damage_history, legacy_unrecorded_attack_requirements,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
@@ -4467,6 +4468,7 @@ impl AdvanceOperands for SpellContext {
             duration_events: _,
             pay_cost_paid_life_amount: _,
             cost_removed_counter_amount: _,
+            cost_tapped_permanents,
             loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
@@ -4532,6 +4534,9 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
+        for tapped in cost_tapped_permanents.iter_mut().flatten() {
+            tapped.operands(f);
+        }
         for (_, card) in revealed_cards_by_player
             .iter_mut()
             .flat_map(|revealed| revealed.cards.iter_mut())
@@ -4906,6 +4911,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             condition: _,
             duration_subject,
             duration_event_source,
+            chosen_direction: _, // A seat direction; no advancing operand.
             end_permission,
             granting_object,
             source_name: _,
@@ -7362,7 +7368,8 @@ impl AdvanceOperands for GameEvent {
                 source_id.operands(f);
                 match targeter {
                     Some(Targeter::Spell(announcement)) => announcement.operands(f),
-                    Some(Targeter::Ability(_)) | None => {}
+                    Some(Targeter::Ability(ability)) => ability.stack_entry.operands(f),
+                    None => {}
                 }
             }
             Self::VehicleCrewed {

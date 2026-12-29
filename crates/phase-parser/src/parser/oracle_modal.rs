@@ -2808,6 +2808,7 @@ pub(super) const ABILITY_WORD_NAMES: &[&str] = &[
     "addendum",
     "alliance",
     "battalion",
+    "battlefront",
     "bloodrush",
     "celebration",
     "channel",
@@ -2827,6 +2828,7 @@ pub(super) const ABILITY_WORD_NAMES: &[&str] = &[
     "enrage",
     "fateful hour",
     "fathomless descent",
+    "federation",
     "ferocious",
     "flurry",
     "formidable",
@@ -2859,8 +2861,11 @@ pub(super) const ABILITY_WORD_NAMES: &[&str] = &[
     "rally",
     "renew",
     "revolt",
+    "rulebreaker",
     "secret council",
+    "seek out",
     "spell mastery",
+    "strange new worlds",
     "strive",
     "survival",
     "sweep",
@@ -2911,8 +2916,8 @@ pub(super) fn parse_known_ability_word_name(
     )))
 }
 
-/// CR 701: the keyword actions the Comprehensive Rules list (CR 701.2–701.71, rules effective
-/// September 25, 2026), lowercase; CR 701.26 gives "tap" and "untap". Regenerate from
+/// CR 701: the keyword actions the Comprehensive Rules list (CR 701.2–701.72, rules effective
+/// November 6, 2026), lowercase; CR 701.26 gives "tap" and "untap". Regenerate from
 /// `docs/MagicCompRules.txt` (fetch it with `scripts/fetch-comp-rules.sh`): every `701.N.` heading
 /// with N ≥ 2, lowercased. A keyword the CR adds after these rules is read past until it is added
 /// here.
@@ -2988,6 +2993,7 @@ const KEYWORD_ACTION_NAMES: &[&str] = &[
     "heal",
     "recruit",
     "empower jace",
+    "assimilate",
 ];
 
 /// CR 702: the keyword abilities the Comprehensive Rules list (CR 702.2–702.195, rules effective
@@ -6597,5 +6603,31 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
             }
         }
         assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    /// CR 207.2c: battlefront, federation, rulebreaker, seek out and strange new worlds are ability words.
+    #[test]
+    fn new_ability_words_are_known() {
+        for word in [
+            "battlefront",
+            "federation",
+            "rulebreaker",
+            "seek out",
+            "strange new worlds",
+        ] {
+            assert!(is_known_ability_word(word), "{word}");
+            assert_eq!(
+                parse_known_ability_word_name(&format!("{word} — whenever"))
+                    .map(|(_, name)| name)
+                    .ok(),
+                Some(word)
+            );
+        }
+    }
+
+    /// CR 701.72: assimilate is a keyword action.
+    #[test]
+    fn assimilate_label_names_rules_term() {
+        assert!(label_names_rules_term("assimilate"));
     }
 }

@@ -444,6 +444,39 @@ pub(crate) fn commit_spell_announcement(
     commit_announcement_span(state, *collection, events, start);
 }
 
+/// CR 602.2a + CR 602.2b + CR 113.7a: the activation of `source_id` reached the
+/// stack as `entry_id`. Its targets were declared before that entry existed, so
+/// record it on each of this activation's `BecomesTarget` events: on the triggers
+/// its carrier already collected, and on the action's own events for a collector
+/// that has not read them yet. The recorded claims are compared with those
+/// events (CR 603.2c), so they follow them.
+pub(crate) fn bind_activation_targeting(
+    state: &mut GameState,
+    collection: Option<&mut PendingActivationTriggerCollection>,
+    source_id: ObjectId,
+    entry_id: ObjectId,
+    events: &mut [GameEvent],
+) {
+    let placed = crate::types::events::AbilityTargeter {
+        kind: crate::types::ability::StackAbilityKind::Activated,
+        stack_entry: Some(entry_id),
+    };
+    let mut bind =
+        |event: &mut GameEvent| super::casting::bind_ability_targeter(event, source_id, placed);
+    if let Some(collection) = collection {
+        collection.for_each_context_event_mut(&mut bind);
+    }
+    events
+        .iter_mut()
+        .chain(
+            state
+                .consumed_before_priority_trigger_events
+                .iter_mut()
+                .map(|claim| &mut claim.event),
+        )
+        .for_each(bind);
+}
+
 /// CR 602.2b + CR 603.3b: the activation reached the stack. A carrier-less
 /// activation (untargeted, unpaused) only ends the announcement scope: its cost
 /// triggers are collected by the priority pipeline that follows. A carrier
