@@ -53,6 +53,7 @@ mod deferred_spell_tap_cost;
 mod deferred_target_cost_determination;
 mod delayed_declare_attackers_return;
 mod delayed_departure_lookback;
+mod delayed_leaves_hidden_zone;
 mod delayed_parent_target_incarnation;
 mod delayed_return_owner_upkeep_and_incarnation;
 mod delayed_trigger_binds_added_combat;

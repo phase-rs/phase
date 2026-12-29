@@ -569,6 +569,7 @@ mod normal_cost_grant_no_mana_cost_9751;
 mod norman_osborn_transform_mayhem;
 mod notion_thief_opponent_draw_redirect;
 mod nth_spell_ordinal_cost_reduction;
+mod nth_spell_post_timing_qualifier;
 mod null_summoner_exiled_card_cast;
 mod number_quality_gate_reach;
 mod nykthos_paragon_life_gain_counters;
