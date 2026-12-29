@@ -16694,7 +16694,10 @@ fn apply_non_priority_pass_action(
                 // too. `ManaSourcePenalty::None` is the only variant that
                 // allows undo — painlands (damage on resolution), pay-life
                 // sources, and sacrifice sources all commit irreversible
-                // state atomically with CR 605.3b resolution.
+                // state atomically with CR 605.3b resolution. An activation
+                // whose cost has any component other than {T} (Cabal Coffers'
+                // {2}, Aether Hub's {E}) is refused inside
+                // `record_undoable_mana_tap` (CR 602.1a, CR 107.5).
                 // CR 724.5a: a controller spends only the controlled player's
                 // resources, so the tap books to the seat holding priority, not
                 // to the player authorized to submit for it.

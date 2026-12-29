@@ -412,6 +412,7 @@ mod mairsil_your_hand_or_graveyard_choice;
 mod majestic_duo_named_intervening_if;
 mod make_an_example_pile_separation;
 mod make_your_move_pt_suffix_binds_creature_leg;
+mod mana_ability_mana_cost_undo;
 mod mana_ability_priority_handoff;
 mod mana_any_one_color_quantity;
 mod mana_autotap_drawback_free_rows;
