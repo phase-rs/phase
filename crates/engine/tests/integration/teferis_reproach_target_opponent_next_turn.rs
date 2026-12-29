@@ -1205,9 +1205,9 @@ fn reproach_skipped_untap_ends_protection_and_life_lock_but_phases_in_at_next_ac
     );
 }
 
-/// F1 regression (two-player): a target-scoped "until your next turn" life lock must survive the
-/// outgoing cleanup step's mana drain. P0 controls Yurlok of Scorch Thrash ("A player losing
-/// unspent mana causes that player to lose that much life."); P1 controls Birgi, God of
+/// F1 regression (two-player): a controller-scoped "until your next turn" life lock must
+/// survive the outgoing cleanup step's mana drain. P0 controls Yurlok of Scorch Thrash
+/// ("A player losing unspent mana causes that player to lose that much life."); P1 controls Birgi, God of
 /// Storytelling, whose cast trigger adds {R} with until-end-of-turn retention. P1 casts Teferi's
 /// Protection on P0's turn, so P1 holds that unspent {R} and has a life lock until P1's next turn.
 /// The {R} empties as P0's cleanup step ends (CR 500.5), while the life lock must still be active
