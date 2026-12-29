@@ -1811,6 +1811,7 @@ fn sacrifice_self() -> Effect {
 /// `target_player`) → the phantom write earns a `You` chain move-owner fact.
 fn search_own_creatures() -> Effect {
     Effect::SearchLibrary {
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
         filter: creature(),
         count: QuantityExpr::UpTo {

@@ -224,6 +224,7 @@ fn phase_out_binds_the_declared_player() {
         let def = || {
             reader_chain(Effect::PhaseOut {
                 target: filter.clone(),
+                scope: engine::types::ability::EffectScope::Single,
             })
         };
         let legal = run(def(), &PICKS_A, false);
@@ -285,7 +286,15 @@ fn pending_stack_reach_reads_the_declared_player() {
         let mut declaring = ResolvedAbility::new(pick(), vec![TargetRef::Player(P1)], source, P0);
         declaring.declares_chosen_group = Some(G);
         let later = ResolvedAbility::new(pick(), vec![TargetRef::Player(P0)], source, P0);
-        let reader = ResolvedAbility::new(Effect::PhaseOut { target: filter }, vec![], source, P0);
+        let reader = ResolvedAbility::new(
+            Effect::PhaseOut {
+                target: filter,
+                scope: engine::types::ability::EffectScope::Single,
+            },
+            vec![],
+            source,
+            P0,
+        );
         let root = declaring.sub_ability(later.sub_ability(reader));
         let entry = StackEntry {
             id: source,
