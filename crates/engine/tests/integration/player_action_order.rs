@@ -295,7 +295,7 @@ fn days_undoing_ends_the_turn_once_after_the_last_draw() {
     assert_settled(outcome.state());
     let events = outcome.events();
     assert_eq!(draw_order(events).len(), 14);
-    // CR 724.1b: ending the turn exiles the resolving spell.
+    // CR 725.1b: ending the turn exiles the resolving spell.
     let last_draw = events
         .iter()
         .rposition(|event| matches!(event, GameEvent::CardDrawn { .. }))
