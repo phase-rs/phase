@@ -3,6 +3,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{FreeEntry, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, HighBid, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::{Phase, TurnDirection};
@@ -677,6 +678,25 @@ fn ai_bids_only_for_a_surviving_prize() {
                 present
             );
         }
+    }
+}
+
+#[test]
+fn ai_counts_a_shared_library_before_bidding_for_draws() {
+    for (cards, bids) in [(3, 1), (4, 2)] {
+        let mut s = GameScenario::new_with_format(FormatConfig::dandan(), 2, 4131);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_library_top(P0, &["Forest"; 4][..cards]);
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.resolve_top();
+        bid(&mut r, P0, Some(0));
+        assert!(r.state().players[1].library.is_empty());
+        assert_eq!(r.state().library_of(P1).len(), cards);
+        assert_eq!(candidate_actions(r.state()).len(), bids, "{cards} cards");
     }
 }
 

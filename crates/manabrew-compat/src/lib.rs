@@ -1945,28 +1945,45 @@ fn interaction_prompt(
             },
         );
     };
-    // A numeric range is not a choice over candidates at all, so it leaves the
-    // selection family entirely: `ChooseNumber` carries exactly this and nothing
-    // else. Handled before the candidate branches because its candidate list is
-    // empty by construction, which the emptiness guard below would reject.
+    // A numeric range is not a choice over candidates, so it leaves the
+    // selection family: `ChooseNumber` carries the range. Handled before the
+    // candidate branches because most ranges have no candidates, which the
+    // emptiness guard below would reject. A range that does carry one offers it
+    // instead of a number (declining an auction bid). The protocol's own "no
+    // number" answer selects it, and the description tells the player so.
+    //
+    // A range that starts above what the wire can hold has no number to send, so
+    // it falls through and offers that candidate alone.
     if let InteractionOpportunityResponse::Schema {
         spec: InteractionResponseSpec::Number { min, max, .. },
-        ..
+        candidates,
     } = &opportunity.response
     {
-        return Ok(PromptInput::ChooseNumber(ChooseNumberInput {
-            presentation: presentation("Choose a number"),
-            // The engine's bounds are unsigned and the wire's are signed. Every
-            // engine bound is representable, and the widening keeps the protocol
-            // free to express a negative range this engine never produces.
-            min: *min as i32,
-            max: *max as i32,
-        }));
+        if let Ok(min) = i32::try_from(*min) {
+            return Ok(PromptInput::ChooseNumber(ChooseNumberInput {
+                presentation: PromptPresentation {
+                    description: candidates.first().map(|alternative| {
+                        format!("Answer without a number for: {}", choice_label(alternative))
+                    }),
+                    ..presentation("Choose a number")
+                },
+                min,
+                // The engine's bounds are unsigned and the wire's are signed, so
+                // a bid with no upper limit (`u32::MAX`) stops at the largest
+                // number the wire can hold.
+                max: i32::try_from(*max).unwrap_or(i32::MAX),
+            }));
+        }
     }
     let (choices, min_total, max_total) = match &opportunity.response {
         // A one-of list: the engine materialized each entry as a complete answer
         // to the whole decision, so exactly one is chosen.
         InteractionOpportunityResponse::ExactChoices { choices } => (choices, 1, 1),
+        // Only the candidate is left of a range the wire cannot hold (above).
+        InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Number { .. },
+            candidates,
+        } => (candidates, 1, 1),
         // A subset choice over the same kind of candidate list, differing only
         // in how many may be taken — which the constraint carries, so
         // `ChooseFromSelection`'s min/max totals express it exactly.
@@ -2066,7 +2083,11 @@ fn interaction_selection_action(
             .ok_or_else(|| illegal("selectionDecision index outside the offered choices"))
     };
     let response = match &opportunity.response {
-        InteractionOpportunityResponse::ExactChoices { choices } => {
+        InteractionOpportunityResponse::ExactChoices { choices }
+        | InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Number { .. },
+            candidates: choices,
+        } => {
             let [index] = chosen_indices else {
                 return Err(illegal(
                     "selectionDecision over a one-of list expects exactly one pick",
@@ -2136,35 +2157,50 @@ fn sole_open_opportunity(state: &GameState, actor: PlayerId) -> Result<Interacti
 
 /// Answer a generically-projected numeric prompt.
 ///
+/// No value selects the candidate the engine offers beside the range, and is
+/// illegal when there is none.
+///
 /// Split from the selection path because the two share no payload: this one
 /// carries a value, not indices into a candidate list. What they do share —
 /// finding the lone open opportunity, and letting the engine name the answering
 /// action — lives in [`sole_open_opportunity`] and
 /// [`resolve_interaction_response`].
-fn interaction_number_action(state: &GameState, actor: PlayerId, value: u32) -> Result<GameAction> {
+fn interaction_number_action(
+    state: &GameState,
+    actor: PlayerId,
+    value: Option<u32>,
+) -> Result<GameAction> {
     let illegal = |kind: &'static str| AdapterError::IllegalResponseForPrompt {
         response_kind: kind,
     };
     let opportunity = sole_open_opportunity(state, actor)?;
-    if !matches!(
-        opportunity.response,
-        InteractionOpportunityResponse::Schema {
-            spec: InteractionResponseSpec::Number { .. },
-            ..
-        }
-    ) {
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Number { .. },
+        candidates,
+    } = &opportunity.response
+    else {
         return Err(illegal(
             "numberDecision against an interaction that is not a numeric range",
         ));
-    }
+    };
     // The engine range-checks the value; re-checking it here would be a second
     // authority on the same bound, free to drift from the one that decides.
+    let response = match value {
+        Some(value) => InteractionResponse::Number { value },
+        None => InteractionResponse::Choose {
+            choice_id: candidates
+                .first()
+                .ok_or_else(|| illegal("numberDecision without a number"))?
+                .id
+                .clone(),
+        },
+    };
     resolve_interaction_response(
         state,
         actor,
         &InteractionSubmission {
             interaction_id: opportunity.interaction_id,
-            response: InteractionResponse::Number { value },
+            response,
         },
     )
     .map_err(|_| illegal("numberDecision the engine refused to materialize"))
@@ -2543,22 +2579,24 @@ pub fn translate_response(
         UpstreamPromptOutput::ChooseNumber(ChooseNumberOutput::NumberDecision {
             chosen_number,
         }) => {
-            match chosen_number {
-                // CR 107.3 + CR 107.1b: X is a value its controller chooses, and
-                // a negative number can never be chosen — so a declined or
-                // negative answer is not a legal X.
-                Some(value) if value >= 0 => match &state.waiting_for {
-                    WaitingFor::ChooseXValue { .. } => Ok(GameAction::ChooseX {
-                        value: value as u32,
-                    }),
-                    // Every other numeric pause reaches the client through the
-                    // projection, and its answering action is the engine's to
-                    // name — `ChooseX` is specific to X, not to numbers.
-                    _ => interaction_number_action(state, context.deciding_player, value as u32),
-                },
-                _ => Err(AdapterError::IllegalResponseForPrompt {
-                    response_kind: "numberDecision",
-                }),
+            let illegal = || AdapterError::IllegalResponseForPrompt {
+                response_kind: "numberDecision",
+            };
+            // CR 107.1b: a negative number can never be chosen.
+            let value = chosen_number
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| illegal())?;
+            match &state.waiting_for {
+                // CR 107.3: X is a value its controller chooses, so an answer
+                // without one is not a legal X.
+                WaitingFor::ChooseXValue { .. } => value
+                    .map(|value| GameAction::ChooseX { value })
+                    .ok_or_else(illegal),
+                // Every other numeric pause reaches the client through the
+                // projection, and its answering action is the engine's to
+                // name — `ChooseX` is specific to X, not to numbers.
+                _ => interaction_number_action(state, context.deciding_player, value),
             }
         }
         UpstreamPromptOutput::ChooseFromSelection(
@@ -2957,7 +2995,6 @@ pub fn convert_available_action(
         }
         GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
-        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::ChoosePile { .. }
@@ -2966,6 +3003,9 @@ pub fn convert_available_action(
         | GameAction::ChooseDamageSource { .. } => {
             AvailableActionConversion::Unsupported("local.selection-unsupported")
         }
+        // Answered through the ChooseNumber prompt for `WaitingFor::AuctionBid`,
+        // or ChooseFromSelection when declining is the only answer it can carry.
+        GameAction::SubmitBid { .. } => AvailableActionConversion::Skip,
         GameAction::SubmitPilePartition { .. } => {
             AvailableActionConversion::Unsupported("local.pile-partition-unsupported")
         }
@@ -5029,18 +5069,18 @@ mod tests {
     use engine::game::interaction::bind_interaction_authority;
     use engine::game::zones::create_object;
     use engine::types::ability::{
-        AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
-        TriggerDefinition,
+        AbilityCost, CounterTriggerFilter, Effect, EffectKind, FreeEntry, ResolvedAbility,
+        TargetFilter, TriggerDefinition,
     };
     use engine::types::card::LayoutKind;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
+        DamageSlot, HighBid, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
         OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
         StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
     };
-    use engine::types::identifiers::CardId;
+    use engine::types::identifiers::{CardId, ObjectIncarnationRef};
     use engine::types::interaction::InteractionSessionId;
     use engine::types::triggers::TriggerMode;
     use engine::types::un_actions::{PhrasePace, SayPhrasePayment, SayPhraseReport};
@@ -7497,6 +7537,163 @@ mod tests {
         )
         .expect("the chosen number resolves back through the engine");
         assert_eq!(action, GameAction::SubmitPayAmount { amount: 2 });
+    }
+
+    /// The prompt and answer translation for one numeric pause of player 0's.
+    fn number_pause(
+        waiting_for: WaitingFor,
+    ) -> (PromptInput, impl Fn(PromptOutput) -> Result<GameAction>) {
+        let mut state = GameState::new_two_player(7);
+        create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Number Source".to_string(),
+            Zone::Battlefield,
+        );
+        state.waiting_for = waiting_for;
+        bind_interaction_authority(&mut state, InteractionSessionId("number-pause".to_string()))
+            .expect("valid interaction authority binding");
+        let prepared = prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+        let prompt = build_prompt_input(&prepared, &lookup).expect("the pause has a prompt");
+        let context = prepared.prompt_context();
+        (prompt, move |output| {
+            translate_response(42, output, &context, &state)
+        })
+    }
+
+    fn auction_bid(high: Option<u32>) -> WaitingFor {
+        WaitingFor::AuctionBid {
+            player: PlayerId(0),
+            high: high.map(|amount| HighBid {
+                bidder: PlayerId(1),
+                amount,
+            }),
+            raise: Some(FreeEntry::Number {
+                min: high.map_or(0, |amount| amount + 1),
+                max: u32::MAX,
+            }),
+            outstanding: vec![PlayerId(0)],
+            bidders: vec![PlayerId(0), PlayerId(1)],
+            controller: PlayerId(1),
+            source_id: ObjectId(1),
+        }
+    }
+
+    fn number_answer(chosen_number: Option<i32>) -> PromptOutput {
+        PromptOutput::ChooseNumber(ChooseNumberOutput::NumberDecision { chosen_number })
+    }
+
+    /// CR 608.2d: topping the high bid is optional, so the prompt carries both
+    /// the range of legal bids and the decline.
+    #[test]
+    fn a_standing_bid_can_be_raised_or_declined() {
+        let (prompt, answer) = number_pause(auction_bid(Some(3)));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("a bid is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (4, i32::MAX));
+        assert_eq!(
+            input.presentation.description.as_deref(),
+            Some("Answer without a number for: Decline"),
+            "the player is told how to decline"
+        );
+
+        for amount in [4, i32::MAX] {
+            assert_eq!(
+                answer(number_answer(Some(amount))).unwrap(),
+                GameAction::SubmitBid {
+                    amount: Some(amount as u32)
+                }
+            );
+        }
+        assert_eq!(
+            answer(number_answer(None)).unwrap(),
+            GameAction::SubmitBid { amount: None }
+        );
+        assert!(
+            matches!(
+                convert_available_action(
+                    &empty_state(),
+                    &GameAction::SubmitBid { amount: None },
+                    "action-0".to_string(),
+                ),
+                AvailableActionConversion::Skip
+            ),
+            "the prompt answers it, so it is not an unsupported selection"
+        );
+        for illegal in [3, -1] {
+            assert!(answer(number_answer(Some(illegal))).is_err());
+        }
+    }
+
+    #[test]
+    fn an_opening_bid_cannot_be_declined() {
+        let (prompt, answer) = number_pause(auction_bid(None));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("a bid is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (0, i32::MAX));
+        assert_eq!(input.presentation.description, None);
+        assert_eq!(
+            answer(number_answer(Some(0))).unwrap(),
+            GameAction::SubmitBid { amount: Some(0) }
+        );
+        assert!(answer(number_answer(None)).is_err());
+    }
+
+    /// Another client can bid more than the wire's signed number holds. The
+    /// range then has nothing to offer, and the decline is still answerable.
+    #[test]
+    fn a_bid_too_high_for_the_wire_can_only_be_declined() {
+        let (prompt, answer) = number_pause(auction_bid(Some(i32::MAX as u32)));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseFromSelection(input)) = prompt else {
+            panic!("only the decline can be offered, got {prompt:?}");
+        };
+        let labels: Vec<_> = input
+            .options
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Decline"]);
+        assert_eq!((input.min_total, input.max_total), (1, 1));
+        assert_eq!(
+            answer(PromptOutput::ChooseFromSelection(
+                ChooseFromSelectionOutput::SelectionDecision {
+                    chosen_indices: vec![0]
+                }
+            ))
+            .unwrap(),
+            GameAction::SubmitBid { amount: None }
+        );
+    }
+
+    /// CR 107.3d: X announced while turning a permanent face up is the other
+    /// range with a choice beside it, and "no number" is its cancel.
+    #[test]
+    fn a_turn_face_up_announcement_can_be_cancelled() {
+        let (prompt, answer) = number_pause(WaitingFor::PayAmountChoice {
+            player: PlayerId(0),
+            resource: PayableResource::Mana {
+                base_cost: ManaCost::NoCost,
+                composition: Default::default(),
+                turn_face_up: Some(ObjectIncarnationRef {
+                    object_id: ObjectId(1),
+                    incarnation: 0,
+                }),
+            },
+            min: 0,
+            max: 3,
+            accumulated: 0,
+            source_id: ObjectId(1),
+            pending_mana_ability: None,
+        });
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("X is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (0, 3));
+        assert!(input.presentation.description.is_some());
+        assert_eq!(answer(number_answer(None)).unwrap(), GameAction::CancelCast);
     }
 
     /// A `Sequence` schema is an *ordered* subset, and the order must survive.

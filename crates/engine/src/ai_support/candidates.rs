@@ -4913,12 +4913,7 @@ fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
         }) => {
             // CR 704.5b: don't bid for more draws than the library can supply.
             let draws = (*value).max(0) as u32;
-            if state
-                .players
-                .iter()
-                .find(|p| p.id == player)
-                .is_none_or(|p| p.library.len() < draws as usize)
-            {
+            if state.library_of(player).len() < draws as usize {
                 return 0;
             }
             draws.saturating_mul(2)
