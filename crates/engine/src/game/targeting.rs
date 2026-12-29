@@ -2889,15 +2889,19 @@ pub(crate) fn resolved_object_ids_for_filter(
 }
 
 /// CR 400.7 + CR 113.7a: the exact incarnation of the ability's source it was
-/// created from — the trigger's observed source, else the incarnation an
-/// activated ability captured, else (a spell) the current object.
+/// created from — the trigger's observed source, else the one an activated
+/// ability was announced from (CR 602.2a), before a cost could move it, else
+/// the incarnation the ability captured or (a spell) the current object.
 fn captured_source_ref(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<ObjectIncarnationRef> {
     match &ability.trigger_source {
         Some(source) => Some(source.identity.reference),
-        None => ability.source_ref(state),
+        None => ability
+            .announced_source_incarnation
+            .map(|incarnation| ObjectIncarnationRef::of(ability.source_id, incarnation))
+            .or_else(|| ability.source_ref(state)),
     }
 }
 

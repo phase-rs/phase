@@ -1014,12 +1014,11 @@ fn last_voyage_host_blinked_after_the_aura_left_sacrifices_nothing() {
     assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
 }
 
-/// Base-untargeted, cost-moved source, disclosed limit: "{3}{W}{W}, Sacrifice
-/// this Aura: Exile enchanted creature." The cost moves the Aura before the
-/// ability is put on the stack, so no record proves its host and nothing is
-/// exiled — the same as base, whose filter scan found nothing either.
+/// CR 602.2a + CR 608.2h: "{3}{W}{W}, Sacrifice this Aura: Exile enchanted
+/// creature." The cost moves the Aura before the ability is put on the stack,
+/// so the host comes from the departure of the Aura that was announced.
 #[test]
-fn choking_restraints_sacrificed_as_cost_exiles_nothing() {
+fn choking_restraints_sacrificed_as_cost_exiles_its_host() {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     let host = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -1066,17 +1065,15 @@ fn choking_restraints_sacrificed_as_cost_exiles_nothing() {
     );
     assert_eq!(
         runner.state().objects[&host].zone,
-        Zone::Battlefield,
-        "no provable host, so nothing is exiled (as at base)"
+        Zone::Exile,
+        "the creature the Aura enchanted is exiled"
     );
 }
 
-/// Base-untargeted, cost-moved source, disclosed limit: Krasis Incubation,
-/// "{1}{G}{U}, Return this Aura to its owner's hand: Put two +1/+1 counters on
-/// enchanted creature." No record proves the host, so no counters — the same
-/// as base.
+/// CR 602.2a + CR 608.2h: Krasis Incubation, "{1}{G}{U}, Return this Aura to
+/// its owner's hand: Put two +1/+1 counters on enchanted creature."
 #[test]
-fn krasis_incubation_returned_as_cost_counters_nothing() {
+fn krasis_incubation_returned_as_cost_counters_its_host() {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
@@ -1133,8 +1130,8 @@ fn krasis_incubation_returned_as_cost_counters_nothing() {
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
-        0,
-        "no provable host, so no counters (as at base)"
+        2,
+        "the creature the Aura enchanted gets the counters"
     );
 }
 

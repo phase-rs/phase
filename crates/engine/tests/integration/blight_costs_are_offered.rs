@@ -305,7 +305,7 @@ fn gift_can_blight_blood_pet_when_lands_pay_for_mana() {
 }
 
 #[test]
-fn spiral_requires_a_surviving_creature_and_sacrifices_itself_after_blight() {
+fn spiral_requires_a_surviving_creature_and_exiles_its_host_after_its_sacrifice() {
     for with_angel in [true, false] {
         let mut s = main_phase(&[]);
         let host = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
@@ -339,7 +339,10 @@ fn spiral_requires_a_surviving_creature_and_sacrifices_itself_after_blight() {
         );
         // CR 701.21a: the Aura itself is sacrificed to complete the activation.
         assert_eq!(r.state().objects[&aura].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&host].zone, Zone::Battlefield);
         finish(&mut r);
+        // CR 608.2h: the sacrificed Aura's last known information names its host.
+        assert_eq!(r.state().objects[&host].zone, Zone::Exile);
     }
 }
 
