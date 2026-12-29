@@ -1778,7 +1778,7 @@
       "eyebrowOpening": "起手牌 · 伦敦调度",
       "freeMulligan": "免费调度",
       "freeReveal": "展示并重新抓牌（免费）",
-      "freeRevealDescription": "展示你的手牌，将其洗回牌库并抓七张 —— 免费，无需将牌置于牌库底，不算调度",
+      "freeRevealDescription": "展示你的手牌，将其洗回牌库并抓相同数量的牌 —— 免费，无需将牌置于牌库底，不算调度",
       "keepHand": "保留手牌",
       "londonTitle": "伦敦调度（已调度{{count}}次）",
       "mulligan": "调度",

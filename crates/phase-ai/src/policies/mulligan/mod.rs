@@ -58,6 +58,26 @@ pub use bracket_keepables::BracketKeepablesMulligan;
 pub use card_floor::MulliganCardFloor;
 pub use fixed_deck_keepables::FixedDeckKeepMulligan;
 pub use keepables_by_land_count::KeepablesByLandCount;
+
+/// Extra cards beyond the normal kept hand size that `Keep` will put on the
+/// bottom under a casual opening-deal rule (e.g. 3 for Texas Mulligan), read
+/// directly from the engine's `viewer_mulligan_view`.
+pub(super) fn keep_opening_excess(hand: &[ObjectId], state: &GameState) -> usize {
+    let Some(player) = hand
+        .iter()
+        .find_map(|id| state.objects.get(id).map(|object| object.controller))
+    else {
+        return 0;
+    };
+    match engine::game::mulligan::viewer_mulligan_view(state, player) {
+        Some(view)
+            if view.kind == engine::game::mulligan::MulliganPresentationKind::TexasOpening =>
+        {
+            usize::from(view.bottom_on_keep)
+        }
+        _ => 0,
+    }
+}
 pub use landfall_keepables::LandfallKeepablesMulligan;
 pub use plus_one_counters_keepables::PlusOneCountersMulligan;
 pub use ramp_keepables::RampKeepablesMulligan;

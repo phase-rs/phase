@@ -5670,8 +5670,8 @@ impl FormatConfig {
     /// - Direct copies from `rules.structural`: `starting_life`,
     ///   `min_players`, `max_players`, `deck_size`, `singleton`,
     ///   `range_of_influence`, `team_based`, `sideboard_policy`,
-    ///   `default_deck_copy_limit`, and `poison_counter_threshold` (wrapped in
-    ///   `Some`).
+    ///   `default_deck_copy_limit`, `poison_counter_threshold` (wrapped in
+    ///   `Some`), and `mulligan_rule`.
     /// - `CommandZoneMode`-derived (CR 408.1 / CR 903.10a): `Disabled` gives
     ///   `command_zone: false`, `commander_damage_threshold: None`,
     ///   `uses_commander: false`. `Enabled` gives `command_zone: true`, the

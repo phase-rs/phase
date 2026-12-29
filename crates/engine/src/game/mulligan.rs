@@ -3506,6 +3506,29 @@ mod tests {
             })
         );
 
+        // Taking a regular mulligan from that 9-card hand resets prepaid, draws 7,
+        // and owes no Texas opening excess.
+        let mut mull_state = state.clone();
+        let mut mull_events = Vec::new();
+        mull_state.waiting_for = handle_mulligan_decision(
+            &mut mull_state,
+            PlayerId(0),
+            MulliganChoice::Mulligan,
+            &mut mull_events,
+        )
+        .unwrap();
+        assert_eq!(mull_state.players[0].hand.len(), 7);
+        assert_eq!(opening_keep_bottoms_for(&mull_state, PlayerId(0), 2, 0), 0);
+        assert_eq!(
+            viewer_mulligan_view(&mull_state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::London,
+                bottom_on_keep: 2,
+                next_mulligan_free: false,
+                next_hand_size: 4,
+            })
+        );
+
         let extra_bottom: Vec<ObjectId> = state.players[0].hand.iter().take(3).copied().collect();
         state.waiting_for =
             handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
@@ -3568,6 +3591,54 @@ mod tests {
                 bottom_on_keep: 1,
                 next_mulligan_free: false,
                 next_hand_size: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn dandan_free_reveal_under_texas_redraws_ten_at_unchanged_count() {
+        let mut state = dandan_with_pile(2, 60);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        // Make every card in the shared pile a nonland so the 10-card hand lacks lands
+        // and qualifies for FreeReveal.
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+        assert_eq!(state.players[1].hand.len(), 10);
+        assert!(free_reveal_offered_to(&state, PlayerId(0)));
+
+        state.waiting_for = handle_mulligan_decision(
+            &mut state,
+            PlayerId(0),
+            MulliganChoice::FreeReveal,
+            &mut events,
+        )
+        .unwrap();
+        // Simultaneous round waits for P1 to finish their 3 opening bottoms before closing.
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(1), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        let p1_bottom: Vec<ObjectId> = state.players[1].hand.iter().take(3).copied().collect();
+        state.waiting_for =
+            handle_mulligan_bottom(&mut state, PlayerId(1), p1_bottom, &mut events).unwrap();
+
+        assert_eq!(
+            state.players[0].hand.len(),
+            10,
+            "FreeReveal on a 10-card Texas opening hand must redraw 10 cards"
+        );
+        assert_eq!(
+            decision_count_for(&state.waiting_for, PlayerId(0)),
+            Some(0),
+            "FreeReveal must leave mulligan_count unchanged"
+        );
+        assert_eq!(
+            viewer_mulligan_view(&state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::TexasOpening,
+                bottom_on_keep: 3,
+                next_mulligan_free: false,
+                next_hand_size: 6,
             })
         );
     }

@@ -92,7 +92,8 @@ impl MulliganPolicy for BracketKeepablesMulligan {
 
         // Above `bounds.max_land_only`: threat/combo density is too diluted for a
         // speed-focused table; the Cedh row is calibrated to a 37-land cEDH list.
-        if land_only_count > bounds.max_land_only {
+        let opening_excess = super::keep_opening_excess(hand, state) as u32;
+        if land_only_count.saturating_sub(opening_excess) > bounds.max_land_only {
             return MulliganScore::ForceMulligan {
                 reason: PolicyReason::new("bracket_keepables_too_many_lands")
                     .with_fact("lands", land_only_count as i64),
@@ -734,5 +735,59 @@ mod tests {
                 "expected zero-delta Score for non-cEDH deck at high mulligan count, got {score:?}"
             ),
         }
+    }
+
+    #[test]
+    fn cedh_texas_opening_subtracts_opening_bottoms_from_land_ceiling() {
+        use engine::types::format::MulliganRule;
+        use engine::types::game_state::{MulliganDecisionEntry, MulliganDecisionPhase, WaitingFor};
+
+        let policy = BracketKeepablesMulligan::new();
+        let mut state = make_state();
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![MulliganDecisionEntry {
+                player: PlayerId(0),
+                mulligan_count: 0,
+                free_reveals_taken: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: false,
+            declared: Vec::new(),
+        };
+        let mut hand = Vec::new();
+        for i in 0..6 {
+            hand.push(add_hand_card(
+                &mut state,
+                200 + i,
+                &format!("Island {i}"),
+                vec![CoreType::Land],
+            ));
+        }
+        for i in 0..4 {
+            hand.push(add_hand_card(
+                &mut state,
+                210 + i,
+                &format!("Spell {i}"),
+                vec![CoreType::Creature],
+            ));
+        }
+
+        let score = policy.evaluate(
+            &hand,
+            &state,
+            &features_cedh(true),
+            &PlanSnapshot::default(),
+            TurnOrder::OnPlay,
+            0,
+        );
+        assert!(
+            !matches!(
+                score,
+                MulliganScore::ForceMulligan { ref reason }
+                    if reason.kind == "bracket_keepables_too_many_lands"
+            ),
+            "6 lands out of 10 under Texas Mulligan can bottom 3 lands and must not trigger too-many-lands, got {score:?}"
+        );
     }
 }

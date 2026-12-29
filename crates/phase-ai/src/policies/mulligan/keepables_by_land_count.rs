@@ -1062,8 +1062,10 @@ fn evaluate_assignment(
         };
     }
 
+    let opening_excess = super::keep_opening_excess(hand, state);
+    let opening_excess_i64 = opening_excess as i64;
     let land_ok = if hand_size >= 6 {
-        land_count >= min_lands && land_only_count <= 5
+        land_count >= min_lands && land_only_count.saturating_sub(opening_excess_i64) <= 5
     } else {
         land_count >= min_lands && spell_count >= 1
     };
@@ -1113,9 +1115,10 @@ fn evaluate_assignment(
     // source: a cheap castable dork or rock, or enough cheap plays to use the
     // turns before the third land. Otherwise it stalls on two and should
     // mulligan for three. Once a keep bottoms cards, the floor above is enough.
-    if hand_size >= 7
+    let effective_hand_size = hand_size.saturating_sub(opening_excess);
+    if effective_hand_size >= 7
         && land_count == MIN_LAND_SOURCES
-        && keep_retains_whole_hand(state, hand_size, mulligans_taken)
+        && keep_retains_whole_hand(state, effective_hand_size, mulligans_taken)
     {
         let cheap_mana_sources = count_cheap_plays(
             assignment,
@@ -2710,6 +2713,69 @@ mod tests {
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnPlay, 1)),
             "hand_has_land_range"
+        );
+    }
+
+    #[test]
+    fn texas_opening_accounts_for_bottomed_cards_in_land_limits_and_two_land_check() {
+        use engine::types::format::MulliganRule;
+        use engine::types::game_state::{MulliganDecisionEntry, MulliganDecisionPhase};
+
+        // 6 lands + 4 castable spells under Texas Mulligan: bottoming 3 lands leaves
+        // 3 lands and 4 spells, so the hand is kept instead of force-mulliganed.
+        let mut six_land_cards: Vec<HandCard> = (0..6)
+            .map(|i| land(&format!("Forest {i}"), "Forest"))
+            .collect();
+        for i in 0..4 {
+            six_land_cards.push(spell_costing(
+                &format!("Two Drop {i}"),
+                ManaCostShard::Green,
+                1,
+            ));
+        }
+        let mut six_land_state = setup_game(six_land_cards);
+        six_land_state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        six_land_state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![MulliganDecisionEntry {
+                player: PlayerId(0),
+                mulligan_count: 0,
+                free_reveals_taken: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: false,
+            declared: Vec::new(),
+        };
+        assert_eq!(
+            reason_kind(&evaluate(&six_land_state, TurnOrder::OnPlay, 0)),
+            "hand_has_land_range"
+        );
+
+        // 2 lands + 8 three-drops (castable by turn 3, none cheap MV <= 2) under
+        // Texas Mulligan: keeping still leaves a 2-land 7-card hand with no cheap
+        // plays, so it matches London's verdict.
+        let mut two_land_cards = vec![land("Forest 1", "Forest"), land("Forest 2", "Forest")];
+        for i in 0..8 {
+            two_land_cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Green,
+                2,
+            ));
+        }
+        let mut two_land_state = setup_game(two_land_cards);
+        two_land_state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        two_land_state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![MulliganDecisionEntry {
+                player: PlayerId(0),
+                mulligan_count: 0,
+                free_reveals_taken: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: false,
+            declared: Vec::new(),
+        };
+        assert_eq!(
+            reason_kind(&evaluate(&two_land_state, TurnOrder::OnPlay, 0)),
+            "hand_two_lands_no_cheap_plays"
         );
     }
 
