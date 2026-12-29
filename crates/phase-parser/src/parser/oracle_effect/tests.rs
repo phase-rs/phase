@@ -133243,3 +133243,101 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         "expected that permanent's mana value, got {amount:?}"
     );
 }
+
+fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilter> {
+    printed_ability_nodes(name, core_type, text)
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::DealDamage { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
+/// announced target, not an event object. A trigger body with no declared slot,
+/// two matching slots, and no declared slot keep the event-context reading.
+#[test]
+fn spell_damage_anaphor_binds_the_declared_target_slot() {
+    for (name, core_type, text) in [
+        (
+            "Galvanic Discharge",
+            "Instant",
+            "Choose target creature or planeswalker. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Galvanic Discharge deals that much damage to that permanent.",
+        ),
+        (
+            "Harnessed Lightning",
+            "Instant",
+            "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::ParentTargetSlot { index: 0 }],
+            "{name}"
+        );
+    }
+
+    for (name, core_type, text) in [
+        (
+            "Guilty Conscience",
+            "Enchantment",
+            "Enchant creature\nWhenever enchanted creature deals damage, this Aura deals that much damage to that creature.",
+        ),
+        (
+            "Trial of Agony",
+            "Sorcery",
+            "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+        ),
+        (
+            "Ashuza's Breath",
+            "Sorcery",
+            "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::TriggeringSource],
+            "{name}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 608.2k: the declared-slot reading of a damage anaphor applies
+/// only to a spell's own instructions, not to a trigger or delayed body.
+#[test]
+fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
+    use crate::parser::oracle_ir::context::SpellAnaphorBinding;
+
+    let text = "Choose target creature. You get {E}. ~ deals 2 damage to that creature.";
+    let recipient = |in_trigger, spell_anaphor_binding| {
+        let mut ctx = ParseContext {
+            in_trigger,
+            spell_anaphor_binding,
+            ..ParseContext::default()
+        };
+        let def = parse_effect_chain_with_context(text, AbilityKind::Spell, &mut ctx);
+        let mut node = Some(&def);
+        while let Some(current) = node {
+            if let Effect::DealDamage { target, .. } = current.effect.as_ref() {
+                return target.clone();
+            }
+            node = current.sub_ability.as_deref();
+        }
+        panic!("expected DealDamage, got {def:?}")
+    };
+
+    assert_eq!(
+        recipient(false, SpellAnaphorBinding::default()),
+        TargetFilter::ParentTargetSlot { index: 0 }
+    );
+    for observed in [
+        recipient(true, SpellAnaphorBinding::default()),
+        recipient(false, SpellAnaphorBinding::EventSource),
+    ] {
+        assert!(
+            !matches!(observed, TargetFilter::ParentTargetSlot { .. }),
+            "{observed:?}"
+        );
+    }
+}
