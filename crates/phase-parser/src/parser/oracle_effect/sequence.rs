@@ -4599,6 +4599,12 @@ fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> 
 
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
+    // CR 119.7 + CR 119.8 + CR 608.2c: "<instruction> and <possessor> life
+    // total(s) can't/cannot change" is two instructions; the second is a
+    // subject-predicate life-lock clause, not a continuation of the first.
+    if super::subject::starts_life_lock_clause(s) {
+        return true;
+    }
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
     // were mana of any color to cast that spell" (Curse of Hospitality) — the
     // mana rider joined without a comma is the same conjunct the comma path cuts
@@ -5888,13 +5894,7 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         return None;
     }
     let whole = super::parse_effect_clause(body, &mut ctx.clone());
-    // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
-    // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
-    // so two different bodies reaching it compare EQUAL. "The parser did not understand
-    // the body" is not evidence of prefix consumption — decline.
-    if matches!(whole.effect, Effect::Unimplemented { .. }) {
-        return None;
-    }
+    let whole_is_unimplemented = matches!(whole.effect, Effect::Unimplemented { .. });
     (0..sub.len() - 1).find_map(|k| {
         let end = chunk_end_offset(body, sub, k)?;
         let head = body.get(..end)?;
@@ -5907,9 +5907,31 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         {
             return None; // CR 608.2c
         }
-        let pre = super::parse_effect_clause(head, &mut ctx.clone());
-        if !same_consumption(&pre, &whole) {
-            return None;
+        // CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: a complete life-lock head
+        // followed by separately chunked instructions (Flare of Fortitude:
+        // "your life total can't change, and permanents you control gain
+        // hexproof and indestructible") cannot rely on same_consumption: the
+        // all-consuming life-lock parser rejects the whole body, so its
+        // whole-body parse is a different fallback reading or Unimplemented.
+        // Recover the head only when the head itself is a complete life-lock
+        // clause; the recovered-conjunct guard below still requires every tail
+        // chunk to be a separately parseable instruction. Direct
+        // parse_effect_clause keeps rejecting trailing text ("their life total
+        // can't change and draw a card") because try_parse_life_lock_clause
+        // remains all-consuming.
+        let head_is_complete_life_lock = super::subject::is_complete_life_lock_clause(head, ctx);
+        if !head_is_complete_life_lock {
+            // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
+            // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
+            // so two different bodies reaching it compare EQUAL. "The parser did not
+            // understand the body" is not evidence of prefix consumption — decline.
+            if whole_is_unimplemented {
+                return None;
+            }
+            let pre = super::parse_effect_clause(head, &mut ctx.clone());
+            if !same_consumption(&pre, &whole) {
+                return None;
+            }
         }
         // G5 — same rule, recovered-conjunct side. LAST because it is the only guard
         // that costs a parse per conjunct: reached only where the boundary would
@@ -22507,6 +22529,40 @@ mod leading_duration_guard_tests_7923 {
             .len(),
             1,
             "a serial-list subject is one clause"
+        );
+    }
+
+    /// CR 611.2a: the leading-duration conjunct guard fires only when the
+    /// conjunct actually opens with a parseable leading duration.
+    #[test]
+    fn leading_duration_window_guard_requires_a_leading_window() {
+        assert!(starts_leading_duration_conjunct(
+            "and until your next turn, your life total can't change"
+        ));
+        assert!(!starts_leading_duration_conjunct(
+            "and your life total can't change"
+        ));
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss life-lock
+    /// conjunct ("can't be changed") is not cut by the leading-duration guard
+    /// and is not a life-lock clause; the genuine windowed positive still splits.
+    #[test]
+    fn windowless_near_miss_life_lock_conjunct_stays_one_chunk() {
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and their life total can't be changed"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and until your next turn, your life \
+                 total can't change"
+            )
+            .len(),
+            2
         );
     }
 }
