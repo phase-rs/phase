@@ -139,7 +139,7 @@ function SeatRow({
         </span>
       </div>
       {canEdit && slot.playerId !== 0 && (
-        <fieldset disabled={busy} className="mt-1 flex flex-wrap gap-1">
+        <fieldset disabled={busy} className="mt-1 flex min-w-0 flex-wrap gap-1">
           {slot.kind.type === "WaitingHuman" && (
             <>
               <button
@@ -195,13 +195,14 @@ function SeatRow({
               </SelectField>
               {!hideDeckPicker && <SelectField
                 chevronSize="sm"
+                wrapperClassName="min-w-0 max-w-full"
                 value={selectedOption?.id ?? ""}
                 onChange={(e) => {
                   const option = deckChoices.find(({ id }) => id === e.target.value);
                   if (!option || busy) return;
                   assign([{ slot, option, difficulty: aiSeat?.data.difficulty ?? "Medium", requestedDeckId: option.id }]);
                 }}
-                className="rounded border border-white/10 bg-slate-950 px-1 py-0.5 text-xs text-slate-200"
+                className="w-full rounded border border-white/10 bg-slate-950 px-1 py-0.5 text-xs text-slate-200"
               >
                 {!selectedOption && <option value="" disabled>{t("hostControl.chooseDeck")}</option>}
                 {deckChoices.map(({ id, label }) => (
