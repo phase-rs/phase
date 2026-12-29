@@ -173,15 +173,21 @@ export function HelpSheet() {
       document.activeElement instanceof HTMLElement && document.activeElement !== document.body
         ? document.activeElement
         : null;
-    requestAnimationFrame(() => searchRef.current?.focus());
+    const panel = panelRef.current;
+    const focusFrame = requestAnimationFrame(() => searchRef.current?.focus());
 
     return () => {
+      cancelAnimationFrame(focusFrame);
       const opener = restoreFocusRef.current;
+      restoreFocusRef.current = null;
+      // A control that took focus while Help was open keeps it.
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && !panel?.contains(active)) return;
       const target = isFocusTargetAvailable(opener)
         ? opener
         : document.querySelector<HTMLElement>("[data-focus-fallback]");
       if (isFocusTargetAvailable(target)) target.focus();
-      restoreFocusRef.current = null;
+      else if (active instanceof HTMLElement) active.blur();
     };
   }, [open]);
 

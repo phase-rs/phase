@@ -205,6 +205,49 @@ describe("HelpSheet focus return", () => {
     usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
   });
 
+  it("leaves focus in a field that took it while Help was open when Escape closes Help", () => {
+    useUiStore.setState({ helpSheetOpen: true });
+    render(
+      <>
+        <div data-focus-fallback="" tabIndex={-1} />
+        <input aria-label="Card name" />
+        <HelpSheet />
+      </>,
+    );
+    const field = screen.getByRole("textbox", { name: "Card name" });
+    field.focus();
+
+    fireEvent.keyDown(field, { key: "Escape" });
+
+    expect(useUiStore.getState().helpSheetOpen).toBe(false);
+    expect(field).toHaveFocus();
+  });
+
+  it.each<[string, (opener: HTMLElement) => void]>([
+    ["disabled", (opener) => { (opener as HTMLButtonElement).disabled = true; }],
+    ["hidden", (opener) => { opener.hidden = true; }],
+  ])("falls back when the opener becomes %s while Help is open", (_state, hideOpener) => {
+    useUiStore.setState({ helpSheetOpen: false });
+    const view = render(
+      <div data-focus-fallback="" tabIndex={-1}>
+        <button type="button">Opener</button>
+        <HelpSheet />
+      </div>,
+    );
+    const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+    const opener = screen.getByRole("button", { name: "Opener" });
+    opener.focus();
+
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
+    const search = screen.getByRole("dialog", { name: "Help & Shortcuts" }).querySelector("input")!;
+    search.focus();
+    hideOpener(opener);
+
+    fireEvent.keyDown(search, { key: "Escape" });
+
+    expect(fallback).toHaveFocus();
+  });
+
   it("falls back to the page focus target when the opener leaves as Help opens", () => {
     useUiStore.setState({ helpSheetOpen: false });
     usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
