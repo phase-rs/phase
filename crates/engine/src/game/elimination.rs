@@ -3339,7 +3339,8 @@ pub(super) fn reverse_unpayable_cast(
             leaver,
             crate::types::actions::GameAction::Concede { player_id: leaver },
         )?;
-        super::engine_casting::cancel_pending_cast(state, caster, pending_cast, events)
+        super::engine_casting::prefer_whole_cast_inverse(state);
+        super::engine_casting::reverse_pending_cast(state, caster, pending_cast, events)
     })
     .unwrap_or_else(|error| {
         // The payment stays paused, with its choice still open.

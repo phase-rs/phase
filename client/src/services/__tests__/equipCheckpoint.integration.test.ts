@@ -7,7 +7,7 @@ import init, {
   clear_game_state, export_game_state_json, get_legal_actions_js, initialize_game, submit_action,
 } from "@wasm/engine";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
-import type { GameAction, TrustedGameStateEnvelope } from "../../adapter/types";
+import { AdapterErrorCode, type GameAction, type TrustedGameStateEnvelope } from "../../adapter/types";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { captureTrustedCheckpoint, loadGameStrict, saveResumableGameStrict } from "../gamePersistence";
 
@@ -68,9 +68,10 @@ it("refuses the pre-pin writer's pending Equip before replacing the installed ga
 
   initialize_game(null, 13, null, null, 2, 0);
   const installed = snapshot();
-  await expect(adapter.restoreState(saved)).rejects.toContain(
-    "unsupported stack object: pending Equip is missing the Equipment or target creature incarnation",
-  );
+  await expect(adapter.restoreState(saved)).rejects.toMatchObject({
+    code: AdapterErrorCode.RESTORE_INCOMPATIBLE,
+    message: expect.stringContaining("pending Equip is missing the Equipment or target creature incarnation"),
+  });
   expect(snapshot()).toEqual(installed);
 }, 60_000);
 
