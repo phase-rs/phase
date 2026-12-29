@@ -1,5 +1,5 @@
 // engine-citation-gate: symbol anchors only
-//! DESIGN STEP 4 (CR 732.2a ∞-pile display) — REAL 4-player game acceptance test.
+//! DESIGN STEP 4 (CR 733.2a ∞-pile display) — REAL 4-player game acceptance test.
 //!
 //! Loads the user's ACTUAL live 4-player Commander game state (the turn-2 dump), captured at
 //! the exact `WaitingFor::LoopShortcut` offer for the Witherbloom, the Balancer + Sprout Swarm
@@ -75,7 +75,7 @@ const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
-/// The real live game state, captured at the CR 732.2a object-growth `LoopShortcut` offer.
+/// The real live game state, captured at the CR 733.2a object-growth `LoopShortcut` offer.
 // Fixtures are stored gzip-compressed (18x smaller); inflate at first use.
 fn gunzip_fixture(gz: &[u8]) -> String {
     use std::io::Read;
@@ -145,7 +145,7 @@ fn recast_to_offer(state: GameState) -> GameState {
 
 /// The real live game state, captured at ordinary priority with Witherbloom UNTAPPED — the
 /// failing-playtest configuration where the object-growth offer did NOT surface (the untapped,
-/// lower-ObjectId B/G cost-reducer suppressed the CR 732.2a detection replay).
+/// lower-ObjectId B/G cost-reducer suppressed the CR 733.2a detection replay).
 static UNTAPPED_PRECAST_STATE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     gunzip_fixture(include_bytes!(
         "../fixtures/combo_infinite_pile_4p_untapped_precast.json.gz"
@@ -189,7 +189,7 @@ fn drive_all_accept(state: &mut GameState) {
 
 /// Drive the APNAP accept at `n`: P0 (the proposer) declares `Fixed(n)`, then every
 /// prompted opponent accepts in turn order until the protocol closes back to ordinary
-/// priority. CR 732.2c: `n` is the count the table agrees to.
+/// priority. CR 733.2c: `n` is the count the table agrees to.
 fn drive_all_accept_n(state: &mut GameState, n: u32) {
     apply(
         state,
@@ -219,7 +219,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
     // Precondition: the loaded state IS the real object-growth offer, recast context intact.
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "fixture precondition: at the CR 732.2a LoopShortcut offer for P0, got {:?}",
+        "fixture precondition: at the CR 733.2a LoopShortcut offer for P0, got {:?}",
         state.waiting_for
     );
 
@@ -241,7 +241,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
         "reach: P0 controls untapped Saprolings"
     );
 
-    // CR 732.2a: the protocol closed at its ending point — a place where a player has priority.
+    // CR 733.2a: the protocol closed at its ending point — a place where a player has priority.
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "after all accept, materialize hands priority back, got {:?}",
@@ -390,7 +390,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
 //
 // USER DIRECTIVE (memory: combo-detector-must-fire-in-real-games / real-game-fixtures-not-
 // synthetic): the acceptance bar for this fix is that a REAL 4-player game with an UNTAPPED
-// green cost-reducer actually surfaces the CR 732.2a object-growth offer in live play. This
+// green cost-reducer actually surfaces the CR 733.2a object-growth offer in live play. This
 // LOADS the user's ACTUAL failed-playtest dump (turn-2, ordinary priority, Witherbloom UNTAPPED)
 // and drives the REAL cast through the
 // harness `apply()` path. Pre-fix (lowest-ObjectId Canonical detection replay) the offer was
@@ -491,7 +491,7 @@ fn real_4p_untapped_witherbloom_sprout_swarm_offers_object_growth_loop() {
             outcome.final_waiting_for(),
             WaitingFor::LoopShortcut { proposer, .. } if *proposer == P0
         ),
-        "untapped Witherbloom + fodder-first detection MUST surface the CR 732.2a LoopShortcut \
+        "untapped Witherbloom + fodder-first detection MUST surface the CR 733.2a LoopShortcut \
          offer to P0, got {:?}",
         outcome.final_waiting_for()
     );
@@ -503,7 +503,7 @@ fn real_4p_untapped_witherbloom_sprout_swarm_offers_object_growth_loop() {
 // REAL 4-player Commander game from the SAME four decks (name-resolved via the card DB, so no
 // CardFace drift), drives the 4-player mulligan-KEEP, advances to P0's precombat main, debug-
 // constructs the Witherbloom + Sprout Swarm object-growth board, and drives the FULL
-// cast → CR 732.2a offer → APNAP accept path the load-dump test skips. Asserts the same ∞ pile
+// cast → CR 733.2a offer → APNAP accept path the load-dump test skips. Asserts the same ∞ pile
 // wire (materialize → unbounded_loop_pile → derive_views → serde round-trip) on current code.
 
 static DECKLIST_4P: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -773,7 +773,7 @@ fn real_4p_basalt_power_artifact_refills_colorless_only() {
         .expect("P0 must be flagged unbounded in the real dump");
     assert_eq!(
         *p0_axes,
-        BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)]),
+        BTreeSet::from([ResourceAxis::Mana(P0, ManaType::Colorless)]),
         "fixture precondition: P0's only recorded mana axis is Colorless (Basalt + Power Artifact)"
     );
 
@@ -877,7 +877,10 @@ fn real_4p_basalt_mana_loop_boundary_drains_and_derealizes() {
     // NOT debug-toggled — the discriminator that makes it drain rather than persist.
     assert_eq!(
         state.unbounded_resources.get(&P0),
-        Some(&BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)])),
+        Some(&BTreeSet::from([ResourceAxis::Mana(
+            P0,
+            ManaType::Colorless
+        )])),
         "fixture precondition: P0's only unbounded axis is Mana(Colorless)"
     );
     assert!(
@@ -959,7 +962,7 @@ fn low3_activate_and_settle(runner: &mut GameRunner, source: ObjectId, ability_i
     }
 }
 
-/// CR 119.3 + CR 732.2c: a take's life gain holds a life total at `i32::MAX`. Lifedynamo is this
+/// CR 119.3 + CR 733.2c: a take's life gain holds a life total at `i32::MAX`. Lifedynamo is this
 /// file's synthetic loop rig; the nearest printed card for its life gain is Pristine Talisman
 /// ("{T}: Add {C}. You gain 1 life."). At ordinary life the take of two lands its full gain; with
 /// P0 two short of the cap the total ends at `i32::MAX` and the gained-this-turn counter still moves
@@ -1081,7 +1084,7 @@ fn low3_life_engine_offered() -> GameRunner {
         plays, 3,
         "the window traced the 3-play [mana, gain-life, untap] period"
     );
-    // Reach-guard: the CR 732.2a offer surfaced for P0.
+    // Reach-guard: the CR 733.2a offer surfaced for P0.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
         "the unobserved life engine must surface a LoopShortcut offer for P0, got {:?}",
@@ -1125,7 +1128,7 @@ fn debug_infinite_mana_take_pool_walk_is_flat_per_cycle() {
     });
 }
 
-// ───────── CR 732.2a + CR 603.6a: an ETB-SOURCED life axis performs at the take ─────────
+// ───────── CR 733.2a + CR 603.6a: an ETB-SOURCED life axis performs at the take ─────────
 //
 // MEASURED DEFECT (real 4p Sprout Swarm dump `.fb-dumps/witherbloom-sprout-lumaret-works-slow`,
 // engine UNMODIFIED, `combofb_probe e no_spear_accept`): P0's board carried Bogwater Lumaret
@@ -1252,7 +1255,7 @@ fn take_at(state: &mut GameState, n: u32) -> usize {
     p0_saproling_ids(state).len() - saps_before
 }
 
-/// MIXED-CAUSE (CR 732.2a): TWO ETB life gainers on P0's board. The take must perform the
+/// MIXED-CAUSE (CR 733.2a): TWO ETB life gainers on P0's board. The take must perform the
 /// period for the WHOLE axis.
 #[test]
 fn mixed_cause_life_axis_is_paid_in_full_once() {
@@ -1280,7 +1283,7 @@ fn mixed_cause_life_axis_is_paid_in_full_once() {
     );
 }
 
-/// CR 732.2a + CR 109.5: an OPPONENT's controller-agnostic ETB life-gainer sits on the board
+/// CR 733.2a + CR 109.5: an OPPONENT's controller-agnostic ETB life-gainer sits on the board
 /// alongside P0's own. P0's accept must still materialize P0's FULL delta — a board-level
 /// boolean suppressor ("some ETB life-gainer exists ⇒ drop the life axis") would name the wrong
 /// beneficiary and silently zero P0's gain.
@@ -1356,7 +1359,7 @@ fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     );
 }
 
-/// NON-`GainLife` LIFE SOURCE (CR 732.2a + CR 603.6a + CR 702.15b): the Terror-of-the-Peaks
+/// NON-`GainLife` LIFE SOURCE (CR 733.2a + CR 603.6a + CR 702.15b): the Terror-of-the-Peaks
 /// shape — an ETB *damage* trigger on a permanent with LIFELINK. The life axis is just as
 /// ETB-sourced as Soul Warden's, but it never passes through `Effect::GainLife`: it reaches
 /// `apply_life_gain` from `effects/deal_damage.rs`'s CR 702.15b lifelink leg.
@@ -1413,7 +1416,7 @@ fn lifelink_etb_damage_life_is_paid_once() {
     );
 }
 
-/// CR 702.51a + CR 732.2a: the confirmer pays a recorded convoke with the tap set the replayed
+/// CR 702.51a + CR 733.2a: the confirmer pays a recorded convoke with the tap set the replayed
 /// board offers, so the Sprout Swarm period whose recorded convoke tapped the one-shot Witherbloom
 /// confirms from its offer frame.
 #[test]
@@ -1460,7 +1463,7 @@ fn the_confirmer_rebinds_a_recorded_convoke_to_the_replayed_board() {
 
 /// Decoction Module: "Whenever a creature you control enters, you get {E} (an energy counter)."
 /// Each Sprout Swarm cycle's Saproling gives P0 one {E}, and a take of five performs the five
-/// cycles (CR 107.14 + CR 732.2c), so the energy lands at the take and no ∞ mark outlives it.
+/// cycles (CR 107.14 + CR 733.2c), so the energy lands at the take and no ∞ mark outlives it.
 #[test]
 fn an_energy_growing_loop_is_performed_at_the_take() {
     use engine::analysis::resource::ResourceAxis;
@@ -1504,7 +1507,7 @@ fn an_energy_growing_loop_is_performed_at_the_take() {
     );
 }
 
-// ─────────── CR 732.2c: the window after a delivered take ───────────
+// ─────────── CR 733.2c: the window after a delivered take ───────────
 
 /// The real 4p offer dump with `cards` placed for P0, re-reached at P0's offer; the placed ids.
 fn window_with(cards: &[(&str, Zone)]) -> (GameState, Vec<ObjectId>) {
@@ -1561,7 +1564,7 @@ fn p0_casts(state: &GameState) -> usize {
         .map_or(0, |spells| spells.len())
 }
 
-/// CR 732.2c: the take of 10 performs its ten Sprout Swarm casts at the accept, each making its
+/// CR 733.2c: the take of 10 performs its ten Sprout Swarm casts at the accept, each making its
 /// Saproling (Sprout Swarm: "Convoke / Buyback {3} / Create a 1/1 green Saproling creature
 /// token."), and the window offer reports the casts it repeats.
 #[test]
@@ -1636,7 +1639,7 @@ fn prowess_counts_every_taken_cast() {
     );
 }
 
-/// CR 732.2a + CR 500.5: after the take of 10, Fiery Cannonade ("Fiery Cannonade deals 2 damage to
+/// CR 733.2a + CR 500.5: after the take of 10, Fiery Cannonade ("Fiery Cannonade deals 2 damage to
 /// each non-Pirate creature.") destroys P0's 19 Saprolings and Witherbloom, the Balancer (5/5)
 /// survives. P0's Tokens badge stays while its pile has emptied, and the step end clears it.
 #[test]
@@ -1739,7 +1742,7 @@ fn cauldron_flood_after_the_take_drains_through_real_passes() {
     );
 }
 
-/// CR 732.2a + CR 603.2c: Kambal, Profiteering Mayor ("Whenever one or more tokens you control
+/// CR 733.2a + CR 603.2c: Kambal, Profiteering Mayor ("Whenever one or more tokens you control
 /// enter, each opponent loses 1 life and you gain 1 life.") beside the Sprout Swarm loop. Its batched
 /// record of each entry names a move already made, so it grows stale without holding the loop
 /// back: the offer states P0 +1 and each opponent -1 a repetition, and a take of 5 mints 5

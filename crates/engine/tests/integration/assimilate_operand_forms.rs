@@ -367,14 +367,14 @@ fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
-/// CR 714.3c: start P0's next turn at upkeep and advance into precombat main,
+/// CR 715.3c: start P0's next turn at upkeep and advance into precombat main,
 /// where the lore counter is added and the next chapter triggers; resolve it.
 fn fire_next_chapter(runner: &mut GameRunner, saga: ObjectId) {
     start_next_chapter(runner, saga);
     resolve_all(runner);
 }
 
-/// CR 714.3c: start P0's next turn at upkeep and advance into precombat main,
+/// CR 715.3c: start P0's next turn at upkeep and advance into precombat main,
 /// where the lore counter is added and the next chapter triggers. The chapter
 /// ability is left for the caller to handle.
 fn start_next_chapter(runner: &mut GameRunner, saga: ObjectId) {
@@ -701,7 +701,7 @@ fn the_best_of_both_worlds_old_chapter_one_after_a_blink_leaves_the_new_record_a
     let old_incarnation = runner.state().objects[&saga].incarnation;
 
     // In response, Flicker of Fate blinks the Saga. The returned Saga's
-    // chapter I (CR 714.3a) targets the Elf and resolves first.
+    // chapter I (CR 715.3a) targets the Elf and resolves first.
     runner.cast(flicker).target_objects(&[saga]).commit();
     let mut new_chapter_targeted = false;
     for _ in 0..64 {

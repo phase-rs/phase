@@ -222,7 +222,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         ),
         (
             "Worldgorger Dragon + Animate Dead",
-            vec![ResourceAxis::Mana(ManaType::Black)],
+            vec![ResourceAxis::Mana(P0, ManaType::Black)],
         ),
         (
             "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
@@ -281,14 +281,9 @@ fn judge_compares_reading_against_expectation() {
         residual_board_delta: residual,
         ..certificate(win_kind, vec![])
     };
-    // One mana of the color at `index` in `[W, U, B, R, G, C]`.
-    let one_mana = |index: usize| {
-        let mut mana = [0; 6];
-        mana[index] = 1;
-        ResourceVector {
-            mana,
-            ..ResourceVector::default()
-        }
+    let one_mana = |mana: ManaType| ResourceVector {
+        mana: std::collections::BTreeMap::from([((P0, mana), 1)]),
+        ..ResourceVector::default()
     };
     let judged = |name: &str, driven: Option<Driven>| {
         let (row, expect) = declared(name);
@@ -434,7 +429,7 @@ fn judge_compares_reading_against_expectation() {
     let other_count = Expect::Deferred(Deferral::OfferedOther {
         count: IterationCount::Fixed(17),
         win_kind: None,
-        delta: Box::new(one_mana(2)),
+        delta: Box::new(one_mana(ManaType::Black)),
         residual: BoardDelta::default(),
     });
     let food = |count, win_kind| {
@@ -443,7 +438,11 @@ fn judge_compares_reading_against_expectation() {
             &other_count,
             Some(offered(
                 count,
-                spanned(win_kind, Some(one_mana(2)), BoardDelta::default()),
+                spanned(
+                    win_kind,
+                    Some(one_mana(ManaType::Black)),
+                    BoardDelta::default(),
+                ),
             )),
         )
     };
@@ -466,15 +465,18 @@ fn judge_compares_reading_against_expectation() {
         )
     };
     assert!(is_deferred(&krenko(
-        Some(one_mana(3)),
+        Some(one_mana(ManaType::Red)),
         one_token_sacrificed()
     )));
     assert!(is_failed(&krenko(
-        Some(one_mana(4)),
+        Some(one_mana(ManaType::Green)),
         one_token_sacrificed()
     )));
     assert!(is_failed(&krenko(None, one_token_sacrificed())));
-    assert!(is_failed(&krenko(Some(one_mana(3)), BoardDelta::default())));
+    assert!(is_failed(&krenko(
+        Some(one_mana(ManaType::Red)),
+        BoardDelta::default()
+    )));
 }
 
 /// A seed card's mechanism, the bucket `data/combo-seeds.json` files it under.
@@ -746,7 +748,7 @@ fn every_offered_family_is_answered_by_a_response() {
     }
 }
 
-/// CR 732.2a: beside Wedding Announcement ("If you attacked with two or more creatures this
+/// CR 733.2a: beside Wedding Announcement ("If you attacked with two or more creatures this
 /// turn, draw a card."), which reads the turn's attack declarations each repetition grows, Combat
 /// Celebrant + Helm of the Host keeps that history in its remainder and is refused, where the bare
 /// board is offered.
@@ -865,8 +867,8 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
     // POSITIVE CONTROL: a correct (mana + Advantage) certificate Confirms — proving
     // the three Failed assertions above are discriminating, not always-Failed.
     let right = LoopCertificate {
-        unbounded: vec![ResourceAxis::Mana(ManaType::Green)],
-        rising: vec![ResourceAxis::Mana(ManaType::Green)],
+        unbounded: vec![ResourceAxis::Mana(P0, ManaType::Green)],
+        rising: vec![ResourceAxis::Mana(P0, ManaType::Green)],
         win_kind: Some(WinKind::Advantage),
         win_kind_at: None,
         mandatory: false,
@@ -895,7 +897,10 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         period_objects: Default::default(),
     };
     assert!(matches!(
-        corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),
+        corpus::classify_status(
+            row,
+            Some(ends_nothing(ResourceAxis::Mana(P0, ManaType::Green)))
+        ),
         corpus::RowStatus::Confirmed { .. }
     ));
     let drain = named("Hellkite Charger + Bear Umbra");
@@ -1017,7 +1022,7 @@ fn drive_combo_basalt_rings() {
     assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
         cert.unbounded
-            .contains(&ResourceAxis::Mana(ManaType::Colorless)),
+            .contains(&ResourceAxis::Mana(P0, ManaType::Colorless)),
         "the certificate must name colorless mana (got {:?})",
         cert.unbounded
     );
@@ -1037,7 +1042,7 @@ fn drive_combo_basalt_rings() {
         "reach: steady cycle"
     );
     assert_eq!(
-        probe.iteration_delta().mana[5],
+        probe.iteration_delta().mana[&(P0, ManaType::Colorless)],
         1,
         "{{C}}x6 in for {{3}} + {{2}} out nets one colorless mana"
     );
@@ -1075,7 +1080,8 @@ fn drive_combo_basalt_rings_requires_the_copy() {
         "reach: Monolith ends the cycle tapped"
     );
     assert_eq!(
-        delta.mana[5], 0,
+        delta.mana.get(&(P0, ManaType::Colorless)),
+        None,
         "one {{3}} untap for one {{C}}x3 tap nets no colorless mana"
     );
     assert!(
@@ -1097,7 +1103,7 @@ fn drive_combo_d2_kilo_freed_relic() {
 }
 
 /// DISPLACER KITTEN + BLAZING FIRESINGER — the prepared Seething Song copy nets {R}{R} a cycle
-/// while Kitten re-prepares Firesinger (CR 722.3c), offered through `apply()`.
+/// while Kitten re-prepares Firesinger (CR 723.3c), offered through `apply()`.
 #[test]
 fn drive_combo_61_kitten_firesinger() {
     let Some(corpus::Driven::Offered {
@@ -1108,7 +1114,8 @@ fn drive_combo_61_kitten_firesinger() {
     };
     assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
-        cert.unbounded.contains(&ResourceAxis::Mana(ManaType::Red)),
+        cert.unbounded
+            .contains(&ResourceAxis::Mana(P0, ManaType::Red)),
         "the certificate must name red mana (got {:?})",
         cert.unbounded
     );
@@ -2101,7 +2108,7 @@ fn pr6_gate_config_provenance_and_immutability() {
 /// PR6-GATE-5 (LOOP-EQUALITY EXCLUSION): `loop_detection` is control state, excluded
 /// from `impl PartialEq for GameState` (and therefore from `loop_states_equal`), like
 /// `unbounded_resources`. Two states identical except for the flag must compare EQUAL,
-/// or CR 732.2a loop detection / AI-search dedup would see spurious differences.
+/// or CR 733.2a loop detection / AI-search dedup would see spurious differences.
 ///
 /// REVERT-FAIL: add `&& self.loop_detection == other.loop_detection` to the manual
 /// `PartialEq` ⇒ `a == b` becomes false ⇒ both assertions flip.
@@ -2122,7 +2129,7 @@ fn pr6_gate_loop_detection_excluded_from_equality() {
     );
     assert!(
         crate::types::game_state::loop_states_equal(&a, &b),
-        "CR 732.2a loop_states_equal must EXCLUDE loop_detection"
+        "CR 733.2a loop_states_equal must EXCLUDE loop_detection"
     );
 }
 
@@ -2319,7 +2326,7 @@ fn mp_unbreakable_net_zero_mandatory_loop_whole_game_draw() {
     );
 }
 
-/// CR 500.7 + CR 514.1 + CR 732.2a: the Time Sieve row's carried extra-turn span is first offered
+/// CR 500.7 + CR 514.1 + CR 733.2a: the Time Sieve row's carried extra-turn span is first offered
 /// at the first extra turn's precombat main, over a 23-card library; each repetition draws one
 /// card and its cleanup discard is answered, so the library bounds the count: 23.
 #[test]
@@ -2428,7 +2435,7 @@ fn the_time_sieve_rows_carried_span_is_offered_its_library_term() {
     );
 }
 
-/// CR 732.1b: Triskelion's second undying return names its activations from the first one since
+/// CR 733.1b: Triskelion's second undying return names its activations from the first one since
 /// the return before, ahead of the last activation's span, and that whole cycle is the offer; its
 /// first return names only the last activation's span.
 #[test]
@@ -2600,7 +2607,7 @@ fn life_per_repetition(certificate: &LoopCertificate) -> Option<i64> {
         .and_then(|signature| signature.period.delta.life.get(&P0).copied())
 }
 
-/// CR 603.3b + CR 732.2a: two Soul's Attendants' triggers put on the stack together by each
+/// CR 603.3b + CR 733.2a: two Soul's Attendants' triggers put on the stack together by each
 /// Shrieking Drake entry are one point of the repetition, so the loop is offered with both
 /// resolving inside it.
 #[test]
@@ -2617,7 +2624,7 @@ fn co_stacked_attendant_triggers_are_one_point_of_the_offered_repetition() {
     );
 }
 
-/// CR 603.3b + CR 732.2a: one Soul's Attendant's triggers, put on the stack at separate
+/// CR 603.3b + CR 733.2a: one Soul's Attendant's triggers, put on the stack at separate
 /// priorities, keep the repetition's boundary between them, so the loop is offered with life and
 /// casts unbounded, gaining 1 life a repetition.
 #[test]
@@ -2636,7 +2643,7 @@ fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
 /// CR 104.4a: Earthquake ("Earthquake deals X damage to each creature without flying and each
 /// player.") for 1 with both players at 1 life draws the game by the rules, which is no
 /// detector-declared end, while Worldgorger Dragon + Animate Dead's declared draw is (CR 104.4b +
-/// CR 732.4).
+/// CR 733.4).
 #[test]
 fn a_simultaneous_loss_draw_is_no_detector_declared_end() {
     use crate::game::scenario_db::GameScenarioDbExt;
@@ -2686,7 +2693,7 @@ fn a_simultaneous_loss_draw_is_no_detector_declared_end() {
     );
 }
 
-/// CR 732.2b + CR 405.5: from every P0 priority of Worldgorger Dragon + Animate Dead's loop the
+/// CR 733.2b + CR 405.5: from every P0 priority of Worldgorger Dragon + Animate Dead's loop the
 /// proposer can still perform it: each play waits for the entry it was made over, and a run
 /// started at the taps' point comes round only once its own entries resolve.
 #[test]

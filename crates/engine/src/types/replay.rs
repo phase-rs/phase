@@ -59,7 +59,7 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// nothing to a permanent that left and came back (CR 400.7). Older recordings
 /// replay with the rules they were made with (see `CopiedCardData`).
 /// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
-/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// (CR 708.9 + CR 731.2f). Older recordings replay with the rules they were made with (see
 /// `CardIdentityRules`).
 /// Version 16 installs an equip from a token's own text once (CR 111.3, CR
 /// 113.2c). Recordings from format 5 on (v0.127.0, when layer 6 began comparing
@@ -105,7 +105,7 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// destination-zone characteristics before it sweeps the departing object's effects. That can
 /// move the old battlefield face into storage before the sweep, so an effect put on it, such as
 /// the can't-untap lock or the exile clause, came back when the next object turned that face
-/// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
+/// over. CR 712.6a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
 /// (see `StoredFaceCleanupRules`).
 /// Version 20 keeps a player whose loss is due in the game until the resolving spell or
 /// ability is done (CR 704.3, CR 704.4), so they make the rest of its choices (Torment of
@@ -130,7 +130,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+/// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
+/// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
+/// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
+pub const REPLAY_FORMAT_VERSION: u32 = SOLVED_TRIGGER_FORMAT_VERSION;
+
+/// First format version in which a "Solved" triggered ability needs its Case to be solved.
+pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;
@@ -261,7 +267,7 @@ pub enum RecordedActionKind {
         semantic_owner: PlayerId,
     },
     /// An interaction slot or AI proposal named this seat. Playback re-enters
-    /// `apply_interaction` with that owner (CR 723.5 + CR 805.5b).
+    /// `apply_interaction` with that owner (CR 724.5 + CR 805.5b).
     OwnedPriorityPass {
         semantic_owner: PlayerId,
     },

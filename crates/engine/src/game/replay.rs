@@ -29,7 +29,8 @@ use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, StoredFaceCleanupRules, WaitingFor,
+    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
+    WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -43,8 +44,9 @@ use crate::types::replay::{
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    SOLVED_TRIGGER_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -159,6 +161,9 @@ fn reconstruct_initial_state_for_version(
     if format_version < STORED_FACE_CLEANUP_FORMAT_VERSION {
         state.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
     }
+    if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
+        state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()
@@ -191,7 +196,7 @@ fn reconstruct_initial_state_for_version(
             }
         }
     }
-    // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
+    // CR 733.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
     state.set_match_config(header.match_config);
@@ -2031,7 +2036,7 @@ fn admit_recorded_pass(
     {
         return Err(desync(format!(
             "recording predates replay format version {OWNED_PRIORITY_PASS_FORMAT_VERSION}: \
-             this pass would be attributed differently under team control (CR 805.8 + CR 723.5)"
+             this pass would be attributed differently under team control (CR 805.8 + CR 724.5)"
         )));
     }
     Ok(())
@@ -2253,7 +2258,7 @@ mod tests {
     }
 
     /// The window `seat` holds offers the responder's printed Bolt, to whoever
-    /// submits for `seat` (CR 723.5: a controller answers for the controlled
+    /// submits for `seat` (CR 724.5: a controller answers for the controlled
     /// seat).
     fn assert_bolt_answers_window(state: &GameState, seat: PlayerId, response: ObjectId) {
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: seat });

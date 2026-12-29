@@ -9,6 +9,7 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { preparePhasingCues } from "../animation/phasingCues";
 import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
@@ -26,6 +27,7 @@ import { presentBatchOnce } from "./batchPresentation";
 import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
+import { refusePileLoss } from "../stores/pileLossStore";
 import {
   canUndo,
   captureLocalMutation,
@@ -590,7 +592,7 @@ export function waitingForActorMatches(
   if (typeof data !== "object" || data === null) return false;
 
   // `waitingPlayer` is the one authority for which field names the seat asked.
-  // CR 723: under a turn-control effect (Emrakul, the Promised End;
+  // CR 724: under a turn-control effect (Emrakul, the Promised End;
   // Mindslaver; etc.) that seat can differ from the authenticated actor
   // actually submitting (the controller). The engine keeps
   // `gameState.priority_player` synced to the authorized submitter for every
@@ -864,6 +866,13 @@ export function reportActionError(err: unknown, action?: GameAction, stopRun?: S
   });
 }
 
+/** Ends what a batch still shows when its snapshot will not become the board.
+ *  The piles get their count back first, so that a cue ending here cannot lower it again. */
+function refusePresentation(seq: number): void {
+  refusePileLoss(seq);
+  discardPresentationTail(seq);
+}
+
 /**
  * Run one local action and report what became of it. A throw is the refusal of
  * an outcome caller too: it is published here, before this promise rejects, so
@@ -998,6 +1007,8 @@ async function runAction(
     && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
   // Not `animatedBatches`: a hidden tab asks for the banner but queues no animation.
   let boardPresented = false;
+  let skipOwnPhasing = action.type === "SayPhrase";
+  let startPhasing: (() => void) | undefined;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
   const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingTarget[]> => {
@@ -1014,6 +1025,7 @@ async function runAction(
     // SayPhrase actions are real-time spoken observations: skip presentation and animation
     // delays so subsequent sayings are not blocked behind earlier acknowledgements.
     const skipPresentation = isDocumentHidden() || action.type === "SayPhrase";
+    skipOwnPhasing ||= skipPresentation;
 
     // 5b. Surface in-game dice/coin rolls out-of-band (DiceRollOverlay), the same
     // way the turn banner bypasses the animation queue. These events are marked
@@ -1092,13 +1104,16 @@ async function runAction(
     // A board the store published without this dispatch's presentation (a retried read).
     const shown = binding.delivered.get(completed)?.snapshot;
     if (shown && !boardPresented && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
-      const rings = await presentOwnBoard(events, shown, true);
+      const presented = presentOwnBoard(events, shown, true);
+      if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
+      const rings = await presented;
       // Rings only while the board the store published is still the one shown.
       if (canPresentTyped() && useGameStore.getState().lastCommittedSeq === shown.seq) {
         startRegenerationRings(rings, shown.seq);
         commitPresentationTail(shown.seq);
       }
     }
+    if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
     if (canPresentTyped()) playGameOverStinger(events);
     else if (events.some((event) => event.type === "GameOver")) {
       const presentationClaim = currentEngineClaim();
@@ -1187,8 +1202,15 @@ async function runAction(
       // The store accepting the pair is the decision: a boundary a subscriber
       // queues on seeing the new position runs before this function resumes
       // from the publication promise, and must not rewrite what was shown.
-      publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained,
-        (exact) => { decide(exact ? { status: "applied" } : { status: "superseded", cause: "stale-commit" }); });
+      const applied = localResult.outcome.result;
+      const completed = localResult;
+      publication = watchLocalMutationPublication(binding, completed, typedOwnerRetained, (exact) => {
+        const delivered = binding.delivered.get(completed);
+        if (exact && !skipOwnPhasing && !applied.stale && !applied.delivery && delivered?.batch.receipts.at(-1) === completed) {
+          startPhasing = preparePhasingCues(delivered.snapshot, applied.events);
+        }
+        decide(exact ? { status: "applied" } : { status: "superseded", cause: "stale-commit" });
+      });
       cancelLocalPublication = publication.cancel;
     } else if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return lost();
@@ -1349,22 +1371,23 @@ async function runAction(
     if (canPresentTyped()) {
       publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
         result.delivery === undefined);
+      if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
     }
     const outcome = await finishTyped(receipt, events);
     if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq
       && snapshotResult.seq > committedSeqBefore) {
       startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       commitPresentationTail(snapshotResult.seq);
-    } else discardPresentationTail(snapshotResult.seq);
+    } else refusePresentation(snapshotResult.seq);
     return outcome;
   } else {
     if (!isDispatchContextCurrent(generation, session)) {
-      discardPresentationTail(snapshotResult.seq);
+      refusePresentation(snapshotResult.seq);
       return lost();
     }
     const checkpoint = checkpointPromise ? await checkpointPromise : null;
     if (!isDispatchContextCurrent(generation, session)) {
-      discardPresentationTail(snapshotResult.seq);
+      refusePresentation(snapshotResult.seq);
       return lost();
     }
     // The engine applied this command, but this client was handed no board for
@@ -1390,8 +1413,15 @@ async function runAction(
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
       extraState: { restoredStackAutomation: null },
-      onAccepted: () => { boardAcceptedOutcomes.add(shown); decide(shown); },
+      onAccepted: () => {
+        if (shown.status === "applied" && !skipOwnPhasing && !result.stale) {
+          startPhasing = preparePhasingCues(snapshotResult, events);
+        }
+        boardAcceptedOutcomes.add(shown);
+        decide(shown);
+      },
     });
+    if (committed && isDispatchContextCurrent(generation, session)) startPhasing?.();
     if (shown.status === "superseded") {
       debugLog(`processAction: ${action.type} answered without a board for it (${shown.cause})`, "warn");
     }
@@ -1407,7 +1437,7 @@ async function runAction(
         startRegenerationRings(pendingRegenerationRings, snapshotResult.seq);
       }
       commitPresentationTail(snapshotResult.seq);
-    } else discardPresentationTail(snapshotResult.seq);
+    } else refusePresentation(snapshotResult.seq);
     return outcome;
   }
 }
@@ -1977,14 +2007,18 @@ async function processRemoteUpdateInner(
   // A recovery restoring a save owns the board: this update was queued or
   // animated for the one it is replacing.
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) {
-    discardPresentationTail(snapshot.seq);
+    refusePresentation(snapshot.seq);
     return;
   }
   const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
   // This seat's own action comes back as an update too. The commit that answered it
   // recorded it and played its game-over stinger, even when it was not animated.
   const unrecorded = arrivals.filter((arrival) => !isDeliveryRecorded(arrival));
+  let startPhasing: (() => void) | undefined;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
+    onAccepted: () => {
+      if (!skipAnimation && unrecorded.length > 0) startPhasing = preparePhasingCues(snapshot, events);
+    },
     deliveries: arrivals,
     presentEvents: !skipAnimation,
     presentedEvents: skipAnimation ? undefined : events,
@@ -2001,9 +2035,10 @@ async function processRemoteUpdateInner(
     useGameStore.getState().setRewindTargets(rewindPublication.targets);
   }
   if (!committed) {
-    discardPresentationTail(snapshot.seq);
+    refusePresentation(snapshot.seq);
     return;
   }
+  if (isCurrentDispatchGeneration(generation)) startPhasing?.();
   commitPresentationTail(snapshot.seq);
   if (!isCurrentDispatchGeneration(generation)) return;
   if (snapshot.seq > committedSeqBefore) startRegenerationRings(pendingRegenerationRings, snapshot.seq);

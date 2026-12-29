@@ -139,7 +139,7 @@ pub(crate) fn cast_half_designation(
 /// (`printed_cards::install_copiable_values_as_base`). Its `modal_back_face`
 /// then records only that the token entered with its back face up, as a copy
 /// of a modal double-faced permanent with its back face up does (CR 707.8a,
-/// CR 712.8f), so its live face is the left half. (The slot holds a prepare
+/// CR 712.6e), so its live face is the left half. (The slot holds a prepare
 /// spell instead only on a token that is no Room, which has no door to ask for.)
 pub fn live_face_door(obj: &crate::game::game_object::GameObject) -> RoomDoor {
     match (obj.modal_back_face, &obj.double_faced_token_alternative) {

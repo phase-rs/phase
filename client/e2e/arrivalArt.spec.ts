@@ -1,0 +1,310 @@
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
+import { visibleHandCardPoint } from "./handCardClick.ts";
+
+type Json = Record<string, unknown>;
+const json = (file: string): Json => JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${file}`, import.meta.url), "utf8"));
+// Pinned adapter-contract fixture; its state envelope is shared with the other WASM specs.
+const envelope = json("state_update.json").data as { state: Json };
+const native = envelope.state;
+const player = (native.players as Json[])[0]!;
+const plainsLine = readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/p.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"plains",'));
+if (!plainsLine) throw new Error("Missing engine Plains fixture");
+const { card: plains } = JSON.parse(plainsLine) as { card: Json & { scryfall_oracle_id: string } };
+const oracle = plains.scryfall_oracle_id;
+const id = "09ac862f-0a51-44dd-b86f-9412b8218b13";
+const cardUrl = (size: string) => `https://cards.scryfall.io/${size}/front/0/9/${id}.jpg`;
+const faces = [{ small: cardUrl("small"), normal: cardUrl("normal"), art_crop: cardUrl("art_crop") }];
+const catalog = { oracle_id: oracle, name: "Plains", layout: "normal", face_names: ["plains"],
+  mana_cost: "", cmc: 0, type_line: "Basic Land — Plains", colors: [], color_identity: ["W"], keywords: [], faces };
+const printings = { [oracle]: [{ id, set: "mdd", set_name: "Fixture", collector_number: "292", released_at: "2027-04-09",
+  frame: "2015", full_art: false, border_color: "black", frame_effects: [], faces }] };
+const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
+const HAND = 10;
+const FRAME_MS = 16;
+const ART_WIDTH = 410;
+const ART_HEIGHT = 299;
+const MARK_HALF = 0.055;
+const LANDMARKS = [
+  { name: "top left", x: 0.23, y: 0.26, rgb: [0xd0, 0x60, 0xa8] },
+  { name: "top right", x: 0.77, y: 0.26, rgb: [0x60, 0xd0, 0x68] },
+  { name: "bottom left", x: 0.23, y: 0.74, rgb: [0xe8, 0xc0, 0x60] },
+  { name: "bottom right", x: 0.77, y: 0.74, rgb: [0x60, 0xa8, 0xe0] },
+];
+
+function state() {
+  const printed = { oracle_id: oracle, face_name: plains.name };
+  const land = {
+    ...json("game_object.json"), id: HAND, card_id: HAND, owner: 0, controller: 0, zone: "Hand",
+    name: plains.name, base_name: plains.name, timestamp: 1, entered_battlefield_turn: null,
+    card_types: plains.card_type, base_card_types: plains.card_type, power: null, toughness: null,
+    base_power: null, base_toughness: null, mana_cost: plains.mana_cost, base_mana_cost: plains.mana_cost,
+    color: [], base_color: [], keywords: plains.keywords, base_keywords: plains.keywords,
+    abilities: plains.abilities, base_abilities: plains.abilities, printed_ref: printed, base_printed_ref: printed,
+  };
+  return {
+    ...native, ability_onset_record: "Recorded", rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    format_config: { ...(native.format_config as Json), min_players: 2, max_players: 2 },
+    players: [0, 1].map((seat) => ({ ...player, id: seat, hand: seat === 0 ? [HAND] : [], library: [], graveyard: [] })),
+    seat_order: [0, 1], objects: { [HAND]: land }, battlefield: [], stack: [], exile: [], command_zone: [],
+    next_object_id: 20, next_timestamp: 2, priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
+    waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
+
+type Backend = "classic" | "webgl";
+async function load(page: Page, backend: Backend) {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { plains } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: { plains: catalog, [oracle]: catalog } }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  let servedPrintings = false;
+  await page.route(/\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/, async (route) => {
+    const file = new URL(route.request().url()).pathname.split("/").pop()!;
+    const body = (printingsFixtureBody(printings, file, width) ?? {}) as Json;
+    await route.fulfill({ json: body });
+    servedPrintings ||= Object.hasOwn(body, oracle);
+  });
+  await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://api.scryfall.com/**", (route) =>
+    route.fulfill({ json: { object: "list", total_cards: 0, data: [], has_more: false } }));
+  const marks = LANDMARKS.map(({ x, y, rgb }) =>
+    `<rect x="${(x - MARK_HALF) * ART_WIDTH}" y="${(y - MARK_HALF) * ART_HEIGHT}" width="${2 * MARK_HALF * ART_WIDTH}" height="${2 * MARK_HALF * ART_HEIGHT}" fill="rgb(${rgb.join(",")})"/>`,
+  ).join("");
+  const art = `<rect width="${ART_WIDTH}" height="${ART_HEIGHT}" fill="#283040"/>${marks}`;
+  await page.route("https://cards.scryfall.io/**", (route) => {
+    const crop = new URL(route.request().url()).pathname.startsWith("/art_crop/");
+    const pictureWidth = crop ? ART_WIDTH : 488, pictureHeight = crop ? ART_HEIGHT : 680;
+    const picture = crop ? art
+      : `<rect width="488" height="680" fill="#18355a"/><g transform="translate(39 78)">${art}</g>`;
+    return route.fulfill({
+      contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" },
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${pictureWidth}" height="${pictureHeight}" viewBox="0 0 ${pictureWidth} ${pictureHeight}">${picture}</svg>`,
+    });
+  });
+  await page.addInitScript((cardAnimationStyle) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
+      language: "en", battlefieldCardDisplay: "art_crop", cardAnimationStyle, showOwnerPrintings: false,
+      animationSpeedMultiplier: 2, vfxQuality: "full", tapRotation: "mtga", boardBackground: "none",
+      masterVolume: 0, sfxVolume: 0, musicVolume: 0, logPanelLastChoice: "closed",
+      nativeEngineEnabled: false, priorityPassingMode: "FullControl", multiplayerBoardLayout: "focused",
+      multiplayerSplitLayoutNudgeDismissed: true, dismissedFlowHelpNudge: true,
+      dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+    } }));
+  }, backend);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state()));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  const board = page.getByTestId("player-area-0");
+  const loadError = page.locator('div:has(> h2):has(textarea) > [role="alert"]');
+  await expect.poll(async () => {
+    if (await loadError.isVisible()) throw new Error(`Board import failed: ${await loadError.innerText()}`);
+    return board.isVisible();
+  }, { timeout: 30_000, message: "the imported board must mount" }).toBe(true);
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 750 }).catch(() => undefined);
+  const hand = page.locator(`[data-hand-card][data-object-id="${HAND}"]`);
+  await expect(hand).toBeVisible();
+  await expect.poll(() => hand.evaluate((card, { small, normal }) => Array.from(card.querySelectorAll("img"))
+    .some((img) => img.complete && img.naturalWidth > 0 && (img.currentSrc === small || img.currentSrc === normal)),
+  faces[0]!), { message: "the live hand must use the fixture face" }).toBe(true);
+  await expect.poll(() => servedPrintings, { message: "the fixture printing metadata must be requested" }).toBe(true);
+  await page.evaluate(async ({ face, backend }) => {
+    const preload = (src: string, cors = false) => {
+      const image = new Image();
+      if (cors) image.crossOrigin = "anonymous";
+      image.src = src;
+      return image;
+    };
+    const images = [preload(face.normal), preload(face.art_crop)];
+    if (backend === "webgl") images.push(preload(face.normal, true));
+    (window as ProbeWindow).arrivalImages = images;
+    await Promise.all(images.map((image) => image.decode()));
+  }, { face: faces[0]!, backend });
+  if (backend === "webgl") await expect(page.locator("[data-card-vfx-state=ready]")).toBeAttached({ timeout: 25_000 });
+  return hand;
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+type Sample = { flight: Box; art: Box; cropped: boolean };
+type Probe = { sample?: Sample; released: boolean };
+type ProbeWindow = Window & {
+  arrivalProbe?: () => Probe;
+  arrivalImages?: HTMLImageElement[];
+  stepArrivalAnimations?: (ms: number) => void;
+};
+
+/** Read the actual draw mesh or clipped DOM box after each stepped frame. */
+async function observe(page: Page, backend: Backend) {
+  await page.evaluate(({ backend, hand }) => {
+    type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number };
+      material: { uniforms: { uFrontCenter: { value: { y: number } } } } };
+    type Controller = { canvas?: HTMLCanvasElement; scene?: { flights: Map<number, { card: Mesh }> } };
+    type Hook = { memoizedState?: Controller; next?: Hook };
+    type Fiber = { memoizedState?: Hook; return?: Fiber };
+    const canvas = document.querySelector<HTMLCanvasElement>("[data-card-vfx-state=ready]");
+    let flights: Controller["scene"] | undefined;
+    if (backend === "webgl") {
+      if (!canvas) throw new Error("Expected WebGL, not Classic fallback");
+      const key = Object.keys(canvas).find((name) => name.startsWith("__reactFiber$"));
+      for (let fiber = key ? (canvas as unknown as Record<string, Fiber>)[key] : undefined; fiber && !flights; fiber = fiber.return) {
+        for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+          const controller = hook.memoizedState;
+          if (controller?.canvas === canvas && controller.scene?.flights instanceof Map) flights = controller.scene;
+        }
+      }
+      if (!flights) throw new Error("Unable to observe the mounted WebGL scene");
+    }
+    const observedWindow: ProbeWindow = window;
+    // Playwright steps JS/rAF, not the compositor's CSS and WAAPI timelines.
+    const held = new WeakMap<Animation, number>();
+    observedWindow.stepArrivalAnimations = (ms) => {
+      for (const animation of document.getAnimations()) {
+        const previous = held.get(animation);
+        if (previous === undefined) {
+          if (animation.playState !== "running" || typeof animation.currentTime !== "number") continue;
+          const start = ms === 0 ? animation.currentTime : 0;
+          animation.pause();
+          animation.currentTime = start;
+          held.set(animation, start);
+        } else if (animation.playState !== "finished" && animation.playState !== "idle") {
+          const next = previous + ms * animation.playbackRate;
+          const end = animation.effect?.getComputedTiming().endTime;
+          if (typeof end === "number" && next >= end) animation.finish();
+          else animation.currentTime = next;
+          held.set(animation, next);
+        }
+      }
+    };
+    observedWindow.arrivalProbe = () => {
+      const tile = document.querySelector(`[data-permanent-card="${hand}"]`);
+      if (!tile) return { released: false };
+      if (getComputedStyle(tile).visibility === "visible") return { released: true };
+      const artNode = tile.querySelector("img[data-permanent-art]");
+      if (!artNode) return { released: false };
+      const art = artNode.getBoundingClientRect();
+      if (!art.width || !art.height) return { released: false };
+      const target = { x: art.x, y: art.y, w: art.width, h: art.height };
+      const mesh = flights?.flights.get(hand)?.card;
+      if (mesh && canvas) {
+        const origin = canvas.getBoundingClientRect();
+        const w = mesh.scale.x, h = mesh.scale.y;
+        return { released: false, sample: { art: target,
+          flight: { x: origin.left + mesh.position.x - w / 2, y: origin.top - mesh.position.y - h / 2, w, h },
+          cropped: mesh.material.uniforms.uFrontCenter.value.y !== 0.5,
+        } };
+      }
+      if (backend === "classic") {
+        const node = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]:not([data-board-card-still])');
+        if (node?.style.transform && getComputedStyle(node).visibility === "visible") {
+          const rect = node.getBoundingClientRect();
+          const clip = node.style.clipPath.match(/^inset\((.*)\)$/)?.[1].split(" ").map(parseFloat);
+          const [top, right, bottom, left] = clip ?? [0];
+          // CSS may serialize an inset with 1–4 sides. This fixture's card lands upright.
+          const r = right ?? top, b = bottom ?? top, l = left ?? r;
+          const sx = rect.width / parseFloat(node.style.width), sy = rect.height / parseFloat(node.style.height);
+          return { released: false, sample: { art: target, flight: { x: rect.x + l * sx, y: rect.y + top * sy,
+            w: rect.width - (l + r) * sx, h: rect.height - (top + b) * sy }, cropped: clip !== undefined } };
+        }
+      }
+      return { released: false };
+    };
+  }, { backend, hand: HAND });
+}
+
+function alignsWithArt({ flight, art }: Sample) {
+  // A frame can miss the last 16ms of the press release. On this light land
+  // even at a 2x faster pace that's 4% * 16/40 = 1.6% residual squash.
+  return ([["x", "w"], ["y", "h"]] as const).every(([position, size]) =>
+    Math.abs(flight[size] - art[size]) < 1 + 0.02 * art[size]
+    && Math.abs(flight[position] + flight[size] / 2 - art[position] - art[size] / 2) < 2);
+}
+
+async function expectArtPixels(page: Page, png: string, art: Box) {
+  // Project the destination's object-fit: cover into the flight screenshot in
+  // fractions, so the residual press doesn't change where we sample the art.
+  const cover = Math.max(art.w / ART_WIDTH, art.h / ART_HEIGHT);
+  const landmarks = LANDMARKS.map(({ x, y, ...mark }) => ({
+    ...mark, u: 0.5 + (x - 0.5) * ART_WIDTH * cover / art.w, v: 0.5 + (y - 0.5) * ART_HEIGHT * cover / art.h,
+  }));
+  const samples = await page.evaluate(async ({ png, landmarks }) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    // Halving the span samples 12–13.5% of the art inward from each mark,
+    // outside its 5.5% half-width. Reflections swap distinct colours; a shift
+    // past the mark hits the plain background. Sample 3x3 inside each mark to
+    // leave room for clip rounding and texture filtering.
+    const samples = landmarks.map(({ name, u, v, rgb }) => {
+      const { data } = context.getImageData(Math.floor(u * image.width) - 1, Math.floor(v * image.height) - 1, 3, 3);
+      let matching = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (rgb.every((c, channel) => Math.abs(data[i + channel] - c) <= 24)) matching++;
+      }
+      return { name, matching };
+    });
+    image.close();
+    return samples;
+  }, { png, landmarks });
+  expect(samples.filter(({ matching }) => matching < 7)).toEqual([]);
+}
+
+// Chromium needs explicit software WebGL opt-in on GPU-less workers.
+test.use({
+  viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, reducedMotion: "no-preference",
+  launchOptions: { args: ["--enable-unsafe-swiftshader"] },
+});
+
+for (const backend of ["classic", "webgl"] as const) {
+  test(`${backend}: the last flight frame shows the art and aligns with the tile at release`, async ({ page }) => {
+    await page.clock.install();
+    const hand = await load(page, backend);
+    await page.addStyleTag({ content: "[data-card-preview]{display:none!important}" });
+    await page.mouse.move(2, 12);
+    await observe(page, backend);
+    const cdp = await page.context().newCDPSession(page);
+    // Pause after setup layout settles, not while the loader is still waiting on WASM or images.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
+    await page.evaluate(() => (window as ProbeWindow).stepArrivalAnimations!(0));
+    const { x, y } = await visibleHandCardPoint(hand);
+    await page.mouse.dblclick(x, y);
+    await page.mouse.move(2, 12);
+    const probe = () => page.evaluate(() => {
+      const observedWindow: ProbeWindow = window;
+      return observedWindow.arrivalProbe!();
+    });
+    const captured: { last?: Sample; png?: string } = {};
+    await expect.poll(async () => {
+      // Keep the page between frames during capture. Never accept pixels from
+      // the revealed tile, whose art would also match the flight's expected colour.
+      await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
+      await page.clock.runFor(FRAME_MS);
+      const { sample, released } = await probe();
+      if (released) return true;
+      if (!sample) return false;
+      let png: string | undefined;
+      if (sample.cropped && alignsWithArt(sample)) {
+        // Clip to the flight's art box, not the tile's: the press scales it.
+        const { x, y, w, h } = sample.flight;
+        const left = Math.ceil(x), top = Math.ceil(y);
+        // Capture the compositor directly; Playwright's screenshot preparation can wait for rAF.
+        ({ data: png } = await cdp.send("Page.captureScreenshot", {
+          format: "png", captureBeyondViewport: false,
+          clip: { x: left, y: top, width: Math.floor(x + w) - left, height: Math.floor(y + h) - top, scale: 1 },
+        }));
+        expect((await probe()).released, "the tile must stay veiled during capture").toBe(false);
+      }
+      captured.last = sample;
+      captured.png = png;
+      return false;
+    }, { intervals: [20] }).toBe(true);
+    expect(captured.last, `${backend} must paint a frame while the tile is veiled`).toBeDefined();
+    const last = captured.last!;
+    expect(last.cropped).toBe(true);
+    expect(alignsWithArt(last), `last flight and tile art boxes: ${JSON.stringify(last)}`).toBe(true);
+    expect(captured.png, "screenshot of the last veiled flight frame").toBeDefined();
+    await expectArtPixels(page, captured.png!, last.art);
+  });
+}

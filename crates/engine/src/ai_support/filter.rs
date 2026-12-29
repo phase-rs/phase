@@ -106,7 +106,7 @@ pub trait CandidateFilter {
 /// - CR 601.2: casting/activation announcement steps (mode count, phyrexian
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
-/// - CR 732.2b: loop `Shorten` uses the measured `shorten_refusal`; the
+/// - CR 733.2b: loop `Shorten` uses the measured `shorten_refusal`; the
 ///   pre-cast `Shorten` asks the live admission gate in [`SimulationFilter`].
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
@@ -418,7 +418,7 @@ fn pending_spell_root(state: &GameState) -> Option<(SpellRootProvenance, Pending
 
 /// CR 117.3d: the holder of a live priority window may always decline to act.
 /// The engine's `(Priority, PassPriority)` reducer arm rejects a pass on exactly
-/// two conditions (CR 723.5 submitter mismatch, CR 732.2c divergence obligation),
+/// two conditions (CR 724.5 submitter mismatch, CR 733.2c divergence obligation),
 /// both owned by `game::priority::pass_priority_legality`. This delegates to
 /// `game::priority::pass_priority_structurally_legal`, which is that authority
 /// plus the parked-continuation refusal — the same single predicate the
@@ -461,7 +461,7 @@ fn structurally_valid_pass_priority(state: &GameState, candidate: &CandidateActi
     if !turn_control::decision_owners(state).contains(&owner) {
         return false;
     }
-    // CR 723.5: the simulation submits under `candidate.metadata.actor` when set.
+    // CR 724.5: the simulation submits under `candidate.metadata.actor` when set.
     // `PassPriority` carries no payload, so submitter identity IS half of its
     // legality — accept only the actor the engine's own candidate stamping would
     // produce (`candidates::authorize_candidate_actors`), and the `None` case that
@@ -784,14 +784,14 @@ struct ObjectFingerprint {
     face_down: bool,
     flipped: bool,
     transformed: bool,
-    /// CR 701.27g: `FilterProp::Transformed` (Incubation Triformer's target) reads
+    /// CR 701.27h: `FilterProp::Transformed` (Incubation Triformer's target) reads
     /// `transform::is_transformed_permanent`, which also reads `modal_back_face` and the stored
     /// face; the raw `transformed` above does not carry them.
     transformed_permanent: bool,
     defense: Option<u32>,
     class_level: Option<u8>,
     room_unlocks: Option<RoomUnlockState>,
-    /// CR 719.3c: `CaseState` derives neither `PartialEq` nor `Hash`, and the
+    /// CR 720.3c: `CaseState` derives neither `PartialEq` nor `Hash`, and the
     /// `case_state` reads on a covered legality path are the
     /// `ActivationRestriction::IsSolved` arm (`game::restrictions`
     /// `check_activation_restrictions`) and the `StaticCondition::SourceIsSolved`
@@ -799,10 +799,11 @@ struct ObjectFingerprint {
     /// `cs.is_solved` alone. That
     /// is a faithful projection FOR LEGALITY (not for general equality), so the
     /// fingerprint captures just the `is_solved` bool rather than the whole
-    /// struct. The other `case_state` reader, `TriggerCondition::SolveConditionMet`
-    /// (`game::triggers`), is a resolution-time TRIGGER condition — it does not
-    /// gate the `apply().is_ok()` legality verdict, and `solve_condition` is
-    /// card-identical across same-fingerprint objects regardless. If a future
+    /// struct. The other `case_state` readers, `TriggerCondition::SourceIsSolved`
+    /// and `TriggerCondition::SolveConditionMet` (`game::triggers`), are TRIGGER
+    /// conditions — they do not gate the `apply().is_ok()` legality verdict,
+    /// and `solve_condition` is card-identical across same-fingerprint objects
+    /// regardless. If a future
     /// edit makes `solve_condition` gate activation/target/combat legality, this
     /// proxy becomes unsound and must capture the full state.
     case_solved: Option<bool>,
@@ -1147,6 +1148,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         // tallies) via the controller's inner PlayerFilter predicate.
         | FilterProp::CastThisTurn { .. }
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -1165,6 +1167,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::Another
@@ -1175,7 +1178,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         // CR 701.15b: A live designation may come from a TCE or printed source
         // outside the candidate fingerprint.
         | FilterProp::Goaded
-        // CR 722.3a: prepared reads `obj.prepared`, which the candidate
+        // CR 723.3a: prepared reads `obj.prepared`, which the candidate
         // fingerprint does not capture at all (unlike `is_suspected` /
         // `is_renowned`); memoizing it is unsound — POISON for memoization.
         | FilterProp::Prepared
@@ -1202,11 +1205,11 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::HasSingleTarget
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
-        // CR 722.3d: the prepare-spell marker (`prepared_copy_source`) is not part
+        // CR 723.3d: the prepare-spell marker (`prepared_copy_source`) is not part
         // of the candidate fingerprint, so two objects differing only by it would
         // share a memo key; memoizing it is unsound.
         | FilterProp::PrepareSpell
-        // CR 715.2: Adventure identity reads the stored alternate face, which
+        // CR 716.2: Adventure identity reads the stored alternate face, which
         // is not part of the candidate fingerprint; memoizing it is unsound.
         | FilterProp::HasAdventure
         | FilterProp::SameName
@@ -1325,7 +1328,7 @@ fn condition_reads_only_memo_safe_state(c: &ParsedCondition) -> bool {
         | ParsedCondition::PlayerCountAtLeast { .. }
         | ParsedCondition::HasCityBlessing
         | ParsedCondition::HasEnduringStory
-        // CR 725.1: reads `state.monarch`, a single apply()-constant game field,
+        // CR 726.1: reads `state.monarch`, a single apply()-constant game field,
         // exactly like the two designation predicates above.
         | ParsedCondition::IsMonarch
         // CR 309.7: reads `state.dungeon_progress` for the scoped player (via
@@ -1494,6 +1497,7 @@ impl LegalityPoisonGates {
                     | StaticMode::MaxBlockersEachCombat { .. }
                     | StaticMode::ExtraBlockers { .. }
                     | StaticMode::CanBlockShadow
+                    | StaticMode::CanBlockWhileTapped
                     | StaticMode::IgnoreLandwalkForBlocking { .. }
                     | StaticMode::Menace
             ) {
@@ -1907,7 +1911,7 @@ mod tests {
         state
     }
 
-    /// A `Priority` window under CR 723.5 turn control: P1 holds the seat, P0 is
+    /// A `Priority` window under CR 724.5 turn control: P1 holds the seat, P0 is
     /// the authorized submitter. Mirrors the shipped
     /// `turn_control_priority_softlock` integration setup.
     fn turn_controlled_pass_priority_state() -> GameState {
@@ -2085,7 +2089,7 @@ mod tests {
         );
     }
 
-    /// T6. CR 732.2c: the divergence latch blocks only its own owner.
+    /// T6. CR 733.2c: the divergence latch blocks only its own owner.
     ///
     /// The `Some(P0)` half is the load-bearing negative — a predicate that
     /// omitted the latch entirely would over-accept and violate the soundness
@@ -2116,7 +2120,7 @@ mod tests {
     }
 
     /// T6b. The over-accept direction, at the public `legal_actions` boundary:
-    /// a pass the CR 732.2c latch blocks is never offered.
+    /// a pass the CR 733.2c latch blocks is never offered.
     ///
     /// `must_diverge` is `pub(crate)`, so this cannot live in
     /// `tests/integration/` and stays here beside T6.
@@ -2705,7 +2709,7 @@ mod tests {
         );
     }
 
-    /// CR 701.27g: whether a permanent is a transformed permanent is part of the
+    /// CR 701.27h: whether a permanent is a transformed permanent is part of the
     /// fingerprint, so Incubation Triformer ("Choose target transformed Phyrexian token you
     /// control.") never shares a memoized target verdict between a modal double-faced card
     /// back face up and the same card front face up. The two objects store the same other
@@ -3034,6 +3038,7 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::CastFromZone {
                 zone: crate::types::zones::Zone::Graveyard,
+                owner: None,
             }
         ));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));
@@ -3796,7 +3801,7 @@ mod tests {
         );
     }
 
-    /// #10464: CR 732.2b/c — an opponent's accept-or-shorten answer is a PROMPT ANSWER, so the
+    /// #10464: CR 733.2b/c — an opponent's accept-or-shorten answer is a PROMPT ANSWER, so the
     /// prompt-answer authority must decide it. Without that arm the answer fell through to
     /// `fallback_simulation`, which clones the state and APPLIES the answer: for the last
     /// responder the Accept takes the whole shortcut, so a 1000-repetition loop paid a full
@@ -3808,9 +3813,9 @@ mod tests {
     /// measures the HATCH, not the drive.
     #[test]
     fn shortcut_response_hatch_is_wired_into_both_accept_methods() {
-        // CR 732.2c: one queued responder is what keeps an Accept on the advance path — the
+        // CR 733.2c: one queued responder is what keeps an Accept on the advance path — the
         // shortcut is taken only once the last player has answered. The count is two so place 1
-        // is a CR 732.2b shortening place the proposal admits.
+        // is a CR 733.2b shortening place the proposal admits.
         let shortcut_state = || {
             let mut state = GameState::new_two_player(42);
             state.waiting_for = WaitingFor::RespondToShortcut {
@@ -3922,7 +3927,7 @@ mod tests {
 
         let budget = crate::game::engine::MAX_SHORTCUT_CYCLES;
         for (label, count, counted_take, at_iteration) in [
-            // CR 732.2b: a place at the proposed count names no different choice.
+            // CR 733.2b: a place at the proposed count names no different choice.
             (
                 "a place at the proposed count",
                 IterationCount::Fixed(2),
@@ -3936,7 +3941,7 @@ mod tests {
                 CountedTake::Performs,
                 budget + 1,
             ),
-            // CR 732.2a: a take that performs no repetition leaves place 0 the only place.
+            // CR 733.2a: a take that performs no repetition leaves place 0 the only place.
             (
                 "a place on a take that refuses",
                 IterationCount::Fixed(2),

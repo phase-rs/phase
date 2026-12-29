@@ -2,12 +2,12 @@ use engine::game::casting::spell_has_effective_keywords;
 use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
-use engine::game::functioning_abilities::static_kind_present;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::game::restrictions::spell_confined_to_sorcery_timing;
-use engine::game::stack::stack_object_controller;
+use engine::game::stack::{spell_is_exiled_on_leaving_stack, stack_object_controller};
+use engine::game::static_abilities::static_kind_in_force;
 use engine::types::ability::{
     is_mana_ability, AbilityDefinition, Effect, QuantityExpr, ResolvedAbility,
     SpellStackToGraveyardReplacement, TargetRef,
@@ -563,7 +563,7 @@ impl<'a> CounterForecast<'a> {
                 StaticModeKind::ModifyCost,
             ]
             .into_iter()
-            .any(|kind| static_kind_present(self.state, kind))
+            .any(|kind| static_kind_in_force(self.state, kind))
             && ((matches!(
                 self.state.phase,
                 Phase::PreCombatMain | Phase::PostCombatMain
@@ -608,7 +608,7 @@ impl<'a> CounterForecast<'a> {
         else {
             return false;
         };
-        !casting_variant.exiles_when_leaving_stack_for_any_reason()
+        !spell_is_exiled_on_leaving_stack(self.state, entry.id, *casting_variant)
             && self.state.objects.get(&entry.id).is_some_and(|spell| {
                 spell.is_represented_by_a_card()
                     && !players::is_opponent(self.state, self.ai, spell.owner)
@@ -4108,6 +4108,43 @@ mod tests {
         );
     }
 
+    /// CR 702.127a: Feed (Mouth // Feed) escaped with Underworld Breach was cast from
+    /// a graveyard, so Remand can't return it. Its casting variant doesn't say so; the
+    /// cast facts are seeded because the scenario has no split card.
+    #[test]
+    fn remand_does_not_take_back_a_spell_that_is_exiled_instead() {
+        for from_graveyard in [false, true] {
+            let mut scenario = free_for_all(2);
+            let feed = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Feed",
+                    false,
+                    "Draw a card for each creature you control with power 3 or greater.",
+                )
+                .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{3}{G}"))
+                .id();
+            let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let remand = instant(&mut scenario, P0, "Remand", "{1}{U}", REMAND);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, feed, None);
+            cast_onto(&mut runner, P1, rival, Some(feed));
+            if from_graveyard {
+                let state = runner.state_mut();
+                let spell = state.objects.get_mut(&feed).expect("Feed");
+                spell.base_keywords = vec![Keyword::Aftermath];
+                spell.keywords = vec![Keyword::Aftermath];
+                spell.cast_from_zone = Some(Zone::Graveyard);
+                let entry = state.stack.iter_mut().find(|entry| entry.id == feed);
+                let ability = entry.and_then(StackEntry::ability_mut).expect("Feed");
+                ability.context.cast_from_zone = Some(Zone::Graveyard);
+            }
+            let targets = counter_target_scores(&mut runner, P0, remand);
+            assert!(targets[&rival] > 0.0, "reach guard: {targets:?}");
+            assert_eq!(targets[&feed] > 0.0, !from_graveyard, "{targets:?}");
+        }
+    }
+
     #[test]
     fn the_ais_own_counter_already_answers_a_threat() {
         for answered_back in [false, true] {
@@ -4695,6 +4732,55 @@ mod tests {
             CounterWorth::Stops(0.0),
             "a plain counter does stop it"
         );
+    }
+
+    /// CR 601.2f: a cost change the player holds, with no such static on the
+    /// battlefield, is as much a reason not to call a recast free as a printed
+    /// one.
+    /// The effect is built by hand: no supported card makes a player-held increase.
+    /// The nearest printed one is Academy Loremaster ("spells they cast this turn
+    /// cost {2} more to cast").
+    #[test]
+    fn a_player_held_cost_change_stops_a_recast_looking_free() {
+        use engine::types::ability::{ContinuousModification, Duration, StaticDefinition};
+        use engine::types::mana::ManaCost;
+        use engine::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+
+        let (mut runner, _, mox) = mox_and_remand(|_| {});
+        let forecast = |runner: &engine::game::scenario::GameRunner| {
+            CounterForecast::new(&mut StackForecast::new(runner.state()), P1, None)
+                .worth(mox, Some(&SpellStackToGraveyardReplacement::Hand))
+        };
+        assert_eq!(
+            forecast(&runner),
+            CounterWorth::NoGain,
+            "reach guard: without the effect the recast looks free"
+        );
+
+        runner.state_mut().add_transient_continuous_effect(
+            mox,
+            P0,
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: P0 },
+            vec![ContinuousModification::GrantStaticAbility {
+                definition: Box::new(StaticDefinition::new(StaticMode::ModifyCost {
+                    mode: CostModifyMode::Raise,
+                    amount: ManaCost::generic(1),
+                    spell_filter: None,
+                    dynamic_count: None,
+                    reach: CostReductionReach::SpillsToGeneric,
+                })),
+            }],
+            None,
+        );
+        assert!(
+            !engine::game::functioning_abilities::static_kind_present(
+                runner.state(),
+                StaticModeKind::ModifyCost
+            ),
+            "reach guard: no object carries the cost change"
+        );
+        assert_ne!(forecast(&runner), CounterWorth::NoGain);
     }
 
     #[test]

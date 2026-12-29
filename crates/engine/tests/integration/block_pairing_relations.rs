@@ -5,11 +5,13 @@
 //! pairings it had immediately before it left (its last known information) once
 //! it has left, for candidates still in that combat role.
 //!
-//! Every card is built from its verbatim Oracle text (MTGJSON AtomicCards) and
-//! every step runs through the public pipeline: real `DeclareAttackers` /
+//! Every printed card is built from its verbatim Oracle text, sometimes without
+//! its reminder text (a synthetic one says so where it is declared), and every
+//! step runs through the public pipeline: real `DeclareAttackers` /
 //! `DeclareBlockers` / `PassPriority` / `CastSpell` / `ActivateAbility` actions.
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -1458,4 +1460,477 @@ fn two_cathedral_membranes_dying_together_let_their_controller_order_the_trigger
         Zone::Graveyard,
         "Driver of the Dead's trigger resolved before the 1/1 died"
     );
+}
+
+// ── Source-relative block restrictions on activated-ability targets ─────
+
+const TINDER_WALL: &str = "Defender (This creature can't attack.)\nSacrifice this creature: Add {R}{R}.\n{R}, Sacrifice this creature: It deals 2 damage to target creature it's blocking.";
+const WALL_OF_CORPSES: &str = "Defender (This creature can't attack.)\n{B}, Sacrifice this creature: Destroy target creature this creature is blocking.";
+const GOBLIN_SNOWMAN: &str = "Whenever this creature blocks, prevent all combat damage that would be dealt to and dealt by it this turn.\n{T}: This creature deals 1 damage to target creature it's blocking.";
+const ARC_SPITTER: &str = "Equipped creature has \"{1}: This creature deals 1 damage to target creature that's blocking it.\"\nEquip {1}";
+const WALL_OF_VIPERS: &str = "Defender\n{3}: Destroy this creature and target creature it's blocking. Any player may activate this ability.";
+const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
+const GODOS_IRREGULARS: &str = "{R}: This creature deals 1 damage to target creature blocking it.";
+/// Synthetic: no printed card has this text. The nearest is Urborg Panther: "{B},
+/// Sacrifice this creature: Destroy target creature blocking it." This change does
+/// not deliver that card (its "it", named only by the cost, still drops the
+/// restriction), so the wording here names "this creature".
+const SACRIFICED_BLOCKED_CREATURE: &str =
+    "{B}, Sacrifice this creature: Destroy target creature that's blocking this creature.";
+
+fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id].damage_marked(Reader::Outside)
+}
+
+/// Reach guard: the index of `source`'s activated damage or destroy ability.
+/// Panics if the printed line did not parse into one.
+fn damage_or_destroy_ability(runner: &GameRunner, source: ObjectId) -> usize {
+    let object = &runner.state().objects[&source];
+    object
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.cost.is_some()
+                && matches!(
+                    *ability.effect,
+                    Effect::DealDamage { .. } | Effect::Destroy { .. }
+                )
+        })
+        .unwrap_or_else(|| panic!("{} has no parsed ability: {object:#?}", object.name))
+}
+
+fn activate(runner: &mut GameRunner, source: ObjectId, index: usize) -> Result<(), EngineError> {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .map(|_| ())
+}
+
+/// Activate and assert `target` is the ONLY legal target: it is auto-selected,
+/// or the prompt offers exactly it.
+fn activate_with_sole_target(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    index: usize,
+    target: ObjectId,
+) {
+    activate(runner, source, index).expect("activation accepted");
+    for _ in 0..4 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { selection, .. } => {
+                assert_eq!(
+                    selection.current_legal_targets,
+                    vec![TargetRef::Object(target)],
+                    "the legal set is exactly the creature in the block relation"
+                );
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("target accepted");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected activation prompt {other:?}"),
+        }
+    }
+    assert_eq!(top_targets(runner), vec![TargetRef::Object(target)]);
+}
+
+fn assert_no_legal_target(runner: &mut GameRunner, source: ObjectId, index: usize) {
+    let result = activate(runner, source, index);
+    assert!(
+        matches!(
+            result,
+            Err(EngineError::ActionNotAllowed(ref message))
+                if message == "No legal targets available"
+        ),
+        "no creature in the block relation means no legal target, got {result:?} (waiting: {:?})",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the rejected activation never reached the stack"
+    );
+}
+
+fn pass_to_p1(runner: &mut GameRunner) {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 holds priority"
+    );
+}
+
+/// P1's `wall` blocks `a`; P1's `other` blocks `b`.
+struct TwoBlocks {
+    runner: GameRunner,
+    wall: ObjectId,
+    a: ObjectId,
+    b: ObjectId,
+    other: ObjectId,
+    land: ObjectId,
+}
+
+fn two_blocks_board(name: &str, oracle: &str, a_toughness: i32) -> TwoBlocks {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = scenario.add_creature(P0, "Attacker A", 1, a_toughness).id();
+    let b = scenario.add_creature(P0, "Attacker B", 1, 5).id();
+    let wall = scenario
+        .add_creature(P1, name, 0, 3)
+        .from_oracle_text_with_keywords(&["Defender"], oracle)
+        .id();
+    let other = scenario.add_creature(P1, "Other Blocker", 0, 4).id();
+    let land = labyrinth(&mut scenario);
+    let runner = scenario.build();
+    TwoBlocks {
+        runner,
+        wall,
+        a,
+        b,
+        other,
+        land,
+    }
+}
+
+/// CR 509.1g + CR 608.2h + CR 602.2a: Tinder Wall is sacrificed as a cost, so
+/// "it's blocking" is answered from the pairing the announced Wall had. Only the
+/// creature it blocked is a legal target, and the damage resolves.
+#[test]
+fn tinder_wall_damages_only_the_creature_it_was_blocking() {
+    let TwoBlocks {
+        mut runner,
+        wall,
+        a,
+        b,
+        other,
+        ..
+    } = two_blocks_board("Tinder Wall", TINDER_WALL, 2);
+    let index = damage_or_destroy_ability(&runner, wall);
+
+    attack_and_block(&mut runner, &[a, b], &[(wall, a), (other, b)]);
+    pass_to_p1(&mut runner);
+    seed(&mut runner, P1, &[ManaType::Red]);
+    activate_with_sole_target(&mut runner, wall, index, a);
+    assert_zone(&runner, &[wall], Zone::Graveyard, "sacrificed as a cost");
+    drain_stack(&mut runner, "resolve Tinder Wall");
+
+    assert_zone(&runner, &[a], Zone::Graveyard, "took 2 damage");
+    assert_zone(&runner, &[b], Zone::Battlefield, "never targeted");
+    assert_eq!(damage(&runner, b), 0);
+}
+
+/// CR 509.1g + CR 608.2h: Wall of Corpses can target nothing before it blocks
+/// (not even itself), and after blocking destroys only the creature it blocked,
+/// although it was sacrificed to pay.
+#[test]
+fn wall_of_corpses_destroys_only_the_creature_it_was_blocking() {
+    let TwoBlocks {
+        mut runner,
+        wall,
+        a,
+        b,
+        other,
+        ..
+    } = two_blocks_board("Wall of Corpses", WALL_OF_CORPSES, 2);
+    let index = damage_or_destroy_ability(&runner, wall);
+
+    pass_to_p1(&mut runner);
+    seed(&mut runner, P1, &[ManaType::Black]);
+    assert_no_legal_target(&mut runner, wall, index);
+    assert_zone(&runner, &[wall], Zone::Battlefield, "cost not paid");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    attack_and_block(&mut runner, &[a, b], &[(wall, a), (other, b)]);
+    pass_to_p1(&mut runner);
+    seed(&mut runner, P1, &[ManaType::Black]);
+    activate_with_sole_target(&mut runner, wall, index, a);
+    drain_stack(&mut runner, "resolve Wall of Corpses");
+
+    assert_zone(
+        &runner,
+        &[a, wall],
+        Zone::Graveyard,
+        "destroyed, sacrificed",
+    );
+    assert_zone(&runner, &[b], Zone::Battlefield, "never targeted");
+}
+
+/// CR 506.4 + CR 608.2b: the attacker is removed from combat in response, so it
+/// is no longer a creature Tinder Wall was blocking and the ability does nothing.
+#[test]
+fn tinder_wall_spares_a_creature_removed_from_combat() {
+    let TwoBlocks {
+        mut runner,
+        wall,
+        a,
+        b,
+        other,
+        land,
+    } = two_blocks_board("Tinder Wall", TINDER_WALL, 3);
+    let index = damage_or_destroy_ability(&runner, wall);
+
+    attack_and_block(&mut runner, &[a, b], &[(wall, a), (other, b)]);
+    pass_to_p1(&mut runner);
+    seed(&mut runner, P1, &[ManaType::Red]);
+    activate_targeting(&mut runner, wall, index, a);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    remove_from_combat_with_labyrinth(&mut runner, land, a);
+    drain_stack(&mut runner, "resolve Tinder Wall");
+
+    assert_zone(&runner, &[a], Zone::Battlefield, "removed from combat");
+    assert_eq!(damage(&runner, a), 0, "the ability did nothing to A");
+}
+
+/// CR 509.1g: Goblin Snowman's "{T}" ability targets only the creature it is
+/// blocking.
+#[test]
+fn goblin_snowman_damages_only_the_creature_it_is_blocking() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = scenario.add_creature(P0, "Attacker A", 1, 3).id();
+    let b = scenario.add_creature(P0, "Attacker B", 1, 3).id();
+    let snowman = scenario
+        .add_creature_from_oracle(P1, "Goblin Snowman", 1, 1, GOBLIN_SNOWMAN)
+        .id();
+    let other = scenario.add_creature(P1, "Other Blocker", 0, 4).id();
+    let mut runner = scenario.build();
+    let index = damage_or_destroy_ability(&runner, snowman);
+
+    attack_and_block(&mut runner, &[a, b], &[(snowman, a), (other, b)]);
+    drain_stack(&mut runner, "resolve the block trigger");
+    pass_to_p1(&mut runner);
+    activate_with_sole_target(&mut runner, snowman, index, a);
+    drain_stack(&mut runner, "resolve Goblin Snowman");
+
+    assert_zone(&runner, &[a, b, snowman], Zone::Battlefield, "all survive");
+    assert_eq!(damage(&runner, a), 1);
+    assert_eq!(damage(&runner, b), 0);
+}
+
+/// Goblin Snowman's block trigger prevents combat damage both dealt to it and
+/// dealt by it. The unblocked attacker shows combat damage was dealt.
+#[test]
+fn goblin_snowman_block_trigger_prevents_combat_damage_both_ways() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = scenario.add_creature(P0, "Attacker A", 2, 2).id();
+    let b = scenario.add_creature(P0, "Attacker B", 2, 2).id();
+    let snowman = scenario
+        .add_creature_from_oracle(P1, "Goblin Snowman", 1, 1, GOBLIN_SNOWMAN)
+        .id();
+    let mut runner = scenario.build();
+    let p1_before = runner.life(P1);
+
+    attack_and_block(&mut runner, &[a, b], &[(snowman, a)]);
+    drain_stack(&mut runner, "resolve the block trigger");
+    pass_until(&mut runner, "end of combat", |state| {
+        state.phase == Phase::EndCombat
+    });
+
+    assert_eq!(
+        runner.life(P1),
+        p1_before - 2,
+        "reach guard: the unblocked attacker dealt combat damage"
+    );
+    assert_zone(&runner, &[snowman, a], Zone::Battlefield, "prevented");
+    assert_eq!(damage(&runner, snowman), 0, "dealt to it");
+    assert_eq!(damage(&runner, a), 0, "dealt by it");
+}
+
+/// P0's creature wears Arc Spitter.
+struct ArcSpitterBoard {
+    runner: GameRunner,
+    wielder: ObjectId,
+    other: ObjectId,
+    x: ObjectId,
+    y: ObjectId,
+}
+
+fn arc_spitter_board() -> ArcSpitterBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let wielder = scenario.add_creature(P0, "Wielder", 1, 3).id();
+    let other = scenario.add_creature(P0, "Other Attacker", 1, 3).id();
+    let spitter = scenario
+        .add_artifact_from_oracle(P0, "Arc Spitter", ARC_SPITTER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let x = scenario.add_creature(P1, "Blocker X", 0, 3).id();
+    let y = scenario.add_creature(P1, "Blocker Y", 0, 3).id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), spitter, wielder);
+    ArcSpitterBoard {
+        runner,
+        wielder,
+        other,
+        x,
+        y,
+    }
+}
+
+/// CR 509.1g: the ability Arc Spitter grants targets only a creature blocking
+/// the equipped creature.
+#[test]
+fn arc_spitter_damages_only_a_creature_blocking_the_equipped_creature() {
+    let ArcSpitterBoard {
+        mut runner,
+        wielder,
+        other,
+        x,
+        y,
+    } = arc_spitter_board();
+
+    attack_and_block(&mut runner, &[wielder, other], &[(x, wielder), (y, other)]);
+    let index = damage_or_destroy_ability(&runner, wielder);
+    seed(&mut runner, P0, &[ManaType::Colorless]);
+    activate_with_sole_target(&mut runner, wielder, index, x);
+    drain_stack(&mut runner, "resolve the granted ability");
+
+    assert_zone(&runner, &[x, y], Zone::Battlefield, "both survive");
+    assert_eq!(damage(&runner, x), 1);
+    assert_eq!(damage(&runner, y), 0);
+}
+
+/// CR 509.1g: with nothing blocking the equipped creature there is no legal
+/// target, although another blocker is on the battlefield.
+#[test]
+fn arc_spitter_has_no_target_while_the_equipped_creature_is_unblocked() {
+    let ArcSpitterBoard {
+        mut runner,
+        wielder,
+        other,
+        y,
+        ..
+    } = arc_spitter_board();
+
+    attack_and_block(&mut runner, &[wielder, other], &[(y, other)]);
+    let index = damage_or_destroy_ability(&runner, wielder);
+    seed(&mut runner, P0, &[ManaType::Colorless]);
+    assert_no_legal_target(&mut runner, wielder, index);
+}
+
+fn wall_of_vipers_destroys_both(activator: PlayerId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = scenario.add_creature(P0, "Attacker A", 1, 5).id();
+    let b = scenario.add_creature(P0, "Attacker B", 1, 5).id();
+    let vipers = scenario
+        .add_creature(P1, "Wall of Vipers", 2, 4)
+        .from_oracle_text_with_keywords(&["Defender"], WALL_OF_VIPERS)
+        .id();
+    let mut runner = scenario.build();
+    let index = damage_or_destroy_ability(&runner, vipers);
+
+    attack_and_block(&mut runner, &[a, b], &[(vipers, a)]);
+    if activator == P1 {
+        pass_to_p1(&mut runner);
+    }
+    seed(&mut runner, activator, &[ManaType::Colorless; 3]);
+    activate_with_sole_target(&mut runner, vipers, index, a);
+    drain_stack(&mut runner, "resolve Wall of Vipers");
+
+    assert_zone(&runner, &[vipers, a], Zone::Graveyard, "both destroyed");
+    assert_zone(&runner, &[b], Zone::Battlefield, "not blocked by the Wall");
+}
+
+/// CR 509.1g + CR 608.2c: Wall of Vipers destroys itself and only the creature
+/// it is blocking, when its controller activates it.
+#[test]
+fn wall_of_vipers_controller_destroys_it_and_the_creature_it_blocks() {
+    wall_of_vipers_destroys_both(P1);
+}
+
+/// The same when the attacker's controller activates it ("Any player may
+/// activate this ability").
+#[test]
+fn wall_of_vipers_opponent_destroys_it_and_the_creature_it_blocks() {
+    wall_of_vipers_destroys_both(P0);
+}
+
+/// Three P0 attackers; Guardian of the Gateless blocks the first `blocked`.
+/// Returns its power and toughness after the block trigger resolves.
+fn guardian_after_blocking(blocked: usize) -> (Option<i32>, Option<i32>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attackers: Vec<_> = ["A", "B", "C"]
+        .iter()
+        .map(|name| scenario.add_creature(P0, name, 1, 1).id())
+        .collect();
+    let guardian = scenario
+        .add_creature(P1, "Guardian of the Gateless", 3, 3)
+        .from_oracle_text_with_keywords(&["Flying"], GUARDIAN_OF_THE_GATELESS)
+        .id();
+    let mut runner = scenario.build();
+    let blocks: Vec<_> = attackers
+        .iter()
+        .take(blocked)
+        .map(|attacker| (guardian, *attacker))
+        .collect();
+
+    attack_and_block(&mut runner, &attackers, &blocks);
+    drain_stack(&mut runner, "resolve the block trigger");
+    pt(&runner, guardian)
+}
+
+/// CR 509.1g: "+1/+1 for each creature it's blocking" counts the creatures the
+/// Guardian blocks, not every attacker.
+#[test]
+fn guardian_of_the_gateless_grows_for_each_creature_it_blocks() {
+    assert_eq!(guardian_after_blocking(2), (Some(5), Some(5)));
+    assert_eq!(guardian_after_blocking(1), (Some(4), Some(4)));
+}
+
+/// CR 509.1g (preservation): Godo's Irregulars targets only a creature blocking
+/// it.
+#[test]
+fn godos_irregulars_damages_only_a_creature_blocking_it() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let godos = scenario
+        .add_creature_from_oracle(P0, "Godo's Irregulars", 2, 1, GODOS_IRREGULARS)
+        .id();
+    let other = scenario.add_creature(P0, "Other Attacker", 1, 3).id();
+    let x = scenario.add_creature(P1, "Blocker X", 0, 3).id();
+    let y = scenario.add_creature(P1, "Blocker Y", 0, 3).id();
+    let mut runner = scenario.build();
+    let index = damage_or_destroy_ability(&runner, godos);
+
+    attack_and_block(&mut runner, &[godos, other], &[(x, godos), (y, other)]);
+    seed(&mut runner, P0, &[ManaType::Red]);
+    activate_with_sole_target(&mut runner, godos, index, x);
+    drain_stack(&mut runner, "resolve Godo's Irregulars");
+
+    assert_zone(&runner, &[x, y], Zone::Battlefield, "both survive");
+    assert_eq!(damage(&runner, x), 1);
+    assert_eq!(damage(&runner, y), 0);
+}
+
+/// CR 509.1g + CR 608.2h + CR 602.2a: an attacker sacrificed as a cost is still
+/// the creature the blocker was blocking. Only its own blocker is a legal target,
+/// and that blocker is destroyed.
+#[test]
+fn sacrificed_attacker_destroys_only_the_creature_that_was_blocking_it() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Synthetic Attacker", 2, 2, SACRIFICED_BLOCKED_CREATURE)
+        .id();
+    let other = scenario.add_creature(P0, "Other Attacker", 1, 3).id();
+    let x = scenario.add_creature(P1, "Blocker X", 0, 3).id();
+    let y = scenario.add_creature(P1, "Blocker Y", 0, 3).id();
+    let mut runner = scenario.build();
+    let index = damage_or_destroy_ability(&runner, source);
+
+    attack_and_block(&mut runner, &[source, other], &[(x, source), (y, other)]);
+    seed(&mut runner, P0, &[ManaType::Black]);
+    activate_with_sole_target(&mut runner, source, index, x);
+    assert_zone(&runner, &[source], Zone::Graveyard, "sacrificed as a cost");
+    drain_stack(&mut runner, "resolve the synthetic ability");
+
+    assert_zone(&runner, &[x], Zone::Graveyard, "destroyed");
+    assert_zone(&runner, &[y], Zone::Battlefield, "never targeted");
 }

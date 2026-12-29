@@ -2,15 +2,16 @@ use crate::parser::oracle_nom::error::OracleError;
 use crate::parser::oracle_nom::target::PlayerAnaphor;
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till, take_till1, take_until};
-use nom::character::complete::{anychar, multispace0};
+use nom::character::complete::{anychar, multispace0, one_of};
 use nom::combinator::{all_consuming, eof, map, not, opt, peek, recognize, rest, value, verify};
 use nom::multi::{many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::animation::{
-    animation_modifications_with_replacement, has_in_addition_to_other_colors,
-    has_in_addition_to_other_types, parse_animation_spec, split_in_addition_tail,
+    animation_modifications_with_replacement, core_type_from_animation_word,
+    has_in_addition_to_other_colors, has_in_addition_to_other_types, parse_animation_spec,
+    split_in_addition_tail,
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
@@ -19,7 +20,9 @@ use super::{
     SourceRefRebind,
 };
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
+use crate::parser::oracle_ir::context::{
+    bind_player_anaphor, DamageRecipientBinding, DeclaredSlotRegistry,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
@@ -264,7 +267,7 @@ pub(super) fn try_parse_subject_predicate_ast(
         return None;
     }
 
-    // CR 723.1 / CR 723.2: "you control [target] during [possessive] next turn /
+    // CR 724.1 / CR 724.2: "you control [target] during [possessive] next turn /
     // next combat phase" (Mindslaver / Secret of Bloodbending) is a
     // `ControlNextTurn` imperative, not a subject-predicate grant. The imperative
     // path owns the window axis; without this deferral the subject grammar
@@ -343,11 +346,12 @@ pub(super) fn try_parse_subject_predicate_ast(
     // CR 701.15a: "it's goaded [duration]" / "it is goaded [duration]" — copula +
     // past-participle state assignment. The contraction "it's" fuses subject +
     // copula and cannot be split by `find_predicate_start`, so intercept the
-    // pattern early and lower it to `Effect::Goad` with the pronoun-resolved
-    // target; the plural "they're goaded <duration>" lowers to the `Goaded`
-    // graft over the anaphor's population. Covers Jon Irenicus, Vislor
-    // Turlough, Dack Fayden, Helping Hand, and any future card that sets the
-    // goaded state via copula rather than the imperative "goad it".
+    // pattern early. With a stated duration, "it" naming the chain's object
+    // (Jon Irenicus) and the plural "they" (Dack Fayden, Helping Hand) lower to
+    // the `Goaded` graft over the anaphor; any other "it" lowers to
+    // `Effect::Goad` with the pronoun-resolved target (Vislor Turlough). Covers
+    // any future card that sets the goaded state via copula rather than the
+    // imperative "goad it".
     if let Some(clause) = try_parse_copula_goaded_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
@@ -376,7 +380,7 @@ pub(super) fn try_parse_subject_predicate_ast(
 
     // Runs before the continuous arm, which would otherwise take "your life total"
     // as a subject and harvest a later conjunct's keywords onto it.
-    if let Some(clause) = try_parse_life_lock_clause(text) {
+    if let Some(clause) = try_parse_life_lock_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
             clause,
@@ -846,8 +850,9 @@ fn try_parse_contracted_subject_additive_type_clause(
     // CR 205.1a: an explicit gendered contracted copula is a type-setting
     // instruction, not an additive animation shorthand. Preserve supertypes
     // such as Legendary, but replace the core card-type set ("She's a land" ->
-    // Land, not Creature Land). The context-sensitive `it's` branch keeps the
-    // established antecedent-bound animation semantics (Sauron, Dino Devotee).
+    // Land, not Creature Land). A written card type is already set by the
+    // animation builder; this loop also covers an inferred Creature, which the
+    // context-sensitive `it's` branch leaves additive (Sauron, Dino Devotee).
     // Explicit "in addition" returned above for every pronoun.
     if matches!(
         pronoun,
@@ -1993,12 +1998,17 @@ fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
 }
 
 /// CR 508.1d + CR 508.1h: "[creatures] can't attack [you] unless [player] pays
-/// {N} [for each of those creatures]" as a one-shot effect (Summon: Yojimbo
-/// chapters II/III). The static-side `parse_combat_tax_static` authority
-/// already lowers the UnlessPay payload; wrap it in `GrantStaticAbility` on
-/// `SelfRef` so `register_transient_effect` installs the tax on the resolving
-/// source for the effect's duration (mirrors quoted-static grant routing in
-/// `oracle_static/grammar.rs`).
+/// {N} [for each of those creatures]" as a resolving effect (Forbidding Spirit,
+/// Summon: Yojimbo, War Tax). The static-side `parse_combat_tax_static`
+/// authority lowers the UnlessPay payload; the controller of the resolving
+/// ability holds it. The surrounding "until your next turn" / "this turn"
+/// clause supplies the duration.
+///
+/// CR 611.2a: the effect lasts as long as the ability states. CR 611.2c, second
+/// sentence: it modifies the rules of the game, not the characteristics of
+/// objects, so it also applies to creatures that appear later. CR 113.7a: it
+/// exists independently of its source. CR 109.5: "you" stays the ability's
+/// controller.
 fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> {
     let static_def = parse_static_line(text)?;
     if !matches!(
@@ -2007,32 +2017,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     ) {
         return None;
     }
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
-                ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                },
-            ])],
-            duration: None,
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: None,
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(super::player_held_static_grant(static_def, None))
 }
 
 /// CR 509.1b + CR 611.2c: "<source> and up to N other target creature(s) can't
@@ -2187,6 +2172,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
             },
+            scope: EffectScope::Single,
         });
         *ctx = contextual;
         return Some(clause);
@@ -2211,6 +2197,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
             },
+            scope: EffectScope::Single,
         },
     )));
     *ctx = tentative;
@@ -5626,15 +5613,14 @@ fn declared_player_slot_indexes(ctx: &ParseContext) -> Vec<usize> {
         .collect()
 }
 
-/// CR 608.2c + CR 109.4: Share the existing bare-player pronoun grammar's
-/// supported scope bindings with possessive life-total subjects.
-///
-/// `None` when no relative-player scope is present or its binding is not
-/// handled here; callers retain their established fallback. `ScopedPlayer` is
-/// the each-player / iterated frame; its continuous-modification escape
-/// (`resolve_they_pronoun`'s object-set rule) remains owned by that caller.
-fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilter> {
-    match ctx.relative_player_scope.as_ref()? {
+/// CR 608.2c + CR 109.4: the single exhaustive mapper from a contextual
+/// `ControllerRef` to the player-scoped `TargetFilter` it names. Shared by the
+/// relative-player scope readers (`relative_player_scope_anaphor_filter`) and
+/// the possessive life-lock possessor resolver so every player anaphor maps
+/// identically. `None` when the ref has no player-filter form (fail closed); no
+/// wildcard arm over `ControllerRef`.
+fn controller_ref_player_filter(scope: &ControllerRef) -> Option<TargetFilter> {
+    match scope {
         // CR 506.2 + CR 508.5: an attack trigger's player is the DEFENDING player
         // — the player (or the attacked planeswalker's controller) the source is
         // attacking — not the attacking player carried by the attack event.
@@ -5658,16 +5644,30 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
         // refers to the chosen player — a player-only `Typed` filter carrying the
         // chosen scope (Gluntch's "choose a player. They put two +1/+1 counters …").
         scope @ ControllerRef::ChosenPlayer { .. } => chosen_player_anaphor_filter(Some(scope)),
+        // CR 608.2c + CR 115.1a: a chain-declared player target names its group.
+        ControllerRef::DeclaredPlayer { group } => {
+            Some(TargetFilter::DeclaredPlayer { group: *group })
+        }
         ControllerRef::You
         | ControllerRef::Opponent
         | ControllerRef::TargetOpponent
         | ControllerRef::EventTargetController
-        | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::EnchantedPlayer
         | ControllerRef::ActivePlayer
         | ControllerRef::SpecificPlayer { .. } => None,
     }
+}
+
+/// CR 608.2c + CR 109.4: Share the existing bare-player pronoun grammar's
+/// supported scope bindings with possessive life-total subjects.
+///
+/// `None` when no relative-player scope is present or its binding is not
+/// handled here; callers retain their established fallback. `ScopedPlayer` is
+/// the each-player / iterated frame; its continuous-modification escape
+/// (`resolve_they_pronoun`'s object-set rule) remains owned by that caller.
+fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilter> {
+    controller_ref_player_filter(ctx.relative_player_scope.as_ref()?)
 }
 
 /// CR 608.2c: True when the trigger subject names a player rather than an
@@ -5920,7 +5920,7 @@ pub(super) fn static_affected_for_application(application: &SubjectApplication) 
     }
 }
 
-/// CR 115.10a + CR 722.3a + CR 722.3b: the `(target, scope)` of "<subject>
+/// CR 115.10a + CR 723.3a + CR 723.3b: the `(target, scope)` of "<subject>
 /// becomes (un)prepared", read from the shape of the already-parsed subject.
 ///
 /// Like `BecomeSaddled`, the effect's `target` IS the selection slot, and a
@@ -6930,6 +6930,58 @@ fn build_pt_choice_clause(
     })
 }
 
+/// CR 205.1a + CR 612.1: True when the predicate states a type-set EXCLUSION
+/// (`"… instead of a <card type>"`) that `parse_continuous_modifications` does
+/// not perform.
+///
+/// CR 205.1a: "Some effects set an object's card type. In most such cases, the
+/// new card type(s) replaces any existing card types." The continuous-modification
+/// grammar emits `SetCardTypes` over only the types it RECOGNIZED in the
+/// predicate, so an explicitly excluded type survives the animation. Flanking
+/// Licid — "becomes a creature enchantment that reads \"Enchanted creature gains
+/// flanking\" INSTEAD OF A CREATURE" — lowered to
+/// `SetCardTypes{[Creature, Enchantment]}`, keeping the very type the clause
+/// excludes. Its `that reads "…"` half is a CR 612.1 text-changing effect — "some
+/// continuous effects change an object's text … such an effect is a
+/// text-changing effect" — and the engine has no `ContinuousModification` for
+/// one at all, so that half is unmodelled too. (CR 612.1 only DEFINES the
+/// category; it is cited here for the classification, not for any claim about
+/// what the replacement does.)
+///
+/// Consumed by exactly one caller: `build_continuous_clause` strips
+/// `RemoveSourceAbility` from such a clause.
+///
+/// Keyed on the grammatical exclusion — the `instead of a[n]` qualifier plus a
+/// `CoreType` word recognized by the shared animation type vocabulary — never on
+/// any card's sentence. One corpus card reaches it today (Flanking Licid).
+///
+/// # Death condition
+///
+/// This helper and the strip it feeds must be DELETED with the gap they
+/// proxy. `flanking_licid_type_exclusion_gap_tripwire`
+/// (`oracle_effect/tests.rs`) asserts the GAP itself — that the lowering still
+/// keeps the excluded type — so it FAILS the moment the
+/// `becomes <type> … instead of a <type>` lowering lands. That failure is the
+/// signal to remove both, and is why this guard cannot outlive its gap
+/// silently.
+fn predicate_states_unmodeled_type_exclusion(predicate: &str) -> bool {
+    let lower = predicate.to_ascii_lowercase();
+    nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
+        value(
+            (),
+            preceded(
+                (tag("instead of a"), opt(tag("n")), tag(" ")),
+                verify(
+                    alt((take_till1(|c: char| !c.is_ascii_alphabetic()), rest)),
+                    |word: &str| core_type_from_animation_word(word).is_some(),
+                ),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
+}
+
 /// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
 /// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
 /// filter.
@@ -6989,9 +7041,10 @@ fn build_recipient_qualified_grant_clause(
 }
 
 /// Continuous-clause builder. Unstated durations default to Permanent for
-/// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
-/// clauses that set characteristics (`modifications_set_characteristics`), and
-/// pure `GrantTrigger` grants (CR 611.2a).
+/// Suspend grants, "loses this ability" on the source itself (CR 113.10),
+/// in-addition-to-types grants, Licid attachable subtypes, clauses that set
+/// characteristics (`modifications_set_characteristics`), and grants made up of
+/// quoted triggers and quoted statics another object gains (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -7123,7 +7176,11 @@ fn build_continuous_clause(
         });
     }
 
-    let modifications = parse_continuous_modifications(predicate_text);
+    let mut modifications = parse_continuous_modifications(predicate_text);
+    // A clause whose CR 205.1a type exclusion is not modelled gets no ability removal.
+    if predicate_states_unmodeled_type_exclusion(predicate_text) {
+        modifications.retain(|m| !matches!(m, ContinuousModification::RemoveSourceAbility { .. }));
+    }
     if modifications.is_empty() {
         return None;
     }
@@ -7145,6 +7202,38 @@ fn build_continuous_clause(
             keyword: crate::types::keywords::Keyword::Suspend { .. },
         }]
     ) {
+        Some(Duration::Permanent)
+    } else {
+        duration
+    };
+
+    // CR 113.10 + CR 611.2a: "<object> loses this ability" states no duration,
+    // and a continuous effect with no stated duration lasts until the end of
+    // the game. Left at `None` it would flip to `UntilEndOfTurn` in
+    // `effect.rs::resolve` and the removed ability would come back at cleanup —
+    // Great Fang Chroniclers' activated ability would be reusable next turn,
+    // and a Licid would regain the ability it is printed to lose while still an
+    // Aura. Only fires when NO duration was parsed, so an explicit turn-scoped
+    // loss would keep its stated duration. Mirrors the Suspend precedent above
+    // and the `build_become_clause` (CR 611.2a) default-permanent rule rather
+    // than flipping the global `effect.rs` fallback.
+    //
+    // Gated on the affected set being the SOURCE ITSELF, exactly like the
+    // animate-then-attach rule below: `RemoveSourceAbility`'s index is the
+    // source's printed slot (CR 602.1), so `layers.rs` refuses to apply it to
+    // any other object. A clause that names some other affected set
+    // ("enchanted creature loses this ability") therefore removes nothing, and
+    // promoting the rest of its grant to `Permanent` on the strength of a
+    // removal that never happens would be wrong. No corpus card has that shape.
+    let duration = if duration.is_none()
+        && matches!(
+            static_affected_for_application(&application),
+            TargetFilter::SelfRef
+        )
+        && modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+    {
         Some(Duration::Permanent)
     } else {
         duration
@@ -7200,7 +7289,7 @@ fn build_continuous_clause(
     // CR 611.2a: a pure quoted-trigger grant stating no duration ("it gains
     // 'When this creature enters, ...'" — Bloodrage Alpha's boon body) lasts
     // until end of game. Mirrors the GrantReplacement promotion's mixed-def
-    // line in `effect.rs`: any non-trigger modification keeps the parsed
+    // line in `effect.rs`: any other modification keeps the parsed
     // duration. The `stated_clause_duration` guard keeps single-clause leading
     // durations load-bearing — they still overwrite via `with_clause_duration`,
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
@@ -7210,15 +7299,25 @@ fn build_continuous_clause(
     // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
     // whole, under the same guards: its conjuncts share one sentence and one
     // (absent) duration.
+    //
+    // CR 611.2a covers a quoted static another object gains too (Jon Irenicus). "It has ..."
+    // on a created token is the token's own text (CR 111.3), so only "gain" qualifies.
+    // A self-grant keeps its unset duration: the Saga pass reads it
+    // (`oracle_saga.rs::promote_duration_free_grants`).
+    let is_gained_by_another = !matches!(affected, TargetFilter::SelfRef)
+        && tag::<_, _, OracleError<'_>>("gain ")
+            .parse(normalized.as_str())
+            .is_ok();
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
         && (modifications_set_characteristics(&modifications)
             || (!modifications.is_empty()
-                && modifications
-                    .iter()
-                    .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))))
-    {
+                && modifications.iter().all(|m| {
+                    matches!(m, ContinuousModification::GrantTrigger { .. })
+                        || (is_gained_by_another
+                            && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
+                }))) {
         Some(Duration::Permanent)
     } else {
         duration
@@ -7522,7 +7621,7 @@ fn try_parse_become_basic_land_type_modifications(
     })
 }
 
-/// CR 725.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
+/// CR 726.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
 /// monarch" onto [`Effect::BecomeMonarch`]'s `target` axis.
 ///
 /// - a TARGETED PLAYER subject keeps its own parsed filter (CR 115.1) — that is
@@ -7534,7 +7633,7 @@ fn try_parse_become_basic_land_type_modifications(
 ///   already-shipping "you become the monarch" card, so a stricter
 ///   `affected == Controller` test would regress them for no gain. `Controller`
 ///   is a context ref, so it surfaces no target slot.
-/// - a targeted NON-player subject has no reading at all under CR 725.3 (only a
+/// - a targeted NON-player subject has no reading at all under CR 726.3 (only a
 ///   player can hold the designation), so it declines and the caller emits an
 ///   honest gap
 fn monarch_subject_target(application: &SubjectApplication) -> Option<TargetFilter> {
@@ -7551,7 +7650,7 @@ fn build_become_clause(
 ) -> Option<ParsedEffectClause> {
     let normalized = deconjugate_verb(predicate);
     let (predicate, stated_duration) = super::strip_trailing_duration(&normalized);
-    // CR 725.1: "become the monarch" sets the monarch designation, not an animation.
+    // CR 726.1: "become the monarch" sets the monarch designation, not an animation.
     let predicate_lower = predicate.to_lowercase();
     let (become_rest, _) = tag::<_, _, OracleError<'_>>("become ")
         .parse(predicate_lower.as_str())
@@ -7559,7 +7658,7 @@ fn build_become_clause(
     let consumed = predicate_lower.len() - become_rest.len();
     let become_text = predicate[consumed..].trim();
     if become_text.eq_ignore_ascii_case("the monarch") {
-        // CR 725.1 + CR 109.5: the designation's SUBJECT is the parsed subject
+        // CR 726.1 + CR 109.5: the designation's SUBJECT is the parsed subject
         // phrase, not the ability's controller. Dropping it made every
         // "target opponent becomes the monarch" card (M'Baku, Jabari Chieftain;
         // Garland, Royal Kidnapper; Jared Carthalion, True Heir) crown its own
@@ -7586,7 +7685,7 @@ fn build_become_clause(
         return Some(clause);
     }
 
-    // CR 731.1: "it becomes night" / "it becomes day" — set game day/night designation.
+    // CR 732.1: "it becomes night" / "it becomes day" — set game day/night designation.
     // Must intercept before parse_animation_spec which produces AddSubtype("Night"/"Day").
     if let Some(clause) = try_parse_set_day_night(become_text) {
         return Some(clause);
@@ -7737,7 +7836,7 @@ fn build_become_clause(
         });
     }
 
-    // CR 722.3a + CR 722.3b: Prepare — "becomes prepared" / "becomes
+    // CR 723.3a + CR 723.3b: Prepare — "becomes prepared" / "becomes
     // unprepared" gives or removes the prepared designation. Must
     // intercept before parse_animation_spec which would try to classify
     // "prepared" / "unprepared" as a subtype. `all_consuming` enforces that
@@ -7758,7 +7857,7 @@ fn build_become_clause(
     )))
     .parse(become_lower.as_str())
     {
-        // CR 722.3a + CR 722.3b: Resolve the prepare/unprepare target and its
+        // CR 723.3a + CR 723.3b: Resolve the prepare/unprepare target and its
         // scope from the subject (`prepared_designation_subject`). Like
         // `BecomeSaddled` below, a declared target keeps its typed filter as
         // the selection slot; an anaphor, self reference, or untargeted
@@ -8334,7 +8433,7 @@ fn try_parse_set_life_total(
     })
 }
 
-/// CR 731.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
+/// CR 732.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
 /// Accepts a trailing "as ~ enters" timing qualifier and ignores it.
 fn try_parse_set_day_night(become_text: &str) -> Option<ParsedEffectClause> {
     let lower = become_text.to_lowercase();
@@ -8630,41 +8729,237 @@ fn try_parse_become_choice(
     )
 }
 
-/// CR 119.7 + CR 119.8: "[possessor] life total(s) can't change" — bidirectional
-/// life-lock for the named player (Teferi's Protection: "your life total can't
-/// change"). The subject is a possessive noun phrase rather than a player subject.
-fn try_parse_life_lock_clause(text: &str) -> Option<ParsedEffectClause> {
-    let lower = text.to_lowercase();
-    let (_, (possessor, _, _)) = (
-        take_until::<_, _, OracleError<'_>>(" life total"),
-        alt((tag(" life totals"), tag(" life total"))),
-        alt((tag(" can't change"), tag(" cannot change"))),
-    )
-        .parse(lower.as_str())
-        .ok()?;
-    let scope_filter = life_lock_scope_from_possessor(possessor.trim());
-    Some(build_life_lock_clause(scope_filter))
+/// CR 608.2c: the typed possessor of a "[possessor] life total(s) can't/cannot
+/// change" clause, AS WRITTEN. A syntax type only: the resolver binds it to a
+/// player scope from the parse context (or the legacy class scope).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifeLockPossessor {
+    Your,
+    Their,
+    ThatPlayer,
+    ThatOpponent,
+    TargetPlayer,
+    TargetOpponent,
+    AnOpponent,
+    EachOpponent,
+    Opponent,
+    YourOpponent,
+    EachPlayer,
+    YourOpponents,
+    Opponents,
+    Players,
 }
 
-/// CR 119.7 + CR 119.8: Map the possessive subject of a "life total can't change"
-/// clause to the player-scope filter for the resulting CantGainLife/CantLoseLife
-/// statics. Recognizes opponent possessives ("an opponent's", "your opponents'",
-/// "each opponent's"), the self possessive ("your"), and falls back to all
-/// players for plural-player possessives ("players'", "each player's").
-///
-/// Opponent forms are checked first so "your opponents'" is not misclassified as
-/// "your" (self-scope).
-fn life_lock_scope_from_possessor(possessor_lower: &str) -> TargetFilter {
-    if nom_primitives::scan_contains(possessor_lower, "opponent's")
-        || nom_primitives::scan_contains(possessor_lower, "opponents'")
-    {
-        return TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+/// CR 608.2c: possessive life-lock subject grammar. Marked stems (`'s`/`’s`
+/// singular, `'`/`’` plural) run longest-first so a longer possessive subject
+/// is never short-matched by a prefix arm (`your opponents'` before `your
+/// opponent's` before unmarked `your`; `opponents'` before `opponent's`) —
+/// nom's `alt` does not re-enter once the outer `terminated` commits on a
+/// prefix match. Bare-apostrophe arms use the strict plural view and can never
+/// match `'s`/`’s`.
+fn parse_life_lock_possessor(input: &str) -> OracleResult<'_, LifeLockPossessor> {
+    use LifeLockPossessor::*;
+    alt((
+        value(
+            YourOpponents,
+            terminated(
+                tag::<_, _, OracleError<'_>>("your opponents"),
+                nom_primitives::parse_plural_possessive_mark,
+            ),
+        ),
+        value(
+            YourOpponent,
+            terminated(
+                tag("your opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            ThatPlayer,
+            terminated(
+                tag("that player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            ThatOpponent,
+            terminated(
+                tag("that opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            TargetPlayer,
+            terminated(
+                tag("target player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            TargetOpponent,
+            terminated(
+                tag("target opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            EachOpponent,
+            terminated(
+                tag("each opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            EachPlayer,
+            terminated(
+                tag("each player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            AnOpponent,
+            terminated(
+                tag("an opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            Opponents,
+            terminated(
+                tag("opponents"),
+                nom_primitives::parse_plural_possessive_mark,
+            ),
+        ),
+        value(
+            Opponent,
+            terminated(
+                tag("opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            Players,
+            terminated(tag("players"), nom_primitives::parse_plural_possessive_mark),
+        ),
+        value(Your, tag("your")),
+        value(Their, tag("their")),
+    ))
+    .parse(input)
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: the single life-lock clause head
+/// recognizer shared by `starts_life_lock_clause` (splitter boundary) and
+/// `try_parse_life_lock_clause` (whole-clause parse). Consumes through
+/// `can't/cannot change` and peeks a clause boundary (`eof` or `.;,`) without
+/// consuming the punctuation.
+fn parse_life_lock_clause_head(input: &str) -> OracleResult<'_, LifeLockPossessor> {
+    terminated(
+        parse_life_lock_possessor,
+        (
+            tag(" life total"),
+            opt(tag("s")),
+            tag(" "),
+            alt((
+                tag::<_, _, OracleError<'_>>("can't change"),
+                tag("cannot change"),
+            )),
+            peek(alt((value((), eof), value((), one_of(".;,"))))),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: true when already-lowercase `input` opens
+/// with a complete "<possessor> life total(s) can't/cannot change" clause head.
+/// Backed by the same combinator as `try_parse_life_lock_clause` so the
+/// bare-`and` splitter and the clause parser cannot drift.
+pub(super) fn starts_life_lock_clause(input: &str) -> bool {
+    parse_life_lock_clause_head(input).is_ok()
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: True when `text` is exactly one complete
+/// "<possessor> life total(s) can't/cannot change" clause (optional trailing
+/// `.`). Backed by the same all-consuming parser as the clause path so a
+/// leading-duration body whose head is a complete life lock can be split
+/// without weakening the direct clause rejection of trailing instructions.
+pub(super) fn is_complete_life_lock_clause(text: &str, ctx: &ParseContext) -> bool {
+    try_parse_life_lock_clause(text, ctx).is_some()
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: "[possessor] life total(s) can't change" —
+/// bidirectional life-lock for the named player (Teferi's Protection: "your
+/// life total can't change"). The whole clause must be consumed (optional
+/// trailing `.`), so trailing instructions or tokens are never swallowed into
+/// the lock. An anaphoric possessor with no antecedent fails closed (CR 608.2c).
+fn try_parse_life_lock_clause(text: &str, ctx: &ParseContext) -> Option<ParsedEffectClause> {
+    let lower = text.to_lowercase();
+    let (_, possessor) = all_consuming(terminated(parse_life_lock_clause_head, opt(tag("."))))
+        .parse(lower.as_str())
+        .ok()?;
+    let (scope_filter, target) = resolve_life_lock_possessor(possessor, ctx)?;
+    Some(build_life_lock_clause(scope_filter, target))
+}
+
+/// CR 608.2c: bind a parsed life-lock possessor to the `TargetFilter` on its
+/// statics and the optional effect target. CR 115.1 + CR 115.1a:
+/// `target player's` / `target opponent's` announce a player target and affect
+/// the parent target; the other possessors are class-wide or resolve through
+/// the declared/relative antecedent. Exhaustive over `LifeLockPossessor`;
+/// `None` means fail closed (an anaphor with no antecedent, or a controller ref
+/// with no player filter).
+fn resolve_life_lock_possessor(
+    possessor: LifeLockPossessor,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, Option<TargetFilter>)> {
+    match possessor {
+        // CR 109.5: "your" names the resolving player.
+        LifeLockPossessor::Your => Some((
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+            None,
+        )),
+        // CR 608.2c: third-person possessors read the declared/relative
+        // antecedent through the shared player-anaphor binder; no antecedent
+        // fails closed instead of falling back to an all-player lock.
+        LifeLockPossessor::Their => {
+            let controller = bind_player_anaphor(PlayerAnaphor::They, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        LifeLockPossessor::ThatPlayer => {
+            let controller =
+                bind_player_anaphor(PlayerAnaphor::ThatPlayer, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        LifeLockPossessor::ThatOpponent => {
+            let controller =
+                bind_player_anaphor(PlayerAnaphor::ThatOpponent, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        // CR 115.1 + CR 115.1a: "target player's"/"target opponent's" announce
+        // a player target; the life-lock statics affect that parent target.
+        LifeLockPossessor::TargetPlayer => {
+            Some((TargetFilter::ParentTarget, Some(TargetFilter::Player)))
+        }
+        LifeLockPossessor::TargetOpponent => Some((
+            TargetFilter::ParentTarget,
+            Some(TargetFilter::Typed(
+                TypedFilter::default().controller(ControllerRef::Opponent),
+            )),
+        )),
+        // CR 102.2 + CR 102.3: class-wide opponent possessors lock every opponent.
+        LifeLockPossessor::AnOpponent
+        | LifeLockPossessor::EachOpponent
+        | LifeLockPossessor::Opponent
+        | LifeLockPossessor::YourOpponent
+        | LifeLockPossessor::YourOpponents
+        | LifeLockPossessor::Opponents => Some((
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            None,
+        )),
+        // CR 102.1: class-wide player possessors lock every player.
+        LifeLockPossessor::EachPlayer | LifeLockPossessor::Players => {
+            Some((TargetFilter::Typed(TypedFilter::default()), None))
+        }
     }
-    if nom_primitives::scan_contains(possessor_lower, "your") {
-        return TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
-    }
-    // "Players'" / "each player's" / unrecognized → all players.
-    TargetFilter::Typed(TypedFilter::default())
 }
 
 /// CR 119.7 + CR 119.8: Build a `GenericEffect` carrying both `CantGainLife`
@@ -8673,7 +8968,15 @@ fn life_lock_scope_from_possessor(possessor_lower: &str) -> TargetFilter {
 /// in `build_restriction_clause` so duration-scoped life-lock propagates
 /// through transient continuous effects (essential for Teferi's Protection,
 /// which is an instant rather than a permanent).
-fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
+///
+/// CR 611.2a: `duration: None` on both the clause and the `GenericEffect` is
+/// deliberate — the sentence/leading duration is stamped by the enclosing chain
+/// / assembly path. CR 115.1 + CR 115.1a: `target` is `Some(..)` only for the
+/// targeted possessive forms (`target player's` / `target opponent's`).
+fn build_life_lock_clause(
+    scope_filter: TargetFilter,
+    target: Option<TargetFilter>,
+) -> ParsedEffectClause {
     let make_static = |mode: StaticMode| -> StaticDefinition {
         StaticDefinition::new(mode.clone())
             .affected(scope_filter.clone())
@@ -8691,13 +8994,13 @@ fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
                 make_static(StaticMode::CantGainLife),
                 make_static(StaticMode::CantLoseLife),
             ],
-            // Duration left unset — the parent chain parser injects the shared
+            // CR 611.2a: left unset — the parent chain parser injects the shared
             // "Until your next turn" duration when the clause appears under a
             // leading "Until X, A, B, and C." sentence. Permanents (Platinum
             // Emperion-style) take the bare-static path in `oracle_static.rs`
             // instead and don't reach this function.
             duration: None,
-            target: None,
+            target,
             end_cost: None,
         },
         distribute: None,
@@ -9078,16 +9381,8 @@ fn build_restriction_clause(
     // out as per-player TCEs.  Controller-scoped subjects ("you") already
     // produce `TargetFilter::Controller`, which the resolver routes to
     // `SpecificPlayer { id: controller }` without further intervention.
-    let all_modes_are_player_scoped = !modes.is_empty()
-        && modes.iter().all(|m| {
-            matches!(
-                m,
-                StaticMode::CantGainLife
-                    | StaticMode::CantLoseLife
-                    | StaticMode::CantLoseTheGame
-                    | StaticMode::CantWinTheGame
-            ) || matches!(m, StaticMode::Other(name) if name == "CantPlayLand")
-        });
+    let all_modes_are_player_scoped =
+        !modes.is_empty() && modes.iter().all(StaticMode::is_player_restriction);
     let affected = if all_modes_are_player_scoped {
         match &affected {
             TargetFilter::Typed(t) if t.type_filters.is_empty() && t.controller.is_none() => {
@@ -9778,6 +10073,21 @@ fn goaded_designation_installer(affected: TargetFilter) -> StaticDefinition {
         .description("goaded".to_string())
 }
 
+/// CR 701.15a + CR 611.2a: a goad with a stated duration lasts that long, not until the
+/// goader's next turn, so it is installed as the designation instead of `Effect::Goad`.
+fn goaded_for_stated_duration(
+    affected: TargetFilter,
+    duration: Duration,
+) -> (Effect, Option<Duration>) {
+    let effect = Effect::GenericEffect {
+        static_abilities: vec![goaded_designation_installer(affected)],
+        duration: Some(duration.clone()),
+        target: None,
+        end_cost: None,
+    };
+    (effect, Some(duration))
+}
+
 /// The negation that opens a restriction predicate ("can't" / "cannot").
 fn restriction_negation(input: &str) -> OracleResult<'_, &str> {
     alt((tag("can't "), tag("cannot "))).parse(input)
@@ -9812,7 +10122,9 @@ fn parse_restriction_predicate_list(input: &str) -> OracleResult<'_, Vec<&str>> 
 /// state-setting clauses. The contraction "it's" fuses the subject pronoun with
 /// the copula "is", so `find_predicate_start` cannot split subject from predicate.
 /// This helper catches the pattern early and lowers it to `Effect::Goad` with the
-/// pronoun-resolved target and an optional trailing duration.
+/// pronoun-resolved target and an optional trailing duration. When "it" is the
+/// chain's object (`ParentTarget`) and a duration is stated, it lowers to the
+/// `Goaded` graft for that duration instead.
 ///
 /// The plural copula ("they're goaded <duration>" / "they are goaded
 /// <duration>") is the same state assignment over every member of the anaphor's
@@ -9880,18 +10192,26 @@ fn try_parse_copula_goaded_clause(
         }
         Some(d)
     };
+    // The clause shell usually peels the stated duration into the context first.
+    let stated_duration = inline_duration
+        .clone()
+        .or_else(|| ctx.stated_clause_duration.clone());
     let (effect, duration) = match number {
-        AnaphorNumber::Singular => (
-            Effect::Goad {
-                target: resolve_it_pronoun(ctx),
-            },
-            inline_duration,
-        ),
+        AnaphorNumber::Singular => {
+            let target = resolve_it_pronoun(ctx);
+            match stated_duration {
+                // CR 608.2c: like the plural arm, only the chain's object anaphor.
+                Some(duration) if matches!(target, TargetFilter::ParentTarget) => {
+                    goaded_for_stated_duration(target, duration)
+                }
+                Some(_) | None => (Effect::Goad { target }, inline_duration),
+            }
+        }
         AnaphorNumber::Plural => {
             // CR 701.15a: a plural copula with no stated duration has no printed
             // card; decline (honest red) rather than guess the default-duration
             // lowering.
-            let duration = inline_duration.or_else(|| ctx.stated_clause_duration.clone())?;
+            let duration = stated_duration?;
             let application =
                 parse_subject_application_for("they", ctx, AnaphorConsumer::AffectedObject)?;
             let affected = static_affected_for_application(&application);
@@ -9905,15 +10225,7 @@ fn try_parse_copula_goaded_clause(
             // population, goaded by the ability's controller, for the stated
             // duration (CR 101.1: the card's duration overrides the CR 701.15a
             // default).
-            (
-                Effect::GenericEffect {
-                    static_abilities: vec![goaded_designation_installer(affected)],
-                    duration: Some(duration.clone()),
-                    target: None,
-                    end_cost: None,
-                },
-                Some(duration),
-            )
+            goaded_for_stated_duration(affected, duration)
         }
     };
     Some(ParsedEffectClause {
@@ -10822,7 +11134,7 @@ pub(crate) const PREDICATE_VERBS: &[&str] = &[
     "search",
     "shuffle",
     "surveil",
-    // CR 726.1: "take the initiative" / CR 500.7: "take an extra turn" — the
+    // CR 727.1: "take the initiative" / CR 500.7: "take an extra turn" — the
     // subject layer must recognize "take" so subject-prefixed forms ("you take
     // the initiative", "they take an extra turn") split correctly; the bare
     // imperative is already handled by first-word dispatch in imperative.rs.
@@ -11382,7 +11694,8 @@ mod tests {
             Effect::PhaseOut {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget]
-                }
+                },
+                scope: EffectScope::Single,
             }
         );
         assert!(child.multi_target.is_none() && child.sub_ability.is_none());
@@ -11436,6 +11749,7 @@ mod tests {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
                 },
+                scope: EffectScope::Single,
             },
             "declining the declared-target route must retain both contextual subjects"
         );
@@ -13259,7 +13573,7 @@ mod tests {
         }
     }
 
-    /// CR 726.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
+    /// CR 727.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
     /// "you" subject must split off so the predicate "take the initiative"
     /// reaches the imperative dispatcher — this requires "take" in
     /// PREDICATE_VERBS. Without it, the whole clause falls to Unimplemented.
@@ -13629,11 +13943,12 @@ mod tests {
         else {
             panic!("expected GenericEffect combat tax grant");
         };
-        assert_eq!(target, Some(TargetFilter::SelfRef));
+        assert_eq!(target, None);
         assert_eq!(static_abilities.len(), 1);
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
         let mods = &static_abilities[0].modifications;
         let ContinuousModification::GrantStaticAbility { definition } = &mods[0] else {
-            panic!("combat tax effect must grant static onto source");
+            panic!("combat tax effect must grant a static ability to the player");
         };
         assert!(matches!(definition.mode, StaticMode::CantAttack));
         assert!(matches!(
@@ -15966,7 +16281,8 @@ mod tests {
 
     #[test]
     fn copula_goaded_permanent_duration() {
-        // Jon Irenicus: "it's goaded for the rest of the game"
+        // "It" is the source here (no chain object in context), so the clause
+        // keeps `Effect::Goad` and carries the stated duration.
         let mut ctx = ParseContext::default();
         let clause =
             try_parse_copula_goaded_clause("it's goaded for the rest of the game", &mut ctx)
@@ -16037,9 +16353,9 @@ mod tests {
         assert!(try_parse_copula_goaded_clause("it's goaded and draws a card", &mut ctx).is_none());
     }
 
-    /// The `Goaded` graft over the anaphor's population with `duration`, the
-    /// shape the plural copula lowers to.
-    fn assert_plural_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
+    /// The `Goaded` graft over the chain's object anaphor with `duration`: the
+    /// shape of the plural copula, and of the singular one with a stated duration.
+    fn assert_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
         match &clause.effect {
             Effect::GenericEffect {
                 static_abilities,
@@ -16076,7 +16392,7 @@ mod tests {
             let mut ctx = ParseContext::default();
             let clause = try_parse_copula_goaded_clause(text, &mut ctx)
                 .unwrap_or_else(|| panic!("{text} should parse"));
-            assert_plural_goad_graft(&clause, Duration::Permanent);
+            assert_goad_graft(&clause, Duration::Permanent);
         }
     }
 
@@ -16090,7 +16406,23 @@ mod tests {
         };
         let clause =
             try_parse_copula_goaded_clause("they're goaded", &mut ctx).expect("should parse");
-        assert_plural_goad_graft(&clause, Duration::Permanent);
+        assert_goad_graft(&clause, Duration::Permanent);
+    }
+
+    /// CR 611.2a: "it" naming the chain's object is goaded for the stated duration, not until
+    /// the goader's next turn (Jon Irenicus). `parse_effect_clause` runs the clause shell, which
+    /// peels the duration first, as on the card.
+    #[test]
+    fn copula_goaded_singular_keeps_the_stated_duration_of_the_chain_object() {
+        let mut ctx = ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            ..Default::default()
+        };
+        let clause = crate::parser::oracle_effect::parse_effect_clause(
+            "It's goaded for the rest of the game",
+            &mut ctx,
+        );
+        assert_goad_graft(&clause, Duration::Permanent);
     }
 
     /// A3.1-u: CR 701.15a — a plural copula with no stated duration, a
@@ -16281,9 +16613,9 @@ mod tests {
         }
     }
 
-    /// The singular copula without a restriction tail keeps its lowering
-    /// (asserted unchanged, not asserted correct at runtime: the resolver
-    /// ignores the stated duration, a pre-existing defect).
+    /// The singular copula without a restriction tail keeps its lowering when
+    /// "it" is the source (asserted unchanged, not asserted correct at runtime:
+    /// the resolver ignores the stated duration, a pre-existing defect).
     #[test]
     fn copula_goaded_singular_without_a_restriction_tail_keeps_its_lowering() {
         let mut ctx = ParseContext::default();
@@ -16300,6 +16632,161 @@ mod tests {
                 .expect("parses");
         assert!(matches!(clause.effect, Effect::Goad { .. }));
         assert_eq!(clause.duration, Some(Duration::Permanent));
+    }
+
+    /// CR 608.2c + CR 611.2a: every rider of Jon Irenicus's first ability acts on the creature
+    /// given away. The goad's stated duration and the quoted ability's unstated one both last
+    /// until the end of the game.
+    #[test]
+    fn jon_irenicus_riders_act_on_the_creature_given_away() {
+        use crate::types::ability::EffectKind;
+
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
+        );
+        let chain = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .map(chain_nodes)
+            .expect("the end-step trigger has a chain");
+        let (gift, riders) = chain.split_first().expect("the chain has a head");
+        assert!(
+            matches!(
+                &*gift.effect,
+                Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                }
+            ),
+            "{gift:#?}"
+        );
+
+        // Kind, the object acted on, and the duration the resolver reads.
+        let riders: Vec<_> = riders
+            .iter()
+            .map(|node| {
+                let (object, duration) = match &*node.effect {
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration,
+                        ..
+                    } => (static_abilities[0].affected.as_ref(), duration.as_ref()),
+                    effect => (effect.target_filter(), None),
+                };
+                (
+                    EffectKind::from(&*node.effect),
+                    object,
+                    node.duration.as_ref().or(duration),
+                )
+            })
+            .collect();
+        let given_away = Some(&TargetFilter::ParentTarget);
+        assert_eq!(
+            riders,
+            vec![
+                (EffectKind::PutCounter, given_away, None),
+                (EffectKind::Tap, given_away, None),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+            ]
+        );
+    }
+
+    /// CR 611.2a: a quoted static ability another object gains lasts as long as the card states,
+    /// and until the end of the game when it states nothing.
+    #[test]
+    fn gained_quoted_static_lasts_as_long_as_the_card_states() {
+        // The duration the resolver reads for each grant of a quoted static in the card's parse.
+        let durations =
+            |oracle: &str, name: &str, keywords: &[&str], types: &[&str], subtypes: &[&str]| {
+                let strings =
+                    |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                let parsed = crate::parser::oracle::parse_oracle_text(
+                    oracle,
+                    name,
+                    &strings(keywords),
+                    &strings(types),
+                    &strings(subtypes),
+                );
+                parsed
+                    .abilities
+                    .iter()
+                    .chain(
+                        parsed
+                            .triggers
+                            .iter()
+                            .filter_map(|trigger| trigger.execute.as_deref()),
+                    )
+                    .flat_map(chain_nodes)
+                    .filter_map(|node| match &*node.effect {
+                        Effect::GenericEffect {
+                            static_abilities,
+                            duration,
+                            ..
+                        } if static_abilities
+                            .iter()
+                            .flat_map(|def| &def.modifications)
+                            .any(|m| {
+                                matches!(m, ContinuousModification::GrantStaticAbility { .. })
+                            }) =>
+                        {
+                            Some(node.duration.clone().or(duration.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        let stilt_man = durations(
+            "Reach\nWhenever one or more Villains you control deal combat damage to a player, gain control of target noncreature, nonland permanent that player controls until the end of your next turn. It gains \"This permanent can't be sacrificed\" until the end of your next turn.",
+            "Stilt-Man, Towering Terror",
+            &["Reach"],
+            &["Legendary", "Creature"],
+            &["Human", "Rogue", "Villain"],
+        );
+        assert_eq!(
+            stilt_man,
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: crate::types::ability::PlayerScope::Controller,
+            })]
+        );
+
+        let the_book = durations(
+            "At the beginning of your end step, if you gained 3 or more life this turn, create a 3/3 white Angel creature token with flying.\n{W}{W}{W}, {T}, Exile The Book of Exalted Deeds: Put an enlightened counter on target Angel. It gains \"You can't lose the game and your opponents can't win the game.\" Activate only as a sorcery.",
+            "The Book of Exalted Deeds",
+            &[],
+            &["Legendary", "Artifact"],
+            &["Book"],
+        );
+        let carnage = durations(
+            "Trample\nWhen Carnage enters, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains \"This creature attacks each combat if able\" and \"When this creature deals combat damage to a player, sacrifice it.\"\nMayhem {B}{R}",
+            "Carnage, Crimson Chaos",
+            &["Mayhem", "Trample"],
+            &["Legendary", "Creature"],
+            &["Symbiote", "Villain"],
+        );
+        let until_the_game_ends = vec![Some(Duration::Permanent)];
+        assert_eq!(
+            [("The Book", the_book), ("Carnage", carnage)],
+            [
+                ("The Book", until_the_game_ends.clone()),
+                ("Carnage", until_the_game_ends),
+            ]
+        );
     }
 
     // CR 509.1h: "Target unblocked attacking creature becomes blocked." parses to
@@ -17866,12 +18353,33 @@ mod entry_onset_tests {
     /// CR 701.15b: goaded is a designation, not a characteristic.
     #[test]
     fn goaded_copula_stays_when_followed() {
-        let found = onsets(
-            "Put two +1/+1 counters on target creature. It's goaded for the rest of the game.",
-            AbilityKind::Spell,
-            |e| matches!(e, Effect::Goad { .. }),
+        use crate::parser::oracle::parse_oracle_text;
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let jon = parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
         );
-        assert_eq!(found, vec![WhenFollowed]);
+        let execute = jon
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the end-step trigger's execute chain");
+        // Reach guard: only the goaded copula installs the designation on the creature given
+        // away (`ParentTarget`).
+        let found = become_nodes(execute, &TargetFilter::ParentTarget, |m| {
+            matches!(
+                m,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded
+                }
+            )
+        });
+        assert_eq!(found.len(), 1, "goaded node: {execute:#?}");
+        assert_eq!(found[0].entry_onset, WhenFollowed);
     }
 
     /// CR 608.2c: the damage compound splitter rebuilds the "and" conjunct as a chained
@@ -18318,5 +18826,390 @@ mod entry_onset_tests {
                 .collect();
             assert_stamps_admit(name, &roots);
         }
+    }
+
+    fn life_lock_affected(clause: &ParsedEffectClause) -> Vec<Option<TargetFilter>> {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &clause.effect
+        else {
+            panic!("expected life-lock GenericEffect, got {:?}", clause.effect);
+        };
+        assert_eq!(static_abilities.len(), 2, "{static_abilities:#?}");
+        assert!(
+            static_abilities
+                .iter()
+                .any(|static_def| static_def.mode == StaticMode::CantGainLife),
+            "{static_abilities:#?}"
+        );
+        assert!(
+            static_abilities
+                .iter()
+                .any(|static_def| static_def.mode == StaticMode::CantLoseLife),
+            "{static_abilities:#?}"
+        );
+        static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect()
+    }
+
+    fn declared_life_lock_ctx(group: crate::types::ability::ChosenGroupId) -> ParseContext {
+        ParseContext {
+            declared_player_scope: Some(ControllerRef::DeclaredPlayer { group }),
+            prior_player_declaration: true,
+            ..ParseContext::default()
+        }
+    }
+
+    #[test]
+    fn life_lock_clause_head_accepts_every_typed_possessor() {
+        let forms: [(&str, &str, LifeLockPossessor); 26] = [
+            ("your", "", LifeLockPossessor::Your),
+            ("their", "", LifeLockPossessor::Their),
+            ("that player", "'s", LifeLockPossessor::ThatPlayer),
+            ("that player", "\u{2019}s", LifeLockPossessor::ThatPlayer),
+            ("that opponent", "'s", LifeLockPossessor::ThatOpponent),
+            (
+                "that opponent",
+                "\u{2019}s",
+                LifeLockPossessor::ThatOpponent,
+            ),
+            ("target player", "'s", LifeLockPossessor::TargetPlayer),
+            (
+                "target player",
+                "\u{2019}s",
+                LifeLockPossessor::TargetPlayer,
+            ),
+            ("target opponent", "'s", LifeLockPossessor::TargetOpponent),
+            (
+                "target opponent",
+                "\u{2019}s",
+                LifeLockPossessor::TargetOpponent,
+            ),
+            ("each opponent", "'s", LifeLockPossessor::EachOpponent),
+            (
+                "each opponent",
+                "\u{2019}s",
+                LifeLockPossessor::EachOpponent,
+            ),
+            ("each player", "'s", LifeLockPossessor::EachPlayer),
+            ("each player", "\u{2019}s", LifeLockPossessor::EachPlayer),
+            ("an opponent", "'s", LifeLockPossessor::AnOpponent),
+            ("an opponent", "\u{2019}s", LifeLockPossessor::AnOpponent),
+            ("opponents", "'", LifeLockPossessor::Opponents),
+            ("opponents", "\u{2019}", LifeLockPossessor::Opponents),
+            ("opponent", "'s", LifeLockPossessor::Opponent),
+            ("opponent", "\u{2019}s", LifeLockPossessor::Opponent),
+            ("players", "'", LifeLockPossessor::Players),
+            ("players", "\u{2019}", LifeLockPossessor::Players),
+            ("your opponent", "'s", LifeLockPossessor::YourOpponent),
+            (
+                "your opponent",
+                "\u{2019}s",
+                LifeLockPossessor::YourOpponent,
+            ),
+            ("your opponents", "'", LifeLockPossessor::YourOpponents),
+            (
+                "your opponents",
+                "\u{2019}",
+                LifeLockPossessor::YourOpponents,
+            ),
+        ];
+        for expected in [
+            LifeLockPossessor::Your,
+            LifeLockPossessor::Their,
+            LifeLockPossessor::ThatPlayer,
+            LifeLockPossessor::ThatOpponent,
+            LifeLockPossessor::TargetPlayer,
+            LifeLockPossessor::TargetOpponent,
+            LifeLockPossessor::AnOpponent,
+            LifeLockPossessor::EachOpponent,
+            LifeLockPossessor::Opponent,
+            LifeLockPossessor::YourOpponent,
+            LifeLockPossessor::EachPlayer,
+            LifeLockPossessor::YourOpponents,
+            LifeLockPossessor::Opponents,
+            LifeLockPossessor::Players,
+        ] {
+            assert!(
+                forms.iter().any(|(_, _, possessor)| *possessor == expected),
+                "table must cover {expected:?}"
+            );
+        }
+        for (stem, mark, expected) in forms {
+            for suffix in [" life total can't change", " life totals cannot change"] {
+                for ending in ["", ".", ",", ";"] {
+                    let input = format!("{stem}{mark}{suffix}{ending}");
+                    let (rest, possessor) = parse_life_lock_clause_head(&input)
+                        .unwrap_or_else(|_| panic!("head must accept {input:?}"));
+                    assert_eq!(possessor, expected, "{input:?}");
+                    assert_eq!(rest, ending, "{input:?}");
+                    assert!(starts_life_lock_clause(&input), "{input:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn life_lock_head_rejects_malformed_markers_and_trailing_tokens() {
+        // Positive reach guard: the corrected forms parse and are recognized.
+        for accepted in [
+            "your opponents' life totals can't change",
+            "your opponents\u{2019} life totals can't change",
+            "opponents' life total can't change",
+            "players' life total can't change",
+            "their life total can't change",
+            "that player's life total cannot change",
+        ] {
+            assert!(
+                starts_life_lock_clause(accepted),
+                "reach guard: {accepted:?} must parse"
+            );
+        }
+        for rejected in [
+            "your opponents's life totals can't change",
+            "opponents's life total can't change",
+            "players's life totals can't change",
+            "their life total can't be changed",
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+        ] {
+            assert!(
+                parse_life_lock_clause_head(rejected).is_err(),
+                "{rejected:?} must not parse as a life-lock head"
+            );
+            assert!(!starts_life_lock_clause(rejected), "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn try_parse_life_lock_clause_resolves_declared_and_relative_antecedents() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let ctx = declared_life_lock_ctx(group);
+        for text in [
+            "their life total can't change",
+            "that player's life total can't change",
+            "that opponent's life total can't change",
+        ] {
+            let clause = try_parse_life_lock_clause(text, &ctx)
+                .unwrap_or_else(|| panic!("{text:?} must bind the declared group"));
+            assert_eq!(
+                life_lock_affected(&clause),
+                vec![Some(declared.clone()), Some(declared.clone())],
+                "{text:?}"
+            );
+        }
+
+        // The declared antecedent is nearer than a relative trigger scope.
+        let both = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..declared_life_lock_ctx(group)
+        };
+        let clause = try_parse_life_lock_clause("their life total can't change", &both)
+            .expect("reach guard: declared antecedent wins over the relative scope");
+        assert_eq!(
+            life_lock_affected(&clause),
+            vec![Some(declared.clone()), Some(declared.clone())]
+        );
+
+        // A relative trigger scope binds the demonstrative when no declaration exists.
+        let relative = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..ParseContext::default()
+        };
+        let clause = try_parse_life_lock_clause("that player's life total can't change", &relative)
+            .expect("reach guard: relative trigger scope binds that player");
+        assert_eq!(
+            life_lock_affected(&clause),
+            vec![
+                Some(TargetFilter::TriggeringPlayer),
+                Some(TargetFilter::TriggeringPlayer)
+            ]
+        );
+
+        // No antecedent fails closed for every anaphoric possessor.
+        for text in [
+            "their life total can't change",
+            "that player's life total can't change",
+            "that opponent's life total can't change",
+        ] {
+            assert!(
+                try_parse_life_lock_clause(text, &ParseContext::default()).is_none(),
+                "{text:?} has no antecedent and must fail closed"
+            );
+        }
+
+        // `declared_player_scope` without `prior_player_declaration`: "their"
+        // fails closed while the demonstrative "that player's" still binds.
+        let undeclared_prior = ParseContext {
+            prior_player_declaration: false,
+            ..declared_life_lock_ctx(group)
+        };
+        assert!(
+            try_parse_life_lock_clause("their life total can't change", &undeclared_prior)
+                .is_none()
+        );
+        let clause =
+            try_parse_life_lock_clause("that player's life total can't change", &undeclared_prior)
+                .expect("the demonstrative reads declared_that_player");
+        assert_eq!(life_lock_affected(&clause), vec![Some(declared); 2]);
+    }
+
+    #[test]
+    fn life_lock_whole_clause_consumption_rejects_trailing_text() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let ctx = declared_life_lock_ctx(group);
+        let expected = vec![
+            Some(TargetFilter::DeclaredPlayer { group }),
+            Some(TargetFilter::DeclaredPlayer { group }),
+        ];
+        for accepted in [
+            "their life total can't change.",
+            "their life total can't change",
+        ] {
+            let clause = try_parse_life_lock_clause(accepted, &ctx)
+                .unwrap_or_else(|| panic!("{accepted:?} must parse"));
+            assert_eq!(life_lock_affected(&clause), expected, "{accepted:?}");
+        }
+        for rejected in [
+            "their life total can't change, and draw a card",
+            "their life total can't change, draw a card",
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+        ] {
+            assert!(
+                try_parse_life_lock_clause(rejected, &ctx).is_none(),
+                "{rejected:?} must not be partially swallowed"
+            );
+        }
+    }
+
+    #[test]
+    fn controller_ref_player_filter_is_the_single_player_ref_mapper() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let mapped: Vec<(ControllerRef, TargetFilter)> = vec![
+            (
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+            ),
+            (
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
+            ),
+            (ControllerRef::TargetPlayer, TargetFilter::TriggeringPlayer),
+            (
+                ControllerRef::TriggeringPlayer,
+                TargetFilter::TriggeringPlayer,
+            ),
+            (ControllerRef::ScopedPlayer, TargetFilter::ScopedPlayer),
+            (
+                ControllerRef::ParentTargetController,
+                TargetFilter::ParentTargetController,
+            ),
+            (
+                ControllerRef::ParentTargetOwner,
+                TargetFilter::ParentTargetOwner,
+            ),
+            (
+                ControllerRef::ChosenPlayer { index: 2 },
+                TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 2 }),
+                ),
+            ),
+            (
+                ControllerRef::DeclaredPlayer { group },
+                TargetFilter::DeclaredPlayer { group },
+            ),
+        ];
+        for (input, expected) in &mapped {
+            assert_eq!(
+                controller_ref_player_filter(input),
+                Some(expected.clone()),
+                "{input:?}"
+            );
+            let ctx = ParseContext {
+                relative_player_scope: Some(input.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                Some(expected.clone()),
+                "relative_player_scope_anaphor_filter delegates for {input:?}"
+            );
+        }
+        let unmapped = [
+            ControllerRef::You,
+            ControllerRef::Opponent,
+            ControllerRef::TargetOpponent,
+            ControllerRef::EventTargetController,
+            ControllerRef::SourceChosenPlayer,
+            ControllerRef::EnchantedPlayer,
+            ControllerRef::ActivePlayer,
+            ControllerRef::SpecificPlayer {
+                id: crate::types::player::PlayerId(1),
+            },
+        ];
+        for input in &unmapped {
+            assert_eq!(controller_ref_player_filter(input), None, "{input:?}");
+            let ctx = ParseContext {
+                relative_player_scope: Some(input.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                None,
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            relative_player_scope_anaphor_filter(&ParseContext::default()),
+            None
+        );
+        let chosen = ControllerRef::ChosenPlayer { index: 2 };
+        assert_eq!(
+            controller_ref_player_filter(&chosen),
+            chosen_player_anaphor_filter(Some(&chosen))
+        );
+    }
+
+    #[test]
+    fn relative_player_scope_anaphor_filter_delegates_to_the_shared_mapper() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        for scope in [
+            ControllerRef::ScopedPlayer,
+            ControllerRef::TriggeringPlayer,
+            ControllerRef::ParentTargetController,
+            ControllerRef::ParentTargetOwner,
+            ControllerRef::ChosenPlayer { index: 1 },
+            ControllerRef::DeclaredPlayer { group },
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            ControllerRef::Opponent,
+        ] {
+            let ctx = ParseContext {
+                relative_player_scope: Some(scope.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                controller_ref_player_filter(&scope),
+                "{scope:?}"
+            );
+        }
+        assert_eq!(
+            relative_player_scope_anaphor_filter(&ParseContext::default()),
+            None
+        );
     }
 }

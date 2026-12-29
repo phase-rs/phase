@@ -100,6 +100,16 @@ describe("normalizeEvents", () => {
     expect(normalizeEvents(events)).toEqual([]);
   });
 
+  it("does not give an emblem announcement an animation step or delay another step", () => {
+    const emblem: GameEvent = { type: "EmblemCreated", data: { player_id: 1, object_id: 101 } };
+    const neighboringEvents = tokenEtbPair(102);
+    const baseline = normalizeEvents(neighboringEvents);
+
+    expect(baseline.length).toBeGreaterThan(0);
+    expect(normalizeEvents([emblem])).toEqual([]);
+    expect(normalizeEvents([emblem, ...neighboringEvents, emblem])).toEqual(baseline);
+  });
+
   it("uses the longest owner's stagger, not the table's draw count, and keeps one cue per draw", () => {
     const draws: GameEvent[] = [4, 2, 4, 0, 2].flatMap((seat, index): GameEvent[] => {
       const id = 100 + index;
@@ -521,7 +531,7 @@ describe("normalizeEvents", () => {
 
   it("queues one board-flight step for a cancelled cast", () => {
     // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
-    // CR 733.1: an undone cast returns its card to its origin zone.
+    // CR 734.1: an undone cast returns its card to its origin zone.
     const cancelled: GameEvent = {
       type: "SpellCastCancelled",
       data: { player_id: 0, object_id: 20, returned_to: "Hand" },

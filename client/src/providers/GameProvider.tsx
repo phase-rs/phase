@@ -951,7 +951,7 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
-  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  // CR 733.2a: report the local seat's loop-recording key under Tournament loop detection.
   useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
@@ -1295,6 +1295,12 @@ export function GameProvider({
             const adapter = useMultiplayerStore.getState().takeActiveP2PHost(gameId);
             if (adapter) {
               p2pAdapter = adapter;
+              // A replay loaded since the names were announced has cleared them.
+              useMultiplayerStore.setState({
+                playerNames: new Map(
+                  adapter.getPlayerSlots().filter((slot) => slot.name).map((slot) => [slot.playerId, slot.name]),
+                ),
+              });
               wireP2PEvents(adapter);
               await resumeP2PHost(gameId, adapter);
               signal.throwIfAborted();
@@ -2235,6 +2241,13 @@ export function GameProvider({
           if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
             // An occupied engine has not inspected the save. Keep it and its
             // checkpoints intact so the same URL can resume after host exit.
+            onNoDeckRef.current?.(err.message);
+            return;
+          }
+          if (err instanceof AdapterError && err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE) {
+            // The save is intact, but this version cannot continue it. Deleting
+            // it is the player's decision, so keep it and its checkpoints and
+            // show the engine's explanation.
             onNoDeckRef.current?.(err.message);
             return;
           }

@@ -45,6 +45,12 @@ it("labels tap and untap directions with truthful descriptors", () => {
     type: "TapCreatures",
     direction: { type: "Untap" },
   })).toBeNull();
+  // Explosive Singularity: the engine's requirement tag tells the two labels apart.
+  expect(formatKnownCost({
+    type: "TapCreatures",
+    requirement: { requirement: "any_number" },
+    tap_display: { type: "Creature" },
+  })).toBe("Tap any number of untapped creatures");
   // Additional-cost choice labels carry the direction through the localized
   // cost template without frontend inference.
   const untapCost: AdditionalCost = {
@@ -538,7 +544,8 @@ describe("additionalCostChoices — option ids are engine option indices", () =>
       ],
     };
 
-    const { options } = additionalCostChoices(threeWay);
+    const { title, options } = additionalCostChoices(threeWay);
+    expect(title).toBe("Choose a cost");
 
     expect(options.map((o) => o.id)).toEqual(["0", "1", "2"]);
   });

@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Counter",
       "ringBearer": "Ring",
       "keep": "Keep"
     }
@@ -466,6 +467,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Put counters",
       "ringBearer": "Choose",
       "keep": "Keep"
     },
@@ -476,6 +478,8 @@
       "protectedObject": "Pay to protect {{object}}",
       "blightCounters_one": "Put a -1/-1 counter on a creature you control",
       "blightCounters_other": "Put {{count}} -1/-1 counters on a creature you control",
+      "putCounters_one": "Put a {{counter}} counter on a permanent you control",
+      "putCounters_other": "Put {{count}} {{counter}} counters on a permanent you control",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -511,8 +515,8 @@
     "attackAll": "Attack All",
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
-    "attackWith_one": "Attack <name>{{label}}</name> with {{count}} creature",
-    "attackWith_other": "Attack <name>{{label}}</name> with {{count}} creatures",
+    "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2353,6 +2357,63 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "choose": "Choose a cost",
+    "cast": {
+      "mana": "Use the mana cost",
+      "decline": "Decline this cost",
+      "base": "Use the {{cost}} cost",
+      "waive": "Cast without paying its mana cost",
+      "other": "Use the alternative cost",
+      "energy": "Pay {{amount}} energy",
+      "evidence": "Collect evidence {{amount}}",
+      "life_one": "Pay {{count}} life",
+      "life_few": "Pay {{count}} life",
+      "life_many": "Pay {{count}} life",
+      "life_other": "Pay {{count}} life",
+      "color": {
+        "one": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        },
+        "two": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        }
+      },
+      "you": {
+        "title": "How will you cast {{spell}}?",
+        "one": "Exile a {{color}} card from your hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "two": "Exile two {{color}} cards from your hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from your hand"
+      },
+      "player": {
+        "title": "How will {{player}} cast {{spell}}?",
+        "one": "Exile a {{color}} card from {{player}}’s hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "two": "Exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand"
+      }
+    },
+    "tapAnyNumberOfCreatures": "Tap any number of untapped creatures",
     "offspring": {
       "question": "Pay offspring {{cost}}?",
       "pay": "Pay offspring",
@@ -2778,6 +2839,21 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Return {{card}} to your hand",
+      "handQuestion": "Return {{card}} to your hand?",
+      "handPlayer": "Return {{card}} to {{player}}'s hand",
+      "handPlayerQuestion": "Return {{card}} to {{player}}'s hand?",
+      "field": "Return {{card}} to the battlefield",
+      "fieldQuestion": "Return {{card}} to the battlefield?",
+      "fieldPlayer": "Return {{card}} to the battlefield under {{player}}'s control",
+      "fieldPlayerQuestion": "Return {{card}} to the battlefield under {{player}}'s control?",
+      "putYouQuestion": "Put {{card}} onto the battlefield under your control?",
+      "putPlayerQuestion": "Put {{card}} onto the battlefield under {{player}}'s control?",
+      "put": "Put {{card}} onto the battlefield",
+      "leave": "Leave {{card}} in your graveyard",
+      "leavePlayer": "Leave {{card}} in {{player}}'s graveyard"
+    },
     "payDrawQuestion_one": "Pay {{cost}} to draw a card?",
     "payDrawQuestion_few": "Pay {{cost}} to draw {{count}} cards?",
     "payDrawQuestion_many": "Pay {{cost}} to draw {{count}} cards?",
@@ -3253,8 +3329,8 @@
     "chooseAttackers": "Choose attackers",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

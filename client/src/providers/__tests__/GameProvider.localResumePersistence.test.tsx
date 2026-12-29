@@ -28,6 +28,7 @@ const io = vi.hoisted(() => ({
   set: vi.fn(),
   setMany: vi.fn(),
   del: vi.fn(),
+  delMany: vi.fn(),
   shared: vi.fn(),
   draftLifecycle: vi.fn(),
   draftRun: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("idb-keyval", () => ({
   set: io.set,
   setMany: io.setMany,
   del: io.del,
+  delMany: io.delMany,
 }));
 
 vi.mock("../../adapter/wasm-adapter", async (importOriginal) => ({
@@ -121,6 +123,12 @@ class ResumeWorker {
   occupy(command: WorkerCommand, message: string) {
     this.onmessage?.(new MessageEvent("message", {
       data: { type: "error", id: command.id, engineOccupied: true, message },
+    }));
+  }
+
+  refuseRestore(command: WorkerCommand, message: string, incompatible: boolean) {
+    this.onmessage?.(new MessageEvent("message", {
+      data: { type: "error", id: command.id, message, ...(incompatible && { restoreIncompatible: true }) },
     }));
   }
 
@@ -232,6 +240,9 @@ describe("local GameProvider resume with usable installed state", () => {
     io.set.mockReset().mockImplementation(async (key: string, value: unknown) => { io.records.set(key, value); });
     io.setMany.mockReset().mockImplementation(async (entries: [string, unknown][]) => {
       for (const [key, value] of entries) io.records.set(key, value);
+    });
+    io.delMany.mockReset().mockImplementation(async (keys: string[]) => {
+      for (const key of keys) io.records.delete(key);
     });
     useGameStore.getState().reset();
     useAppNotificationStore.getState().clearNotification();
@@ -478,6 +489,45 @@ describe("local GameProvider resume with usable installed state", () => {
       await act(async () => { worker.rejectStaleAction(actionPost); await dispatched; });
     }
     expect(isDispatchIdle()).toBe(true);
+  });
+
+  it.each(["local", "native fallback"])("keeps a save the engine refuses as incompatible (route: %s)", async (route) => {
+    const gameId = "incompatible-save";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    const { adapter, worker, admitted, invocation } = installWorkerBackend();
+    const init = vi.spyOn(adapter, "initializeGame");
+    const onNoDeck = vi.fn();
+    const onResumeReset = vi.fn();
+    const refusal = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: Load a save from before that permanent was first tapped.";
+    io.nativeEnabled = route === "native fallback";
+    render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+
+    await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], refusal, true); });
+    await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message: refusal });
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(refusal));
+    await nextTimerTurn();
+    expect(io.records.get(savedKey)).toBe(saved);
+    expect(io.records.get(checkpointsKey)).toBe(checkpoints);
+    expect(io.delMany).not.toHaveBeenCalled();
+    expect(onResumeReset).not.toHaveBeenCalled();
+    expect(init).not.toHaveBeenCalled();
+    expect(io.controllerStart).not.toHaveBeenCalled();
+  });
+
+  it("still discards a save that fails to restore for any other reason", async () => {
+    const gameId = "damaged-save";
+    const { savedKey, checkpointsKey } = seedSavedGame(gameId);
+    const { worker, admitted } = installWorkerBackend();
+    const onResumeReset = vi.fn();
+    render(<GameProvider gameId={gameId} mode="local" onNoDeck={vi.fn()} onResumeReset={onResumeReset}><div /></GameProvider>);
+
+    await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    // The text alone decides nothing: only the engine's code keeps the save.
+    await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], "RESTORE_INCOMPATIBLE_ without a code", false); });
+    await waitFor(() => expect(onResumeReset).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("without a code")));
+    await waitFor(() => expect(io.records.has(savedKey)).toBe(false));
+    expect(io.records.has(checkpointsKey)).toBe(false);
   });
 
   it.each(["lost", "incomplete"] as const)("grants no cleanup when the admitted reply is %s", async (reply) => {

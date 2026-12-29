@@ -96,7 +96,7 @@ pub(crate) enum RowSpec {
 /// What a row's driver must read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expect {
-    /// CR 732.2a: the loop offered at the count its cards bound it at.
+    /// CR 733.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
     /// CR 104.1: the game end the loop detector declares: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
@@ -742,12 +742,12 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
             spec: deferred(
-                // Phyrexian Altar sacrifices one Goblin token for one red mana ([W, U, B, R, G, C]).
+                // Phyrexian Altar sacrifices one Goblin token for one red mana.
                 Deferral::OfferedOther {
                     count: IterationCount::Fixed(3),
                     win_kind: None,
                     delta: Box::new(ResourceVector {
-                        mana: [0, 0, 0, 1, 0, 0],
+                        mana: std::collections::BTreeMap::from([((P0, ManaType::Red), 1)]),
                         ..ResourceVector::default()
                     }),
                     residual: BoardDelta {
@@ -861,7 +861,7 @@ pub(crate) fn family_matches_axis(
     use ResourceFamily as F;
     match family {
         F::Mana => match axis {
-            A::Mana(_) => true,
+            A::Mana(..) => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -882,7 +882,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Tokens => match axis {
             A::TokensCreated => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -905,7 +905,7 @@ pub(crate) fn family_matches_axis(
         F::Damage | F::DrawDamage => match axis {
             A::DamageDealt(_) => true,
             A::Life(seat) => *seat != proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -924,7 +924,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Drain => match axis {
             A::Life(_) | A::DamageDealt(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -943,7 +943,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Mill => match axis {
             A::LibraryDelta(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::Counter(_, _)
@@ -968,7 +968,7 @@ pub(crate) fn family_matches_axis(
             | A::DeathTriggers
             | A::LtbTriggers
             | A::SacTriggers => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -982,7 +982,7 @@ pub(crate) fn family_matches_axis(
             | A::Energy(_) => false,
         },
         F::Landfall => match axis {
-            A::Mana(_) | A::LandfallTriggers | A::EtbTriggers => true,
+            A::Mana(..) | A::LandfallTriggers | A::EtbTriggers => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1004,7 +1004,7 @@ pub(crate) fn family_matches_axis(
         F::Draw => match axis {
             A::DamageDealt(_) | A::CardsDrawn => true,
             A::LibraryDelta(seat) => *seat == proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -1022,7 +1022,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Combat => match axis {
             A::CombatPhases => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1042,7 +1042,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Turns => match axis {
             A::ExtraTurns => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1062,7 +1062,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Counters => match axis {
             A::Life(_) | A::Counter(_, _) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
             | A::Trigger(_)
@@ -1081,7 +1081,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Proliferate => match axis {
             A::Trigger(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1128,7 +1128,7 @@ pub enum RowStatus {
 /// What confirmed a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirmation {
-    /// The engine offered the loop (CR 732.2a).
+    /// The engine offered the loop (CR 733.2a).
     Offered,
     /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
@@ -1222,7 +1222,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
                 },
             }
         }
-        // CR 104.4b + CR 732.4: the detector declared a loop of mandatory actions a draw.
+        // CR 104.4b + CR 733.4: the detector declared a loop of mandatory actions a draw.
         (
             Expect::DetectorDeclaredEnd { winner: None },
             Driven::GameOver {
@@ -2549,7 +2549,7 @@ pub(crate) fn build_drain_board_n(
         let state = runner.state_mut();
         state.active_player = P0;
         state.priority_player = P0;
-        // CR 732.2a: this harness exercises the live combo-detector, so it opts the
+        // CR 733.2a: this harness exercises the live combo-detector, so it opts the
         // (default-OFF) detector ON. Without this the reconcile-seam shortcut is gated off
         // and no drain cascade would be shortcut to its GameOver — see `GameState::loop_detection`.
         state.loop_detection = crate::types::game_state::LoopDetectionMode::Interactive;
@@ -2944,7 +2944,7 @@ fn settle_to_offer(
     Ok(offered_or_over(runner.state()))
 }
 
-/// CR 732.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
+/// CR 733.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
 /// cast from where that cost put it, then that cast, cycle by cycle through `apply()` on a
 /// four-seat board with `beside` until the engine offers the loop; the offer, or after four
 /// cycles the newest span's verdict. `trigger_target` answers a payoff trigger's target (CR 117.1a: the cast waits for the stack
@@ -3160,7 +3160,7 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<Driven> {
 /// Actions past a driver's stop within which P0 must get priority again.
 const STOP_TAIL: usize = 400;
 
-/// CR 732.2a: answers every frame with `answer` until the engine offers the loop or the game
+/// CR 733.2a: answers every frame with `answer` until the engine offers the loop or the game
 /// ends; after `stop` actions, the newest span's verdict at P0's next priority.
 fn answer_to_offer(
     runner: &mut GameRunner,
@@ -3403,7 +3403,7 @@ pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<D
     .ok()
 }
 
-/// CR 722.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
+/// CR 723.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
 /// its prepared Seething Song copy ("Add {R}{R}{R}{R}{R}.") for {2}{R}, and Displacer Kitten
 /// ("Whenever you cast a noncreature spell, exile up to one target nonland permanent you control,
 /// then return that card to the battlefield under its owner's control.") blinks Firesinger, which
@@ -5817,7 +5817,7 @@ const KRENKO_DECLINES: usize = 30;
 /// color" on the tokens, and Aggravated Assault's "{3}{R}{R}: Untap all creatures you control.
 /// After this main phase, there is an additional combat phase followed by an additional main
 /// phase": one main phase and one unattacked combat a repetition. Each repetition instead offers
-/// the token-sacrifice sub-span (CR 732.2a), first at three: five Goblins make five tokens, two are
+/// the token-sacrifice sub-span (CR 733.2a), first at three: five Goblins make five tokens, two are
 /// sacrificed before the offer. P0 declines each, none of [`KRENKO_DECLINES`] such offers names
 /// `CombatPhases`, and the driver returns the first.
 fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
@@ -6210,7 +6210,7 @@ fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
-/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
+/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 733.2a).
 fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
     drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
         names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3

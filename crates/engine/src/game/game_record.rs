@@ -1,33 +1,37 @@
-//! The one writer of [`GameRecord`] and [`DamageTally`]: departures and damage as they happen,
-//! and the result of each game as it ends.
+//! The one writer of [`GameRecord`], [`DamageTally`] and [`LossNotes`]: departures and damage as
+//! they happen, and the result of each game as it ends.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::effects::deal_damage::DamageContext;
 use super::game_object::GameObject;
 use super::visibility::{self, IdentityProjection, HIDDEN_CARD_NAME};
 use super::{derived_views, elimination, filter, match_flow, merge, players, sba, topology};
 use crate::analysis::resource::ResourceAxis;
-use crate::types::ability::TargetRef;
+use crate::types::ability::{ResolvedAbility, TargetRef};
 use crate::types::card_type::CoreType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
-    DamageCount, DamageTally, DepartedPlayer, FinishedGame, GameDeparture, GameRecord,
-    GameStanding, LethalCommander, SeenCommanderHit, ShownCard, TopCard,
+    BlowCause, DamageCount, DamageTally, DepartedPlayer, FinalBlow, FinishedGame, GameDeparture,
+    GameRecord, GameStanding, LethalCommander, LossNote, LossNotes, LossTotal, NotedSource,
+    SeenCommanderHit, ShownCard, TopCard, TotalBefore,
 };
 use crate::types::game_state::{
-    DamageRecord, GameState, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
+    DamageRecord, GameState, StackEntryKind, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
-use crate::types::identifiers::ObjectIncarnationRef;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
 use crate::types::object_data::DisplaySource;
 use crate::types::player::PlayerId;
+use crate::types::proposed_event::ProposedEvent;
 use crate::types::zones::Zone;
 
 /// CR 104.3 + CR 800.4a: record the players in `leaving`, who leave in one event. `losses`
 /// gives the reasons of the players who lost themselves; anyone without one there leaves with a
-/// teammate (CR 810.8a).
+/// teammate (CR 810.8a / CR 810.8b).
 ///
 /// Called before the departure is applied. A concession in the sideboarding window takes the
 /// same route as one in a game, but the game it would be recorded in is over (CR 104.1).
@@ -67,6 +71,7 @@ pub(super) fn record_departure(
                 .contains(&LossReason::CommanderDamage)
                 .then(|| lethal_commander(state, *player))
                 .flatten(),
+            final_blow: final_blow(state, *player, losses),
         })
         .collect();
     let departure = GameDeparture {
@@ -76,21 +81,549 @@ pub(super) fn record_departure(
     update(state, |record| record.departures.push(departure));
 }
 
+/// The one card that makes `leaver` go out, or the teammate they leave with.
+///
+/// Each reason to lose must rest on a total that was safe at the last check, and each of these
+/// totals must have been brought to its limit by the same source alone.
+fn final_blow(
+    state: &GameState,
+    leaver: PlayerId,
+    losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
+) -> Option<FinalBlow> {
+    let notes = &state.loss_notes.get().as_ref()?.notes;
+    let mut behind: Vec<&LossNote> = Vec::new();
+    for (&loser, reasons) in losses {
+        if !elimination::living_loss_departure_seats(state, loser).any(|seat| seat == leaver) {
+            continue;
+        }
+        for reason in reasons {
+            let total = match reason {
+                LossReason::LifeTotal => life_note_total(state, loser)?,
+                LossReason::CommanderDamage => LossTotal::Commander {
+                    player: loser,
+                    commander: only_commander_at_limit(state, loser)?,
+                },
+                LossReason::DrewFromEmptyLibrary
+                | LossReason::Poison
+                | LossReason::Conceded
+                | LossReason::EffectStatedLoss
+                | LossReason::OpponentWon => return None,
+            };
+            let note = notes
+                .iter()
+                .find(|note| note.total == total && note.before == TotalBefore::Safe)?;
+            if !behind.contains(&note) {
+                behind.push(note);
+            }
+        }
+    }
+    fn one_source(note: &LossNote) -> Option<(ObjectIncarnationRef, PlayerId, &str)> {
+        match &note.by {
+            NotedSource::Alone {
+                source,
+                controller,
+                card,
+                ..
+            } => Some((*source, *controller, &card.name)),
+            NotedSource::SeveralOrUnknown => None,
+        }
+    }
+    let blow = one_source(behind.first()?)?;
+    if behind.iter().any(|note| one_source(note) != Some(blow)) {
+        return None;
+    }
+    let is_commander_damage = |note: &LossNote| matches!(note.total, LossTotal::Commander { .. });
+    let cause = if behind.iter().any(|note| is_commander_damage(note)) {
+        // The same hits are behind the life lost, so only the commander's own totals count.
+        behind.retain(|note| is_commander_damage(note));
+        BlowCause::CommanderDamage
+    } else {
+        BlowCause::Damage
+    };
+    let mut blows = behind.iter().filter_map(|note| match &note.by {
+        NotedSource::Alone {
+            card,
+            amount,
+            taken_by,
+            ..
+        } => Some((card, *amount, *taken_by)),
+        NotedSource::SeveralOrUnknown => None,
+    });
+    let (card, mut amount, mut taken_by) = blows.next()?;
+    for (_, more, taker) in blows {
+        amount = amount.checked_add(more)?;
+        taken_by = taken_by.filter(|_| taken_by == taker);
+    }
+    Some(FinalBlow {
+        card: card.clone(),
+        controller: blow.1,
+        cause,
+        amount,
+        taken_by,
+    })
+}
+
+fn life_note_total(state: &GameState, player: PlayerId) -> Option<LossTotal> {
+    if !players::has_life_loss_total(state, player) {
+        return None;
+    }
+    let seat = match topology::shared_life_dedup_key(state, player) {
+        topology::SharedLifeKey::IndividualSeat(seat) => seat,
+        // Keep the saved PlayerId key stable even if its representative has left.
+        topology::SharedLifeKey::SharedSide(_) => {
+            first_seat(&topology::winning_side(state, player))?
+        }
+    };
+    Some(LossTotal::Life(seat))
+}
+
+fn life_total_before(state: &GameState, player: PlayerId) -> TotalBefore {
+    if players::LossPool::life_reached(state, player) {
+        TotalBefore::AtLimit
+    } else {
+        TotalBefore::Safe
+    }
+}
+
+/// The seat that stands for everyone who shares a total.
+#[expect(clippy::disallowed_methods, reason = "a key, not a value a rule reads")]
+fn first_seat(members: &[PlayerId]) -> Option<PlayerId> {
+    members.iter().copied().min()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DamageAttribution {
+    Unnamed,
+    Live,
+}
+
+type FreshStackResolution = (*const GameState, ObjectId);
+
+thread_local! {
+    static FRESH_STACK_RESOLUTION: Cell<Option<FreshStackResolution>> = const { Cell::new(None) };
+}
+
+/// Only the stack's first synchronous execution can opt its damage instructions in.
+/// An answer never re-enters this scope for the parked stack object.
+#[must_use]
+pub(super) struct FreshStackDamage(Option<FreshStackResolution>);
+
+impl FreshStackDamage {
+    pub(super) fn enter(state: &GameState, source: ObjectId) -> Self {
+        Self(FRESH_STACK_RESOLUTION.replace(Some((std::ptr::from_ref(state), source))))
+    }
+}
+
+impl Drop for FreshStackDamage {
+    fn drop(&mut self) {
+        FRESH_STACK_RESOLUTION.set(self.0);
+    }
+}
+
+impl DamageAttribution {
+    pub(super) fn for_resolution(state: &GameState, ability: &ResolvedAbility) -> Self {
+        if FRESH_STACK_RESOLUTION.get() == Some((std::ptr::from_ref(state), ability.source_id)) {
+            Self::Live
+        } else {
+            Self::Unnamed
+        }
+    }
+
+    pub(super) fn for_recipients(self, state: &GameState, count: usize) -> FanoutAttribution {
+        FanoutAttribution {
+            attribution: self,
+            frame: (count > 1).then(|| state.resolution_stack.last_post_replacement_frame_id()),
+            shown: None,
+        }
+    }
+
+    /// CR 120.4b + CR 120.4c: read the public faces after replacements, before
+    /// any simultaneous result can dirty layers. Never park these readings.
+    pub(super) fn read_batch<'a>(
+        self,
+        state: &GameState,
+        hits: impl Iterator<Item = (PlayerId, Option<&'a ProposedEvent>)>,
+    ) -> ShownDamageDealers {
+        if matches!(self, Self::Unnamed) || state.loss_notes.get().is_none() {
+            return ShownDamageDealers::default();
+        }
+        let readings = hits
+            .enumerate()
+            .filter_map(|(index, (controller, event))| {
+                let event @ ProposedEvent::Damage {
+                    target: TargetRef::Player(_),
+                    amount,
+                    ..
+                } = event?
+                else {
+                    return None;
+                };
+                if *amount == 0 {
+                    return None;
+                }
+                let dealer = self.dealer(event, controller, *amount)?.read(state)?;
+                Some((index, dealer))
+            })
+            .collect();
+        ShownDamageDealers { readings }
+    }
+
+    pub(super) fn dealer(
+        self,
+        event: &ProposedEvent,
+        controller: PlayerId,
+        damage: u32,
+    ) -> Option<DamageDealer<'_>> {
+        let (
+            Self::Live,
+            ProposedEvent::Damage {
+                source_id,
+                source_incarnation: Some(incarnation),
+                source_name: Some(name),
+                ..
+            },
+        ) = (self, event)
+        else {
+            return None;
+        };
+        Some(DamageDealer {
+            source: ObjectIncarnationRef::of(*source_id, *incarnation),
+            controller,
+            damage,
+            name,
+        })
+    }
+}
+
+/// One source whose replacements and results run recipient by recipient.
+/// Keep its public face on the call stack, never in a continuation.
+pub(super) struct FanoutAttribution {
+    attribution: DamageAttribution,
+    frame: Option<u64>,
+    shown: Option<ShownDamageDealer>,
+}
+
+impl FanoutAttribution {
+    pub(super) fn dealer<'a>(
+        &'a mut self,
+        state: &GameState,
+        event: &'a ProposedEvent,
+        ctx: &DamageContext,
+    ) -> Option<DamageNoteDealer<'a>> {
+        if ctx.guarantees_player_poison() {
+            return None;
+        }
+        let ProposedEvent::Damage { target, amount, .. } = event else {
+            return None;
+        };
+        let controller = ctx.controller;
+        let dealer = self.attribution.dealer(event, controller, *amount)?;
+        let player = matches!(target, TargetRef::Player(_));
+        let Some(frame) = self.frame else {
+            return player.then_some(DamageNoteDealer::Live(dealer));
+        };
+        if state.loss_notes.get().is_none()
+            || state.resolution_stack.last_post_replacement_frame_id() != frame
+        {
+            return None;
+        }
+        // Even a permanent's result can dirty layers before the first player hit.
+        // Only the face is shared: each hit has its own post-replacement amount.
+        if let Some(shown) = &mut self.shown {
+            if !player
+                || shown.source != dealer.source
+                || shown.controller != controller
+                || shown.card.name != dealer.name
+            {
+                return None;
+            }
+            live_dealer(state, dealer)?;
+            shown.damage = *amount;
+        } else {
+            self.shown = dealer.read(state);
+            if self.shown.is_none() {
+                self.attribution = DamageAttribution::Unnamed;
+            }
+        }
+        player.then_some(DamageNoteDealer::Shown(self.shown.as_ref()?))
+    }
+}
+
+/// Borrowed from a synchronously delivered damage event; never part of a proposal or save.
+#[derive(Clone, Copy)]
+pub(super) struct DamageDealer<'a> {
+    source: ObjectIncarnationRef,
+    controller: PlayerId,
+    damage: u32,
+    name: &'a str,
+}
+
+#[derive(Clone)]
+pub(super) struct ShownDamageDealer {
+    source: ObjectIncarnationRef,
+    controller: PlayerId,
+    damage: u32,
+    card: Arc<ShownCard>,
+}
+
+impl DamageDealer<'_> {
+    pub(super) fn read(self, state: &GameState) -> Option<ShownDamageDealer> {
+        Some(ShownDamageDealer {
+            source: self.source,
+            controller: self.controller,
+            damage: self.damage,
+            card: Arc::new(card_shown_by(state, self)?),
+        })
+    }
+}
+
+/// Eligible readings in delivery order, indexed by delivery position.
+/// A substitute can invalidate the unread tail.
+#[derive(Default)]
+pub(super) struct ShownDamageDealers {
+    readings: smallvec::SmallVec<[(usize, ShownDamageDealer); 2]>,
+}
+
+impl ShownDamageDealers {
+    pub(super) fn get(&self, index: usize) -> Option<&ShownDamageDealer> {
+        let slot = self
+            .readings
+            .binary_search_by_key(&index, |(position, _)| *position)
+            .ok()?;
+        Some(&self.readings[slot].1)
+    }
+
+    pub(super) fn truncate(&mut self, index: usize) {
+        let keep = self.readings.partition_point(|(pos, _)| *pos < index);
+        self.readings.truncate(keep);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.readings.clear();
+    }
+}
+
+pub(super) enum DamageNoteDealer<'a> {
+    /// Independent hits read at synchronous life settlement.
+    Live(DamageDealer<'a>),
+    /// Simultaneous hits share their pre-result read with any commander note.
+    Shown(&'a ShownDamageDealer),
+}
+
+impl ShownDamageDealer {
+    fn into_note(self, cause: BlowCause, player: PlayerId) -> NotedSource {
+        NotedSource::Alone {
+            source: self.source,
+            controller: self.controller,
+            card: self.card,
+            cause,
+            amount: self.damage,
+            taken_by: Some(player),
+        }
+    }
+}
+
+/// CR 119.3: note that `player` is about to lose life, by the damage of `dealer` or by
+/// something that names no source.
+pub(super) fn note_life_loss(
+    state: &mut GameState,
+    player: PlayerId,
+    dealer: Option<DamageNoteDealer<'_>>,
+) {
+    if state.loss_notes.get().is_none() {
+        return;
+    }
+    let Some(total) = life_note_total(state, player) else {
+        return;
+    };
+    note_loss(state, total, player, dealer, |state| {
+        life_total_before(state, player)
+    });
+}
+
+/// CR 704.3 + CR 704.4: a gain inside a resolution can hide a life total that
+/// was already at its limit. Veto attribution without changing an earlier note.
+pub(super) fn note_life_before_gain(state: &mut GameState, player: PlayerId) {
+    let Some(kept) = state.loss_notes.get() else {
+        return;
+    };
+    let Some(total) = life_note_total(state, player) else {
+        return;
+    };
+    if kept.notes.iter().any(|note| note.total == total)
+        || life_total_before(state, player) != TotalBefore::AtLimit
+    {
+        return;
+    }
+    let kept = state.loss_notes.get_mut().as_mut().expect("notes exist");
+    Arc::make_mut(kept).notes.push(LossNote {
+        total,
+        before: TotalBefore::AtLimit,
+        by: NotedSource::SeveralOrUnknown,
+    });
+}
+
+/// CR 903.10a: note the combat damage a commander is about to be credited with.
+pub(super) fn note_commander_damage(
+    state: &mut GameState,
+    player: PlayerId,
+    commander: ObjectId,
+    dealer: Option<&ShownDamageDealer>,
+) {
+    let total = LossTotal::Commander { player, commander };
+    note_loss(
+        state,
+        total,
+        player,
+        dealer.map(DamageNoteDealer::Shown),
+        |state| {
+            let at_limit = sba::commander_damage_at_limit(state)
+                .any(|entry| entry.player == player && entry.commander == commander);
+            if at_limit {
+                TotalBefore::AtLimit
+            } else {
+                TotalBefore::Safe
+            }
+        },
+    );
+}
+
+fn note_loss(
+    state: &mut GameState,
+    total: LossTotal,
+    player: PlayerId,
+    dealer: Option<DamageNoteDealer<'_>>,
+    read_before: impl FnOnce(&GameState) -> TotalBefore,
+) {
+    // A game saved without the notes may have lost some: they start at the next check.
+    let Some(kept) = state.loss_notes.get() else {
+        return;
+    };
+    let is_several =
+        |note: &LossNote| note.total == total && matches!(note.by, NotedSource::SeveralOrUnknown);
+    if kept.notes.iter().any(is_several) {
+        return;
+    }
+    let before = read_before(state);
+    let cause = match total {
+        LossTotal::Commander { .. } => BlowCause::CommanderDamage,
+        LossTotal::Life(_) | LossTotal::Poison(_) => BlowCause::Damage,
+    };
+    let by = dealer
+        .and_then(|dealer| match dealer {
+            DamageNoteDealer::Live(dealer) => Some(dealer.read(state)?.into_note(cause, player)),
+            DamageNoteDealer::Shown(dealer) => Some(dealer.clone().into_note(cause, player)),
+        })
+        .unwrap_or(NotedSource::SeveralOrUnknown);
+    let kept = state.loss_notes.get_mut().as_mut().expect("notes exist");
+    let notes = &mut Arc::make_mut(kept).notes;
+    match notes.iter_mut().find(|note| note.total == total) {
+        Some(note) => note.by = joined(&note.by, by),
+        None => notes.push(LossNote { total, before, by }),
+    }
+}
+
+/// Two changes to one total: still one source only if both name the same one.
+fn joined(earlier: &NotedSource, later: NotedSource) -> NotedSource {
+    match (earlier, later) {
+        (
+            NotedSource::Alone {
+                source,
+                controller,
+                card,
+                cause,
+                amount,
+                taken_by,
+            },
+            NotedSource::Alone {
+                source: later_source,
+                controller: later_controller,
+                card: later_card,
+                cause: later_cause,
+                amount: later_amount,
+                taken_by: later_taken_by,
+            },
+        ) if (*source, *controller, *cause, &card.name)
+            == (
+                later_source,
+                later_controller,
+                later_cause,
+                &later_card.name,
+            ) =>
+        {
+            let Some(amount) = amount.checked_add(later_amount) else {
+                return NotedSource::SeveralOrUnknown;
+            };
+            NotedSource::Alone {
+                source: later_source,
+                controller: later_controller,
+                card: later_card,
+                cause: later_cause,
+                amount,
+                taken_by: later_taken_by.filter(|_| *taken_by == later_taken_by),
+            }
+        }
+        (NotedSource::Alone { .. }, NotedSource::Alone { .. })
+        | (NotedSource::SeveralOrUnknown, NotedSource::Alone { .. })
+        | (
+            NotedSource::Alone { .. } | NotedSource::SeveralOrUnknown,
+            NotedSource::SeveralOrUnknown,
+        ) => NotedSource::SeveralOrUnknown,
+    }
+}
+
+/// Clear the display notes once the loss check settles and play continues.
+pub(super) fn forget_loss_notes(state: &mut GameState) {
+    let notes = state.loss_notes.get().as_ref();
+    if notes.is_none_or(|kept| **kept != LossNotes::default()) {
+        state.loss_notes = DisplayOnly::new(Some(Arc::<LossNotes>::default()));
+    }
+}
+
+/// CR 400.7: a zone change gives the source a new incarnation. The display record
+/// needs a live source; gameplay can still use last known information (CR 608.2h).
+fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCard> {
+    if super::layers::needs_read_settlement(state) {
+        return None;
+    }
+    let object = live_dealer(state, dealer)?;
+    let name = visible_damage_name(dealer.name)?;
+    Some(shown_card(name, &PublicSource::Live(object)))
+}
+
+fn live_dealer<'a>(state: &'a GameState, dealer: DamageDealer<'_>) -> Option<&'a GameObject> {
+    let source = dealer.source;
+    let object = state.objects.get(&source.object_id)?;
+    if object.incarnation != source.incarnation || object.controller != dealer.controller {
+        return None;
+    }
+    let on_battlefield = state.battlefield.contains(&object.id);
+    let resolving_spell = object.zone == Zone::Stack
+        && state.resolving_stack_object == Some(source)
+        && state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            entry.id == object.id && matches!(entry.kind, StackEntryKind::Spell { .. })
+        });
+    if !on_battlefield && !resolving_spell {
+        return None;
+    }
+    // CR 731.2 + CR 731.2a: A merged permanent has multiple components and normally takes
+    // its characteristics from the topmost one. The result display does not pick one
+    // component to name.
+    if !object.merged_components.is_empty() {
+        return None;
+    }
+    (live_face_is_public(state, object.id) && object.name == dealer.name).then_some(object)
+}
+
 /// CR 903.10a: the commander whose combat damage `player` loses to, as its last hit on them this
 /// turn shows it, even if an earlier hit reached the limit. `None` when several reached the
 /// limit, when it didn't hit them this turn, and when not every player could see it.
 fn lethal_commander(state: &GameState, player: PlayerId) -> Option<LethalCommander> {
-    let mut at_limit = sba::commander_damage_at_limit(state).filter(|entry| entry.player == player);
-    let (Some(entry), None) = (at_limit.next(), at_limit.next()) else {
-        return None;
-    };
+    let commander = only_commander_at_limit(state, player)?;
     let hit = state.damage_dealt_this_turn.iter().rev().find(|hit| {
-        hit.is_combat && hit.source_id == entry.commander && hit.target == TargetRef::Player(player)
+        hit.is_combat && hit.source_id == commander && hit.target == TargetRef::Player(player)
     })?;
-    let seen = SeenCommanderHit {
-        commander: entry.commander,
-        player,
-    };
+    let seen = SeenCommanderHit { commander, player };
     let seen_at_the_hit = state
         .damage_tally
         .get()
@@ -99,7 +632,7 @@ fn lethal_commander(state: &GameState, player: PlayerId) -> Option<LethalCommand
     // An effect can name a face-down commander, so its name alone doesn't show that it is one.
     // Under that name it is shown once every player can see which card it is.
     if !seen_at_the_hit {
-        public_source(state, hit)?;
+        public_source(state, record_source(hit)?)?;
     }
     // CR 708.2a: it dealt the damage face down, even if it was turned face up since.
     if hit.source_name.is_empty() {
@@ -109,6 +642,14 @@ fn lethal_commander(state: &GameState, player: PlayerId) -> Option<LethalCommand
         name: hit.source_name.clone(),
         controller: hit.source_controller,
     })
+}
+
+fn only_commander_at_limit(state: &GameState, player: PlayerId) -> Option<ObjectId> {
+    let mut at_limit = sba::commander_damage_at_limit(state).filter(|entry| entry.player == player);
+    match (at_limit.next(), at_limit.next()) {
+        (Some(entry), None) => Some(entry.commander),
+        _ => None,
+    }
 }
 
 /// CR 104.1: whether the game on the board has yet to end.
@@ -133,10 +674,10 @@ pub(super) fn count_damage(state: &mut GameState, record: &DamageRecord) {
     if !topology::is_opponent(state, player, target) {
         return;
     }
-    let Some(source) = public_source(state, record) else {
+    let Some(source) = record_source(record).and_then(|source| public_source(state, source)) else {
         return;
     };
-    let Some(name) = shown_name(state, record, &source) else {
+    let Some(name) = tally_source_name(state, &record.source_name, &source) else {
         return;
     };
     let known = state.damage_tally.get().as_ref().and_then(|tally| {
@@ -172,7 +713,9 @@ fn note_commander_hit(state: &mut GameState, record: &DamageRecord, player: Play
         commander: record.source_id,
         player,
     };
-    let seen = public_source(state, record).is_some();
+    let seen = record_source(record)
+        .and_then(|source| public_source(state, source))
+        .is_some();
     let known = state
         .damage_tally
         .get()
@@ -216,30 +759,23 @@ enum PublicSource<'a> {
     Departed(&'a TriggerSourceContext),
 }
 
-/// The source of `record`, if every player could see which card it was. Says nothing about the
-/// name.
-fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<PublicSource<'a>> {
-    // Without an incarnation the id may belong to a later object (CR 400.7).
+/// Without an incarnation the id may belong to a later object (CR 400.7).
+fn record_source(record: &DamageRecord) -> Option<ObjectIncarnationRef> {
     let incarnation = record.source_incarnation?;
+    Some(ObjectIncarnationRef::of(record.source_id, incarnation))
+}
+
+/// The damage source `dealer`, if every player could see which card it was. Says nothing about
+/// the name.
+fn public_source(state: &GameState, dealer: ObjectIncarnationRef) -> Option<PublicSource<'_>> {
     let live = state
         .objects
-        .get(&record.source_id)
-        .filter(|object| object.incarnation == incarnation);
+        .get(&dealer.object_id)
+        .filter(|object| object.incarnation == dealer.incarnation);
     if let Some(object) = live {
-        return match visibility::unseated_identity(state, object.id) {
-            // CR 730.2a: a pile shows the face of its top card, whatever lies under it.
-            None | Some(IdentityProjection::FaceDownComponentRedacted) => {
-                Some(PublicSource::Live(object))
-            }
-            Some(
-                IdentityProjection::Hidden
-                | IdentityProjection::FaceDownRedacted
-                | IdentityProjection::FaceDownRevealed,
-            ) => None,
-        };
+        return live_face_is_public(state, object.id).then_some(PublicSource::Live(object));
     }
-    let source = ObjectIncarnationRef::of(record.source_id, incarnation);
-    let (departure, context) = departure_of(state, source)?;
+    let (departure, context) = departure_of(state, dealer)?;
     // CR 708.9: departure reveals a face-down permanent. That reveal does not make its identity
     // public at the earlier hit.
     if departure.departed_face_down() || may_have_left_as_a_pile(state, departure, context) {
@@ -259,8 +795,16 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
     was_public.then_some(PublicSource::Departed(context))
 }
 
+fn live_face_is_public(state: &GameState, object: ObjectId) -> bool {
+    // CR 731.2a + CR 731.2e: a pile has the top card's face and face-down status.
+    matches!(
+        visibility::unseated_identity(state, object),
+        None | Some(IdentityProjection::FaceDownComponentRedacted)
+    )
+}
+
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
-/// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
+/// what it was then. For a merged permanent (CR 731.3) that can be another card of the pile.
 /// The last one: a token made this turn also has a record of its creation, under the same
 /// incarnation, which `GameState::incarnation_departure_record` finds first.
 pub(super) fn departure_of(
@@ -275,7 +819,7 @@ pub(super) fn departure_of(
         .find(|(_, context)| context.identity.reference == source)
 }
 
-/// CR 730.3: whether `departure` may be that of a merged permanent. The pile is taken apart
+/// CR 731.3: whether `departure` may be that of a merged permanent. The pile is taken apart
 /// before its last known information is recorded, so that can name the wrong card.
 fn may_have_left_as_a_pile(
     state: &GameState,
@@ -305,11 +849,11 @@ fn may_have_left_as_a_pile(
         })
 }
 
-/// The name `source` had when it dealt the damage. That is the damage record's: the object may
-/// lack its copied name while a loop shortcut's repetitions are applied.
-fn shown_name<'a>(
+/// The name `source` had when it dealt the damage. That is `dealt_as`, the damage record's: the
+/// object may lack its copied name while a loop shortcut's repetitions are applied.
+fn tally_source_name<'a>(
     state: &GameState,
-    record: &'a DamageRecord,
+    dealt_as: &'a str,
     source: &PublicSource<'a>,
 ) -> Option<&'a str> {
     let name = match source {
@@ -317,11 +861,11 @@ fn shown_name<'a>(
         PublicSource::Live(object) if object.is_emblem => {
             object.emblem_source.as_ref()?.name.as_str()
         }
-        PublicSource::Live(_) => record.source_name.as_str(),
+        PublicSource::Live(_) => dealt_as,
         // The engine keeps no last known information of a card that left a hidden zone, and
         // drops the rest when the step changes. The zone-change record then has the name.
         PublicSource::Departed(context)
-            if record.source_name.is_empty()
+            if dealt_as.is_empty()
                 && filter::exit_lki_for_incarnation(
                     state,
                     context.identity.reference.object_id,
@@ -341,8 +885,12 @@ fn shown_name<'a>(
             }
             context.lki.name.as_str()
         }
-        PublicSource::Departed(_) => record.source_name.as_str(),
+        PublicSource::Departed(_) => dealt_as,
     };
+    visible_damage_name(name)
+}
+
+fn visible_damage_name(name: &str) -> Option<&str> {
     // CR 708.2a: this also keeps out a face-down object whose own face was not kept, which
     // `unseated_identity` does not report.
     (!name.is_empty() && name != HIDDEN_CARD_NAME).then_some(name)
@@ -760,6 +1308,52 @@ mod tests {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario
+    }
+
+    #[test]
+    fn final_blow_omits_an_unrepresentable_amount() {
+        let mut scenario = main_phase();
+        let name = "Grizzly Bears";
+        let bears = scenario.add_real_card(P0, name, Zone::Battlefield, shared_card_db());
+        let runner = scenario.build();
+        let object = &runner.state().objects[&bears];
+        let hit = |amount| NotedSource::Alone {
+            source: ObjectIncarnationRef::of(bears, object.incarnation),
+            controller: P0,
+            card: Arc::new(shown_card(name, &PublicSource::Live(object))),
+            cause: BlowCause::Damage,
+            amount,
+            taken_by: Some(P1),
+        };
+        let exact = joined(&hit(u32::MAX - 1), hit(1));
+        assert_eq!(exact, hit(u32::MAX));
+        assert_eq!(joined(&exact, hit(1)), NotedSource::SeveralOrUnknown);
+    }
+
+    #[test]
+    fn final_blow_projection_uses_battlefield_membership() {
+        let mut scenario = main_phase();
+        let name = "Grizzly Bears";
+        let bears = scenario.add_real_card(P0, name, Zone::Battlefield, shared_card_db());
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        crate::game::layers::flush_layers(state);
+        let dealer = DamageDealer {
+            source: ObjectIncarnationRef::of(bears, state.objects[&bears].incarnation),
+            controller: P0,
+            damage: 2,
+            name,
+        };
+
+        // The zone tag alone neither grants nor vetoes battlefield membership.
+        state.objects.get_mut(&bears).unwrap().zone = Zone::Exile;
+        assert_eq!(
+            card_shown_by(state, dealer).map(|card| card.name),
+            Some(name.to_owned())
+        );
+        state.objects.get_mut(&bears).unwrap().zone = Zone::Battlefield;
+        state.battlefield.retain(|id| *id != bears);
+        assert_eq!(card_shown_by(state, dealer), None);
     }
 
     fn fund(runner: &mut GameRunner, mana: &[ManaType]) {
