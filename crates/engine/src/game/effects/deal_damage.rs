@@ -9446,14 +9446,12 @@ fn collect_matching_players(
                         .any(|(voter, idx)| *voter == p.id && *idx == choice_index),
                     // CR 108.3: unlike the parent-target anchors below, the
                     // source's owner resolves with no ability.targets, so a
-                    // damage population CAN name it — read live, falling back
-                    // to last-known information like the scope authority.
-                    PlayerFilter::SourceOwner => state
-                        .objects
-                        .get(&source_id)
-                        .map(|obj| obj.owner)
-                        .or_else(|| state.lki_cache.get(&source_id).map(|lki| lki.owner))
-                        .is_some_and(|owner| owner == p.id),
+                    // damage population CAN name it — read through the
+                    // shared lookup.
+                    PlayerFilter::SourceOwner => {
+                        super::source_owner_of(state, source_id)
+                            .is_some_and(|owner| owner == p.id)
+                    }
                     // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
                     // anchors, the declared-player-target anchor, the resolution-scoped
                     // chosen-player anchor and the unlatched granter caster have no
@@ -9898,15 +9896,12 @@ fn collect_each_player_damage<'a>(
                         .any(|(voter, idx)| *voter == p.id && *idx == *choice_index),
                     // CR 108.3: unlike the parent-target anchors below, the
                     // source's owner resolves with no ability.targets, so a
-                    // damage population CAN name it — read live from the
-                    // ability's source, falling back to last-known
-                    // information like the scope authority.
-                    PlayerFilter::SourceOwner => state
-                        .objects
-                        .get(&ability.source_id)
-                        .map(|obj| obj.owner)
-                        .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
-                        .is_some_and(|owner| owner == p.id),
+                    // damage population CAN name it — read through the
+                    // shared lookup.
+                    PlayerFilter::SourceOwner => {
+                        super::source_owner_of(state, ability.source_id)
+                            .is_some_and(|owner| owner == p.id)
+                    }
                     // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
                     // anchors, the declared-player-target anchor, the resolution-scoped
                     // chosen-player anchor and the unlatched granter caster have no

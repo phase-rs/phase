@@ -272,13 +272,9 @@ pub(crate) fn players_for_filter(
             .collect(),
         // CR 108.3: the owner of the filter SOURCE object — unlike the
         // parent-target anchor above, this needs no ability.targets, so it
-        // resolves directly (live owner, last-known fallback) and never
-        // reaches the required-owner guard. Only names live players.
-        PlayerFilter::SourceOwner => state
-            .objects
-            .get(&ability.source_id)
-            .map(|obj| obj.owner)
-            .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+        // resolves through the shared lookup and never reaches the
+        // required-owner guard. Only names live players.
+        PlayerFilter::SourceOwner => super::source_owner_of(state, ability.source_id)
             .filter(|pid| {
                 state
                     .players

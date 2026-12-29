@@ -798,15 +798,11 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                     PlayerFilter::ParentObjectTargetOwner => false,
                     // CR 108.3: the SOURCE object's owner — unlike the
                     // parent-target anchors above, this needs no
-                    // `ability.targets`, so it resolves right here: live
-                    // owner, falling back to last-known information exactly
-                    // like `parent_target_owner` does.
-                    PlayerFilter::SourceOwner => state
-                        .objects
-                        .get(&source_id)
-                        .map(|obj| obj.owner)
-                        .or_else(|| state.lki_cache.get(&source_id).map(|lki| lki.owner))
-                        .is_some_and(|owner| owner == p.id),
+                    // `ability.targets`, so it resolves right here through
+                    // the shared lookup.
+                    PlayerFilter::SourceOwner => {
+                        source_owner_of(state, source_id).is_some_and(|owner| owner == p.id)
+                    }
                     // CR 201.5a: an unlatched caster names nobody.
                     PlayerFilter::GrantingObjectCaster => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
@@ -26298,15 +26294,23 @@ pub(crate) fn controller_for_relative_filter(
     }
 }
 
+/// CR 108.3 + CR 400.3 + CR 608.2c: the owner of a source object incarnation.
+/// Reads the live object first, then its LKI snapshot. The single lookup for
+/// every `PlayerFilter::SourceOwner` arm: a later change to how the source's
+/// owner is read happens here, not at each call site.
+pub(crate) fn source_owner_of(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
+    state
+        .objects
+        .get(&source_id)
+        .map(|object| object.owner)
+        .or_else(|| state.lki_cache.get(&source_id).map(|lki| lki.owner))
+}
+
 /// CR 400.3 + CR 608.2c: the owner of this ability's exact source incarnation.
 /// Reads the live object first, then its LKI snapshot. Used by the source-owner
 /// shuffle and the third-person reveal/owner anaphors that follow it.
 pub(crate) fn source_owner(state: &GameState, ability: &ResolvedAbility) -> Option<PlayerId> {
-    state
-        .objects
-        .get(&ability.source_id)
-        .map(|object| object.owner)
-        .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+    source_owner_of(state, ability.source_id)
 }
 
 /// CR 508.5 + CR 508.7a: whether `filter` is a `DefendingPlayer { reading }`
@@ -43370,16 +43374,11 @@ fn scoped_player_matches_filter(
         PlayerFilter::AnyOf { filters } => filters
             .iter()
             .any(|f| scoped_player_matches_filter(state, ability, candidate, f)),
-        // CR 108.3: the SOURCE object's owner — read live from the
-        // ability's source, falling back to last-known information.
-        // Unlike the parent-target anchors below, this needs no
+        // CR 108.3: the SOURCE object's owner — read through the shared
+        // lookup. Unlike the parent-target anchors below, this needs no
         // ability.targets, so it resolves here instead of failing
         // closed. Uses the source object, never the rebound controller.
-        PlayerFilter::SourceOwner => state
-            .objects
-            .get(&ability.source_id)
-            .map(|obj| obj.owner)
-            .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+        PlayerFilter::SourceOwner => source_owner_of(state, ability.source_id)
             .is_some_and(|owner| owner == candidate),
         PlayerFilter::OpponentLostLife => {
             crate::game::players::is_opponent(state, controller, candidate)
