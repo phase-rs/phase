@@ -133559,3 +133559,105 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         "expected that permanent's mana value, got {amount:?}"
     );
 }
+
+/// "for each {E} paid this way" (Die Young, Aether Spike).
+mod for_each_energy_paid_this_way_tests {
+    use super::*;
+    use crate::parser::oracle_quantity::parse_for_each_clause;
+    use crate::types::ability::{PtValue, QuantityExpr, QuantityRef, TargetFilter};
+
+    const DIE_YOUNG: &str = "Choose target creature. You get {E}{E} (two energy counters), then you may pay any amount of {E}. The creature gets -1/-1 until end of turn for each {E} paid this way.";
+    const AETHER_SPIKE: &str = "Choose target spell. You get {E}{E} (two energy counters), then you may pay any amount of {E}. Counter that spell unless its controller pays {1} for each {E} paid this way.";
+
+    fn last_node(text: &str, name: &str) -> AbilityDefinition {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        let mut node = parsed.abilities.first().expect("spell ability");
+        loop {
+            assert!(!matches!(*node.effect, Effect::Unimplemented { .. }));
+            match node.sub_ability.as_deref() {
+                Some(sub) => node = sub,
+                None => return node.clone(),
+            }
+        }
+    }
+
+    fn paid() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    }
+
+    #[test]
+    fn die_young_reads_the_energy_paid_on_the_chosen_creature() {
+        let node = last_node(DIE_YOUNG, "Die Young");
+        let Effect::Pump {
+            power,
+            toughness,
+            target,
+        } = &*node.effect
+        else {
+            panic!("expected Pump, got {:?}", node.effect);
+        };
+        let minus = PtValue::Quantity(QuantityExpr::Multiply {
+            factor: -1,
+            inner: Box::new(paid()),
+        });
+        assert_eq!(*power, minus);
+        assert_eq!(*toughness, minus);
+        assert_eq!(*target, TargetFilter::ParentTargetSlot { index: 0 });
+    }
+
+    /// The Die Young recipient binding leaves a gated clause alone, so the
+    /// fight-chain rekey still binds Joust's condition to the pumped creature.
+    #[test]
+    fn joust_gate_stays_on_the_creature_you_control() {
+        let parsed = parse_oracle_text(
+            "Choose target creature you control and target creature you don't control. The creature you control gets +2/+1 until end of turn if it's a Knight. Then those creatures fight each other.",
+            "Joust",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let mut node = parsed.abilities.first().expect("spell ability");
+        while !matches!(*node.effect, Effect::Pump { .. }) {
+            node = node.sub_ability.as_deref().expect("a pump node");
+        }
+        assert!(
+            matches!(
+                node.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject_slot: Some(0),
+                    ..
+                })
+            ),
+            "{:?}",
+            node.condition
+        );
+    }
+
+    #[test]
+    fn aether_spike_tax_reads_the_energy_paid() {
+        let node = last_node(AETHER_SPIKE, "Aether Spike");
+        let unless = node.unless_pay.as_ref().expect("unless tax");
+        let AbilityCost::ManaDynamic { quantity, .. } = &unless.cost else {
+            panic!("expected a dynamic mana tax, got {:?}", unless.cost);
+        };
+        assert_eq!(*quantity, paid());
+    }
+
+    #[test]
+    fn other_this_way_and_energy_clauses_keep_their_readings() {
+        assert_eq!(
+            parse_for_each_clause("{e} paid this way"),
+            Some(QuantityRef::EventContextAmount)
+        );
+        assert!(matches!(
+            parse_for_each_clause("{e} you've paid or lost this turn"),
+            Some(QuantityRef::EnergyPaidOrLostThisTurn)
+        ));
+        assert!(matches!(
+            parse_for_each_clause("card exiled this way"),
+            Some(QuantityRef::FilteredTrackedSetSize { .. })
+        ));
+    }
+}
