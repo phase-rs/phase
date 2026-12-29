@@ -276,6 +276,7 @@ fn target_filter_mut_is_target_filters_twin() {
         kept_destination_if: None,
     };
     let search_library = |target_player: Option<TargetFilter>| Effect::SearchLibrary {
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
         filter: creature(),
         count: fixed_one(),
