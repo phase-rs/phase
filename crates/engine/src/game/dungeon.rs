@@ -857,6 +857,7 @@ pub fn room_effects(
         (DungeonId::TombOfAnnihilation, 4) => (
             simple(
                 Effect::Token {
+                    attack_requirement: None,
                     name: "The Atropal".to_string(),
                     power: PtValue::Fixed(4),
                     toughness: PtValue::Fixed(4),
@@ -1278,6 +1279,7 @@ fn creature_token(
         types.push((*sub).to_string());
     }
     Effect::Token {
+        attack_requirement: None,
         name: name.to_string(),
         power: PtValue::Fixed(power),
         toughness: PtValue::Fixed(toughness),
@@ -1510,6 +1512,7 @@ fn search_basic_land(source_id: ObjectId, controller: PlayerId) -> ResolvedAbili
 /// Build a Treasure artifact token Effect.
 fn treasure_token() -> Effect {
     Effect::Token {
+        attack_requirement: None,
         name: "Treasure".to_string(),
         power: PtValue::Fixed(0),
         toughness: PtValue::Fixed(0),

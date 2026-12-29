@@ -9064,6 +9064,7 @@ mod tests {
             (
                 "Token granted ability",
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test".to_string(),
                     power: crate::types::ability::PtValue::Fixed(1),
