@@ -1,8 +1,8 @@
 //! CR 605.3b + CR 608.2d: an instruction after a mana ability's mana can ask something. The
 //! question is asked as the ability resolves, and what the player was doing goes on after it.
 //!
-//! Every card comes from the card fixture, except Mirari, Corrosive Gale and Elves of Deep
-//! Shadow, which have their printed Oracle text.
+//! Every card comes from the card fixture, except Mirari, Corrosive Gale, Elves of Deep
+//! Shadow and Rootwater Depths, which have their printed Oracle text.
 //!
 //! Vexing Puzzlebox:
 //! > Whenever you roll one or more dice, put a number of charge counters on this artifact
@@ -18,7 +18,7 @@
 //! Furnace of Rath: "If a source would deal damage to a permanent or player, it deals double
 //! that damage to that permanent or player instead."
 
-use engine::ai_support::{legal_actions, witness_payment_continuations};
+use engine::ai_support::{legal_actions, legal_actions_full, witness_payment_continuations};
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
@@ -46,6 +46,8 @@ const P2: PlayerId = PlayerId(2);
 
 const MIRARI: &str = "Whenever you cast an instant or sorcery spell, you may pay {3}. If you do, copy that spell. You may choose new targets for the copy.";
 const ELVES_OF_DEEP_SHADOW: &str = "{T}: Add {B}. This creature deals 1 damage to you.";
+const ROOTWATER_DEPTHS: &str =
+    "{T}: Add {C}.\n{T}: Add {U} or {B}. This land doesn't untap during your next untap step.";
 const CORROSIVE_GALE: &str = "({G/P} can be paid with either {G} or 2 life.)\nCorrosive Gale deals X damage to each creature with flying.";
 
 // ---------------------------------------------------------------------------
@@ -380,6 +382,19 @@ fn counters(runner: &GameRunner, object: ObjectId, kind: &str) -> u32 {
         .get(&CounterType::Generic(kind.to_string()))
         .copied()
         .unwrap_or(0)
+}
+
+/// Untap a land and give a Gemstone Mine or a Peat Bog `left` counters of its kind.
+fn untap_with_counters(runner: &mut GameRunner, land: ObjectId, left: u32) {
+    let land = runner.state_mut().objects.get_mut(&land).expect("the land");
+    land.tapped = false;
+    let kind = match land.name.as_str() {
+        "Gemstone Mine" => "mining",
+        "Peat Bog" => "depletion",
+        _ => return,
+    };
+    land.counters_mut(Reader::Outside)
+        .insert(CounterType::Generic(kind.to_string()), left);
 }
 
 fn tapped(runner: &GameRunner, object: ObjectId) -> bool {
@@ -2281,6 +2296,65 @@ fn an_automatic_payment_uses_a_forge_with_one_effect() {
     assert_eq!(runner.life(P0), 20, "the damage was prevented");
 }
 
+/// Darksteel Ingot ({3}) from two Mountains and a Gemstone Mine, or one Mountain and a Peat Bog
+/// ("{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no depletion
+/// counters on this land, sacrifice it."). The Mine or Bog has `left` counters. P0's Rest in
+/// Peace and P1's Leyline of the Void both apply to its sacrifice. P0 has cast the Ingot with
+/// an automatic payment. Returns the land and the Leyline too.
+fn ingot_from_a_depletion_land(land: &str, left: u32) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = table(2);
+    let depletion_land = put(&mut scenario, P0, land);
+    let mountains = if land == "Peat Bog" { 1 } else { 2 };
+    for _ in 0..mountains {
+        put(&mut scenario, P0, "Mountain");
+    }
+    put(&mut scenario, P0, "Rest in Peace");
+    let leyline = put(&mut scenario, P1, "Leyline of the Void");
+    let ingot = hold(&mut scenario, P0, "Darksteel Ingot");
+    let mut runner = scenario.build();
+    untap_with_counters(&mut runner, depletion_land, left);
+    assert!(offered(&runner).contains(&ingot));
+    cast(&mut runner, ingot, CastPaymentMode::Auto, &[]);
+    (runner, depletion_land, leyline)
+}
+
+/// CR 616.1 + CR 701.21a: its last counter pays, so it is sacrificed, and P0 orders the two
+/// effects. The automatic payment leaves it for P0 to tap.
+#[test]
+fn a_depletion_land_that_asks_is_left_to_the_player() {
+    for land in ["Gemstone Mine", "Peat Bog"] {
+        let (mut runner, source, leyline) = ingot_from_a_depletion_land(land, 1);
+        assert_mana_payment(&runner, P0);
+        assert!(!tapped(&runner, source), "{land}");
+        tap(&mut runner, source);
+        if land == "Gemstone Mine" {
+            choose_red(&mut runner, 1);
+        }
+        apply_first(&mut runner, P0, leyline);
+        assert_mana_payment(&runner, P0);
+        assert_eq!(zone(&runner, source), Zone::Exile, "{land}");
+        act(&mut runner, GameAction::PassPriority);
+        assert_priority(&runner, P0);
+        assert_eq!(on_stack(&runner, "Darksteel Ingot"), 1, "{land}");
+        assert_eq!(pool(&runner, P0), 0, "{land}");
+        finishes(&mut runner);
+    }
+}
+
+/// With a counter left the land isn't sacrificed, and the automatic payment uses it.
+#[test]
+fn an_automatic_payment_uses_a_depletion_land_that_stays() {
+    for land in ["Gemstone Mine", "Peat Bog"] {
+        let (mut runner, source, _) = ingot_from_a_depletion_land(land, 2);
+        assert_priority(&runner, P0);
+        assert_nothing_parked(&runner);
+        assert_eq!(on_stack(&runner, "Darksteel Ingot"), 1, "{land}");
+        assert!(tapped(&runner, source), "{land}");
+        assert_eq!(zone(&runner, source), Zone::Battlefield, "{land}");
+        finishes(&mut runner);
+    }
+}
+
 /// A question about a mana ability's cost, not about what comes after its mana. Propaganda:
 /// "Creatures can't attack you unless their controller pays {2} for each creature they control
 /// that's attacking you." Astrolabe: "{1}, {T}, Sacrifice this artifact: Add two mana of any
@@ -2870,31 +2944,26 @@ fn a_game_saved_at_priority_by_the_previous_version_loads() {
 // ---------------------------------------------------------------------------
 
 /// Copies of the game made while P0's castable spells are listed. P0 has `lands` lands called
-/// `land`, a Furnace of Rath if asked for, and holds Ash Zealot and Darksteel Ingot.
-fn copies_for_castable_spells(land: &str, lands: usize, furnace: bool) -> u64 {
-    copies_with_a_library(land, lands, furnace, &[])
+/// `land` and the given effect, and holds Ash Zealot and Darksteel Ingot.
+fn copies_for_castable_spells(land: &str, lands: usize, effect: Option<&str>) -> u64 {
+    copies_with_a_library(land, lands, effect, &[])
 }
 
 /// The same, with these cards of P0's in the library.
-fn copies_with_a_library(land: &str, lands: usize, furnace: bool, library: &[&str]) -> u64 {
+fn copies_with_a_library(land: &str, lands: usize, effect: Option<&str>, library: &[&str]) -> u64 {
     let mut scenario = table(2);
     for card in library {
         add(&mut scenario, P0, card, Zone::Library);
     }
     let lands: Vec<ObjectId> = (0..lands).map(|_| put(&mut scenario, P0, land)).collect();
-    if furnace {
-        put(&mut scenario, P0, "Furnace of Rath");
+    if let Some(effect) = effect {
+        put(&mut scenario, P0, effect);
     }
     hold(&mut scenario, P0, "Ash Zealot");
     hold(&mut scenario, P0, "Darksteel Ingot");
     let mut runner = scenario.build();
-    if land == "Gemstone Mine" {
-        for mine in lands {
-            let mine = runner.state_mut().objects.get_mut(&mine).expect("the land");
-            mine.tapped = false;
-            mine.counters_mut(Reader::Outside)
-                .insert(CounterType::Generic("mining".to_string()), 3);
-        }
+    for land in lands {
+        untap_with_counters(&mut runner, land, 3);
     }
     perf_counters::reset();
     assert_eq!(offered(&runner).len(), 2);
@@ -2904,19 +2973,27 @@ fn copies_with_a_library(land: &str, lands: usize, furnace: bool, library: &[&st
 /// A mana ability is tried on a copy of the game only when something after its mana could ask.
 #[test]
 fn only_sources_that_could_ask_are_tried_on_a_copy() {
-    assert_eq!(copies_for_castable_spells("Mountain", 10, true), 0);
     assert_eq!(
-        copies_for_castable_spells("Battlefield Forge", 10, false),
+        copies_for_castable_spells("Mountain", 10, Some("Furnace of Rath")),
         0
     );
-    // One copy for each more Forge. A Mine is also copied once to check its counter cost.
-    for (land, furnace, each) in [("Battlefield Forge", true, 1), ("Gemstone Mine", false, 2)] {
-        let [five, ten] = [5, 10].map(|lands| copies_for_castable_spells(land, lands, furnace));
+    for land in ["Battlefield Forge", "Gemstone Mine"] {
+        assert_eq!(copies_for_castable_spells(land, 10, None), 0, "{land}");
+    }
+    // CR 106.3: Mana Reflection changes the mana, not the damage that follows it.
+    assert_eq!(
+        copies_for_castable_spells("Battlefield Forge", 10, Some("Mana Reflection")),
+        0
+    );
+    // One copy for each more land.
+    for (land, effect) in [
+        ("Battlefield Forge", "Furnace of Rath"),
+        ("Gemstone Mine", "Rest in Peace"),
+    ] {
+        let [five, ten] =
+            [5, 10].map(|lands| copies_for_castable_spells(land, lands, Some(effect)));
         assert!(five > 0, "{land} is tried");
-        assert!(
-            ten <= five + 5 * each,
-            "{land}: {five} copies for 5, {ten} for 10"
-        );
+        assert!(ten <= five + 5, "{land}: {five} copies for 5, {ten} for 10");
     }
 }
 
@@ -2924,7 +3001,123 @@ fn only_sources_that_could_ask_are_tried_on_a_copy() {
 #[test]
 fn an_effect_in_the_library_doesnt_make_sources_be_tried_on_a_copy() {
     assert_eq!(
-        copies_with_a_library("Battlefield Forge", 10, false, &["Doubling Season"]),
+        copies_with_a_library("Battlefield Forge", 10, None, &["Doubling Season"]),
         0
     );
+}
+
+/// A land's name, and its text when it isn't in the card fixture.
+type Land = (&'static str, Option<&'static str>);
+
+const MOUNTAIN: Land = ("Mountain", None);
+const MINE: Land = ("Gemstone Mine", None);
+const BOG: Land = ("Peat Bog", None);
+const DEPTHS: Land = ("Rootwater Depths", Some(ROOTWATER_DEPTHS));
+
+#[derive(Clone, Copy)]
+enum Tapped {
+    EverySecond,
+    All,
+}
+
+/// P0 controls `lands`, some of them tapped, and the given effect, and holds four spells that
+/// cost seven mana or more. Each Mine and Bog has three counters.
+fn unaffordable_spells(
+    lands: &[Land],
+    which: Tapped,
+    effect: Option<&str>,
+) -> (GameRunner, Vec<ObjectId>) {
+    let mut scenario = table(2);
+    let lands: Vec<ObjectId> = lands
+        .iter()
+        .map(|&(name, text)| match text {
+            Some(text) => scenario.add_land_from_oracle(P0, name, text).id(),
+            None => put(&mut scenario, P0, name),
+        })
+        .collect();
+    if let Some(effect) = effect {
+        put(&mut scenario, P0, effect);
+    }
+    for spell in [
+        "Time Stretch",
+        "Plague Wind",
+        "Enormous Baloth",
+        "Coalition Victory",
+    ] {
+        hold(&mut scenario, P0, spell);
+    }
+    let mut runner = scenario.build();
+    for (index, &land) in lands.iter().enumerate() {
+        untap_with_counters(&mut runner, land, 3);
+        let land = runner.state_mut().objects.get_mut(&land).expect("the land");
+        land.tapped = match which {
+            Tapped::EverySecond => index % 2 == 1,
+            Tapped::All => true,
+        };
+    }
+    (runner, lands)
+}
+
+/// Copies of the game made while all of P0's legal actions are listed. Each untapped land can be
+/// used, and no spell can be cast.
+fn copies_for_unaffordable_spells(lands: &[Land], which: Tapped, effect: Option<&str>) -> u64 {
+    let (runner, lands) = unaffordable_spells(lands, which, effect);
+    perf_counters::reset();
+    let (actions, _, by_object) = legal_actions_full(runner.state());
+    let copies = perf_counters::snapshot().state_clone_for_legality;
+    assert!(!actions
+        .iter()
+        .any(|action| matches!(action, GameAction::CastSpell { .. })));
+    for land in lands {
+        assert_eq!(by_object.contains_key(&land), !tapped(&runner, land));
+    }
+    copies
+}
+
+/// CR 611.2a + CR 701.21a: with no effect that watches a sacrifice, nothing after the mana of
+/// these lands can ask, so they cost no more than basic lands.
+#[test]
+fn lands_that_cant_ask_are_copied_no_more_than_basic_lands() {
+    let copies = |lands: &[Land]| copies_for_unaffordable_spells(lands, Tapped::EverySecond, None);
+    let mixed = copies(&[MINE, MINE, MINE, MINE, DEPTHS, DEPTHS, DEPTHS, DEPTHS]);
+    let basic = copies(&[MOUNTAIN; 8]);
+    assert!(mixed <= basic, "{mixed} copies, {basic} for basic lands");
+}
+
+/// No printed card can make Rootwater Depths ask, because no effect replaces what follows its
+/// mana. No printed card has the text with the added scry, which stands in for an instruction that
+/// asks by itself. The nearest is Under-Construction Skyscraper at level 8 ("{T}: Add {W}, {B},
+/// {G}, or {C}. Scry 1.").
+#[test]
+fn a_land_is_copied_only_when_what_follows_its_mana_could_ask() {
+    const SCRYING_DEPTHS: Land = (
+        "Rootwater Depths",
+        Some("{T}: Add {C}.\n{T}: Add {U} or {B}. This land doesn't untap during your next untap step. Scry 1."),
+    );
+    let peace = Some("Rest in Peace");
+    for (land, effect, could_ask) in [
+        (MINE, None, false),
+        (BOG, None, false),
+        (DEPTHS, None, false),
+        (MINE, peace, true),
+        (BOG, peace, true),
+        (DEPTHS, peace, false),
+        (SCRYING_DEPTHS, None, true),
+    ] {
+        let [copies, basic] = [land, MOUNTAIN]
+            .map(|land| copies_for_unaffordable_spells(&[land; 4], Tapped::EverySecond, effect));
+        assert_eq!(
+            copies > basic,
+            could_ask,
+            "{land:?} with {effect:?}: {copies} copies, {basic} for basic lands"
+        );
+    }
+}
+
+/// CR 118.3: a tapped land can't pay {T}, so whether it could ask doesn't matter.
+#[test]
+fn tapped_lands_that_could_ask_arent_copied() {
+    let lands = [MINE, MINE, BOG, BOG];
+    let copies = copies_for_unaffordable_spells(&lands, Tapped::All, Some("Rest in Peace"));
+    assert_eq!(copies, 0);
 }

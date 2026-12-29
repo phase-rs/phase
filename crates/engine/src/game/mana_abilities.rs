@@ -9,7 +9,7 @@ use crate::types::ability::{
     is_chosen_remove_counter_cost_count, produces_mana_on_activation, AbilityCondition,
     AbilityCost, AbilityDefinition, CardSelectionMode, ChoiceType, ChoiceValue, ChosenAttribute,
     ContinuousModification, CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction,
-    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility,
+    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility, SacrificeSelection,
     TapCreaturesSelectionMode, TapStateChange, TargetFilter, TriggerDefinition,
     REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_X,
 };
@@ -44,6 +44,7 @@ use crate::types::resolution::{
 use crate::types::statics::StaticModeKind;
 use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use super::casting::{activated_ability_granting_object, DiscardCostRoute, DiscardCostSelection};
@@ -2282,7 +2283,9 @@ pub(crate) fn batch_activate_mana_siblings(
                 "Bulk mana source is no longer available".to_string(),
             ));
         };
-        if automatic_activation_would_ask(state, pending.player, sibling_id, &def) {
+        // The siblings before this one have changed the board.
+        let gates = ManaActivationGates::compute(state);
+        if automatic_activation_would_ask(state, pending.player, sibling_id, &def, &gates) {
             break;
         }
         // CR 605.3a + CR 605.3b: independent mana ability, no stack, color fixed.
@@ -2552,32 +2555,59 @@ static MANA_READINESS_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// `combat::CombatStaticGates`. Uses `game_functioning_statics` (a superset of
 /// the precise `battlefield_active_statics` the scans use) so a `false` gate is a
 /// sound skip; a `true` gate falls through to the exact per-source scan.
-#[derive(Debug, Clone, Copy)]
-pub struct ManaActivationGates {
+///
+/// The gates borrow the state they describe, so they can't outlive a change to it.
+#[derive(Debug, Clone)]
+pub struct ManaActivationGates<'a> {
+    state: &'a GameState,
     has_cant_be_activated: bool,
     has_cant_activate_during: bool,
     /// Who is choosing the activations this sweep judges.
     purpose: ManaActivationPurpose,
+    /// Filled by the first source whose later instructions need it, because it walks every
+    /// object in the game and most sweeps never ask.
+    tail_replacements: OnceCell<TailReplacements>,
 }
 
-impl ManaActivationGates {
+/// CR 614.1: which events after a mana ability's mana some replacement effect watches. The
+/// answer is the same for every source.
+#[derive(Debug, Clone, Copy)]
+struct TailReplacements {
+    /// An event that a roll, damage, life or counter instruction makes. One flag for all of
+    /// them, because damage also makes life loss, counters and life gain (CR 120.3).
+    amounts: bool,
+    /// CR 106.3: mana being produced. Only a later instruction that adds mana makes this event.
+    mana: bool,
+    /// CR 701.21a: the move to a graveyard that a sacrifice makes.
+    graveyard_moves: bool,
+}
+
+impl<'a> ManaActivationGates<'a> {
     /// Reads both presence flags from the O(1) `StaticModePresence` index (Unit 1)
     /// instead of sweeping `game_functioning_statics`. A post-flush-precise superset:
     /// a spurious `true` falls through to the exact per-source scan. Planning
     /// purpose; the player's own offers use [`Self::compute_for`].
-    pub fn compute(state: &GameState) -> Self {
+    pub fn compute(state: &'a GameState) -> Self {
         Self::compute_for(state, ManaActivationPurpose::Planning)
     }
 
-    pub fn compute_for(state: &GameState, purpose: ManaActivationPurpose) -> Self {
+    pub fn compute_for(state: &'a GameState, purpose: ManaActivationPurpose) -> Self {
         ManaActivationGates {
+            state,
             has_cant_be_activated: static_kind_present(state, StaticModeKind::CantBeActivated),
             has_cant_activate_during: static_kind_present(
                 state,
                 StaticModeKind::CantActivateDuring,
             ),
             purpose,
+            tail_replacements: OnceCell::new(),
         }
+    }
+
+    fn tail_replacements(&self) -> TailReplacements {
+        *self
+            .tail_replacements
+            .get_or_init(|| TailReplacements::of(self.state))
     }
 }
 
@@ -2969,6 +2999,14 @@ pub fn can_activate_mana_ability_now_gated(
     // way, behind two state-aware guards — see
     // [`legality_simulation_is_redundant`].
     if legality_simulation_is_redundant(state, source_id, &ability_def.cost) {
+        return true;
+    }
+    // CR 118.3 + CR 601.2h: the readiness gate has counted the counters this cost removes, and
+    // paying it can't fail after that. A replacement of the removal only pauses the payment.
+    // CR 605.3c: an ability already begun is the one refusal that gate doesn't make.
+    if mana_sources::is_tap_and_own_counter_cost(&ability_def.cost)
+        && !mana_ability_activation_begun(state, source_id, ability_index, ability_def)
+    {
         return true;
     }
     can_activate_mana_ability_by_simulation(state, player, source_id, ability_index, ability_def)
@@ -6244,15 +6282,20 @@ pub(super) fn automatic_activation_would_ask(
     player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
+    gates: &ManaActivationGates,
 ) -> bool {
-    let Some(later) = instructions_after_mana(ability) else {
-        return false;
-    };
-    if asks_only_through_replacements(later)
-        && !replacement_could_ask_about_mana_tail(state, source_id)
-    {
-        return false;
-    }
+    later_instructions_could_ask(source_id, ability, gates)
+        && asks_on_a_copy(state, player, source_id, ability)
+}
+
+/// The exact half of [`automatic_activation_would_ask`]: use the ability on a copy of the game
+/// and see whether it stops after its mana.
+pub(super) fn asks_on_a_copy(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> bool {
     // CR 605.3b: the mana part of the cost is paid by other sources and changes nothing the
     // later instructions read. The other parts are really paid, because those instructions
     // can read the result (a depletion land's last counter).
@@ -6276,66 +6319,113 @@ pub(super) fn instructions_after_mana(ability: &AbilityDefinition) -> Option<&Ab
     production.unwrap_or(ability).sub_ability.as_deref()
 }
 
-/// CR 616.1: whether these instructions can stop for a question only when replacement effects
-/// compete for their events: rolls, damage, life and counters, and fixed mana (Urza's Tower),
-/// with no choice of their own.
-fn asks_only_through_replacements(instructions: &AbilityDefinition) -> bool {
-    std::iter::successors(Some(instructions), |node| node.sub_ability.as_deref()).all(|node| {
-        let effect_asks_nothing = match &*node.effect {
-            Effect::RollDie { results, .. } => results.is_empty(),
-            Effect::DealDamage { .. }
-            | Effect::DamageAll { .. }
-            | Effect::DamageEachPlayer { .. }
-            | Effect::GainLife { .. }
-            | Effect::LoseLife { .. }
-            | Effect::PutCounter { .. }
-            | Effect::PutCounterAll { .. }
-            | Effect::RemoveCounter { .. } => true,
-            Effect::Mana { produced, .. } => matches!(
-                produced,
-                ManaProduction::Fixed { .. }
-                    | ManaProduction::Colorless { .. }
-                    | ManaProduction::Mixed { .. }
-            ),
-            _ => false,
-        };
-        effect_asks_nothing
-            && !node.optional
-            && node.optional_for.is_none()
-            && node.unless_pay.is_none()
-            && node.modal.is_none()
-            && node.multi_target.is_none()
-            && node.distribute.is_none()
-            && node.repeat_until.is_none()
-            && node.target_choice_timing == crate::types::ability::TargetChoiceTiming::Stack
-            && node
+/// CR 608.2d + CR 616.1: whether an instruction after this ability's mana could stop for a
+/// question on the board of `gates`. Copies nothing. `true` only means that the ability has to
+/// be tried on a copy ([`asks_on_a_copy`]); `false` is exact.
+pub(super) fn later_instructions_could_ask(
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    let Some(later) = instructions_after_mana(ability) else {
+        return false;
+    };
+    // CR 614.1a: "instead" mana directly after the root is swapped into the root or dropped
+    // before anything resolves (`apply_condition_instead_mana_swap`), so it is never a later
+    // instruction itself. Anywhere else it stays in the chain.
+    let replaces_root = matches!(&*ability.effect, Effect::Mana { .. })
+        && matches!(&*later.effect, Effect::Mana { target: None, .. })
+        && matches!(
+            later.condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        );
+    if replaces_root && happens_once(later) {
+        return has_choice_of_its_own(later)
+            || [&later.sub_ability, &later.else_ability]
+                .into_iter()
+                .flatten()
+                .any(|next| instructions_could_ask(source_id, next, gates));
+    }
+    instructions_could_ask(source_id, later, gates)
+}
+
+fn instructions_could_ask(
+    source_id: ObjectId,
+    instructions: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    std::iter::successors(Some(instructions), |node| node.sub_ability.as_deref()).any(|node| {
+        has_choice_of_its_own(node)
+            || effect_could_ask(source_id, node, gates)
+            || node
                 .else_ability
                 .as_deref()
-                .is_none_or(asks_only_through_replacements)
+                .is_some_and(|other| instructions_could_ask(source_id, other, gates))
     })
 }
 
-/// CR 614.1 + CR 616.1: whether an effect on the board could replace an event that a roll,
-/// damage, life or counter instruction makes. One list for all of them, because damage also
-/// makes life loss, counters and life gain (CR 120.3). A hit only means that the ability is
-/// tried on a copy.
-fn replacement_could_ask_about_mana_tail(state: &GameState, source_id: ObjectId) -> bool {
-    let watches = |definition: &crate::types::ability::ReplacementDefinition| {
-        matches!(
-            definition.event,
-            ReplacementEvent::RollDice
-                | ReplacementEvent::DamageDone
-                | ReplacementEvent::DealtDamage
-                | ReplacementEvent::GainLife
-                | ReplacementEvent::LoseLife
-                | ReplacementEvent::LifeReduced
-                | ReplacementEvent::AddCounter
-                | ReplacementEvent::RemoveCounter
-        )
-    };
+/// Whether the instruction asks for something before or besides its effect.
+fn has_choice_of_its_own(node: &AbilityDefinition) -> bool {
+    node.optional
+        || node.optional_for.is_some()
+        || node.unless_pay.is_some()
+        || node.modal.is_some()
+        || node.multi_target.is_some()
+        || node.distribute.is_some()
+        || node.repeat_until.is_some()
+        || node.target_choice_timing != crate::types::ability::TargetChoiceTiming::Stack
+}
+
+fn happens_once(node: &AbilityDefinition) -> bool {
+    node.player_scope.is_none() && node.repeat_for.is_none()
+}
+
+fn effect_could_ask(
+    source_id: ObjectId,
+    node: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    match &*node.effect {
+        // CR 611.2a + CR 603.7a: these only record a continuous effect, a delayed trigger or a
+        // gap in the card's support. Their resolvers make no event that could be replaced and
+        // set no prompt, so there is nothing to ask until later.
+        Effect::GenericEffect { .. }
+        | Effect::CreateDelayedTrigger { .. }
+        | Effect::Unimplemented { .. } => !happens_once(node),
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+            ..
+        } => !happens_once(node) || own_sacrifice_could_ask(source_id, gates),
+        Effect::RollDie { results, .. } => {
+            !results.is_empty() || amount_could_ask(source_id, gates)
+        }
+        Effect::DealDamage { .. }
+        | Effect::DamageAll { .. }
+        | Effect::DamageEachPlayer { .. }
+        | Effect::GainLife { .. }
+        | Effect::LoseLife { .. }
+        | Effect::PutCounter { .. }
+        | Effect::PutCounterAll { .. }
+        | Effect::RemoveCounter { .. } => amount_could_ask(source_id, gates),
+        Effect::Mana {
+            produced:
+                ManaProduction::Fixed { .. }
+                | ManaProduction::Colorless { .. }
+                | ManaProduction::Mixed { .. },
+            ..
+        } => gates.tail_replacements().mana || amount_could_ask(source_id, gates),
+        // An effect missing from this list costs a copy and never changes the answer.
+        _ => true,
+    }
+}
+
+/// CR 616.1: whether an effect could compete for the events of a roll, damage, life or counter
+/// instruction. The protection is asked about for each source, because it can depend on it.
+fn amount_could_ask(source_id: ObjectId, gates: &ManaActivationGates) -> bool {
+    let state = gates.state;
     let source = state.objects.get(&source_id);
-    functioning_replacements(state).any(watches)
-        || state.pending_damage_replacements.iter().any(watches)
+    gates.tail_replacements().amounts
         || state.players.iter().any(|player| {
             !super::static_abilities::all_preventing_player_protection_qualities(
                 state,
@@ -6346,6 +6436,91 @@ fn replacement_could_ask_about_mana_tail(state: &GameState, source_id: ObjectId)
             )
             .is_empty()
         })
+}
+
+/// CR 616.1 + CR 701.21a: whether sacrificing the source could stop for a question. The causes
+/// of `replacement::zone_move_may_pause`, with the replacements read once for the whole board; a
+/// cause added there belongs here too. Only a finality counter (CR 122.1h) is left out: alone it
+/// asks nothing, and an effect that competes with it is counted here. CR 731.3: the parts of a
+/// merged permanent move one by one.
+fn own_sacrifice_could_ask(source_id: ObjectId, gates: &ManaActivationGates) -> bool {
+    gates.tail_replacements().graveyard_moves
+        || gates.state.has_post_replacement_drain()
+        || gates
+            .state
+            .objects
+            .get(&source_id)
+            .is_some_and(|source| !source.merged_components.is_empty())
+}
+
+impl TailReplacements {
+    fn of(state: &GameState) -> Self {
+        #[cfg(feature = "test-support")]
+        super::perf_counters::record_mana_tail_replacement_walk();
+        let mut found = TailReplacements {
+            amounts: false,
+            mana: false,
+            graveyard_moves: false,
+        };
+        for definition in
+            functioning_replacements(state).chain(state.pending_damage_replacements.iter())
+        {
+            match definition.event {
+                ReplacementEvent::RollDice
+                | ReplacementEvent::DamageDone
+                | ReplacementEvent::DealtDamage
+                | ReplacementEvent::GainLife
+                | ReplacementEvent::LoseLife
+                | ReplacementEvent::LifeReduced
+                | ReplacementEvent::PayLife
+                | ReplacementEvent::AddCounter
+                | ReplacementEvent::RemoveCounter => found.amounts = true,
+                ReplacementEvent::ProduceMana => found.mana = true,
+                // The events a zone change can be replaced through. The destination leaves out
+                // these lands' own "enters with counters".
+                ReplacementEvent::ChangeZone
+                | ReplacementEvent::Moved
+                | ReplacementEvent::Counter
+                | ReplacementEvent::Attached => {
+                    found.graveyard_moves |= definition
+                        .destination_zone
+                        .is_none_or(|zone| zone == Zone::Graveyard);
+                }
+                // No instruction judged by these flags makes an event looked up under these
+                // (`replacement_event_keys_for_event`).
+                ReplacementEvent::Destroy
+                | ReplacementEvent::Discard
+                | ReplacementEvent::Draw
+                | ReplacementEvent::DrawCards
+                | ReplacementEvent::TurnFaceUp
+                | ReplacementEvent::CreateToken
+                | ReplacementEvent::Tap
+                | ReplacementEvent::Untap
+                | ReplacementEvent::Mill
+                | ReplacementEvent::SearchFound
+                | ReplacementEvent::Scry
+                | ReplacementEvent::CoinFlip
+                | ReplacementEvent::Transform
+                | ReplacementEvent::Explore
+                | ReplacementEvent::Connive
+                | ReplacementEvent::AssembleContraption
+                | ReplacementEvent::BeginPhase
+                | ReplacementEvent::BeginTurn
+                | ReplacementEvent::Cascade
+                | ReplacementEvent::CopySpell
+                | ReplacementEvent::DeclareBlocker
+                | ReplacementEvent::GameLoss
+                | ReplacementEvent::GameWin
+                | ReplacementEvent::Learn
+                | ReplacementEvent::LoseMana
+                | ReplacementEvent::PlanarDiceResult
+                | ReplacementEvent::Planeswalk
+                | ReplacementEvent::Proliferate
+                | ReplacementEvent::Other(_) => {}
+            }
+        }
+        found
+    }
 }
 
 /// `cost` without the mana to pay; `None` when nothing else is left.
@@ -7065,7 +7240,13 @@ fn batch_eligible_siblings(
     // Ask about a sibling: the source that was just used has already paid its cost.
     if siblings.first().is_some_and(|&sibling| {
         later_roll_is_replaced(state, player, ability_def)
-            || automatic_activation_would_ask(state, player, sibling, ability_def)
+            || automatic_activation_would_ask(
+                state,
+                player,
+                sibling,
+                ability_def,
+                &ManaActivationGates::compute(state),
+            )
     }) {
         return Vec::new();
     }
@@ -21209,7 +21390,8 @@ mod mana_tail_on_a_copy_tests {
     use crate::game::ability_utils::build_resolved_from_def;
     use crate::game::scenario::{GameRunner, GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
-    use crate::types::ability::TargetRef;
+    use crate::types::ability::{ReplacementDefinition, TargetRef};
+    use crate::types::counter::parse_counter_type;
     use crate::types::game_state::{PendingContinuation, StackEntryKind};
     use crate::types::phase::Phase;
     use crate::types::resolution::AbilityContinuationFrame;
@@ -21468,6 +21650,89 @@ mod mana_tail_on_a_copy_tests {
         assert!(matches!(wait, WaitingFor::ScryChoice { .. }), "{wait:?}");
         assert!(copy.has_produced_mana_root());
         assert_eq!(copy.pending_cast, before);
+    }
+
+    /// CR 118.3 + CR 605.3a: whether "{T}, Remove a counter from this" can be paid is read off
+    /// the source. Using the ability on a copy agrees whenever the answer is yes.
+    #[test]
+    fn a_counter_cost_is_judged_without_a_copy() {
+        for (card, index, counter, needed) in [
+            ("Gemstone Mine", 0, "mining", 1),
+            ("Peat Bog", 0, "depletion", 1),
+            ("Vivid Crag", 1, "charge", 1),
+            ("Weather Maker", 1, "charge", 2),
+            ("Channeler Initiate", 0, "-1/-1", 1),
+            ("Jeweled Amulet", 1, "charge", 1),
+        ] {
+            let (mut runner, source) = board(&[card]);
+            for (counters, tapped) in [
+                (needed - 1, false),
+                (needed, false),
+                (needed - 1, true),
+                (needed, true),
+            ] {
+                let object = runner.state_mut().objects.get_mut(&source).expect(card);
+                object.tapped = tapped;
+                object
+                    .counters_mut(Reader::Outside)
+                    .insert(parse_counter_type(counter), counters);
+                let state = runner.state();
+                let ability = &state.objects[&source].abilities[index];
+                let label = format!("{card}, {counters} counters, tapped: {tapped}");
+                crate::game::perf_counters::reset();
+                let quick = can_activate_mana_ability_now(state, P0, source, index, ability);
+                let copies = crate::game::perf_counters::snapshot().state_clone_for_legality;
+                assert_eq!(quick, counters == needed && !tapped, "{label}");
+                assert!(
+                    !quick
+                        || can_activate_mana_ability_by_simulation(
+                            state, P0, source, index, ability
+                        ),
+                    "{label}"
+                );
+                assert_eq!(copies, 0, "{label}");
+            }
+        }
+    }
+
+    /// CR 119.4 + CR 106.3: a life loss is also looked up as a payment of life, and mana has an
+    /// event of its own. An effect on either is seen, on a permanent or floating. An effect on
+    /// mana matters only to a later instruction that adds mana, not to the Forge's damage.
+    ///
+    /// No printed card has exactly the second ability, the Forge's with its {C} put in place of
+    /// the damage. The nearest is The Lorwyn Lizard ("If you control all eight, add an additional
+    /// {W}{W}{U}{U}{B}{B}{R}{R}{G}{G}.").
+    #[test]
+    fn effects_on_paid_life_and_produced_mana_are_seen() {
+        let (runner, source) = board(&["Battlefield Forge"]);
+        let abilities = &runner.state().objects[&source].abilities;
+        let damages = abilities[1].clone();
+        let mut adds_more = damages.clone();
+        adds_more.sub_ability = Some(Box::new(abilities[0].clone()));
+        for (event, amounts, mana) in [
+            (ReplacementEvent::PayLife, true, false),
+            (ReplacementEvent::ProduceMana, false, true),
+            (ReplacementEvent::Draw, false, false),
+        ] {
+            let definition = ReplacementDefinition::new(event.clone());
+            let mut attached = runner.state().clone();
+            let object = attached.objects.get_mut(&source).expect("the land");
+            object.replacement_definitions = vec![definition.clone()].into();
+            let mut floating = runner.state().clone();
+            floating.pending_damage_replacements.push(definition);
+            for state in [&attached, &floating] {
+                let found = TailReplacements::of(state);
+                assert_eq!(
+                    (found.amounts, found.mana, found.graveyard_moves),
+                    (amounts, mana, false),
+                    "{event:?}"
+                );
+                let gates = ManaActivationGates::compute(state);
+                let could_ask = |ability| later_instructions_could_ask(source, ability, &gates);
+                assert_eq!(could_ask(&damages), amounts, "{event:?}");
+                assert_eq!(could_ask(&adds_more), amounts || mana, "{event:?}");
+            }
+        }
     }
 
     #[test]

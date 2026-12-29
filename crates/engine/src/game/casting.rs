@@ -31710,6 +31710,7 @@ pub(super) fn has_manual_mana_ability_for_effect_payment(
     player: PlayerId,
 ) -> bool {
     let context = Some(&PaymentContext::Effect);
+    let gates = super::mana_abilities::ManaActivationGates::compute(state);
     witness_mana_ability_candidates(state, player)
         .iter()
         .any(|(object_id, index, ability)| {
@@ -31721,6 +31722,7 @@ pub(super) fn has_manual_mana_ability_for_effect_payment(
                 ability,
                 context,
                 ManualManaAbilityScope::AnyManual,
+                &gates,
             ) || super::mana_sources::auto_tap_may_underuse_mana_ability(
                 state, player, *object_id, *index, ability, context,
             )
@@ -38152,13 +38154,6 @@ fn manual_activation_untap_witness_successors(
             // succeeds or fails by itself.
             WitnessSearch::GraveyardExile(exile) => {
                 if exile.reserved.contains(&src)
-                    || super::mana_sources::mana_window_use(
-                        witness,
-                        player,
-                        src,
-                        &def,
-                        exile.payers.contains(&src),
-                    ) != super::mana_sources::WindowUse::PlayerChoice
                     || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                         witness,
                         player,
@@ -38168,6 +38163,14 @@ fn manual_activation_untap_witness_successors(
                         super::mana_abilities::ManaPayabilityMode::Planning,
                         &gates,
                     )
+                    || super::mana_sources::mana_window_use(
+                        witness,
+                        player,
+                        src,
+                        &def,
+                        exile.payers.contains(&src),
+                        &gates,
+                    ) != super::mana_sources::WindowUse::PlayerChoice
                 {
                     continue;
                 }
@@ -38954,11 +38957,12 @@ pub(super) fn sacrifice_remaining_payers(
     player: PlayerId,
     search: &mut ExileWindowSearch,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for (id, index, ability) in witness_mana_ability_candidates(board, player) {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         if !search.payers.contains(&id)
             || !(super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
                 || super::mana_sources::may_sacrifice_source_on_resolution(&ability))
@@ -38992,11 +38996,12 @@ fn tap_for_mana_before_sacrifice(
     sacrificed: &[ObjectId],
     mana_cost: &ManaCost,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for &id in sacrificed {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         let ready = board.objects.get(&id).and_then(|object| {
             object
                 .abilities
@@ -50957,6 +50962,24 @@ mod tap_before_sacrifice_tests {
     #[test]
     fn an_artifact_that_still_asks_something_pays_nothing() {
         let (before, after, artifact) = tapped_first("{T}: Add {C}. Scry 1.");
+        // The ability can be used, and it stops at the scry with its mana made.
+        let mut used = before.clone();
+        let ability = used.objects[&artifact].abilities[0].clone();
+        let asked = crate::game::mana_abilities::activate_mana_ability_on_copy(
+            &mut used,
+            artifact,
+            P0,
+            0,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            None,
+        );
+        assert!(
+            matches!(asked, Ok(WaitingFor::ScryChoice { .. })),
+            "{asked:?}"
+        );
+        assert_eq!(used.players[0].mana_pool.total(), 1);
         assert!(!after.objects[&artifact].tapped);
         assert_eq!(after.players[0].mana_pool.total(), 0);
         assert!(after.pending_cost_move_resume.is_none());
