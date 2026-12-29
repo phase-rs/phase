@@ -480,10 +480,11 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         Classification::Canonical(HASH_MAP_ENTRIES),
     );
     // CR 602.5c: the activation counters are keyed by the per-acquisition
-    // `AbilityUsageKey`, so they name the dedicated adapter (`tuple_key_map`
-    // stays with the index-keyed resolution tally). The departed-incarnation
-    // twins name their own adapter, which reuses the usage-key encoding under
-    // a leading incarnation segment.
+    // `AbilityUsageKey`, so they name the dedicated adapter. The resolution
+    // tally names its own adapter, which reuses the usage-key encoding for
+    // activated keys and keeps `{source}_{index}` for slot keys. The
+    // departed-incarnation twins name their own adapter, which reuses the
+    // usage-key encoding under a leading incarnation segment.
     for (field, shape, adapter) in [
         (
             "activated_abilities_this_turn",
@@ -508,7 +509,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         (
             "ability_resolutions_this_turn",
             "im::HashMap",
-            "with=\"tuple_key_map\"",
+            "with=\"ability_resolution_key_map\"",
         ),
         // CR 400.7: the tap tally is keyed by object incarnation and names its
         // own `"<id>#<incarnation>"` string-key adapter.
@@ -899,6 +900,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             "CombatState",
             None,
             "attacking_incarnations_this_combat",
+            "HashSet",
+            Classification::Canonical(HASH_SET),
+        ),
+        (
+            "src/game/combat.rs",
+            "CombatState",
+            None,
+            "required_attacker_incarnations_this_combat",
             "HashSet",
             Classification::Canonical(HASH_SET),
         ),
@@ -1879,7 +1888,6 @@ const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
     "resolving_begin_game_abilities",
     "last_named_choice",
     "chosen_counter_kind_this_resolution",
-    "chosen_color_this_resolution",
     "named_color_this_resolution",
     "named_label_this_resolution",
     "named_card_name_this_resolution",
@@ -2466,6 +2474,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         (
             ObjectId(1),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(first.clone())),
@@ -2489,6 +2498,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
         (
             ObjectId(2),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(second.clone())),

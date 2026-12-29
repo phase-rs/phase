@@ -9,6 +9,7 @@ mod copy;
 mod evoke;
 pub mod filter;
 mod land_development;
+mod land_return;
 mod payment_continuation;
 mod payment_surplus;
 mod prospective_mana;
@@ -84,14 +85,15 @@ pub use land_development::analyze_land_plays_with_work;
 pub use land_development::{
     analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
 };
+pub use land_return::{mandatory_land_return_prompt, LandReturnOption, LandReturnPrompt};
 pub use payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
-    witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
-    PaymentContinuationBatch, PaymentContinuationBatchStatus, PaymentContinuationIndeterminate,
-    PaymentContinuationRoot, PaymentContinuationState, PaymentContinuationStep,
-    PaymentContinuationUnsupported, TargetedCastVerdict, TargetedCastWitness, WitnessedStepTrace,
-    PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, PAYMENT_CONTINUATION_MAX_ROOTS,
-    TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
+    classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
+    witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,
+    AcceptedPaymentSuccessor, PaymentContinuationBatch, PaymentContinuationBatchStatus,
+    PaymentContinuationIndeterminate, PaymentContinuationRoot, PaymentContinuationState,
+    PaymentContinuationStep, PaymentContinuationUnsupported, TargetedCastVerdict,
+    TargetedCastWitness, WitnessedStepTrace, PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS,
+    PAYMENT_CONTINUATION_MAX_ROOTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
 #[cfg(feature = "test-support")]
 pub use payment_continuation::{
@@ -394,7 +396,7 @@ pub(crate) fn structurally_valid_named_choice_answer(
     }
 }
 
-/// CR 608.2d + CR 614.12a + CR 701.23a + CR 732.2a + CR 732.2b: Whether the pending prompt's
+/// CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: Whether the pending prompt's
 /// submission guard admits `action`, decided without mutating the game, for a library
 /// search selection ([`structurally_valid_search_selection`]), a named choice from the
 /// prompt's enumerated domain ([`structurally_valid_named_choice_answer`]), or a declaration or answer
@@ -406,7 +408,7 @@ pub(crate) fn structurally_valid_named_choice_answer(
 /// before its clone-and-apply probe, and phase-ai's planner legality gate
 /// consults it outside the filter pipeline, so the verdict reads only the
 /// state and the action — never a candidate's actor or semantic owner, nor a
-/// cast probe. CR 723.5: under player control, or a latched search control,
+/// cast probe. CR 724.5: under player control, or a latched search control,
 /// the controller submits the controlled player's answer; who submits it does
 /// not change whether the guard admits it.
 ///
@@ -424,7 +426,7 @@ pub fn structurally_valid_prompt_answer(state: &GameState, action: &GameAction) 
         || structurally_valid_shortcut_response(state, action)
 }
 
-/// CR 732.2a–c: whether the pending loop-shortcut window admits `action` as the proposer's
+/// CR 733.2a–c: whether the pending loop-shortcut window admits `action` as the proposer's
 /// declaration or a responder's answer, decided without mutating the game; a declaration handed
 /// back is not admitted. Every refusal of a responder's answer is a `Shorten`; `Accept` names no
 /// place, so it passes every pre-take guard.
@@ -448,7 +450,7 @@ pub fn structurally_valid_prompt_answer(state: &GameState, action: &GameAction) 
 /// the hatch performs no repetition and takes nothing. That price is why the hatch exists: the
 /// probe APPLIES the answer, so for the last responder an `Accept` materializes the entire
 /// shortcut, which then materializes again when the real answer is applied (issue #10464). A
-/// `Shorten` naming no different choice (CR 732.2b) is admitted here, since only the take decides
+/// `Shorten` naming no different choice (CR 733.2b) is admitted here, since only the take decides
 /// it, and refused when committed.
 ///
 /// `false` for `WaitingFor::RespondToPrecastCopyShortcut`: that window carries no proposal summary,
@@ -498,7 +500,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
     };
 
     match (&state.waiting_for, action) {
-        // CR 732.2b: the reducer's own refusal of a responder's place.
+        // CR 733.2b: the reducer's own refusal of a responder's place.
         (
             WaitingFor::RespondToShortcut {
                 player, proposal, ..
@@ -1055,8 +1057,8 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
         // advertised comparator — not a fixed cardinality. Evaluates through
         // the same signed total + `satisfied_by` the payment validator
         // (`handle_tap_creatures_for_spell_cost`) uses, so both seams agree
-        // on which subsets are legal. The `Fixed`/`VariableX` forms are
-        // handled by the range arm immediately below.
+        // on which subsets are legal. The `Fixed`/`VariableX`/`AnyNumber`
+        // forms are handled by the range arm immediately below.
         (
             WaitingFor::PayCost {
                 kind:
@@ -1073,7 +1075,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 crate::game::casting_costs::tap_creatures_signed_total_power(state, chosen);
             selection_mismatch(chosen, choices, None) || !aggregate.satisfied_by(total)
         }
-        // CR 107.3a + CR 118.3: the Fixed/VariableX tap-creatures forms honor the
+        // CR 107.3a + CR 118.3: the Fixed/VariableX/AnyNumber tap-creatures forms honor the
         // [min_count, count] range exactly like the Sacrifice/ExileFromZone arm
         // above — a fixed (non-X) requirement has min_count == count, so this
         // subsumes the exact-match case unchanged; the X-sentinel form additionally
@@ -1082,7 +1084,10 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
             WaitingFor::PayCost {
                 kind:
                     PayCostKind::TapCreatures {
-                        mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        mode:
+                            TapCreaturesSelectionMode::Fixed
+                            | TapCreaturesSelectionMode::VariableX
+                            | TapCreaturesSelectionMode::AnyNumber,
                         ..
                     },
                 choices,
@@ -1510,7 +1515,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
 /// The flat-list half of [`has_meaningful_priority_action`]: any non-pass,
 /// non-standalone-mana priority action in the caller-supplied `actions` list
 /// (or a sacrifice-for-mana injected into the flat list by a test/probe).
-/// Extracted so the auto-pass gate and the CR 732.5 loop-shortcut firewall
+/// Extracted so the auto-pass gate and the CR 733.5 loop-shortcut firewall
 /// classifier consume the SAME primitive and cannot drift.
 fn flat_actions_have_meaningful_priority(state: &GameState, actions: &[GameAction]) -> bool {
     actions
@@ -1555,7 +1560,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
             source_id: *source_id,
             ability_index: *ability_index,
         },
-        // CR 116.2c + CR 732.4 + CR 104.4b: paying to end an effect is
+        // CR 116.2c + CR 733.4 + CR 104.4b: paying to end an effect is
         // optional, so it is meaningful to the loop firewall even though the
         // own-upkeep/draw classifier below deliberately auto-passes it.
         GameAction::EndContinuousEffect { .. } => FlatPriorityActionClass::EndContinuousEffect,
@@ -1713,7 +1718,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
 /// morph flip, and other non-cast special actions) holds the initial
 /// upkeep/draw window open. Kept SEPARATE from
 /// `flat_actions_have_meaningful_priority` because that primitive is wired into
-/// the CR 732.5 loop-detection firewall (`has_meaningful_priority_action`) and
+/// the CR 733.5 loop-detection firewall (`has_meaningful_priority_action`) and
 /// must stay byte-identical. Delegates to the same
 /// `activate_ability_is_meaningful_priority` classifier — the only added logic
 /// is the explicit `CastSpell => false` arm.
@@ -1807,7 +1812,7 @@ fn shortcut_probe(
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
     let mut probe_state = state.clone();
     probe_state.auto_pass.clear();
-    // CR 723.5: the polled player holds priority; their controller submits.
+    // CR 724.5: the polled player holds priority; their controller submits.
     crate::game::public_state::sync_waiting_for(
         &mut probe_state,
         &WaitingFor::Priority {
@@ -1834,7 +1839,7 @@ enum ChoiceReading {
     EveryLegalAction,
 }
 
-/// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// CR 733.2b + CR 733.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
 /// proposed for it (CR 117.3d). The one body both Shorten gates read; `reading` says which actions
 /// count, and nothing else differs between the two readings. `LoopFirewall` is the meaningful-action
 /// test alone, as before; `EveryLegalAction` is a superset of it.
@@ -1869,16 +1874,16 @@ fn has_activatable_mana_action(state: &GameState) -> bool {
         && !activatable_object_mana_actions(state).is_empty()
 }
 
-/// The loop family's reading of CR 732.2b: a different choice is a meaningful priority action, and
+/// The loop family's reading of CR 733.2b: a different choice is a meaningful priority action, and
 /// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
 /// unchanged by the pre-cast reading below.
 pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::LoopFirewall)
 }
 
-/// The pre-cast family's reading of CR 732.2b: any validated priority action other than the pass
+/// The pre-cast family's reading of CR 733.2b: any validated priority action other than the pass
 /// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
-/// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
+/// map, is a different game choice (CR 733.1: "either taking an action or passing priority";
 /// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
 /// Undoing a mana tap is a takeback, not counted here. A payable turn-up counts with
 /// or without X: the player can announce X through the offered action (CR 107.3d).
@@ -1886,7 +1891,7 @@ pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
-/// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
+/// CR 733.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
 /// responder accepts, with the divergence latch cleared so a pass stays answerable there; `None`
 /// unless the take latches `seat` at its own priority.
 pub fn shortened_priority_state(
@@ -1920,7 +1925,7 @@ pub fn shortened_priority_state(
     })
 }
 
-/// CR 732.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
+/// CR 733.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
 /// period that draws from the proposer's library, the most repetitions that leave it the cards
 /// the turn structure takes (`draw_buffer`) up to and including its next turn's draw step
 /// (CR 504.1 + CR 704.5b). Draws from other abilities, such as Phyrexian Arena's, are not counted.
@@ -2023,7 +2028,7 @@ fn draw_buffer(window: &GameState, proposer: PlayerId) -> usize {
     buffer
 }
 
-/// CR 732.2b: whether the proposer of the sequence `window`'s responder window offers can still
+/// CR 733.2b: whether the proposer of the sequence `window`'s responder window offers can still
 /// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
 /// `RespondToShortcut` window.
 pub fn period_performability(
@@ -2043,7 +2048,7 @@ pub fn period_performability(
     ))
 }
 
-/// CR 732.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
+/// CR 733.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
 /// the seat that answers there, and who performs the proposed sequence after its answer.
 #[derive(Debug, Clone)]
 pub struct ZeroPlace {
@@ -2065,7 +2070,7 @@ pub struct ZeroPlaceAnswer {
 /// Who performs the proposed sequence, and how far the stack settles before it is judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZeroPlaceStop {
-    /// CR 732.2a: a recorded period, its plays made above `floor`.
+    /// CR 733.2a: a recorded period, its plays made above `floor`.
     Loop { proposer: PlayerId, floor: usize },
     /// The pre-cast route, performed by resolving the offer's spell.
     Precast { caster: PlayerId },
@@ -2098,7 +2103,7 @@ impl ZeroPlaceStop {
 /// How many of the seat's prompts an answer may answer after its first action.
 const ANSWER_PROMPT_LIMIT: usize = 8;
 
-/// CR 732.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
+/// CR 733.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
 /// or the breakpoint the live pre-cast offer issued to `seat` (every pre-cast breakpoint precedes
 /// the route). `None` for any other window.
 pub fn zero_place_shorten(
@@ -2138,7 +2143,7 @@ pub fn zero_place_shorten(
     }
 }
 
-/// CR 732.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
+/// CR 733.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
 /// it reaches; [`ZeroPlace::first_answer`] searches its answers.
 pub fn zero_place(window: &GameState, seat: PlayerId) -> Option<ZeroPlace> {
     let (shorten, stop) = zero_place_shorten(window, seat)?;
@@ -2157,7 +2162,7 @@ type AnswerAdmit<'a> = dyn FnMut(&GameState, Vec<CandidateAction>) -> Vec<Candid
 type AnswerProof<'a> = dyn FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool + 'a;
 
 impl ZeroPlace {
-    /// CR 732.2b + CR 732.2c: the first answer at the place, searched depth first, that `proven`
+    /// CR 733.2b + CR 733.2c: the first answer at the place, searched depth first, that `proven`
     /// accepts: a priority action other than the pass and a mana ability, then each option at each
     /// of the seat's prompts that follow, up to the seat's next priority (CR 117.3c); `admit`
     /// filters the options of every state expanded, the place included.
@@ -2248,7 +2253,7 @@ impl ZeroPlace {
     }
 }
 
-/// CR 732.2a: the proposer's recorded answer to the prompt `state` holds, when the prompt admits
+/// CR 733.2a: the proposer's recorded answer to the prompt `state` holds, when the prompt admits
 /// it; `None` unless `window` is a `RespondToShortcut` window.
 pub fn recorded_answer(window: &GameState, state: &GameState) -> Option<GameAction> {
     let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
@@ -2509,7 +2514,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         WaitingFor::Priority { player } => *player,
         _ => return false,
     };
-    // CR 723.5: a player controlling another player makes that player's
+    // CR 724.5: a player controlling another player makes that player's
     // decisions. Preferences belong to the authenticated decision maker, while
     // rules-facing priority checks continue to use the semantic priority seat.
     let mode_owner = crate::game::turn_control::authorized_submitter_for_player(state, player);
@@ -2528,7 +2533,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // CR 117.3d yield short-circuit below, which requires a NON-empty stack
     // (`stack.back()` is `Some`); this branch requires an EMPTY stack.
     //
-    // CR 723.5: while controlling another player, the controller makes the
+    // CR 724.5: while controlling another player, the controller makes the
     // controlled player's choices. Preference ownership therefore follows the
     // same authorized submitter as `PriorityPassingMode`; consulting the
     // controlled seat here would both honor the wrong user's preference and
@@ -2592,7 +2597,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
 /// the stack. It is asked of a scratch clone with every shortcut and every
 /// priority-passing mode cleared (so it reads as Standard and cannot recurse
 /// into the reaction-aware decision), with the window parked at `owner` and
-/// the priority seat at its authorized submitter (CR 723.5), exactly as
+/// the priority seat at its authorized submitter (CR 724.5), exactly as
 /// [`viewer_pass_recommendation`] parks another seat. It never reads
 /// `auto_pass_recommended`, which would reach this function again.
 pub(crate) fn priority_response_available(state: &GameState, owner: PlayerId) -> bool {
@@ -2712,7 +2717,7 @@ fn ordinary_pass_recommended(
     //    `auto_passes_initial_upkeep_and_draw_priority_with_instant_speed_actions`
     //    regression). The distinct noncast predicate is used (not
     //    `flat_actions_have_meaningful_priority`) precisely so casts pass while
-    //    the CR 732.5 loop-firewall primitive stays byte-identical.
+    //    the CR 733.5 loop-firewall primitive stays byte-identical.
     if on_own_turn
         && auto_passes_initial_priority_by_default(state)
         && !flat_actions_have_meaningful_noncast_priority(state, actions)
@@ -2755,7 +2760,7 @@ fn ordinary_pass_recommended(
 
 /// Viewer-scoped auto-pass recommendation for transport adapters.
 ///
-/// CR 117.1 + CR 723.5: only a viewer authorized to submit the current
+/// CR 117.1 + CR 724.5: only a viewer authorized to submit the current
 /// semantic player's decision may receive a positive recommendation. The
 /// authoritative helper still resolves which player's standing preference
 /// applies, including turn-control redirection.
@@ -3302,10 +3307,10 @@ pub fn legal_actions_for_viewer(state: &GameState, viewer: PlayerId) -> LegalAct
     // legal action set, so guests in a multiplayer mulligan can see and submit
     // their own decisions concurrently.
     //
-    // CR 723.5 + CR 723.8: Under a turn-control effect (Mindslaver, Emrakul,
+    // CR 724.5 + CR 724.8: Under a turn-control effect (Mindslaver, Emrakul,
     // Word of Command, Opposition Agent) the *controller* makes the controlled
     // player's choices while still making their own — but the controlled
-    // player remains the active player (CR 723.3), so `acting_players()`
+    // player remains the active player (CR 724.3), so `acting_players()`
     // reports the controlled seat, not the authorized submitter. Authorize the
     // viewer through `is_authorized_submitter`, which maps every acting seat to
     // its authorized submitter, so the controller receives the controlled
@@ -4661,7 +4666,7 @@ mod tests {
         );
     }
 
-    /// CR 723.3 + CR 723.5 (issue #2012): under a turn-control effect the
+    /// CR 724.3 + CR 724.5 (issue #2012): under a turn-control effect the
     /// controlled player is still the active/acting seat, but the *controller*
     /// makes their choices. `legal_actions_for_viewer` must authorize the
     /// controller (the authorized submitter), returning the controlled turn's
@@ -4674,7 +4679,7 @@ mod tests {
         let controlled = PlayerId(1);
         let controller = PlayerId(0);
 
-        // CR 723.3: P1 is still the active player while controlled by P0.
+        // CR 724.3: P1 is still the active player while controlled by P0.
         state.active_player = controlled;
         state.turn_decision_controller = Some(controller);
         state.waiting_for = WaitingFor::Priority { player: controlled };
@@ -4688,13 +4693,13 @@ mod tests {
             "the controlled seat is not the authorized submitter"
         );
 
-        // CR 723.5: the controller receives the controlled turn's full set,
+        // CR 724.5: the controller receives the controlled turn's full set,
         // matching the unfiltered engine view.
         let (controller_actions, _, _) = legal_actions_for_viewer(&state, controller);
         let full = legal_actions_full(&state);
         assert_eq!(
             controller_actions, full.0,
-            "CR 723.5: the controller must receive the controlled player's legal actions"
+            "CR 724.5: the controller must receive the controlled player's legal actions"
         );
     }
 
@@ -5588,7 +5593,7 @@ mod tests {
             player: PlayerId(0),
         };
 
-        // CR 723.5: the builder issues no pass the reducer's submitter guard refuses.
+        // CR 724.5: the builder issues no pass the reducer's submitter guard refuses.
         let raw_candidates = candidate_actions(&state);
         assert!(!raw_candidates
             .iter()
@@ -6176,7 +6181,7 @@ mod tests {
 
     // Issue #544 (narrowed): Krark-Clan Ironworks ("Sacrifice an artifact: Add
     // {C}{C}") is a mana ability whose cost sacrifices a permanent. It remains a
-    // meaningful priority decision for the CR 732.5 loop firewall (the classifier
+    // meaningful priority decision for the CR 733.5 loop firewall (the classifier
     // `has_meaningful_priority_action` still returns true — the sacrifice is a
     // board change). But with a BARE board (no castable spell, no mana-costed
     // activated ability, no leaves-battlefield trigger) the sacrifice enables no
@@ -7600,6 +7605,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Database,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Spirit".to_string(),
                     power: PtValue::Fixed(1),

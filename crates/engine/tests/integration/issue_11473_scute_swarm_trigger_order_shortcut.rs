@@ -44,7 +44,7 @@ fn two_scute_board(db: &CardDatabase) -> TwoScuteBoard {
     }
 }
 
-/// CR 405.5 + CR 603.3b + CR 732.2a + CR 732.2c: every repetition accepted by the shortcut has an
+/// CR 405.5 + CR 603.3b + CR 733.2a + CR 733.2c: every repetition accepted by the shortcut has an
 /// observed `ShortcutRepetition` boundary (taking 2 repetitions avoids middle-repetition elision)
 /// and resolves the two original Scute Swarms in the reverse of their submitted stack order.
 fn assert_original_scute_resolution_order_preserved(
@@ -108,7 +108,7 @@ fn assert_original_scute_resolution_order_preserved(
     }
 }
 
-/// Control case (CR 603.3b + CR 732.2a + CR 732.2c): keeping the trigger-ordering prompt's listing
+/// Control case (CR 603.3b + CR 733.2a + CR 733.2c): keeping the trigger-ordering prompt's listing
 /// offers the loop shortcut and preserves the original two Scute Swarms' resolution order in every
 /// accepted repetition.
 #[test]
@@ -164,7 +164,7 @@ fn two_scute_swarms_prompt_order_offers_shortcut() {
     );
 }
 
-/// Issue #11473 regression (CR 603.3b + CR 732.2a + CR 732.2c): swapping only the two Scute Swarm
+/// Issue #11473 regression (CR 603.3b + CR 733.2a + CR 733.2c): swapping only the two Scute Swarm
 /// triggers relative to the prompt's listing still offers the loop shortcut and preserves the
 /// swapped resolution order of the original two Scutes in every accepted repetition.
 #[test]

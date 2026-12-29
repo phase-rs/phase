@@ -1886,7 +1886,7 @@ fn strip(value: &mut serde_json::Value, tag: &str, fields: &[&str]) -> usize {
 }
 
 const VOTE_FIELDS: &[&str] = &["voter_scope", "candidate_filter", "withdrawn_candidates"];
-const OPEN_VOTE_REFUSAL: &str = "legacy open vote snapshot";
+const OPEN_VOTE_REFUSAL: &str = "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot";
 
 /// Expropriate's voting is over and P1's money ballot is being carried out.
 fn open_ballot_board() -> GameRunner {
@@ -1938,6 +1938,71 @@ fn a_save_an_older_build_took_during_a_vote_is_refused() {
             assert!(error.contains(OPEN_VOTE_REFUSAL), "{name}: {error}");
         }
     }
+}
+
+#[test]
+fn v31_individual_ballot_restores_with_empty_ledger_and_slots() {
+    let [_, mut save, _] = saves(&open_ballot_board());
+    save["resolution_state_version"] = 31.into();
+    assert!(strip(&mut save, "VoteBallot", &["ballots", "remaining_slots"]) > 0);
+    let restored = restore(&save).expect("v31 recorded the individual voter");
+    let ballot = restored
+        .resolution_stack
+        .iter()
+        .find_map(|frame| match frame {
+            ResolutionFrame::VoteBallot(ballot) => Some(ballot),
+            ResolutionFrame::UnlessCompletion(_)
+            | ResolutionFrame::AbilityContinuation(_)
+            | ResolutionFrame::RepeatFor(_)
+            | ResolutionFrame::RepeatUntil(_)
+            | ResolutionFrame::RepeatedOptionalPayment(_)
+            | ResolutionFrame::ChangeZone(_)
+            | ResolutionFrame::BatchDelivery(_)
+            | ResolutionFrame::CounterMoves(_)
+            | ResolutionFrame::CounterRemovals(_)
+            | ResolutionFrame::CounterAdditions(_)
+            | ResolutionFrame::CopyToken(_)
+            | ResolutionFrame::DebugCardEntries(_)
+            | ResolutionFrame::EachPlayerCopyChosen(_)
+            | ResolutionFrame::ChooseOneOf(_)
+            | ResolutionFrame::PerPlayerZoneChoice(_)
+            | ResolutionFrame::PerCategoryZoneChoice(_)
+            | ResolutionFrame::OptionalEffect(_)
+            | ResolutionFrame::CoinFlip(_)
+            | ResolutionFrame::DieRoll(_)
+            | ResolutionFrame::Proliferate(_)
+            | ResolutionFrame::MultiDraw(_)
+            | ResolutionFrame::Discard(_)
+            | ResolutionFrame::ConniveReentry(_)
+            | ResolutionFrame::LifeTotalAssignment(_)
+            | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::MutateMerge(_)
+            | ResolutionFrame::CipherEncode(_)
+            | ResolutionFrame::EntryAttackSeat(_)
+            | ResolutionFrame::PostReplacement(_) => None,
+        })
+        .expect("P1's ballot remains open");
+    assert_eq!(ballot.current_voter, Some(P1));
+    assert!(ballot.ballots.is_empty());
+    assert!(ballot.remaining_slots.is_empty());
+    permanent_choice(&GameRunner::from_state(restored));
+}
+
+#[test]
+fn v31_open_ballot_without_an_individual_voter_is_refused() {
+    let [_, mut save, _] = saves(&open_ballot_board());
+    save["resolution_state_version"] = 31.into();
+    assert!(strip(&mut save, "VoteBallot", &["ballots", "remaining_slots"]) > 0);
+    let frame = save["resolution_frames"]["frames"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|frame| frame["type"] == "VoteBallot")
+        .unwrap();
+    frame["data"]["current_voter"] = serde_json::Value::Null;
+    assert!(restore(&save).unwrap_err().contains(OPEN_VOTE_REFUSAL));
+    assert!(strip(&mut save, "VoteBallot", &["current_voter"]) > 0);
+    assert!(restore(&save).unwrap_err().contains(OPEN_VOTE_REFUSAL));
 }
 
 /// The resolution wire's first version kept the ballot being carried out in a

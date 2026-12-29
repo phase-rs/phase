@@ -3,8 +3,8 @@ use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
 use nom::character::complete::{anychar, space1};
 use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, rest, value, verify};
-use nom::multi::{many_till, separated_list1};
-use nom::sequence::{preceded, terminated};
+use nom::multi::{many0, many_till, separated_list1};
+use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
 use super::super::oracle_nom::bridge::nom_on_lower;
@@ -32,8 +32,8 @@ use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::{
     AggregateFunction, ChooseFromZoneConstraint, Comparator, ControllerRef, FilterProp,
     ObjectProperty, ObjectScope, QuantityExpr, QuantityRef, SearchDestinationSplit,
-    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter, TypeFilter,
-    TypedFilter,
+    SearchSelectionConstraint, SearchZoneSelection, SharedQuality, SharedQualityRelation,
+    TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 #[cfg(test)]
@@ -1075,26 +1075,36 @@ fn parse_name_terminator(input: &str) -> Result<(&str, ()), nom::Err<OracleError
 /// CR 701.23a: Match a separator between zones in a zone list — handles commas,
 /// "and", "or", and the "and/or" conjunction in any combination. Longer forms
 /// are tried first so the list parser consumes the whole connective.
-fn parse_search_zone_separator(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
-    value(
-        (),
-        alt((
-            tag(", and/or "),
-            tag(", and "),
-            tag(", or "),
-            tag(" and/or "),
-            tag(" and "),
-            tag(" or "),
-            tag(", "),
-        )),
-    )
+/// CR 608.2d: "and/or" is the connective that offers a choice of zones.
+fn parse_search_zone_separator(
+    input: &str,
+) -> Result<(&str, SearchZoneSelection), nom::Err<OracleError<'_>>> {
+    alt((
+        value(
+            SearchZoneSelection::AnyListed,
+            alt((tag(", and/or "), tag(" and/or "))),
+        ),
+        value(
+            SearchZoneSelection::EveryListed,
+            alt((
+                tag(", and "),
+                tag(", or "),
+                tag(" and "),
+                tag(" or "),
+                tag(", "),
+            )),
+        ),
+    ))
     .parse(input)
 }
 
 /// CR 701.23a: The zone list of a "search <possessive> <zones> for …" clause:
-/// the zones parsed, and the text left after the last recognized zone.
-fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
-    fn run(input: &str) -> Result<(Vec<Zone>, &str), nom::Err<OracleError<'_>>> {
+/// the zones parsed, how they are joined, and the text left after the last
+/// recognized zone.
+fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, SearchZoneSelection, &str)> {
+    fn run(
+        input: &str,
+    ) -> Result<(Vec<Zone>, SearchZoneSelection, &str), nom::Err<OracleError<'_>>> {
         let (input, _) = take_until::<_, _, OracleError<'_>>("search ").parse(input)?;
         let (input, _) = tag("search ").parse(input)?;
         // Strip the possessive that precedes the zone list. Multi-zone tutors are
@@ -1113,9 +1123,23 @@ fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
         let (_, region) = take_until(" for ").parse(input)?;
         // Reuse the canonical zone-word combinator (handles plurals + the full
         // zone vocabulary).
-        let (rest, zones) =
-            separated_list1(parse_search_zone_separator, parse_zone_word).parse(region)?;
-        Ok((zones, rest))
+        let (rest, (first, legs)) = pair(
+            parse_zone_word,
+            many0(pair(parse_search_zone_separator, parse_zone_word)),
+        )
+        .parse(region)?;
+        let selection = if legs
+            .iter()
+            .any(|(joined, _)| *joined == SearchZoneSelection::AnyListed)
+        {
+            SearchZoneSelection::AnyListed
+        } else {
+            SearchZoneSelection::EveryListed
+        };
+        let zones = std::iter::once(first)
+            .chain(legs.into_iter().map(|(_, zone)| zone))
+            .collect();
+        Ok((zones, selection, rest))
     }
     run(lower).ok()
 }
@@ -1125,7 +1149,7 @@ fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
 /// searched zones in [`parse_search_library_details`].
 pub(super) fn classify_search_zone_list(lower: &str) -> SearchZoneList {
     const SEARCHABLE: [Zone; 3] = [Zone::Graveyard, Zone::Hand, Zone::Library];
-    let Some((zones, rest)) = search_zone_list(lower) else {
+    let Some((zones, selection, rest)) = search_zone_list(lower) else {
         return SearchZoneList::Unlisted;
     };
     // A further list leg that the zone vocabulary doesn't read.
@@ -1143,7 +1167,10 @@ pub(super) fn classify_search_zone_list(lower: &str) -> SearchZoneList {
         .filter(|z| zones.contains(z))
         .collect();
     if set.len() >= 2 {
-        SearchZoneList::Zones(set)
+        SearchZoneList::Zones {
+            zones: set,
+            selection,
+        }
     } else {
         SearchZoneList::Unlisted
     }
@@ -3355,7 +3382,10 @@ mod tests {
             let details = parse_search_library_details(lower, &mut ctx);
             assert_eq!(
                 details.source_zones,
-                SearchZoneList::Zones(vec![Zone::Graveyard, Zone::Hand, Zone::Library]),
+                SearchZoneList::Zones {
+                    zones: vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+                    selection: SearchZoneSelection::AnyListed,
+                },
                 "multi-zone detection failed for {lower:?}"
             );
         }
@@ -3377,6 +3407,61 @@ mod tests {
         assert_eq!(single.source_zones, SearchZoneList::Unlisted);
     }
 
+    /// CR 608.2d: only "and/or" offers a choice of zones.
+    #[test]
+    fn zone_list_joining_word_sets_the_zone_selection() {
+        use SearchZoneSelection::{AnyListed, EveryListed};
+        let two = vec![Zone::Graveyard, Zone::Library];
+        let three = vec![Zone::Graveyard, Zone::Hand, Zone::Library];
+        for (lower, zones, selection) in [
+            (
+                "search your library and/or graveyard for a card",
+                &two,
+                AnyListed,
+            ),
+            (
+                "search your library, and/or graveyard for a card",
+                &two,
+                AnyListed,
+            ),
+            (
+                "search your library, hand, and/or graveyard for a card",
+                &three,
+                AnyListed,
+            ),
+            (
+                "search your graveyard, hand and/or library for a card",
+                &three,
+                AnyListed,
+            ),
+            (
+                "search your library and graveyard for a card",
+                &two,
+                EveryListed,
+            ),
+            (
+                "search your graveyard, hand, and library for a card",
+                &three,
+                EveryListed,
+            ),
+        ] {
+            assert_eq!(
+                classify_search_zone_list(lower),
+                SearchZoneList::Zones {
+                    zones: zones.clone(),
+                    selection,
+                },
+                "{lower:?}"
+            );
+        }
+        assert_eq!(
+            classify_search_zone_list(
+                "search your library, graveyard, and/or outside the game for a card"
+            ),
+            SearchZoneList::Unrepresentable
+        );
+    }
+
     #[test]
     fn multi_zone_chosen_name_exile_search_has_exile_destination() {
         // CR 201.2 + CR 701.23a + CR 701.18a: Unmoored Ego / The Stone Brain
@@ -3389,7 +3474,10 @@ mod tests {
 
         assert_eq!(
             details.source_zones,
-            SearchZoneList::Zones(vec![Zone::Graveyard, Zone::Hand, Zone::Library])
+            SearchZoneList::Zones {
+                zones: vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+                selection: SearchZoneSelection::EveryListed,
+            }
         );
         assert!(details.up_to);
         assert_eq!(details.count, QuantityExpr::Fixed { value: 4 });

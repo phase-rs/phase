@@ -37,7 +37,7 @@ use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
 use std::collections::HashSet;
 
-use super::casting::{activated_ability_granting_object, DiscardCostRoute, DiscardCostSelection};
+use super::casting::{activated_ability_granting_object, DiscardCostSelection};
 use super::cost_payability::{eligible_exile_cost_objects, exile_cost_effective_zone};
 use super::effects::mana::resolve_restrictions;
 use super::engine::EngineError;
@@ -2406,11 +2406,59 @@ fn deferred_spell_object_reservation(
     state: &GameState,
     object_id: ObjectId,
 ) -> Option<DeferredObjectReservation> {
-    state
+    let pending = state
         .pending_cast
         .as_deref()
-        .or_else(|| state.waiting_for.pending_cast_ref())
-        .and_then(|pending| pending.deferred_object_reservation(object_id))
+        .or_else(|| state.waiting_for.pending_cast_ref())?;
+    if let Some(reservation) = pending.deferred_object_reservation(object_id) {
+        return Some(reservation);
+    }
+    // CR 118.3 + CR 601.2g: a permanent can tap first. Removing
+    // it must still leave a way to pay the queued battlefield
+    // exiles. No particular object has been chosen yet.
+    if !state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+    {
+        return None;
+    }
+    strands_battlefield_exile(state, pending, &[object_id])
+        .then_some(DeferredObjectReservation::Exile)
+}
+
+fn strands_battlefield_exile(
+    state: &GameState,
+    pending: &crate::types::game_state::PendingCast,
+    removed: &[ObjectId],
+) -> bool {
+    let exiles: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter_map(|leg| match &leg.cost {
+            AbilityCost::Exile { zone, filter, .. }
+                if super::cost_payability::exile_cost_effective_zone(*zone, filter.as_ref())
+                    == Zone::Battlefield =>
+            {
+                Some(&leg.cost)
+            }
+            _ => None,
+        })
+        .collect();
+    if exiles.is_empty() {
+        return false;
+    }
+    let payable = |held: &[ObjectId]| {
+        super::cost_payability::spell_costs_have_disjoint_object_assignment_holding(
+            state,
+            pending.ability.controller,
+            pending.object_id,
+            &exiles,
+            pending.ability.chosen_x,
+            held,
+        )
+    };
+    !payable(removed) && payable(&[])
 }
 
 fn deferred_spell_object_reserved(state: &GameState, object_id: ObjectId) -> bool {
@@ -3174,7 +3222,6 @@ pub(super) fn advance_mana_ability_activation(
                 pending.source_id,
                 count,
                 cards,
-                DiscardCostRoute::ManaAbilityCost,
             ) {
                 // CR 701.9b + CR 404.3 + CR 605.3b: no choice and nothing to arrange. Record
                 // the selection the prompt's answer would record and continue, as
@@ -3415,7 +3462,7 @@ pub(super) fn advance_mana_ability_activation(
             // CR 602.2b + CR 601.2g + CR 605.3a: a manually paid mana ability gives its
             // player the chance to activate mana abilities, and to direct which pool
             // mana pays, before its mana sub-cost is paid (CR 601.2h). Nothing has
-            // been paid yet, so withdrawing it reverses cleanly (CR 733.1).
+            // been paid yet, so withdrawing it reverses cleanly (CR 734.1).
             if super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
                 && sub_cost.mana_value() > 0
             {
@@ -3453,7 +3500,6 @@ pub(super) fn advance_mana_ability_activation(
                         pending.player,
                         Some(pending.source_id),
                         Some(&activation_ctx),
-                        super::mana_sources::ManualManaAbilityScope::AnyManual,
                     ) {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
@@ -5053,9 +5099,9 @@ pub(crate) fn resume_settled_mana_frame(
     }
 }
 
-/// CR 602.2 + CR 733.1: continues a begun mana-ability activation none of whose costs is paid;
+/// CR 602.2 + CR 734.1: continues a begun mana-ability activation none of whose costs is paid;
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
-/// (CR 733.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
+/// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
@@ -5074,7 +5120,7 @@ pub(super) fn continue_mana_ability_activation(
     })
 }
 
-/// CR 401.5 + CR 733.1: retire the cancelled activation before resuming what
+/// CR 401.5 + CR 734.1: retire the cancelled activation before resuming what
 /// it was paying for. An enclosing activation on the same source keeps its look.
 pub(super) fn cancel_mana_ability_activation(
     state: &mut GameState,
@@ -5183,9 +5229,7 @@ fn resume_mana_ability_root_payment(
             }
         },
         ManaAbilityResume::PhyrexianCastPayment { caster, choices } => {
-            super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-                state, caster, &choices, events,
-            )
+            super::casting_costs::resume_phyrexian_mana_payment(state, caster, &choices, events)
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
             super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)
@@ -6232,7 +6276,9 @@ fn mill_for_mana_cost(
 /// An `EffectCost` that puts chosen cards into the library is excluded too: it
 /// needs the payer's choice, and CR 605.1a likewise disqualifies its ability.
 ///
-/// The put-counter `EffectCost` stays admitted because Wall of Roots pays
+/// So is one that puts counters on a permanent the payer chooses.
+///
+/// The self put-counter `EffectCost` stays admitted because Wall of Roots pays
 /// through it, but it does not yet meet that contract: a CR 616.1 replacement
 /// choice on its counter placement pauses without a `Cast` root.
 fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
@@ -6240,6 +6286,7 @@ fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
         AbilityCost::EffectCost { effect } => {
             !matches!(effect.as_ref(), Effect::Draw { .. })
                 && cost.chosen_cards_to_library_cost().is_none()
+                && cost.counters_on_chosen_permanent_cost().is_none()
         }
         AbilityCost::Untap
         | AbilityCost::Exert
@@ -6392,6 +6439,26 @@ fn batch_eligible_siblings(
         })
         .collect();
     siblings.sort_unstable_by_key(|id| id.0);
+    // CR 118.3 + CR 601.2g: individually expendable siblings may
+    // collectively leave no assignment for a queued exile. A bulk choice
+    // consumes a prefix, so only advertise a jointly payable sequence.
+    if siblings.len() > 1 && cost_removes_self_from_zone(&ability_def.cost) {
+        if let Some(pending) = state
+            .pending_cast
+            .as_deref()
+            .or_else(|| state.waiting_for.pending_cast_ref())
+        {
+            let mut removed = Vec::new();
+            siblings.retain(|&id| {
+                removed.push(id);
+                if strands_battlefield_exile(state, pending, &removed) {
+                    removed.pop();
+                    return false;
+                }
+                true
+            });
+        }
+    }
     siblings
 }
 
@@ -8799,7 +8866,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 2 },
                 keep_on_top: QuantityExpr::Fixed { value: 1 },
             },
-            // CR 701.51b + CR 717.2: the Attraction deck is in the command zone.
+            // CR 701.51b + CR 718.2: the Attraction deck is in the command zone.
             Effect::OpenAttractions { count: 1 },
         ];
         for effect in benign {
@@ -8997,6 +9064,7 @@ mod tests {
             (
                 "Token granted ability",
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test".to_string(),
                     power: crate::types::ability::PtValue::Fixed(1),
@@ -9294,6 +9362,7 @@ mod tests {
         }
         fn search(source_zones: Vec<Zone>) -> Effect {
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones,
                 filter: TargetFilter::Any,
                 count: QuantityExpr::Fixed { value: 1 },

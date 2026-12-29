@@ -2528,6 +2528,4431 @@
       "type": "OptionalCostChoice"
     }
   },
+  "CastDelegated": {
+    "chooser": 1,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        1
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.39",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.39.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.39"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.39",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.39.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.39.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.39.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.39",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "id": 0,
+              "type": "Player"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Blue",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastDryad": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Green",
+              "count": 1,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Vine Dryad",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 1,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Green",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastEnergy": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.2",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "amount": 8,
+              "type": "Energy"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Grizzly Bears",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "amount": {
+                "type": "Fixed",
+                "value": 8
+              },
+              "type": "PayEnergy"
+            },
+            {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastEvidence": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.2",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "amount": 10,
+              "type": "CollectEvidence"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Grizzly Bears",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "amount": 10,
+              "type": "CollectEvidence"
+            },
+            {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastFirst": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "NextAlternative"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Blue",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastFury": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Red",
+              "count": 2,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Fury of the Horde",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Red",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 5,
+                "shards": [
+                  "Red",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastGrant": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.2",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "cost": {
+                "generic": 0,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "cost": {
+                "generic": 0,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastGuest": {
+    "chooser": 1,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        1
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "guest.0.1",
+            "response": {
+              "data": {
+                "choiceId": "guest.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "guest.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "guest.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "guest.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "guest.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "guest.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "guest.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Blue",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 1,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastLife": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.2",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "amount": 4,
+              "type": "Life"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Snuff Out",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "amount": {
+                "type": "Fixed",
+                "value": 4
+              },
+              "type": "PayLife"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Black"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastLocal": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Blue",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastMantra": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "White",
+              "count": 1,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Reverent Mantra",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 1,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "White",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "White"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastOther": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": null,
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Fireblast",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "target": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Mountain"
+                  }
+                ]
+              },
+              "type": "Sacrifice"
+            },
+            {
+              "cost": {
+                "generic": 4,
+                "shards": [
+                  "Red",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastRider": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Green",
+              "count": 2,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Allosaurus Rider",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Green",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 5,
+                "shards": [
+                  "Green",
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastRowan": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Red",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Rowan",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "costs": [
+                {
+                  "amount": {
+                    "type": "Fixed",
+                    "value": 1
+                  },
+                  "type": "PayLife"
+                },
+                {
+                  "count": 1,
+                  "filter": {
+                    "controller": "You",
+                    "properties": [
+                      {
+                        "color": "Red",
+                        "type": "HasColor"
+                      },
+                      {
+                        "type": "InZone",
+                        "zone": "Hand"
+                      }
+                    ],
+                    "type": "Typed",
+                    "type_filters": [
+                      "Card"
+                    ]
+                  },
+                  "type": "Exile",
+                  "zone": "Hand"
+                }
+              ],
+              "type": "Composite"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Red",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastSpike": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Black",
+              "count": 2,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Soul Spike",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Black",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 5,
+                "shards": [
+                  "Black",
+                  "Black"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastSuns": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.2",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.2.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.2"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.2",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.2.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.2.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "White",
+                  "Blue",
+                  "Black",
+                  "Red",
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Grizzly Bears",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "White",
+                  "Blue",
+                  "Black",
+                  "Red",
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Green"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastSunscour": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "White",
+              "count": 2,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Sunscour",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "White",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 5,
+                "shards": [
+                  "White",
+                  "White"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastTwo": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 2,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Commandeer",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Blue",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 5,
+                "shards": [
+                  "Blue",
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastUnmask": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Black",
+              "count": 1,
+              "life": null,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Unmask",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 1,
+              "filter": {
+                "controller": "You",
+                "properties": [
+                  {
+                    "color": "Black",
+                    "type": "HasColor"
+                  },
+                  {
+                    "type": "InZone",
+                    "zone": "Hand"
+                  }
+                ],
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ]
+              },
+              "type": "Exile",
+              "zone": "Hand"
+            },
+            {
+              "cost": {
+                "generic": 3,
+                "shards": [
+                  "Black"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "CastWaiver": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "type": "WithoutPayingManaCost"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Fierce Guardianship",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "cost": {
+                "type": "NoCost"
+              },
+              "type": "Mana"
+            },
+            {
+              "cost": {
+                "generic": 2,
+                "shards": [
+                  "Blue"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "Casualty": {
     "chooser": 0,
     "interaction": {
@@ -6812,8 +11237,194 @@
   },
   "Force": {
     "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "elections.0.1",
+            "response": {
+              "data": {
+                "choiceId": "elections.0.1.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "elections.0.1"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "elections.0.1",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "elections.0.1.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "elections.0.1.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "elections.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "alternative": {
+              "color": "Blue",
+              "count": 1,
+              "life": 1,
+              "type": "ExileFromHand"
+            },
+            "caster": {
+              "type": "You"
+            },
+            "otherwise": {
+              "type": "ManaCost"
+            },
+            "type": "ChooseCastingCost"
+          },
+          "source": {
+            "name": "Force of Will",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -8377,6 +12988,191 @@
         },
         "player": 0,
         "times_kicked": 2
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "RedactedFireblast": {
+    "chooser": 0,
+    "interaction": {
+      "attachmentFans": {},
+      "attachmentViews": {},
+      "authorizedSubmitters": [
+        0
+      ],
+      "autoPassRecommended": false,
+      "availability": {
+        "data": {
+          "witness": {
+            "interactionId": "kicker.0.9",
+            "response": {
+              "data": {
+                "choiceId": "kicker.0.9.c1"
+              },
+              "type": "choose"
+            }
+          }
+        },
+        "type": "progressAvailable"
+      },
+      "canSubmit": true,
+      "interactionIds": [
+        "kicker.0.9"
+      ],
+      "opportunities": [
+        {
+          "interactionId": "kicker.0.9",
+          "progress": {
+            "aggregate": null,
+            "confirmable": false,
+            "maximum": null,
+            "minimum": 0,
+            "selected": 0
+          },
+          "response": {
+            "data": {
+              "choices": [
+                {
+                  "id": "kicker.0.9.c0",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ab615c952d0f6bdb093dce9ec26fbb69edbbb980708253ddf0ded6bbabc7a28eb",
+                        "code": "cancelCast"
+                      },
+                      "type": "action"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.9.c1",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "a9f44efa9c75d293f3cc9edf50445279713f91457245c6c2b45a75a89514d5707",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "0"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                },
+                {
+                  "id": "kicker.0.9.c2",
+                  "status": {
+                    "type": "available"
+                  },
+                  "surfaces": [
+                    {
+                      "data": {
+                        "code": "candidate"
+                      },
+                      "type": "summary"
+                    },
+                    {
+                      "data": {
+                        "actionId": "ae60442f07fc2e37206cb4220a8297fad348a054b8b705a778d96f6a32723d519",
+                        "code": "decideOptionalCost"
+                      },
+                      "type": "action"
+                    },
+                    {
+                      "data": {
+                        "index": null,
+                        "role": "pay",
+                        "value": "1"
+                      },
+                      "type": "value"
+                    }
+                  ]
+                }
+              ]
+            },
+            "type": "exactChoices"
+          },
+          "surfaces": [
+            {
+              "data": {
+                "code": "decision"
+              },
+              "type": "summary"
+            }
+          ]
+        }
+      ],
+      "waitingForKind": {
+        "code": "choose",
+        "simultaneous": null,
+        "terminal": false
+      }
+    },
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": [
+            {
+              "count": 2,
+              "target": {
+                "controller": null,
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Mountain"
+                  }
+                ]
+              },
+              "type": "Sacrifice"
+            },
+            {
+              "cost": {
+                "generic": 4,
+                "shards": [
+                  "Red",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            }
+          ],
+          "type": "Choice"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 4
+        },
+        "player": 0,
+        "times_kicked": 0
       },
       "type": "OptionalCostChoice"
     }

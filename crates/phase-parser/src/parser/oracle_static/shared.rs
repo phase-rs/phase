@@ -1066,6 +1066,9 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -3165,7 +3168,7 @@ fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
         .filter(|def| matches!(def.mode, StaticMode::ModifyCost { .. }));
     let second = match rider {
         SpellCostRider::CastWithFlash => super::keyword_grant::nth_qualified_spell_grant(
-            subject,
+            parse_nth_qualified_spell_filter(subject),
             StaticMode::CastWithFlash,
             None,
             text,

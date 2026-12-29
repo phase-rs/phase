@@ -71,7 +71,8 @@ struct CombatStaticGates {
     has_cant_attack_or_block: bool,
     has_must_attack: bool,
     has_goad: bool,
-    /// CR 508.1c: any functioning `StaticMode::AttackOnlyNeighbor` present.
+    /// CR 508.1c: any `StaticMode::AttackOnlyNeighbor` in force, on a
+    /// functioning object or held by a player.
     has_attack_only_neighbor: bool,
     /// CR 604.1 + CR 702.3b: the carriers of every functioning
     /// `CanAttackWithDefender` static, resolved by ONE whole-battlefield sweep
@@ -109,12 +110,13 @@ impl CombatStaticGates {
     /// Reads the presence flags from the O(1) `StaticModePresence` index
     /// (Unit 1) instead of sweeping `game_functioning_statics`.
     ///
-    /// `has_attack_only_neighbor` (CR 508.1c) is read from the SAME index; the
-    /// enforcement loop still sweeps `game_functioning_statics`, and the index is
-    /// precise post-flush (a spurious `true` merely runs that loop, which finds no
-    /// `AttackOnlyNeighbor` static and is inert), so the flag and the enforcement
-    /// stay consistent while the per-combat sweep is eliminated. CR 113.6:
-    /// command-zone statics function and are included in the refresh sweep.
+    /// `has_attack_only_neighbor` (CR 508.1c) also counts the grants players
+    /// hold (`static_kind_in_force`), which the index does not cover. The
+    /// enforcement loop reads both. The index is precise post-flush (a spurious
+    /// `true` merely runs that loop, which finds no `AttackOnlyNeighbor` static
+    /// and is inert), so the flag and the enforcement stay consistent while the
+    /// per-combat sweep is eliminated. CR 113.6: command-zone statics function
+    /// and are included in the refresh sweep.
     /// Does NOT increment the static-full-scan perf counter: no scan occurs here.
     fn compute(state: &GameState) -> Self {
         CombatStaticGates {
@@ -122,7 +124,7 @@ impl CombatStaticGates {
             has_cant_attack_or_block: static_kind_present(state, StaticModeKind::CantAttackOrBlock),
             has_must_attack: static_kind_present(state, StaticModeKind::MustAttack),
             has_goad: static_kind_present(state, StaticModeKind::Goaded),
-            has_attack_only_neighbor: static_kind_present(
+            has_attack_only_neighbor: super::static_abilities::static_kind_in_force(
                 state,
                 StaticModeKind::AttackOnlyNeighbor,
             ),
@@ -437,6 +439,17 @@ pub struct CombatState {
         serialize_with = "crate::types::deterministic_serde::hash_set"
     )]
     pub attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
+    /// CR 506.7 + CR 508.1d + CR 400.7: the declared attackers that one or more
+    /// effects were requiring to attack when attackers were declared. A subset of
+    /// `attacking_incarnations_this_combat`, assigned with it. Leaving combat does not
+    /// prune it (CR 506.4), so both CR 603.4 checks read the same answer. A creature
+    /// put onto the battlefield attacking was never declared and is not here
+    /// (CR 508.4c).
+    #[serde(
+        default,
+        serialize_with = "crate::types::deterministic_serde::hash_set"
+    )]
+    pub required_attacker_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
     /// CR 509.1g + CR 400.7: Every blocker/attacker pair created by declaring
     /// blockers this combat, including band members (CR 702.22h), each side
     /// pinned to its exact incarnation. Historical record, not live blocker
@@ -501,6 +514,7 @@ impl PartialEq for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -524,6 +538,8 @@ impl PartialEq for CombatState {
             && creature_attacked_defenders_this_combat
                 == &other.creature_attacked_defenders_this_combat
             && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && required_attacker_incarnations_this_combat
+                == &other.required_attacker_incarnations_this_combat
             && creature_blocked_attackers_this_combat
                 == &other.creature_blocked_attackers_this_combat
             && removed_attackers_this_combat == &other.removed_attackers_this_combat
@@ -561,6 +577,7 @@ impl std::fmt::Debug for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -595,6 +612,10 @@ impl std::fmt::Debug for CombatState {
             .field(
                 "attacking_incarnations_this_combat",
                 attacking_incarnations_this_combat,
+            )
+            .field(
+                "required_attacker_incarnations_this_combat",
+                required_attacker_incarnations_this_combat,
             )
             .field(
                 "creature_blocked_attackers_this_combat",
@@ -708,6 +729,7 @@ impl CombatState {
             attacked_defenders_this_combat: _,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -747,6 +769,9 @@ impl CombatState {
         }
         rekey(creature_attacked_defenders_this_combat, from, to);
         remap(attacking_incarnations_this_combat, |pin| {
+            rename(&mut pin.object_id)
+        });
+        remap(required_attacker_incarnations_this_combat, |pin| {
             rename(&mut pin.object_id)
         });
         remap(creature_blocked_attackers_this_combat, |pair| {
@@ -931,7 +956,7 @@ pub enum DamageTarget {
 
 /// CR 506.4: The exact combat roles one object held at a single moment.
 ///
-/// Recorded by the CR 733 removal command so a replay can verify it is pruning
+/// Recorded by the CR 734 removal command so a replay can verify it is pruning
 /// the same edges the live removal pruned. `damage_assignments` is carried
 /// explicitly because `CombatState`'s hand-written `PartialEq` does NOT compare
 /// that field — a check that leaned on whole-struct equality would be blind to
@@ -1066,7 +1091,7 @@ impl CombatParticipation {
     }
 }
 
-/// CR 733: Wire shape of [`CombatParticipation::blocking`].
+/// CR 734: Wire shape of [`CombatParticipation::blocking`].
 ///
 /// Journal records are persisted in `GameState::resolved_rules_journal`, and
 /// records written before the field became an `Option` hold a bare array in
@@ -1120,7 +1145,7 @@ mod blocking_wire {
 /// blocking membership.
 ///
 /// Single structural authority shared by the live `remove_object_from_combat`
-/// and the CR 733 replay applier, so a replayed prune cannot drift from the
+/// and the CR 734 replay applier, so a replayed prune cannot drift from the
 /// prune the game actually performed.
 pub(crate) fn prune_object_from_combat(state: &mut GameState, oid: ObjectId) -> bool {
     // CR 400.7: the exact incarnation being removed. Every zone-exit route runs
@@ -1376,7 +1401,7 @@ pub(crate) fn retire_incoming_attack_relations(
     retired
 }
 
-/// CR 506.4 + CR 733: [`retire_incoming_attack_relations`] as a journaled live
+/// CR 506.4 + CR 734: [`retire_incoming_attack_relations`] as a journaled live
 /// settlement, so a replay retires the same edges. Returns whether any edge ended.
 pub(crate) fn retire_incoming_attack_relations_journaled(
     state: &mut GameState,
@@ -1398,7 +1423,7 @@ pub(crate) fn retire_incoming_attack_relations_journaled(
     true
 }
 
-/// CR 733: Journals one settled combat-membership edit through its owning family.
+/// CR 734: Journals one settled combat-membership edit through its owning family.
 fn record_combat_membership_edit(
     state: &mut GameState,
     object: ObjectIncarnationRef,
@@ -1644,7 +1669,7 @@ pub fn enter_attacking_at_destination(
     }
 }
 
-/// CR 508.4 + CR 733: seat `object_id` as an attacking creature against an
+/// CR 508.4 + CR 734: seat `object_id` as an attacking creature against an
 /// already-decided defender and journal the settled pair.
 fn push_attacker_and_journal(
     state: &mut GameState,
@@ -1675,7 +1700,7 @@ fn push_attacker_and_journal(
         // CR 506.4: the new pin's kinds are the baseline for later type changes.
         record_attacked_kinds(state, object_id);
 
-        // CR 733 + CR 508.4: the defending player and attack target are a CHOICE
+        // CR 734 + CR 508.4: the defending player and attack target are a CHOICE
         // the rules assign to the controller; record the settled pair so replay
         // installs it instead of re-deriving from ambient state.
         if let Some(reference) = reference {
@@ -1804,7 +1829,7 @@ pub fn place_attacking_alongside(
     }
     // CR 702.49c + CR 702.190b + CR 506.4 + CR 613.1f: Ninjutsu/Sneak place a
     // creature already attacking; re-evaluate Layer 6 FilterProp::Attacking { defender: None }
-    // grants. CR 733: journals through the same attacker-seating authority as
+    // grants. CR 734: journals through the same attacker-seating authority as
     // `enter_attacking` — the caller already chose the defender, so the recorded
     // pair is its argument rather than an ambient derivation.
     push_attacker_and_journal(state, object_id, defending_player, attack_target);
@@ -2201,7 +2226,7 @@ pub fn place_blocking(
     // CR 506.4 + CR 613.1f: a new blocking creature can satisfy Layer 6
     // `FilterProp::Blocking` grants; re-evaluate continuous effects.
     state.layers_dirty.mark_full();
-    // CR 733: journal the settled block. Every write above follows structurally
+    // CR 734: journal the settled block. Every write above follows structurally
     // from this blocker/attacker pair, so the pair plus the prior blocked bit is
     // the whole receipt.
     record_combat_membership_edit(
@@ -2253,7 +2278,7 @@ pub fn mark_attacker_blocked(state: &mut GameState, oid: ObjectId) -> bool {
     info.blocked = true;
     // CR 613.1f: `FilterProp::Blocked` grants may now apply; re-evaluate layers.
     state.layers_dirty.mark_full();
-    // CR 733: journal only the false-to-true transition, so the applier can
+    // CR 734: journal only the false-to-true transition, so the applier can
     // require the bit is still clear before installing it.
     if let Some(reference) = reference.filter(|_| !already_blocked) {
         record_combat_membership_edit(state, reference, ResolvedCombatMembershipEdit::MarkBlocked);
@@ -3581,6 +3606,19 @@ fn blocker_can_block_shadow_gated(
     can_block_shadow_exists && blocker_can_block_shadow(state, blocker)
 }
 
+/// CR 509.1a + CR 609.4: whether `obj`'s tapped status bars it from being
+/// declared as a blocker. Single authority for that question; a
+/// `CanBlockWhileTapped` static lifts it for the creatures it affects. Attacking
+/// (CR 508.1a) and every other use of tapped status still read `tapped` directly.
+pub fn tapped_status_bars_block(state: &GameState, obj: &GameObject) -> bool {
+    obj.tapped
+        && !crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::CanBlockWhileTapped,
+            &static_target_ctx(obj.id),
+        )
+}
+
 /// CR 702.3b + CR 506.2 + CR 508.5:
 /// may `obj` attack despite `Keyword::Defender`?
 ///
@@ -3710,8 +3748,9 @@ fn must_block_sources_gated(
 /// requirement for `player` — the enforcement predicate from the generic-MustBlock
 /// loop in `validate_blockers_for_player` MINUS the "already assigned" check. It
 /// is true iff the creature has a generic `MustBlock` (local or remote-gated),
-/// is `player`'s, is untapped, is not decayed, is not detained, has no "can't
-/// block" static, and can legally block at least one attacker attacking `player`.
+/// is `player`'s, is not barred by tapped status (`tapped_status_bars_block`), is
+/// not decayed, is not detained, has no "can't block" static, and can legally
+/// block at least one attacker attacking `player`.
 /// The hoisted restriction slices + gate keep it O(N) when called per creature.
 #[allow(clippy::too_many_arguments)]
 fn creature_has_must_block_requirement(
@@ -3746,8 +3785,8 @@ fn creature_has_must_block_requirement(
     if !has_must_block {
         return false;
     }
-    // Tapped creatures can't block (CR 509.1a).
-    if obj.tapped {
+    // CR 509.1a: tapped creatures can't block unless a static permits it.
+    if tapped_status_bars_block(state, obj) {
         return false;
     }
     // CR 702.147a: Decayed creatures can't block.
@@ -7072,8 +7111,8 @@ fn validate_blockers_core_memo(
             return Err(format!("{:?} is phased out", blocker_id));
         }
 
-        // CR 509.1a + CR 802.4a: Only untapped creatures controlled by this
-        // defending player may block in this declaration.
+        // CR 509.1a + CR 802.4a: Only creatures controlled by this defending
+        // player may block in this declaration.
         if blocker.controller != player {
             return Err(format!(
                 "{:?} is not controlled by defending player {:?}",
@@ -7107,8 +7146,8 @@ fn validate_blockers_core_memo(
             }
         }
 
-        // Must not be tapped
-        if blocker.tapped {
+        // CR 509.1a: must be untapped unless a static permits otherwise.
+        if tapped_status_bars_block(state, blocker) {
             return Err(format!("{:?} is tapped", blocker_id));
         }
         // CR 702.147a: Decayed means "This creature can't block."
@@ -7367,8 +7406,9 @@ fn validate_blockers_core_memo(
     // after legality, it never retroactively engages a floor.
     let remaining_defenders: Vec<PlayerId> = remaining_defenders_after(state, player);
     // The supply a defending teammate yet to declare could still add for
-    // `members` — untapped creatures they control that could legally block
-    // at least one of them and are not already counted in `exclude`.
+    // `members` — creatures they control that tapped status doesn't bar, that
+    // could legally block at least one of them, and that are not already
+    // counted in `exclude`.
     let supply_pool = |members: &[ObjectId], exclude: &HashSet<ObjectId>| -> Vec<ObjectId> {
         let mut supply = Vec::new();
         for &obj_id in &state.battlefield {
@@ -7378,7 +7418,7 @@ fn validate_blockers_core_memo(
             if !remaining_defenders.contains(&obj.controller)
                 || exclude.contains(&obj_id)
                 || !obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.tapped
+                || tapped_status_bars_block(state, obj)
                 || !obj.is_phased_in()
                 || !obj.detained_by.is_empty()
             {
@@ -7539,7 +7579,8 @@ fn validate_blockers_core_memo(
     // player controls block it." If the attacker carries this static and has at
     // least one blocker assigned, then every creature the defending player
     // controls must be able to join the block and must be assigned to it; a
-    // tapped creature can't block, so its presence makes any block illegal.
+    // tapped creature can't block unless a static permits it, so its presence
+    // otherwise makes any block illegal.
     // Unblocked (zero blockers) is always legal — the restriction only fires when
     // at least one creature is declared as a blocker.
     //
@@ -7592,7 +7633,7 @@ fn validate_blockers_core_memo(
         // attacked player controls that exists for the declaration must
         // block it too. Creatures that COULD block but have not yet
         // leave scope unmet (deferrable); creatures that CANNOT ever
-        // block (tapped, Decayed, Detained, barred by static or
+        // block (barred by tapped status, Decayed, Detained, barred by static or
         // pairing) make the scope unmeetable — the attacker is
         // unblockable (Gatherer ruling 2/1/2014) and any declaration
         // blocking it is rejected without deferral.
@@ -7616,7 +7657,7 @@ fn validate_blockers_core_memo(
             // CR 702.147a (Decayed), CR 701.35a (Detained), CantBlock
             // statics, and pair legality decide whether this creature
             // could ever block the attacker.
-            let ever_blockable = !obj.tapped
+            let ever_blockable = !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
                 && obj.detained_by.is_empty()
                 && !blocker_has_cant_block_static_from_precomputed(
@@ -8598,7 +8639,8 @@ pub(crate) fn must_attack_defenders_for_creature(
 ///
 /// Mirrors [`RequiredDefender`] after live resolution: `Fixed` is a
 /// resolution-time snapshot (exactly one defender — a `Fixed { player }` lure or
-/// a `Permanent { permanent }` planeswalker); `Matching` is the live player class
+/// a `Permanent { permanent }` planeswalker); `NotADefender` is such a permanent
+/// that can't be attacked as it is now; `Matching` is the live player class
 /// (every current member, e.g. all opponents tied for the most life). Preserving
 /// the directive boundary is load-bearing for CR 508.1d: a `Matching` directive
 /// is ONE alternative-set requirement (attack any member), so flattening its
@@ -8608,6 +8650,10 @@ pub(crate) fn must_attack_defenders_for_creature(
 pub(crate) enum ResolvedRequiredDefender {
     /// CR 611.2: a single snapshotted defender.
     Fixed(AttackTarget),
+    /// CR 506.3: the snapshotted permanent is still there but is no longer a
+    /// planeswalker or battle (Gideon Jura under Imprisoned in the Moon). The
+    /// directive still applies (CR 506.7), and no attack can obey it.
+    NotADefender,
     /// CR 604.1 + CR 508.1b/d: the live class members — attacking ANY ONE obeys
     /// the single requirement; the active player picks among tied legal defenders
     /// (CR 508.1b).
@@ -8615,12 +8661,13 @@ pub(crate) enum ResolvedRequiredDefender {
 }
 
 impl ResolvedRequiredDefender {
-    /// The acceptable defenders (CR 508.1d): a `Fixed` singleton or the live
-    /// `Matching` class members. Borrows without allocating — both arms are the
-    /// same `slice::Iter` type.
+    /// The acceptable defenders (CR 508.1d): a `Fixed` singleton, the live
+    /// `Matching` class members, or none for `NotADefender`. Borrows without
+    /// allocating — every arm is the same `slice::Iter` type.
     fn members(&self) -> std::iter::Copied<std::slice::Iter<'_, AttackTarget>> {
         match self {
             Self::Fixed(defender) => std::slice::from_ref(defender).iter().copied(),
+            Self::NotADefender => [].iter().copied(),
             Self::Matching(defenders) => defenders.iter().copied(),
         }
     }
@@ -8629,7 +8676,23 @@ impl ResolvedRequiredDefender {
     fn into_members(self) -> Vec<AttackTarget> {
         match self {
             Self::Fixed(defender) => vec![defender],
+            Self::NotADefender => Vec::new(),
             Self::Matching(defenders) => defenders,
+        }
+    }
+
+    /// Whether something the directive names is still there. For CR 506.7's "had to
+    /// attack", a directive naming only missing defenders is read as requiring nothing.
+    /// The rule does not address that case, so this is the engine's reading. Whether a
+    /// defender that is there can be attacked does not matter here.
+    fn names_something_present(&self, state: &GameState) -> bool {
+        match self {
+            // Resolving the directive already dropped a permanent that is gone.
+            Self::NotADefender => true,
+            Self::Fixed(_) | Self::Matching(_) => self.members().any(|defender| match defender {
+                AttackTarget::Player(player) => players::player_exists_for_choice(state, player),
+                AttackTarget::Planeswalker(_) | AttackTarget::Battle(_) => true,
+            }),
         }
     }
 }
@@ -8674,15 +8737,17 @@ pub(crate) fn must_attack_defender_directives_for_creature(
                 // CR 506.3 + CR 400.7: a snapshotted PERMANENT defender (Gideon
                 // Jura). Which defender kind it presents is derived LIVE from the
                 // permanent's current card types, so a Gideon animated by its own
-                // third ability is still an attackable planeswalker (CR 306.1).
+                // third ability is still an attackable planeswalker (CR 306.6).
                 // An expired pin (the permanent left the battlefield, or left and
                 // re-entered as a new object) names no defender at all, so the
                 // directive is DROPPED here rather than resolved to an empty set:
                 // CR 508.1d then imposes no requirement, matching the official
                 // ruling that the affected player "may have it attack you,
-                // another one of your planeswalkers, or nothing at all."
+                // another one of your planeswalkers, or nothing at all." A
+                // permanent that is still there but can't be attacked keeps its
+                // directive, because CR 506.7 asks whether one applies.
                 RequiredDefender::Permanent { permanent } => {
-                    ResolvedRequiredDefender::Fixed(permanent_attack_target(state, &permanent)?)
+                    resolve_required_permanent(state, &permanent)?
                 }
                 // CR 604.1 / CR 604.2 + CR 102.2 / CR 102.3: re-evaluate the class
                 // each check. "you"/"your opponents" resolves to the static's
@@ -8718,21 +8783,19 @@ pub(crate) fn must_attack_defender_directives_for_creature(
         .collect()
 }
 
-/// CR 506.3 + CR 400.7: the [`AttackTarget`] a snapshotted permanent defender
-/// currently presents, or `None` when it presents none.
+/// CR 506.3 + CR 400.7: what a snapshotted permanent defender is now, or `None` when
+/// it is gone: it left the battlefield, came back as a new object (CR 400.7), or is
+/// phased out (CR 702.26b: treated as though it does not exist).
 ///
-/// `None` covers every way Gideon Jura's "+2" requirement can go unobeyable:
-/// the pin is stale (the permanent left the battlefield, or left and re-entered
-/// as a new object — CR 400.7), the permanent is phased out (CR 702.26b: treated
-/// as though it does not exist), or its live card types are neither planeswalker
-/// nor battle. CR 506.3 admits exactly planeswalkers and battles as permanent
-/// defenders; a permanent that is ONLY a creature is not attackable, and one
-/// that is a creature AND a planeswalker (a self-animated Gideon, CR 306.1) is
-/// still attacked as a planeswalker — hence planeswalker is tested first.
-fn permanent_attack_target(
+/// CR 506.3 admits exactly planeswalkers and battles as permanent defenders. A
+/// creature that is also a planeswalker (a self-animated Gideon, CR 306.6) is still
+/// attacked as a planeswalker, so that type is tested first. The result does not say
+/// whether this turn's attackers may attack the permanent; its controller can have
+/// changed, and callers check that against the attackable defenders.
+fn resolve_required_permanent(
     state: &GameState,
     permanent: &ObjectIncarnationRef,
-) -> Option<AttackTarget> {
+) -> Option<ResolvedRequiredDefender> {
     if !permanent.is_current(state) {
         return None;
     }
@@ -8740,13 +8803,14 @@ fn permanent_attack_target(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() {
         return None;
     }
-    if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
-        return Some(AttackTarget::Planeswalker(obj.id));
-    }
-    if obj.card_types.core_types.contains(&CoreType::Battle) {
-        return Some(AttackTarget::Battle(obj.id));
-    }
-    None
+    let core_types = &obj.card_types.core_types;
+    Some(if core_types.contains(&CoreType::Planeswalker) {
+        ResolvedRequiredDefender::Fixed(AttackTarget::Planeswalker(obj.id))
+    } else if core_types.contains(&CoreType::Battle) {
+        ResolvedRequiredDefender::Fixed(AttackTarget::Battle(obj.id))
+    } else {
+        ResolvedRequiredDefender::NotADefender
+    })
 }
 
 /// CR 508.1d + CR 701.15b/c: sorted, deduped carriers of every must-attack cause
@@ -9465,11 +9529,18 @@ fn attack_passes_neighbor_restriction(
     let Some(attacker_controller) = state.objects.get(&attacker_id).map(|o| o.controller) else {
         return true;
     };
-    for (source, def) in super::functioning_abilities::game_functioning_statics(state) {
-        if !matches!(def.mode, StaticMode::AttackOnlyNeighbor) {
-            continue;
-        }
-        let Some(dir) = source.chosen_direction() else {
+    let is_neighbor_mode = |mode: &StaticMode| matches!(mode, StaticMode::AttackOnlyNeighbor);
+    // CR 607.2d: a printed or object-bound restriction reads its object's
+    // choice; CR 611.2a: a player-held one reads the direction latched on it.
+    let object_statics = super::functioning_abilities::game_functioning_statics(state)
+        .filter(|(_, def)| is_neighbor_mode(&def.mode))
+        .map(|(source, _)| (source.id, source.chosen_direction()));
+    let player_held = super::static_abilities::player_held_grants(state, None)
+        .filter(|grant| is_neighbor_mode(&grant.definition.mode))
+        .map(|grant| (grant.effect.source_id, grant.effect.chosen_direction));
+    // Each restriction applies on its own: an attack must satisfy all of them.
+    for (source_id, direction) in object_statics.chain(player_held) {
+        let Some(dir) = direction else {
             continue;
         };
         let Some(nearest) = crate::game::players::nearest_opponent(state, attacker_controller, dir)
@@ -9478,7 +9549,7 @@ fn attack_passes_neighbor_restriction(
         };
         if !crate::game::restrictions::attack_target_matches_defended_scope(
             state,
-            source.id,
+            source_id,
             Some(&target),
             &crate::types::triggers::AttackTargetFilter::PlayerOrPlaneswalker,
             nearest,
@@ -9750,6 +9821,183 @@ fn team_attacker_eligible(
         && passes_attacker_restriction(state, restriction, obj_id)
 }
 
+/// CR 508.1d + CR 701.15b/c: the requirements on one creature that name no defender
+/// to attack: "attacks if able", and "attacks a player other than X if able". The
+/// declaration solver and CR 506.7's record both start from these.
+fn undirected_attack_requirements(
+    state: &GameState,
+    creature: ObjectId,
+    gates: &CombatStaticGates,
+) -> Vec<AttackRequirement> {
+    let mut requirements = Vec::new();
+    // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
+    // functioning static whose `affected` filter matches this creature.
+    // The affected filter is the single authority for WHO is required to
+    // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
+    // your opponents control attack each combat") never forces itself.
+    let has_generic_must = gates.has_must_attack
+        && crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::MustAttack,
+            &static_target_ctx(creature),
+        );
+    // CR 508.1d + CR 701.15b: the distinct players this creature must
+    // attack away from (goad designations + spelled-out grants).
+    let avoided = players_to_attack_away_from_gated(state, creature, gates.has_goad);
+    // CR 701.15b (first clause): a creature under the away-from
+    // requirement ALSO "attacks each combat if able" — emit the generic
+    // requirement independently so it is scored even when the second
+    // (attack-a-different-player) clause is unsatisfiable. This is
+    // executor-confirmation #1 implemented by construction rather than
+    // relying on the shared predicate.
+    if has_generic_must || !avoided.is_empty() {
+        requirements.push(AttackRequirement::MustAttackGeneric { creature });
+    }
+    let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
+    avoided_list.sort_unstable_by_key(|p| p.0);
+    for avoided_player in avoided_list {
+        requirements.push(AttackRequirement::AttackAwayFrom {
+            creature,
+            avoided: avoided_player,
+        });
+    }
+    requirements
+}
+
+/// CR 508.1d + CR 701.15b/c: the requirements on one creature that the declaration
+/// solver scores. One that names defenders is listed only while `all_targets`, the
+/// defenders that can be attacked, holds one of them; `required_attackers` also counts
+/// those no attack can obey. The must-attack query for display and the AI
+/// (`creature_must_attack_with_attackable_targets_gated`) reads the same sources on its
+/// own, so a new source goes in all three. Requirements only. A restriction on the
+/// creature does not remove one, and a requirement on the PLAYER (Trove of Temptation)
+/// is not one of the creature's.
+fn attack_requirements_for_creature(
+    state: &GameState,
+    obj: &GameObject,
+    gates: &CombatStaticGates,
+    all_targets: &[AttackTarget],
+) -> Vec<AttackRequirement> {
+    let creature = obj.id;
+    let mut requirements = undirected_attack_requirements(state, creature, gates);
+    // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
+    // directive, preserving the directive boundary. `Fixed` directives
+    // collapse by attackable defender (multiple sources naming the same
+    // defender are one requirement — CR 508.1d set semantics); each
+    // `Matching` directive stays a single alternative-set requirement
+    // (attack ANY current member), never merged into the fixed set, so a
+    // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
+    //
+    // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
+    // universe (players, planeswalkers, battles), so a Gideon Jura
+    // requirement is gated on the SAME attackability check as a
+    // player-directed lure — one path, no defender-kind special case.
+    let mut fixed_defenders: Vec<AttackTarget> = Vec::new();
+    for (directive, _) in must_attack_defender_directives_for_creature(state, obj) {
+        match directive {
+            ResolvedRequiredDefender::Fixed(defender) => {
+                if all_targets.contains(&defender) {
+                    fixed_defenders.push(defender);
+                }
+            }
+            // No attack obeys it, so there is nothing to score.
+            ResolvedRequiredDefender::NotADefender => {}
+            // CR 508.1b: only currently-attackable members can satisfy the
+            // directive; an all-unattackable class contributes no obeyable
+            // requirement (mirrors the `Fixed` attackable gate above).
+            ResolvedRequiredDefender::Matching(mut defenders) => {
+                defenders.retain(|defender| all_targets.contains(defender));
+                defenders.sort_unstable();
+                defenders.dedup();
+                if !defenders.is_empty() {
+                    requirements.push(AttackRequirement::MustAttackAnyOf {
+                        creature,
+                        defenders,
+                    });
+                }
+            }
+        }
+    }
+    fixed_defenders.sort_unstable();
+    fixed_defenders.dedup();
+    requirements.extend(
+        fixed_defenders
+            .into_iter()
+            .map(|defender| AttackRequirement::MustAttackDefender { creature, defender }),
+    );
+    requirements
+}
+
+/// CR 506.7: the creatures in `attacks` that had to attack. Read it from the validated
+/// declaration, before attackers are tapped (CR 508.1f) and before any attack cost is
+/// paid (CR 508.1h-j). Whether the declaration obeys a requirement, or could, does not
+/// matter: Gideon Jura's +2 ("creatures that player controls attack Gideon Jura if
+/// able") still applies to that player's creatures after they gain control of him or
+/// turn him into a land. CR 506.7 does not say whether a requirement still counts once
+/// its defender is gone; `names_something_present` reads it as not counting.
+pub(super) fn required_attackers(
+    state: &GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+) -> Vec<ObjectIncarnationRef> {
+    if attacks.is_empty() {
+        return Vec::new();
+    }
+    let gates = CombatStaticGates::compute(state);
+    attacks
+        .iter()
+        .filter_map(|(id, _)| state.objects.get(id))
+        .filter(|obj| {
+            !undirected_attack_requirements(state, obj.id, &gates).is_empty()
+                || must_attack_defender_directives_for_creature(state, obj)
+                    .iter()
+                    .any(|(directive, _)| directive.names_something_present(state))
+        })
+        .map(ObjectIncarnationRef::from_object)
+        .collect()
+}
+
+/// CR 506.7: consume the restore evidence that the save did not record which attackers
+/// had to attack, and refuse the save when an ability in the game, or on a card it can
+/// bring in, may ask.
+///
+/// CR 603.4: the question is only ever printed as a trigger's "if" condition, about the
+/// creature the event names, so trigger conditions are what the scan reads.
+pub(crate) fn validate_legacy_attack_requirements(
+    state: &mut GameState,
+    outside: super::effects::deal_damage::OutsideCards<'_>,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    use super::effects::deal_damage::{game_has_history_reader, HistoryReaderProbe};
+    use crate::types::ability::{
+        filter_grammar_any, FilterGrammarNode, FilterProp, TriggerCondition,
+    };
+
+    if !std::mem::take(&mut state.legacy_unrecorded_attack_requirements) {
+        return Ok(());
+    }
+    let probe = HistoryReaderProbe {
+        static_condition: None,
+        trigger_condition: Some(|leaf| {
+            matches!(
+                leaf,
+                TriggerCondition::EventDamageSourceMatchesFilter { filter }
+                    | TriggerCondition::EventObjectMatchesFilter { filter }
+                    | TriggerCondition::SourceMatchesFilter { filter }
+                    | TriggerCondition::ZoneChangeObjectMatchesFilter { filter, .. }
+                    if filter_grammar_any(filter, &|node| matches!(
+                        node,
+                        FilterGrammarNode::Prop(FilterProp::HadToAttackThisCombat)
+                    ))
+            )
+        }),
+        outside: Some(outside),
+    };
+    if game_has_history_reader(state, probe) {
+        Err(crate::types::game_state::PersistedRestoreError::LegacyAttackRequirementsNotRestorable)
+    } else {
+        Ok(())
+    }
+}
+
 impl AttackDeclarationConstraints {
     /// CR 508.1a–d: build the model from live state.
     pub(crate) fn build(state: &GameState) -> Self {
@@ -9782,86 +10030,12 @@ impl AttackDeclarationConstraints {
             let Some(obj) = state.objects.get(&cid) else {
                 continue;
             };
-            // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
-            // functioning static whose `affected` filter matches this creature.
-            // The affected filter is the single authority for WHO is required to
-            // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
-            // your opponents control attack each combat") never forces itself.
-            let has_generic_must = gates.has_must_attack
-                && crate::game::static_abilities::check_static_ability(
-                    state,
-                    StaticMode::MustAttack,
-                    &static_target_ctx(cid),
-                );
-            // CR 508.1d + CR 701.15b: the distinct players this creature must
-            // attack away from (goad designations + spelled-out grants).
-            let avoided = players_to_attack_away_from_gated(state, cid, gates.has_goad);
-            // CR 701.15b (first clause): a creature under the away-from
-            // requirement ALSO "attacks each combat if able" — emit the generic
-            // requirement independently so it is scored even when the second
-            // (attack-a-different-player) clause is unsatisfiable. This is
-            // executor-confirmation #1 implemented by construction rather than
-            // relying on the shared predicate.
-            if has_generic_must || !avoided.is_empty() {
-                requirements.push(AttackRequirement::MustAttackGeneric { creature: cid });
-            }
-            // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
-            // directive, preserving the directive boundary. `Fixed` directives
-            // collapse by attackable defender (multiple sources naming the same
-            // defender are one requirement — CR 508.1d set semantics); each
-            // `Matching` directive stays a single alternative-set requirement
-            // (attack ANY current member), never merged into the fixed set, so a
-            // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
-            let directives = must_attack_defender_directives_for_creature(state, obj);
-            let mut fixed_defenders: Vec<AttackTarget> = directives
-                .iter()
-                .filter_map(|(defender, _)| match defender {
-                    ResolvedRequiredDefender::Fixed(defender) => Some(*defender),
-                    ResolvedRequiredDefender::Matching(_) => None,
-                })
-                // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
-                // universe (players, planeswalkers, battles), so a Gideon Jura
-                // requirement is gated on the SAME attackability check as a
-                // player-directed lure — one path, no defender-kind special case.
-                .filter(|defender| all_targets.contains(defender))
-                .collect();
-            fixed_defenders.sort_unstable();
-            fixed_defenders.dedup();
-            for defender in fixed_defenders {
-                requirements.push(AttackRequirement::MustAttackDefender {
-                    creature: cid,
-                    defender,
-                });
-            }
-            for (defender, _) in &directives {
-                let ResolvedRequiredDefender::Matching(members) = defender else {
-                    continue;
-                };
-                // CR 508.1b: only currently-attackable members can satisfy the
-                // directive; an all-unattackable class contributes no obeyable
-                // requirement (mirrors the `Fixed` attackable gate above).
-                let mut defenders: Vec<AttackTarget> = members
-                    .iter()
-                    .copied()
-                    .filter(|defender| all_targets.contains(defender))
-                    .collect();
-                defenders.sort_unstable();
-                defenders.dedup();
-                if !defenders.is_empty() {
-                    requirements.push(AttackRequirement::MustAttackAnyOf {
-                        creature: cid,
-                        defenders,
-                    });
-                }
-            }
-            let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
-            avoided_list.sort_unstable_by_key(|p| p.0);
-            for avoided_player in avoided_list {
-                requirements.push(AttackRequirement::AttackAwayFrom {
-                    creature: cid,
-                    avoided: avoided_player,
-                });
-            }
+            requirements.extend(attack_requirements_for_creature(
+                state,
+                obj,
+                &gates,
+                &all_targets,
+            ));
             // CR 506.5: CombatAlone classification.
             for sd in super::functioning_abilities::active_static_definitions(state, obj) {
                 if let StaticMode::CombatAlone {
@@ -11352,7 +11526,8 @@ pub fn declare_attackers_with_bands(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
     validate_attack_declaration(state, attacks, bands)?;
-    commit_attack_declaration(state, attacks, bands, events);
+    let required = required_attackers(state, attacks);
+    commit_attack_declaration(state, attacks, bands, &required, events);
     Ok(())
 }
 
@@ -11360,6 +11535,8 @@ pub fn declare_attackers_with_bands(
 /// mark chosen creatures attacking, populate `CombatState`, emit `AttackersDeclared`,
 /// and record per-turn tracking. Pure mutation; NO validation (the caller has
 /// already run `validate_attack_declaration`, or resolved a snapshot).
+/// `required_attackers` is the CR 506.7 answer taken from the validated declaration;
+/// it is recorded, never recomputed.
 ///
 /// CR 508.1f note: the tap is modeled here at commit time. On the tax path this is
 /// AFTER the CR 508.1i mana-ability window, which PRESERVES CURRENT SHIPPED
@@ -11373,6 +11550,7 @@ pub(super) fn commit_attack_declaration(
     state: &mut GameState,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
+    required_attackers: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) {
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
@@ -11418,9 +11596,16 @@ pub(super) fn commit_attack_declaration(
         .iter()
         .filter_map(|(id, target)| bind_attack_target(state, *target).map(|pin| (*id, pin)))
         .collect();
-    let attacking_incarnations_this_combat = attacker_ids
+    let attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef> = attacker_ids
         .iter()
         .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    // CR 506.7 + CR 400.7: keep only creatures that really became attackers; a paused
+    // declaration can lose some before it commits.
+    let required_attacker_incarnations_this_combat = required_attackers
+        .iter()
+        .copied()
+        .filter(|required| attacking_incarnations_this_combat.contains(required))
         .collect();
     let combat = state.combat.get_or_insert_with(CombatState::default);
     // R3-F1: a new attack declaration starts a new combat — drop any
@@ -11472,6 +11657,7 @@ pub(super) fn commit_attack_declaration(
         .map(|attacker| (attacker.object_id, attacker.defending_player))
         .collect();
     combat.attacking_incarnations_this_combat = attacking_incarnations_this_combat;
+    combat.required_attacker_incarnations_this_combat = required_attacker_incarnations_this_combat;
     combat.attacked_defenders_this_combat.clear();
     combat.creature_attacked_defenders_this_combat.clear();
     for (attacker_id, defending_player) in &creature_attacked_defenders {
@@ -11575,6 +11761,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
         AttackTarget,
     )],
     snapshot_bands: &[Vec<crate::types::identifiers::ObjectIncarnationRef>],
+    snapshot_required: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> Vec<(ObjectId, AttackTarget)> {
     let active_team = active_attacking_team(state);
@@ -11601,7 +11788,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
             band.iter().any(|&id| has_banding(state, id))
         })
         .collect();
-    commit_attack_declaration(state, &attacks, &bands, events);
+    commit_attack_declaration(state, &attacks, &bands, snapshot_required, events);
     attacks
 }
 
@@ -12029,7 +12216,7 @@ pub fn restore_declared_block_pairs(state: &mut GameState) -> Result<(), String>
         )
     {
         return Err(
-            "incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
+            "RESTORE_INCOMPATIBLE_BLOCK_DECLARATION: incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
                 .to_string(),
         );
     }
@@ -12294,7 +12481,7 @@ pub(crate) fn land_block_declaration(
     // creature and each attacker it blocks a blocked creature, so Layer 6
     // `FilterProp::Blocking` / `Blocked` grants and `SourceIsBlocking` /
     // `SourceIsBlocked` gates must re-evaluate before the next priority window,
-    // exactly as `place_blocking` and the CR 733 Block replay do.
+    // exactly as `place_blocking` and the CR 734 Block replay do.
     if !assignments.is_empty() {
         state.layers_dirty.mark_full();
     }
@@ -13714,21 +13901,33 @@ pub fn resolve_defending_player(state: &GameState, source_id: ObjectId) -> Optio
 /// `state.current_trigger_event`: the latter may still hold a stale event from
 /// an unrelated in-flight resolution in the same step (issue #1323). A bound
 /// event that is not an `AttackersDeclared` binds nothing (it does not fall
-/// through to the other candidate).
-///
-/// The detection event is an owned clone, so the event is lent to a closure
-/// rather than returned. Keeping the selection in one function is what stops
-/// two doors disagreeing about which attack an anaphor is bound to.
+/// through to the other candidate). The selection itself is
+/// [`with_bound_trigger_event`]; this door adds only the attack-event filter.
 fn with_bound_attack_event<R>(
     state: &GameState,
     trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
     f: impl FnOnce(Option<&GameEvent>) -> R,
 ) -> R {
+    with_bound_trigger_event(state, trigger_source, |event| {
+        f(event.filter(|event| attack_entries(event).is_some()))
+    })
+}
+
+/// Run `f` with the event, of any kind, that a triggered ability's anaphor is
+/// bound to: the explicit detection event, else `state.current_trigger_event`;
+/// nothing outside a triggered ability's scope (CR 608.2k). See
+/// [`with_bound_attack_event`] for why the detection event comes first.
+///
+/// The detection event is an owned clone, so the event is lent to a closure
+/// rather than returned. Keeping the selection in one function is what stops
+/// two doors disagreeing about which event an anaphor is bound to.
+fn with_bound_trigger_event<R>(
+    state: &GameState,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+    f: impl FnOnce(Option<&GameEvent>) -> R,
+) -> R {
     let detection = trigger_source.and_then(|_| crate::game::quantity::detection_trigger_event());
-    let event = trigger_source
-        .and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref()))
-        .filter(|event| attack_entries(event).is_some());
-    f(event)
+    f(trigger_source.and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref())))
 }
 
 /// Destructure an `AttackersDeclared` into its per-attacker entries and its
@@ -13803,6 +14002,25 @@ fn current_attacker_defender(
             )
         })
     }
+}
+
+/// CR 508.5 + CR 508.5a: the defending player of the attacker a bound
+/// becomes-blocked event names, current or as it was removed from combat.
+fn blocked_attacker_defender(
+    state: &GameState,
+    entry_id: ObjectId,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+) -> Option<PlayerId> {
+    with_bound_trigger_event(state, trigger_source, |event| match event {
+        Some(GameEvent::AttackerBecameBlocked { attacker, .. }) => current_attacker_defender(
+            state,
+            *attacker,
+            *attacker == entry_id,
+            trigger_source,
+            event,
+        ),
+        _ => None,
+    })
 }
 
 /// CR 508.5 first clause: the ASKER's own entry in the bound event.
@@ -13904,7 +14122,7 @@ pub(crate) fn defending_player_in_attack_event(
 /// calls THIS FUNCTION WITH THESE ARGUMENTS AND NOTHING ELSE (the reading is
 /// the leaf's own), so one anaphor can never bind two different players.
 ///
-/// # The one binding rule (implemented in `with_bound_attack_event`)
+/// # The one binding rule (implemented in `with_bound_trigger_event`)
 ///
 /// An attack event binds a "defending player" reference **if and only if** the
 /// reference is being evaluated inside the scope of a triggered ability — i.e.
@@ -13943,6 +14161,11 @@ pub(crate) fn defending_player_in_attack_event(
 /// branch).
 ///
 /// # Precedence
+///
+/// Under an `AttackerBecameBlocked` event, the `Current` reading first answers
+/// with the blocked attacker's defending player (`blocked_attacker_defender`): the
+/// ability refers to that attacking creature (CR 508.5, individually per
+/// CR 508.5a), so it outranks the asker's own attack. The steps below follow.
 ///
 /// 1. The asker's current defending player (`current_attacker_defender`: while
 ///    it is the exact live attacker, its live one, else the one recorded when
@@ -14036,6 +14259,14 @@ pub(crate) fn attack_defender_cr508(
     let latch = trigger_source.and_then(|source| source.combat_status.defending_player);
     let entry_id = trigger_source.map_or(asker_id, |source| source.identity.reference.object_id);
 
+    // CR 508.5 + CR 508.5a: "defending player" in a becomes-blocked trigger is the
+    // blocked attacker's, whoever the asker itself is attacking.
+    if reading == AttackRelationReading::Current {
+        if let Some(defender) = blocked_attacker_defender(state, entry_id, trigger_source) {
+            return Some(defender);
+        }
+    }
+
     // The ONE binding rule, evaluated in the ONE place it may be evaluated.
     with_bound_attack_event(state, trigger_source, |event| {
         // CR 508.5 + CR 508.7a: the defending player is the one the creature IS
@@ -14116,9 +14347,10 @@ fn referent_attacker(event: Option<&GameEvent>, entry_id: ObjectId) -> ObjectId 
 }
 
 /// CR 506.3: the attack target recorded when the observer's attacker `referent` left
-/// the battlefield (CR 608.2h last-known information). The departure row of the DECLARED incarnation is selected, so a
+/// the battlefield (CR 608.2h last-known information). The departure row of the incarnation
+/// the event stamped (declared as attacking, or blocked) is selected, so a
 /// creature that was blinked since (CR 400.7: a new object) still answers for the
-/// object that was attacking. A legacy declaration that recorded no incarnation falls
+/// object that was attacking. An event that recorded no incarnation falls
 /// back to the object's terminal battlefield departure.
 fn departed_attack_row<'a>(
     state: &'a GameState,
@@ -14127,20 +14359,16 @@ fn departed_attack_row<'a>(
     is_asker: bool,
     event: Option<&GameEvent>,
 ) -> Option<&'a crate::types::game_state::ZoneChangeRecord> {
-    let declared_incarnation = match event {
-        Some(GameEvent::AttackersDeclared {
-            declaration_records,
-            ..
-        }) => declaration_records
-            .iter()
-            .find(|record| record.object_id == referent)
-            .and_then(|record| record.incarnation),
-        _ => None,
-    };
     let exact_identity = if is_asker {
         Some(asker?.identity.reference)
     } else {
-        declared_incarnation.map(|incarnation| ObjectIncarnationRef::of(referent, incarnation))
+        event.and_then(|event| {
+            crate::game::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                event,
+                referent,
+            )
+        })
     };
     match exact_identity {
         Some(identity) => {
@@ -14389,8 +14617,8 @@ pub fn unstaged_attacking_team_members(state: &GameState) -> Vec<PlayerId> {
 }
 
 /// Return the IDs of all creatures that could legally be assigned as blockers.
-/// A creature is a valid blocker if it's an untapped creature controlled by a defending player
-/// (any player being attacked in the current combat).
+/// A creature is a valid blocker if it's controlled by a defending player (any player being
+/// attacked in the current combat) and tapped status doesn't bar it (`tapped_status_bars_block`).
 pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
     // Collect all defending players from combat state (CR 805.10a: the whole
     // defending team on a shared team turn, via `defending_player_set`)
@@ -14421,7 +14649,7 @@ pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
             let obj = state.objects.get(id)?;
             if defending_players.contains(&obj.controller)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
             {
                 Some(*id)
@@ -15139,6 +15367,69 @@ mod tests {
         );
     }
 
+    /// CR 508.5 + CR 508.5a: under a becomes-blocked event the blocked attacker's
+    /// defending player answers, ahead of the asker's own attack: while it is
+    /// attacking, after it left, and after it returned as a new object
+    /// (CR 400.7) and left again, when only the stamped incarnation's departure
+    /// row records a defending player.
+    #[test]
+    fn blocked_attacker_defender_outranks_the_askers_own_attack_cr_508_5a() {
+        let (mut state, source) = anchor_state();
+        make_creature(&mut state, source);
+        let blocked = spawn_creature(&mut state, 2, "Blocked attacker");
+        declare_combat(&mut state, &[(source, PlayerId(1)), (blocked, PlayerId(2))]);
+        let ctx = latch_context(&state, source);
+        assert_eq!(
+            ctx.combat_status.defending_player,
+            Some(PlayerId(1)),
+            "precondition: the asker attacks P1"
+        );
+        let stamped = ObjectIncarnationRef::from_object(&state.objects[&blocked]);
+        state.current_trigger_event = Some(GameEvent::AttackerBecameBlocked {
+            attacker: blocked,
+            attacker_incarnation: Some(stamped.incarnation),
+        });
+        let answer =
+            |state: &GameState, reading| attack_defender_cr508(state, source, Some(&ctx), reading);
+        let current = AttackRelationReading::Current;
+
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "attacking");
+        assert_eq!(
+            answer(&state, AttackRelationReading::AsDeclared),
+            Some(PlayerId(1)),
+            "the as-declared reading does not consult the block"
+        );
+        assert_eq!(
+            attack_defender_cr508(&state, source, None, current),
+            Some(PlayerId(1)),
+            "CR 608.2k: with no trigger source the event binds nothing"
+        );
+
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "after it left");
+
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Battlefield, &mut events);
+        assert_ne!(
+            state.objects[&blocked].incarnation, stamped.incarnation,
+            "reach guard: a new object"
+        );
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(
+            crate::types::game_state::terminal_battlefield_departure_row(&state, blocked)
+                .expect("reach guard: the second departure is recorded")
+                .combat_status
+                .defending_player,
+            None,
+            "reach guard: the later object was not attacking"
+        );
+        assert_eq!(
+            answer(&state, current),
+            Some(PlayerId(2)),
+            "the stamped incarnation's own departure answers"
+        );
+    }
+
     // ---------------------------------------------------------------------
     // CR 506.3 attacked player-or-planeswalker authority
     // ---------------------------------------------------------------------
@@ -15609,7 +15900,7 @@ mod tests {
         assert!(combat.attackers.iter().any(|info| info.object_id == source));
     }
 
-    /// CR 506.4 + CR 733: live retirement ends only the relations naming the exact
+    /// CR 506.4 + CR 734: live retirement ends only the relations naming the exact
     /// incarnation, as its replay requires, so a stale pin to another incarnation
     /// of the same object id is left for its own authority and the journaled
     /// retirement replays to the same relations.
@@ -15834,7 +16125,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&replay.combat).unwrap(), untouched);
     }
 
-    /// CR 506.4 + CR 733: a live type-loss retirement journals `RetireAttacked`, which
+    /// CR 506.4 + CR 734: a live type-loss retirement journals `RetireAttacked`, which
     /// replays onto the pre-retirement state, ends the same edge, and refuses to apply
     /// a second time.
     #[test]
@@ -20659,7 +20950,7 @@ mod tests {
     /// declaration ledger (`attacked_defenders_this_combat`) is written too.
     fn commit_attacks(state: &mut GameState, attacks: &[(ObjectId, AttackTarget)]) {
         let mut events = Vec::new();
-        commit_attack_declaration(state, attacks, &[], &mut events);
+        commit_attack_declaration(state, attacks, &[], &[], &mut events);
     }
 
     /// CR 508.6 + CR 506.3: a creature attacking the enchanted player's
@@ -23572,7 +23863,7 @@ mod tests {
         assert!(!declaration_pending_at_current_phase(runner.state()));
     }
 
-    /// CR 508.1d + CR 733.1: declining the attack tax reverses the declaration,
+    /// CR 508.1d + CR 734.1: declining the attack tax reverses the declaration,
     /// which stays pending until the player declares again.
     #[test]
     fn declaration_pending_at_current_phase_holds_through_a_declined_attack_tax() {
@@ -24861,8 +25152,9 @@ mod tests {
 
         // Register the transient continuous effect that grants
         // `AddStaticMode { CantBeBlockedBy { IsChosenColor } }` to the target.
-        // This is exactly what `effect::resolve` produces when Skrelv's third
-        // sub-ability resolves on its chosen creature target.
+        // Skrelv's own grant arrives with the colour already latched
+        // (`snapshot_transient_modifications`); this pins the live layer read of an
+        // unlatched mode.
         let unresolved_mode = StaticMode::CantBeBlockedBy {
             filter: TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::CHOSEN_COLOR]),
@@ -24944,8 +25236,9 @@ mod tests {
             .chosen_attributes
             .push(ChosenAttribute::Color(ManaColor::Red));
 
-        // Grant `Protection(ChosenColor)` to the target — exactly what the
-        // injected grant sub-ability produces when it resolves.
+        // Grant `Protection(ChosenColor)` to the target, unlatched. Mother of
+        // Runes' own grant arrives latched (`snapshot_transient_modifications`);
+        // this pins the live layer read of an unlatched grant.
         state.add_transient_continuous_effect(
             source,
             PlayerId(0),
@@ -24980,12 +25273,12 @@ mod tests {
     /// `chosen_attributes.push`), this drives the REAL runtime: parse the Oracle
     /// text, activate the `{T}` ability, target the creature, resolve, then
     /// answer the injected `Choose(Color)` through the actual `ChooseOption`
-    /// action. The injected choice must persist (`persist: true`) so the resolver
-    /// stores its `source_id`; answering it routes through `bind_named_choice`,
-    /// which writes `ChosenAttribute::Color` onto Mother of Runes and re-runs
-    /// layers — baking `Protection(ChosenColor)` → `Protection(Color(White))` on
-    /// the target. With `persist: false` the source carried no color and the
-    /// grant was a silent no-op (the bug this test guards against).
+    /// action. The injected choice persists (`persist: true`), so the prompt names
+    /// Mother of Runes as its source; answering it routes through
+    /// `bind_named_choice`, and the grant latches the answer as
+    /// `Protection(Color(White))` when it is applied
+    /// (`effect::snapshot_transient_modifications`). Without the injected choice
+    /// the grant has no color and protects from nothing (issue #4371).
     #[test]
     fn mother_of_runes_chosen_color_protection_resolves_through_choose_option() {
         use crate::game::scenario::GameScenario;
@@ -25540,30 +25833,21 @@ mod tests {
         );
     }
 
-    /// CR 508.1c + CR 611.2a/c + CR 607.2d: RUNTIME test for Teyo, Geometric
-    /// Tactician's [−2] duration-bound grant — the seam a parser-shape test
-    /// cannot reach. Teyo's [−2] resolves an `Effect::GenericEffect` that grants
-    /// `StaticMode::AttackOnlyNeighbor` to itself until its controller's next
-    /// turn. This test drives the full runtime chain, NOT the AST shape:
+    /// CR 508.1c + CR 611.2a + CR 607.2d: the object-bound Teyo grant, the shape
+    /// a game saved before the restriction became player-held still carries: a
+    /// `SpecificObject{Teyo}` transient effect granting `AttackOnlyNeighbor`,
+    /// with no latched direction. A fresh [−2] makes a player-held grant instead
+    /// (see `temporary_player_effects.rs`). This pins that the old shape still
+    /// works:
     ///
-    /// 1. Install the grant through the SAME production storage the effect
-    ///    resolver uses: `effect::register_transient_effect`'s `SelfRef` branch
-    ///    calls `add_transient_continuous_effect` with a `SpecificObject{self}`
-    ///    filter, a `GrantStaticAbility(AttackOnlyNeighbor)` modification, and the
-    ///    `UntilNextTurnOf{Controller}` duration. We call that same function with
-    ///    the same arguments, then run the real `evaluate_layers` so the granted
-    ///    static is materialized onto Teyo's `static_definitions` and surfaced by
-    ///    `battlefield_active_statics` (CR 611.2c object-set fixing).
+    /// 1. Install it with `add_transient_continuous_effect`, then run the real
+    ///    `evaluate_layers` so the granted static is materialized onto Teyo's
+    ///    `static_definitions`.
     /// 2. Bind Teyo's direction through the production `bind_named_choice`
-    ///    authority (source = Teyo) — the SAME {Left,Right} hijack the printed
-    ///    card uses — so `Teyo.chosen_direction()` is set, NOT hand-pushed.
-    /// 3. Assert the combat gate READS the layer-granted static: with Left chosen,
-    ///    the non-neighbor attack via real `declare_attackers` is rejected and the
-    ///    neighbor attack is legal (proves the granted static reaches the gate).
-    /// 4. Assert EXPIRY: prune P0's `UntilNextTurnOf{Controller}` grant via the
-    ///    production `prune_until_next_turn_effects` (the exact call the untap step
-    ///    makes at the controller's next turn), re-evaluate layers, and confirm the
-    ///    same non-neighbor attack is now legal — the restriction is gone.
+    ///    authority, so `Teyo.chosen_direction()` is set, NOT hand-pushed.
+    /// 3. Real `declare_attackers` rejects the non-neighbor and accepts the
+    ///    neighbor.
+    /// 4. Prune through `prune_until_next_turn_effects`; the attack is legal.
     ///
     /// REVERT-FAILING: without the grant+layer wiring, the granted static never
     /// lands on Teyo and step 3's `is_err` flips to `is_ok`; without the duration
@@ -25581,12 +25865,7 @@ mod tests {
         // materialized by the layer system from the transient continuous effect.
         let teyo = create_planeswalker(&mut state, PlayerId(0), "Teyo, Geometric Tactician");
 
-        // Step 1: install the grant exactly as `effect::register_transient_effect`
-        // (SelfRef branch) does when Teyo's parsed [−2] `GenericEffect` resolves:
-        // a `SpecificObject{self}`-affected transient continuous effect carrying a
-        // `GrantStaticAbility(AttackOnlyNeighbor)` modification, bounded by the
-        // `UntilNextTurnOf{Controller}` duration `try_parse_temporary_attack_only_neighbor`
-        // attaches. This is the identical grant the [−2] `GenericEffect` produces.
+        // Step 1: the object-bound grant an old save carries.
         state.add_transient_continuous_effect(
             teyo,
             PlayerId(0),
@@ -29008,6 +29287,61 @@ mod tests {
         assert!(attacks_non_owner.is_ok());
     }
 
+    /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to. A
+    /// requirement naming only a player who has left the game is read as requiring nothing
+    /// (Alluring Siren, "Target creature an opponent controls attacks you this turn if
+    /// able.", whose controller then left); CR 506.7 does not address it. Galactus's names a class of players, and one of them is
+    /// there ("Galactus attacks an opponent with the most life among your opponents each
+    /// combat if able").
+    #[test]
+    fn required_attackers_ignore_missing_defenders() {
+        let mut state = setup_multiplayer_combat(4);
+        state.players[3].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(3));
+        state.players[2].life = 50;
+        let (_, most_life) = crate::parser::oracle_effect::parse_opponent_most_life_restriction(
+            " with the most life among your opponents",
+        )
+        .expect("Galactus's class of players");
+        let mut lured_to = |defender: RequiredDefender| {
+            let bear = create_creature(&mut state, PlayerId(0), "Lured Bear", 2, 2);
+            state
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::MustAttackDefender {
+                    defender,
+                }));
+            bear
+        };
+        let required = lured_to(PlayerId(2).into());
+        let galactus = lured_to(RequiredDefender::Matching { filter: most_life });
+        let stray = lured_to(PlayerId(3).into());
+
+        declare_attackers(
+            &mut state,
+            &[
+                (required, AttackTarget::Player(PlayerId(2))),
+                (galactus, AttackTarget::Player(PlayerId(2))),
+                (stray, AttackTarget::Player(PlayerId(2))),
+            ],
+            &mut vec![],
+        )
+        .expect("all three may attack P2");
+        assert_eq!(
+            state
+                .combat
+                .as_ref()
+                .unwrap()
+                .required_attacker_incarnations_this_combat,
+            HashSet::from(
+                [required, galactus]
+                    .map(|id| ObjectIncarnationRef::from_object(&state.objects[&id]))
+            )
+        );
+    }
+
     #[test]
     fn cant_attack_owner_or_planeswalker_blocks_owner_side_targets() {
         let mut state = setup_multiplayer_combat(3);
@@ -31088,7 +31422,7 @@ mod tests {
         );
     }
 
-    /// CR 509.1g + CR 733: the removal receipt distinguishes a blocking
+    /// CR 509.1g + CR 734: the removal receipt distinguishes a blocking
     /// creature with no attacker assigned (`Some([])`, holds a role) from an
     /// object that is not blocking at all (`None`, holds no role).
     #[test]
@@ -31421,7 +31755,7 @@ mod tests {
         }
     }
 
-    /// CR 733 + CR 506.4: an orphan's removal receipt replays (pruning its
+    /// CR 734 + CR 506.4: an orphan's removal receipt replays (pruning its
     /// key) and fails closed when re-applied or when its recorded assignment
     /// list disagrees with live state.
     #[test]
@@ -31473,7 +31807,7 @@ mod tests {
         );
     }
 
-    /// CR 733: a journal holding an orphan-only removal (`blocking: Some([])`,
+    /// CR 734: a journal holding an orphan-only removal (`blocking: Some([])`,
     /// nothing else) survives the serialized-authority validation, while an
     /// all-empty receipt is still rejected.
     #[test]
@@ -31519,7 +31853,7 @@ mod tests {
         assert!(error.to_string().contains("prunes no combat role"));
     }
 
-    /// CR 733: the `blocking` wire shape. Legacy bare arrays decode exactly
+    /// CR 734: the `blocking` wire shape. Legacy bare arrays decode exactly
     /// (`[]` = not blocking), `Some([])` is written as `null`, and `None` and
     /// `Some([])` never collide.
     #[test]

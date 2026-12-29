@@ -416,7 +416,7 @@ fn a_shared_team_turn_ends_each_members_auto_pass() {
     );
 }
 
-/// CR 723.3 + CR 723.5: Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control
+/// CR 724.3 + CR 724.5: Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control
 /// target player during that player's next turn."). The controlled player is
 /// still the active player, so its own AutoPass ends there; the controller's
 /// does not, and keeps passing the controlled windows.
@@ -1176,7 +1176,7 @@ fn a_teammates_auto_pass_pick_that_crossed_the_team_turn_start_is_dropped() {
     }
 }
 
-/// CR 723.3 + CR 723.5: Mindslaver. The controlled player is still the active
+/// CR 724.3 + CR 724.5: Mindslaver. The controlled player is still the active
 /// player, so its boundary advances; the controller's does not, and the
 /// controller's earlier pick still starts.
 #[test]

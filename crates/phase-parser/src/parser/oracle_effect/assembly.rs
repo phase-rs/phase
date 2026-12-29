@@ -36,7 +36,7 @@ use crate::types::ability::{
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
     QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
-    TargetChoiceTiming, TargetFilter, TypeFilter, TypedFilter,
+    TargetChoiceTiming, TargetFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -2515,6 +2515,47 @@ fn is_delayed_source_zone_condition(condition: &StaticCondition) -> bool {
     }
 }
 
+/// CR 608.2c: true when a later instruction names every token just created as one
+/// group ("They gain haste", "Sacrifice them"), so it reads the same whether the
+/// tokens came from one batch or from one batch per player.
+fn collective_token_rider(def: &AbilityDefinition) -> bool {
+    if def.sub_ability.is_some()
+        || def.else_ability.is_some()
+        || def.repeat_for.is_some()
+        || def.repeat_until.is_some()
+        || def.player_scope.is_some()
+        || def.modal.is_some()
+        || !def.mode_abilities.is_empty()
+        || def.condition.is_some()
+        || def.unless_pay.is_some()
+        || def.optional
+        || !super::lower::effect_targets_last_created(&def.effect)
+    {
+        return false;
+    }
+    match def.effect.as_ref() {
+        Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } => {
+            target
+                .as_ref()
+                .is_none_or(|t| *t == TargetFilter::LastCreated)
+                && !static_abilities.is_empty()
+                && static_abilities.iter().all(|s| {
+                    s.affected.as_ref().or(target.as_ref()) == Some(&TargetFilter::LastCreated)
+                })
+        }
+        Effect::CreateDelayedTrigger { effect, .. } => collective_token_rider(effect),
+        Effect::Sacrifice {
+            count: crate::types::ability::SacrificeSelection::EntireReferent,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -4261,7 +4302,21 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // here would land in `card-data.json` and break V7's acceptance diff.
             def.optional_player = None;
         }
-        if let Some(ref qty) = clause_ir.repeat_for {
+        if let Effect::Token {
+            attack_requirement: Some(requirement),
+            ..
+        } = def.effect.as_ref()
+        {
+            // CR 701.7a: one creation instruction with a batch per player.
+            if clause_ir.repeat_for.as_ref() != Some(&requirement.player_count())
+                || clause_ir.parsed.sub_ability.is_some()
+            {
+                *def.effect = Effect::unimplemented(
+                    "token_attack_iteration",
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        } else if let Some(ref qty) = clause_ir.repeat_for {
             let has_delayed_copy_cleanup =
                 matches!(def.effect.as_ref(), Effect::CopyTokenOf { .. })
                     && matches!(ir.clauses.as_slice(), [_, cleanup]
@@ -5485,6 +5540,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // creation for the Sacrifice case — CR 603.7c).
     resolve_populated_token_anaphors(&mut defs);
 
+    // The plural grant's recipient is only known after anaphor binding.
+    if let Some(index) = defs.iter().position(|def| {
+        matches!(
+            *def.effect,
+            Effect::Token {
+                attack_requirement: Some(_),
+                ..
+            }
+        )
+    }) {
+        if !defs[index + 1..].iter().all(collective_token_rider) {
+            let def = &mut defs[index];
+            *def.effect = Effect::unimplemented(
+                "token_attack_continuation",
+                def.description.clone().unwrap_or_default(),
+            );
+        }
+    }
+
     // The arena still mirrors these slots here. A later fold can consume a
     // slot, so bind its finished operands before folding the instruction line.
     for index in 0..defs.len() {
@@ -5932,12 +6006,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `refuse_unenforced_aggregate_resolution_selection`.
     super::lower::refuse_unenforced_aggregate_resolution_selection(&mut result);
 
-    // CR 115.1c + CR 608.2d: "Target opponent chooses a permanent they control
-    // and returns it..." needs a resolution-time choice by the announced
-    // opponent. The generic target parser produces a TargetOnly permanent plus
-    // Bounce; refuse the whole shape until that lowering lands (Teferi,
-    // Temporal Pilgrim -12 follow-up), so no object target is announced.
-    refuse_unsupported_target_opponent_choice(&mut result);
+    // CR 608.2c: "... chooses a permanent they control and returns it" — "it"
+    // is the chosen permanent, not the announced player.
+    bind_chosen_object_return(&mut result);
 
     bind_arrival_controller_guards(&mut result, false);
     history_transport.finish(result)
@@ -5968,43 +6039,39 @@ fn bind_arrival_controller_guards(def: &mut AbilityDefinition, has_producer: boo
     }
 }
 
-fn refuse_unsupported_target_opponent_choice(def: &mut AbilityDefinition) {
-    let is_target_opponent_permanent = matches!(
+/// CR 608.2c: rebind the return chained after an announced player's own object
+/// choice (`lower_targeted_player_object_choice`) from the chain's player target
+/// to the object that player chose.
+fn bind_chosen_object_return(def: &mut AbilityDefinition) {
+    if matches!(
         &*def.effect,
-        Effect::TargetOnly {
-            target: TargetFilter::Typed(filter),
-        } if filter.controller == Some(ControllerRef::TargetOpponent)
-            && filter.type_filters.contains(&TypeFilter::Permanent)
-    );
-    let bounces_parent = def.sub_ability.as_deref().is_some_and(|sub| {
-        matches!(
-            &*sub.effect,
-            Effect::Bounce {
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Player,
+            ..
+        }
+    ) {
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            if let Effect::Bounce {
                 target: TargetFilter::ParentTarget,
+                destination,
                 ..
+            } = *sub.effect
+            {
+                *sub.effect = Effect::BounceAll {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    destination,
+                    count: None,
+                };
             }
-        )
-    });
-    if is_target_opponent_permanent && bounces_parent {
-        let description =
-            "Target opponent chooses a permanent they control and returns it to its owner's hand."
-                .to_string();
-        // Drop the executable return itself; promote any later sequential
-        // siblings so the independently unsupported shuffle remains visible.
-        let later = def
-            .sub_ability
-            .as_deref_mut()
-            .and_then(|bounce| bounce.sub_ability.take());
-        *def.effect =
-            Effect::unimplemented("target-opponent permanent choice", description.as_str());
-        def.sub_ability = later;
-        return;
+        }
     }
     if let Some(sub) = def.sub_ability.as_deref_mut() {
-        refuse_unsupported_target_opponent_choice(sub);
+        bind_chosen_object_return(sub);
     }
     if let Some(otherwise) = def.else_ability.as_deref_mut() {
-        refuse_unsupported_target_opponent_choice(otherwise);
+        bind_chosen_object_return(otherwise);
     }
 }
 
@@ -6344,9 +6411,68 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
     }
 }
 
-/// CR 608.2c: identify the structural "you may pay ... If you do, X" form
-/// whose immediate paid continuation, rather than the payment itself, can be
-/// modified by a following "Y instead" clause.
+/// CR 608.2c + CR 614.15: a bounded move ("return up to two ...") and a mass move
+/// ("return all ...") are the same instruction with a different count when everything
+/// else about the move is equal (Haunting Voyage). The override brings its own count
+/// and choice timing, so `up_to` is not compared.
+fn same_zone_move_across_cardinalities(a: &Effect, b: &Effect) -> bool {
+    let (bounded, mass) = if matches!(a, Effect::ChangeZoneAll { .. }) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let Effect::ChangeZone {
+        actor,
+        origin,
+        destination,
+        target,
+        owner_library: false,
+        library_shuffle,
+        enter_transformed: false,
+        enters_under,
+        enter_tapped,
+        enters_attacking,
+        up_to: _,
+        enter_with_counters,
+        conditional_enter_with_counters,
+        face_down_profile,
+        enters_modified_if: None,
+    } = bounded
+    else {
+        return false;
+    };
+    let Effect::ChangeZoneAll {
+        actor: mass_actor,
+        origin: mass_origin,
+        destination: mass_destination,
+        target: mass_target,
+        enters_under: mass_under,
+        enter_tapped: mass_tapped,
+        enters_attacking: mass_attacking,
+        enter_with_counters: mass_counters,
+        conditional_enter_with_counters: mass_conditional_counters,
+        face_down_profile: mass_profile,
+        library_position: None,
+        library_shuffle: mass_shuffle,
+        random_order: false,
+        host_restriction: None,
+    } = mass
+    else {
+        return false;
+    };
+    actor == mass_actor
+        && origin == mass_origin
+        && destination == mass_destination
+        && target == mass_target
+        && library_shuffle == mass_shuffle
+        && enters_under == mass_under
+        && enter_tapped == mass_tapped
+        && enters_attacking == mass_attacking
+        && enter_with_counters == mass_counters
+        && conditional_enter_with_counters == mass_conditional_counters
+        && face_down_profile == mass_profile
+}
+
 /// The `defs` index an "instead" override binds to as the instruction it replaces.
 ///
 /// Default is the first emitted def (`FirstEmitted` — CR 608.2c: the override
@@ -6357,8 +6483,9 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
 /// An override whose anaphor names an earlier clause ("create two of those
 /// tokens instead") binds to the clause the parser declared for it, and a
 /// declared clause that is gone falls back to the first def. Any other override
-/// binds to the first def when that def restates it (same effect, and for a
-/// counter the same kind), else to the last def that does, else to the first.
+/// binds to the first def when that def restates it (same effect, for a counter
+/// the same kind, or a bounded and a mass form of one zone move), else to the last
+/// def that does, else to the first.
 fn instead_antecedent_index(
     env: &AssemblyEnv,
     defs: &[AbilityDefinition],
@@ -6401,7 +6528,10 @@ fn instead_antecedent_index(
                         counter_type: b, ..
                     },
                 ) => a == b,
-                (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+                (a, b) => {
+                    std::mem::discriminant(a) == std::mem::discriminant(b)
+                        || same_zone_move_across_cardinalities(a, b)
+                }
             };
         if defs.first().is_some_and(restates) {
             return 0;
@@ -6446,6 +6576,9 @@ fn rebind_damage_anaphor_to_antecedent(instead: &mut Effect, antecedent: &Effect
     }
 }
 
+/// CR 608.2c: identify the structural "you may pay ... If you do, X" form
+/// whose immediate paid continuation, rather than the payment itself, can be
+/// modified by a following "Y instead" clause.
 fn instead_replaces_optional_payment_continuation(root: &AbilityDefinition) -> bool {
     matches!(root.effect.as_ref(), Effect::PayCost { .. })
         && root.sub_ability.as_ref().is_some_and(|continuation| {
@@ -6505,8 +6638,8 @@ mod arena_tests {
     #[cfg(feature = "cli")]
     use crate::types::ability::OpponentMayScope;
     use crate::types::ability::{
-        AttachmentReferent, DelayedTriggerCondition, FilterProp, ReplacementDefinition,
-        TargetFilter,
+        AttachmentReferent, CastVariantPaid, DelayedTriggerCondition, FilterProp,
+        LibraryInstructionActor, ObjectScope, ReplacementDefinition, TargetFilter, TypeFilter,
     };
     use crate::types::phase::Phase;
     use crate::types::replacements::ReplacementEvent;
@@ -8745,6 +8878,269 @@ mod arena_tests {
             Some("Borg"),
             "the override restates the Borg token: {override_def:?}"
         );
+    }
+
+    fn haunting_voyage() -> AbilityDefinition {
+        crate::parser::oracle::parse_oracle_text(
+            "Choose a creature type. Return up to two creature cards of that type from your graveyard to the battlefield. If this spell was foretold, return all creature cards of that type from your graveyard to the battlefield instead.\nForetell {5}{B}{B} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)",
+            "Haunting Voyage",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        )
+        .abilities
+        .remove(0)
+    }
+
+    #[test]
+    fn haunting_voyage_replaces_only_the_return() {
+        // SHAPE — CR 608.2c + CR 614.15: Both paths choose a type first.
+        let choice = haunting_voyage();
+        assert!(matches!(
+            choice.effect.as_ref(),
+            Effect::Choose {
+                choice_type: ChoiceType::CreatureType { .. },
+                ..
+            }
+        ));
+        assert!(choice.condition.is_none());
+        let (base, mass) = instead_antecedent(&choice);
+        assert_eq!(choice.sub_ability.as_deref(), Some(base));
+        assert!(matches!(base.effect.as_ref(), Effect::ChangeZone { .. }));
+        assert_eq!(base.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        assert_eq!(base.target_choice_timing, TargetChoiceTiming::Resolution);
+        assert!(matches!(mass.effect.as_ref(), Effect::ChangeZoneAll { .. }));
+        assert!(matches!(
+            &mass.condition,
+            Some(AbilityCondition::ConditionInstead { inner })
+                if matches!(inner.as_ref(), AbilityCondition::CastVariantPaid {
+                    variant: CastVariantPaid::Foretell,
+                    subject: ObjectScope::Source,
+                })
+        ));
+        assert!(mass.multi_target.is_none());
+        assert_eq!(mass.target_choice_timing, TargetChoiceTiming::Stack);
+        assert!(mass.else_ability.is_none() && mass.sub_ability.is_none());
+    }
+
+    #[test]
+    fn instead_skips_incompatible_zone_moves() {
+        // SHAPE — No printed card has competing Voyage moves or the reverse order.
+        let choice = haunting_voyage();
+        let nodes = chain_nodes(&choice);
+        let bounded = nodes
+            .iter()
+            .copied()
+            .find(|d| matches!(d.effect.as_ref(), Effect::ChangeZone { .. }))
+            .unwrap();
+        let mass = nodes
+            .iter()
+            .copied()
+            .find(|d| matches!(d.effect.as_ref(), Effect::ChangeZoneAll { .. }))
+            .unwrap();
+        let check = |candidate: &AbilityDefinition,
+                     correct: &AbilityDefinition,
+                     body: &AbilityDefinition| {
+            let defs = [candidate.clone(), correct.clone()];
+            assert_eq!(
+                instead_antecedent_index(&AssemblyEnv::default(), &defs, body, None),
+                1,
+                "wrong antecedent for {:?}",
+                candidate.effect
+            );
+        };
+        for (first, body) in [(bounded, mass), (mass, bounded)] {
+            check(&choice, first, body);
+        }
+
+        let mut earlier = bounded.clone();
+        let Effect::ChangeZone { actor, .. } = earlier.effect.as_mut() else {
+            unreachable!()
+        };
+        *actor = LibraryInstructionActor::LibraryPlayer;
+        check(&earlier, bounded, mass);
+
+        let mut earlier = bounded.clone();
+        let Effect::ChangeZone { enter_tapped, .. } = earlier.effect.as_mut() else {
+            unreachable!()
+        };
+        *enter_tapped = EtbTapState::Untapped;
+        check(&earlier, bounded, mass);
+
+        let mut earlier = bounded.clone();
+        let Effect::ChangeZone { owner_library, .. } = earlier.effect.as_mut() else {
+            unreachable!()
+        };
+        *owner_library = true;
+        check(&earlier, bounded, mass);
+
+        let mut earlier = bounded.clone();
+        let Effect::ChangeZone {
+            target: TargetFilter::Typed(filter),
+            ..
+        } = earlier.effect.as_mut()
+        else {
+            unreachable!()
+        };
+        filter.controller = None;
+        check(&earlier, bounded, mass);
+
+        let mut earlier = mass.clone();
+        let Effect::ChangeZoneAll {
+            host_restriction, ..
+        } = earlier.effect.as_mut()
+        else {
+            unreachable!()
+        };
+        *host_restriction = Some(TargetFilter::SelfRef);
+        check(&earlier, mass, bounded);
+    }
+
+    #[test]
+    fn faiths_shield_replaces_the_color_choice_and_keeps_one_target() {
+        // SHAPE — CR 614.6: Only one of the two color choices resolves.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Target permanent you control gains protection from the color of your choice until end of turn.\nFateful hour — If you have 5 or less life, instead you and each permanent you control gain protection from the color of your choice until end of turn.",
+            "Faith's Shield",
+            &[],
+            &["Instant".into()],
+            &[],
+        );
+        let (base, replacement) = instead_antecedent(&parsed.abilities[0]);
+        for node in [base, replacement] {
+            assert!(matches!(
+                node.effect.as_ref(),
+                Effect::Choose {
+                    choice_type: ChoiceType::Color { .. },
+                    ..
+                }
+            ));
+        }
+        let normal = replacement.else_ability.as_deref().unwrap();
+        let fateful = replacement.sub_ability.as_deref().unwrap();
+        let Effect::GenericEffect {
+            target: Some(TargetFilter::Typed(filter)),
+            ..
+        } = normal.effect.as_ref()
+        else {
+            panic!("expected the declared permanent target");
+        };
+        assert_eq!(filter.type_filters, [TypeFilter::Permanent]);
+        assert_eq!(filter.controller, Some(ControllerRef::You));
+        assert!(normal.multi_target.is_none());
+        assert!(matches!(
+            fateful.effect.as_ref(),
+            Effect::GenericEffect { target: None, .. }
+        ));
+        assert_eq!(chain_nodes(base).len(), 4);
+    }
+
+    #[test]
+    fn waste_management_keeps_one_shared_rogue_instruction() {
+        // SHAPE — CR 614.15: Kicker replaces only the exile instruction.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Kicker {3}{B} (You may pay an additional {3}{B} as you cast this spell.)\nExile up to two target cards from a single graveyard. If this spell was kicked, instead exile target player's graveyard. Create a 2/2 black Rogue creature token for each creature card exiled this way.",
+            "Waste Management",
+            &[],
+            &["Instant".into()],
+            &[],
+        );
+        let base = &parsed.abilities[0];
+        let kicked = base.sub_ability.as_deref().unwrap();
+        assert!(matches!(
+            base.effect.as_ref(),
+            Effect::ChangeZone {
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        ));
+        assert!(matches!(
+            kicked.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                target: TargetFilter::Player,
+                ..
+            }
+        ));
+        let rogue = kicked.sub_ability.as_deref().unwrap();
+        assert_eq!(rogue.sub_link, SubAbilityLink::SequentialSibling);
+        let Effect::Token { name, count, .. } = rogue.effect.as_ref() else {
+            panic!("expected the shared Rogue token instruction");
+        };
+        assert_eq!(name, "Rogue");
+        assert_eq!(
+            count,
+            &QuantityExpr::Ref {
+                qty: QuantityRef::FilteredTrackedSetSize {
+                    filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                    caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                    destination: None,
+                }
+            }
+        );
+        assert_eq!(chain_nodes(base).len(), 3);
+    }
+
+    #[test]
+    fn graveyard_shuffle_instead_replaces_draw_and_leaves_self_exile_separate() {
+        // SHAPE — CR 614.15: The replacement starts with the graveyard shuffle.
+        let finale = "Draw X cards. If X is 10 or more, instead shuffle your graveyard into your library, draw X cards, untap up to five lands, and you have no maximum hand size for the rest of the game.\nExile Finale of Revelation.";
+        let revival = "As an additional cost to cast this spell, you may waterbend {6}. (While paying a waterbend cost, you can tap your artifacts and creatures to help. Each one pays for {1}.)\nDraw two cards. If this spell's additional cost was paid, instead shuffle your graveyard into your library, draw seven cards, and you have no maximum hand size for the rest of the game.\nExile Spirit Water Revival.";
+        for (name, text, count) in [
+            (
+                "Finale of Revelation",
+                finale,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable { name: "X".into() },
+                },
+            ),
+            (
+                "Spirit Water Revival",
+                revival,
+                QuantityExpr::Fixed { value: 7 },
+            ),
+        ] {
+            let parsed =
+                crate::parser::oracle::parse_oracle_text(text, name, &[], &["Sorcery".into()], &[]);
+            let [draw, exile] = parsed.abilities.as_slice() else {
+                panic!("{name}")
+            };
+            assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }));
+            let replacement = draw.sub_ability.as_deref().unwrap();
+            let redrawn = replacement.sub_ability.as_deref().unwrap();
+            assert!(matches!(redrawn.effect.as_ref(), Effect::Shuffle { .. }));
+            let next = redrawn.sub_ability.as_deref().unwrap();
+            assert!(matches!(next.effect.as_ref(), Effect::Draw { count: n, .. } if *n == count));
+            assert!(matches!(
+                (&replacement.condition, count),
+                (
+                    Some(AbilityCondition::ConditionInstead { .. }),
+                    QuantityExpr::Ref { .. }
+                ) | (
+                    Some(AbilityCondition::AdditionalCostPaidInstead),
+                    QuantityExpr::Fixed { .. }
+                )
+            ));
+            assert!(matches!(
+                replacement.effect.as_ref(),
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Graveyard),
+                    destination: Zone::Library,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                exile.effect.as_ref(),
+                Effect::ChangeZone {
+                    target: TargetFilter::SelfRef,
+                    destination: Zone::Exile,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

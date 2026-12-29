@@ -309,7 +309,7 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
 /// from index `first_above` up (back is top) resolves before the payoff does.
 /// Whatever it does — counter the payoff (Counterspell, CR 701.6a), return or
 /// exile it (Unsubstantiate, Swords to Plowshares), or end the turn and exile
-/// the stack (Time Stop, CR 724.1b) — it acts after the reveal has emptied the
+/// the stack (Time Stop, CR 725.1b) — it acts after the reveal has emptied the
 /// library. Any such entry counts, without reading what it does: if the payoff
 /// survives it, the AI can still cast after it resolves, while a wrong empty
 /// library loses the game. For Laboratory Maniac the win waits on a draw, so

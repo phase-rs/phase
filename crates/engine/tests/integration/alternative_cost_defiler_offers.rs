@@ -1232,7 +1232,7 @@ fn fleshgorger_with_defiler(black: usize) -> (GameRunner, ObjectId) {
     (runner, fleshgorger)
 }
 
-/// CR 702.160a + CR 718.3b: the prototyped spell has only the prototype mana
+/// CR 702.160a + CR 719.3b: the prototyped spell has only the prototype mana
 /// cost and its colour (black), so Defiler of Flesh reduces {1}{B}{B} to {1}{B}:
 /// payable with {B}{B}. The printed {7} is not.
 #[test]

@@ -3203,7 +3203,7 @@ fn v12_disa_singular_exclusion_preserves_complete_subject() {
             trigger.execute.as_ref().unwrap().effect.as_ref(),
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
-                target: TargetFilter::ParentTarget,
+                target: TargetFilter::TriggeringSource,
                 ..
             }
         ),
@@ -3585,7 +3585,7 @@ fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
     let mammoth = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, db);
     let rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
     let mut runner = scenario.build();
-    // CR 712.12 + CR 712.8f: play the land face.
+    // CR 712.9 + CR 712.6e: play the land face.
     let card_id = runner.state().objects[&mammoth].card_id;
     runner
         .act(GameAction::PlayLand {
@@ -3600,7 +3600,7 @@ fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
     );
     add_mana(&mut runner, P0, ManaType::Red, 3);
     cast_until_resolved(&mut runner, rain, &[mammoth]);
-    // CR 712.8a: the graveyard sees only the front face.
+    // CR 712.6a: the graveyard sees only the front face.
     assert!(runner.state().graveyard_of(P0).contains(&mammoth));
     assert_eq!(
         runner.state().objects[&mammoth].card_types.core_types,
@@ -4070,7 +4070,7 @@ fn graveyard_arrival_uses_only_the_pinned_residence_and_requires_a_card() {
         }));
         check(&state, expected);
         if !copy {
-            // CR 730.2d: the merged permanent's top component can mask this card.
+            // CR 731.2d: the merged permanent's top component can mask this card.
             for top_token in [false, true] {
                 let mut merged = state.clone();
                 let object = merged.objects.get_mut(&id).unwrap();
@@ -4176,7 +4176,7 @@ fn assert_legacy_graveyard_limit_refused(wire: Value) {
         .expect_err("the old limit must fail before rehydration");
     assert_eq!(
         error.to_string(),
-        "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+        "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
     );
 }
 
@@ -4190,7 +4190,7 @@ fn dellian_capture_refuses_both_legacy_ledgers_independently() {
     let original = &capture["gameState"];
     let assert_casts_refused = |board: Value| {
         let error = serde_json::from_value::<PersistedGameState>(board).unwrap_err();
-        assert_eq!(error.to_string(), "legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast");
+        assert_eq!(error.to_string(), "RESTORE_INCOMPATIBLE_SPELLS_CAST_LAST_TURN: legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast");
     };
     assert_casts_refused(original.clone());
     let mut without_total = original.clone();
@@ -5212,7 +5212,7 @@ fn assert_graveyard_history_required(state: &GameState, first: ObjectId, recover
                 let error = serde_json::from_value::<PersistedGameState>(save).unwrap_err();
                 assert_eq!(
                     error.to_string(),
-                    format!("{prefix}incompatible graveyard history: missing zone-change identity")
+                    format!("{prefix}RESTORE_INCOMPATIBLE_GRAVEYARD_HISTORY: incompatible graveyard history: missing zone-change identity")
                 );
             };
             for index in &rows {

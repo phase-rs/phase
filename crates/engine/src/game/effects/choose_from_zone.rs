@@ -2399,7 +2399,8 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         } if *source_id == frame.ability.source_id => cards.clone(),
         _ => return Ok(()),
     };
-    const UNESTABLISHED: &str = "legacy per-player pool owner cannot be established";
+    const UNESTABLISHED: &str =
+        "RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool owner cannot be established";
     let scope = match &frame.ability.effect {
         Effect::ChooseFromZone {
             zone_owner: ZoneOwner::Each(scope),
@@ -2436,7 +2437,7 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         })
         .all(|id| pool.contains(id));
     if !consistent {
-        return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
+        return Err("RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
         .resolution_stack
@@ -2715,7 +2716,7 @@ fn retain_matching_candidates(
         .collect()
 }
 
-/// CR 608.2c + CR 730.3c: the chain set's population for a chain-pool chooser:
+/// CR 608.2c + CR 731.3c: the chain set's population for a chain-pool chooser:
 /// the members, then the components this reader finds (D2, D7). `None` when
 /// there is no chain set.
 fn chain_tracked_set_cards(state: &GameState, ability: &ResolvedAbility) -> Option<Vec<ObjectId>> {
@@ -3057,7 +3058,7 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
             .copied()
             .collect(),
         // CR 108.2 + CR 109.1: the choice is among the cards the player owns
-        // in exile; the CR 722.3c retained prepare copy is not a card.
+        // in exile; the CR 723.3c retained prepare copy is not a card.
         Zone::Exile => state
             .exile
             .iter()
@@ -3266,7 +3267,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                     total.is_some_and(|total| comparator.evaluate(total, *value))
                 }
                 TotalManaValueReading::CastSpellFace => {
-                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 715.2b + CR 715.3a:
+                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 716.2b + CR 716.3a:
                     // for spell copies cast onto the stack, each card
                     // contributes the mana value of one of its castable spell
                     // faces, never the combined off-stack split-card total.
@@ -3290,7 +3291,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
     }
 }
 
-/// CR 202.3d + CR 709.3a + CR 709.3c + CR 715.3a + CR 720.3a: Single arithmetic
+/// CR 202.3d + CR 709.3a + CR 709.3c + CR 716.3a + CR 721.3a: Single arithmetic
 /// authority deciding whether there exists a choice of one castable spell face
 /// per selected card whose summed mana value satisfies `comparator` against
 /// `value`. Shared by live submission validation
@@ -4146,9 +4147,9 @@ mod tests {
         );
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: choosing among the cards the
+    /// CR 108.2 + CR 109.1 + CR 723.3c: choosing among the cards the
     /// controller owns in exile offers the real cards only. A non-card copy of
-    /// a card (the CR 722.3c retained prepare copy's shape: `is_copy`, not a
+    /// a card (the CR 723.3c retained prepare copy's shape: `is_copy`, not a
     /// token, an Instant owned by P0) in the same exile is not offered.
     #[test]
     fn exile_card_population_choose_from_owned_exile_offers_only_cards() {
@@ -8014,7 +8015,11 @@ mod tests {
             .unwrap();
         frame.current = None;
         missing.push_per_player_zone_choice(frame);
-        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        let refusal = migrate_legacy_per_player_frame_on_restore(&mut missing).unwrap_err();
+        assert!(
+            crate::types::game_state::is_incompatible_save_refusal(&refusal),
+            "{refusal}"
+        );
         for mutation in 0..10 {
             let mut invalid = valid.clone();
             let Effect::ChooseFromZone {
@@ -8500,7 +8505,7 @@ mod tests {
         );
     }
 
-    /// R8. CR 730.3c + CR 608.2c: a chain-pool "choose from among" reader offers
+    /// R8. CR 731.3c + CR 608.2c: a chain-pool "choose from among" reader offers
     /// every object the chain set finds, the components of a merged member
     /// included; a membership-only set offers its members only.
     ///

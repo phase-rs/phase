@@ -229,7 +229,7 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             // `count`. Runtime enforcement is in
             // game/effects/search_library.rs::library_search_top_limit.
             | StaticMode::RestrictLibrarySearchToTop { .. }
-            // CR 723.1a + CR 723.5: search-scoped player control carries the
+            // CR 724.1a + CR 724.5: search-scoped player control carries the
             // affected-player scope and is consumed at search preparation.
             | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
             // CR 603.2 + CR 609.3: CantCauseSacrificeOrExile carries `cause`.
@@ -973,6 +973,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::Token => parts.push("token".into()),
             FilterProp::NonToken => parts.push("nontoken".into()),
             FilterProp::RepresentedByCard => parts.push("represented by a card".into()),
+            FilterProp::TopmostInGraveyard { .. } => parts.push("topmost in graveyard".into()),
             FilterProp::ControllerChoseLabel { label } => {
                 parts.push(format!("controlled by a player who last chose {label}"))
             }
@@ -980,7 +981,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
-            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
+            FilterProp::CastFromZone { zone, owner } => {
+                parts.push(match owner {
+                    Some(owner) => format!("cast from {zone:?} ({})", fmt_controller(owner)),
+                    None => format!("cast from {zone:?}"),
+                });
+            }
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -1287,7 +1293,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             }
             FilterProp::Suspected => parts.push("suspected".into()),
             FilterProp::Renowned => parts.push("renowned".into()),
-            // CR 722.3a
+            // CR 723.3a
             FilterProp::Prepared => parts.push("prepared".into()),
             // CR 701.15b/c
             FilterProp::Goaded => parts.push("goaded".into()),
@@ -1381,6 +1387,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             },
             FilterProp::BlockedThisTurn => parts.push("blocked this turn".into()),
             FilterProp::FoughtThisTurn => parts.push("fought this turn".into()),
+            FilterProp::HadToAttackThisCombat => parts.push("had to attack this combat".into()),
             FilterProp::AttackedOrBlockedThisTurn => {
                 parts.push("attacked or blocked this turn".into());
             }
@@ -3416,8 +3423,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
         | Effect::Connive { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out/phase-in reports
+        // a `target`; mass All reports a `filter` below.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 701.27a: single-scope Transform reports its `target` like other
         // single-target effects; mass Transform (scope:All) reports a `filter` below.
         | Effect::Transform {
@@ -3430,6 +3445,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
         | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::Single,
             target,
         }
@@ -3501,6 +3520,20 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in reports its
+        // non-targeting population under `filter`.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -3606,13 +3639,25 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             tapped,
             attack_destination,
+            attack_requirement,
             attach_to,
             enters_blocking,
             additional_members,
             ..
         } => {
             let mut desc = String::new();
-            if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+            if let Some(req) = attack_requirement {
+                desc.push_str(&format!(
+                    "{} for {} — ",
+                    fmt_quantity(count),
+                    fmt_player_filter(&req.defenders)
+                ));
+                let window = match &req.duration {
+                    Duration::Permanent => "each combat".to_owned(),
+                    other => fmt_duration(other),
+                };
+                d.push(("must attack".into(), format!("that player if able ({window})")));
+            } else if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
                 desc.push_str(&format!("{}× ", fmt_quantity(count)));
             }
             // CR 208.1: only creature tokens have power/toughness; suppress the
@@ -4980,9 +5025,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("target".into(), fmt_target(target)));
             d.push(("to".into(), fmt_target(recipient)));
         }
-        Effect::RemoveFromCombat { target } => {
-            d.push(("target".into(), fmt_target(target)));
-        }
         Effect::CopyTokenOf {
             target,
             enters_attacking,
@@ -5029,7 +5071,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::Tribute { count } => {
             d.push(("count".into(), count.to_string()));
         }
-        // CR 722.3a/b + CR 115.10a: key the subject by scope exactly as `ForceAttack`
+        // CR 723.3a/b + CR 115.10a: key the subject by scope exactly as `ForceAttack`
         // does — a declared/anaphoric `target` vs an untargeted population `filter`.
         Effect::BecomePrepared { target, scope } | Effect::BecomeUnprepared { target, scope } => {
             let subject_key = match scope {
@@ -5681,6 +5723,7 @@ fn fmt_trigger_condition(
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
+        TC::SourceIsSolved => "source is solved".into(),
         TC::AttractionVisitRoll { min, max } => format!("attraction roll {min}-{max}"),
         TC::WasCast { zone, .. } => match zone {
             Some(z) => format!("cast from {}", fmt_zone(z)),
@@ -5737,7 +5780,7 @@ fn fmt_trigger_condition(
             fmt_number_quality(quality)
         ),
         TC::HasMaxSpeed => "has max speed".into(),
-        // CR 725.1 + CR 109.5: keep the controller-scoped description byte-stable
+        // CR 726.1 + CR 109.5: keep the controller-scoped description byte-stable
         // so existing gap strings do not churn; a scoped subject reads
         // differently and gets its own phrase.
         TC::IsMonarch {
@@ -5953,7 +5996,7 @@ fn fmt_attack_target_filter(filter: &crate::types::triggers::AttackTargetFilter)
         // CR 310.5 + CR 506.2: battles may be attacked, so this scope covers them
         // as well as planeswalkers — unlike `PlayerOrPlaneswalker`.
         ATF::PlayerOrPermanents => "a player or permanents they control".to_string(),
-        // CR 725.1: the monarch is a player designation, and no player is the
+        // CR 726.1: the monarch is a player designation, and no player is the
         // monarch until an effect creates one.
         ATF::Monarch => "the monarch".to_string(),
         // CR 508.6: the source's own attack history, so the label names the
@@ -6026,7 +6069,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsAttacking => "source is attacking".into(),
         SC::SourceIsBlocking => "source is blocking".into(),
         SC::SourceIsBlocked => "source is blocked".into(),
-        // CR 725.1 + CR 109.5: see the `TC::IsMonarch` arm above.
+        // CR 726.1 + CR 109.5: see the `TC::IsMonarch` arm above.
         SC::IsMonarch {
             player: PlayerScope::Controller,
         } => "is monarch".into(),
@@ -6196,6 +6239,19 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::GrantTrigger { .. } => "grant trigger".into(),
         ContinuousModification::GrantReplacement { .. } => "grant replacement".into(),
         ContinuousModification::RemoveAllAbilities => "remove all abilities".into(),
+        // CR 113.10: mirrors the `retain printed ability N` label — same printed
+        // slot vocabulary, opposite direction. Labels the PARSE-TIME slot, which
+        // is what card data carries; the announcement-bound `ability` is
+        // never present in an exported definition. An unstamped removal (no
+        // printed activated-ability slot) is labelled so it reads as a no-op
+        // rather than as a removal of slot 0.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index,
+            ability: _,
+        } => match ability_index {
+            Some(index) => format!("remove printed ability {index}"),
+            None => "remove printed ability (unbound)".into(),
+        },
         ContinuousModification::AddType { core_type } => {
             format!("add type {}", fmt_core_type(core_type))
         }
@@ -6260,7 +6316,7 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
             "damage as though unblocked".into()
         }
         ContinuousModification::ChangeController => "change controller".into(),
-        // CR 725.5: designation-anchored control — label names the holder so
+        // CR 726.5: designation-anchored control — label names the holder so
         // coverage distinguishes it from source-controller changes. Exhaustive
         // over `Designation`: a future leaf breaks the build here by design.
         ContinuousModification::ChangeControllerToDesignation { designation } => {
@@ -11563,6 +11619,14 @@ fn modification_is_supported(
             static_registry,
             token_static_traversal,
         ),
+        // CR 113.10 + CR 609.3: a "loses this ability" removal the parser could
+        // not bind to a printed activated-ability slot is never bound at
+        // announcement, so it removes nothing at runtime. Report it as a gap
+        // rather than as a supported removal.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: _,
+        } => false,
         _ => true,
     }
 }
@@ -12623,6 +12687,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -12894,7 +12959,16 @@ fn extract_effect_quantity_features(
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
         Effect::PutCounterAll { count, .. } => extract_quantity_features(count, features),
-        Effect::Token { count, .. } => extract_quantity_features(count, features),
+        Effect::Token {
+            count,
+            attack_requirement,
+            ..
+        } => {
+            extract_quantity_features(count, features);
+            if let Some(req) = attack_requirement {
+                extract_quantity_features(&req.player_count(), features);
+            }
+        }
         Effect::Pump {
             power, toughness, ..
         } => {
@@ -13061,9 +13135,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
         AbilityCondition::Or { .. } => ("Or", Handled),
         // CR 608.2c: Logical negation — handled by evaluate_condition (effects/mod.rs).
         AbilityCondition::Not { .. } => ("Not", Handled),
-        // CR 702.145d + CR 731.1: Daybound/Nightbound ETB initialization — handled by evaluate_condition.
+        // CR 702.145d + CR 732.1: Daybound/Nightbound ETB initialization — handled by evaluate_condition.
         AbilityCondition::DayNightIsNeither => ("DayNightIsNeither", Handled),
-        // CR 731.1: Day/night designation check — handled by evaluate_condition.
+        // CR 732.1: Day/night designation check — handled by evaluate_condition.
         AbilityCondition::DayNightIs { .. } => ("DayNightIs", Handled),
         // CR 603.4: Per-ability per-turn resolution counter — handled by evaluate_condition.
         AbilityCondition::AbilityUseCountThisTurn { .. } => ("AbilityUseCountThisTurn", Handled),
@@ -13665,7 +13739,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsAttacking => ("SourceIsAttacking", Handled),
         StaticCondition::SourceIsBlocking => ("SourceIsBlocking", Handled),
         StaticCondition::SourceIsBlocked => ("SourceIsBlocked", Handled),
-        // CR 725.1: Controller binds at every mode; RecipientController binds
+        // CR 726.1: Controller binds at every mode; RecipientController binds
         // at CantUntap (CR 502.3 + CR 303.4m). A mode that cannot bind this
         // subject is replaced by `gate_static_condition`'s gap marker before
         // reaching coverage, and export integrity checks that gate again.
@@ -13744,7 +13818,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
-        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        // CR 720.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
         StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
@@ -13806,10 +13880,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;
@@ -15281,6 +15363,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                 effective_lower.contains("can block creatures with shadow")
                     && effective_lower.contains("as though")
             }
+            // CR 509.1a + CR 609.4: "Tapped creatures [you control] can block".
+            StaticMode::CanBlockWhileTapped => {
+                effective_lower.contains("tapped creature") && effective_lower.contains("can block")
+            }
             // CR 614.1b + CR 614.10: "Skip your [step] step" is a
             // step-specific replacement effect, so coverage must match the
             // parsed `Phase` rather than any syntactically similar skip line.
@@ -15320,6 +15406,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     StaticMode::CanBlockShadow => {
                         effective_lower.contains("can block creatures with shadow")
                             && effective_lower.contains("as though")
+                    }
+                    // CR 509.1a + CR 609.4: mirror predicate for the tapped
+                    // block permission nested under a GenericEffect.
+                    StaticMode::CanBlockWhileTapped => {
+                        effective_lower.contains("tapped creature")
+                            && effective_lower.contains("can block")
                     }
                     _ => false,
                 })
@@ -16973,6 +17065,24 @@ mod tests {
     }
 
     #[test]
+    fn remove_from_combat_details_distinguish_filter_from_target() {
+        let target = TargetFilter::Typed(TypedFilter::creature());
+        for (scope, label) in [
+            (EffectScope::Single, "target"),
+            (EffectScope::All, "filter"),
+        ] {
+            let effect = Effect::RemoveFromCombat {
+                target: target.clone(),
+                scope,
+            };
+            assert_eq!(
+                effect_details(&effect),
+                [(label.to_owned(), fmt_target(&target))]
+            );
+        }
+    }
+
+    #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {
             count: QuantityExpr::Fixed { value: 5 },
@@ -16984,6 +17094,46 @@ mod tests {
                 ("count".to_owned(), "5".to_owned()),
                 ("holder".to_owned(), "player".to_owned()),
             ],
+        );
+    }
+
+    /// CR 115.10a + CR 702.26a: `effect_details` reports Single-scope
+    /// phase-out/phase-in under `target` and All-scope under `filter`.
+    #[test]
+    fn effect_details_phase_out_scope_target_vs_filter() {
+        use crate::types::ability::{EffectScope, TargetFilter, TypedFilter};
+
+        let filter = TargetFilter::Typed(TypedFilter::creature());
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::All,
+            }),
+            vec![("filter".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter,
+                scope: EffectScope::All,
+            }),
+            vec![(
+                "filter".to_string(),
+                fmt_target(&TargetFilter::Typed(TypedFilter::creature()))
+            )]
         );
     }
 
@@ -19961,6 +20111,7 @@ mod tests {
         };
 
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -20048,6 +20199,7 @@ mod tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let token = |attack_destination| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
@@ -20093,6 +20245,7 @@ mod tests {
         use crate::types::ability::{TokenAttackDestination, TokenCreationMember};
 
         let token = |name: &str| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -21206,7 +21359,7 @@ mod tests {
         assert!(!all.iter().any(|k| k == "target"));
     }
 
-    /// CR 722.3a/b + CR 115.10a: a mass "each creature you control becomes
+    /// CR 723.3a/b + CR 115.10a: a mass "each creature you control becomes
     /// (un)prepared" keys its subject as `filter`, a declared/anaphoric subject as
     /// `target`, so `coverage-parse-diff` sees a Single → All reclassification.
     #[test]
@@ -23286,6 +23439,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Coverage Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -24188,6 +24342,22 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             Some(4),
             "reach-guard: all four rows attach to the [0] roll: {:#?}",
             face.abilities
+        );
+        assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+    }
+
+    /// Jhoira, Weatherlight Corsair (FRC): the reveal-until-then-put-and-lose
+    /// compound now lowers without a swallow warning, so the production coverage
+    /// predicate records the card as supported with zero gaps.
+    #[test]
+    fn jhoira_weatherlight_corsair_reads_supported_through_the_production_coverage_predicate() {
+        let (face, coverage) = exported_coverage(
+            "Jhoira, Weatherlight Corsair",
+            "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+            &["Creature"],
+            &["Human", "Pirate"],
         );
         assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
         assert!(coverage.supported, "{:?}", coverage.gap_details);
@@ -29063,6 +29233,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Rat".to_string(),
                     power: PtValue::Fixed(1),
@@ -29108,6 +29279,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Fractal".to_string(),
                     power: PtValue::Fixed(0),

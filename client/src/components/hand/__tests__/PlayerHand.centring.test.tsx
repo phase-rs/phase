@@ -1,4 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CompanionInfo, GameAction } from "../../../adapter/types.ts";
@@ -64,6 +65,23 @@ describe("PlayerHand centring", () => {
     // As many cards, but others: a hand thrown away and drawn anew.
     show([403, 404]);
     expect(shown).toHaveLength(3);
+  });
+
+  it("is asked for before the render's passive effects, so the row is placed before it is painted", () => {
+    const order: string[] = [];
+    // Ahead of the hand, so that its passive effect would run before one of the hand's.
+    const Witness = () => {
+      const held = useGameStore((s) => s.gameState?.players[0].hand.length);
+      useEffect(() => { order.push("passive"); }, [held]);
+      return null;
+    };
+    setGameStoreForTest({ gameMode: "local", gameState: stateWith([401, 402]) });
+    render(<><Witness /><PlayerHand slimBar /></>);
+    order.length = 0;
+    centring.centre.mockImplementation(() => { order.push("centre"); });
+
+    setGameStoreForTest({ gameState: stateWith([401, 402, 403]) });
+    expect(order).toEqual(["centre", "passive"]);
   });
 
   it("is asked for when a card goes from the hand straight to the castable cards beside it", () => {

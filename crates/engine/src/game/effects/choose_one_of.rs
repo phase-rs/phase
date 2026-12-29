@@ -232,63 +232,72 @@ pub(crate) fn resolve_branch(
         });
     }
 
-    let mut resolved = build_resolved_from_def(branch, source_id, controller);
-    resolved.context = context;
-    let instruction_card_type = resolved.context.branch_instruction_card_type.take();
-    if resolved.instruction_card_type.is_some() {
-        resolved.instruction_card_type = instruction_card_type.or(resolved.instruction_card_type);
-    }
-    // CR 400.7: the branch inherits the parent's OCCURRENCES, pins included.
-    // CR 608.2d: a branch that makes its own resolution-time choice ("they
-    // shuffle another creature they own into their library") is not bound by
-    // the parent's targets; the shared inheritance authority decides, as it
-    // does for every other chain descent.
-    if crate::game::effects::can_inherit_parent_targets(&resolved) {
-        resolved.replace_target_occurrences(parent_occurrences.occurrences());
-    }
-    resolved.set_replacement_applied_recursive(replacement_applied);
-    resolved.set_scoped_player_recursive(player);
-    // CR 603.2 + CR 608.2c (run boon-blockers-20261010): skip the chooser-target
-    // push when the SELECTED branch is event-context-bound (`target: None` with
-    // an `affected: TriggeringSource` carrier — the boon-fired keyword-choice
-    // shape, e.g. Swiftspear's Teachings' "it gains your choice of prowess or
-    // haste"). The unconditional push fills `ability.targets`, which defeats
-    // the `affected: TriggeringSource` early-return in effect.rs (gated on
-    // `ability.targets.is_empty()`) and misbinds the grant to
-    // `SpecificPlayer(chooser)` instead of the triggering object. Every other
-    // branch keeps the push byte-identically — ordinary `target: Some`
-    // branches, `affected: None`/`Controller`/broadcast recipients (the push
-    // is their recipient), and non-context `affected` — including the
-    // villainous-choice branches the push was introduced for (de2e0db063),
-    // which never carry `TriggeringSource`.
-    let branch_is_event_context_bound = matches!(
-        branch.effect.as_ref(),
-        Effect::GenericEffect {
-            target: None,
-            static_abilities,
-            ..
-        } if static_abilities
-            .iter()
-            .any(|s| matches!(s.affected, Some(TargetFilter::TriggeringSource)))
-    );
-    if !branch_is_event_context_bound
-        && !resolved
-            .targets
-            .iter()
-            .any(|target| matches!(target, TargetRef::Player(pid) if *pid == player))
-    {
-        resolved.push_target(TargetRef::Player(player));
-    }
-
-    // CR 608.2c + CR 701.55d: Instructions after a multi-player branch choice
-    // run once, after the final chooser's selected branch. Keeping the runtime
-    // continuation in the typed choice carrier preserves its exact resolved
-    // context without converting it back into an AbilityDefinition.
-    if is_final_chooser {
-        if let Some(continuation) = continuation {
-            crate::game::ability_utils::append_to_sub_chain(&mut resolved, *continuation);
+    // CR 608.2c: a zone choice keeps the open search, with its X, targets and
+    // tail, and takes only the zones from the chosen branch.
+    let chosen_zones = continuation
+        .as_deref()
+        .and_then(|open| super::search_library::with_chosen_zones(open, branch));
+    let resolved = chosen_zones.unwrap_or_else(|| {
+        let mut resolved = build_resolved_from_def(branch, source_id, controller);
+        resolved.context = context;
+        let instruction_card_type = resolved.context.branch_instruction_card_type.take();
+        if resolved.instruction_card_type.is_some() {
+            resolved.instruction_card_type =
+                instruction_card_type.or(resolved.instruction_card_type);
         }
-    }
+        // CR 400.7: the branch inherits the parent's OCCURRENCES, pins included.
+        // CR 608.2d: a branch that makes its own resolution-time choice ("they
+        // shuffle another creature they own into their library") is not bound by
+        // the parent's targets; the shared inheritance authority decides, as it
+        // does for every other chain descent.
+        if crate::game::effects::can_inherit_parent_targets(&resolved) {
+            resolved.replace_target_occurrences(parent_occurrences.occurrences());
+        }
+        resolved.set_replacement_applied_recursive(replacement_applied);
+        resolved.set_scoped_player_recursive(player);
+        // CR 603.2 + CR 608.2c (run boon-blockers-20261010): skip the chooser-target
+        // push when the SELECTED branch is event-context-bound (`target: None` with
+        // an `affected: TriggeringSource` carrier — the boon-fired keyword-choice
+        // shape, e.g. Swiftspear's Teachings' "it gains your choice of prowess or
+        // haste"). The unconditional push fills `ability.targets`, which defeats
+        // the `affected: TriggeringSource` early-return in effect.rs (gated on
+        // `ability.targets.is_empty()`) and misbinds the grant to
+        // `SpecificPlayer(chooser)` instead of the triggering object. Every other
+        // branch keeps the push byte-identically — ordinary `target: Some`
+        // branches, `affected: None`/`Controller`/broadcast recipients (the push
+        // is their recipient), and non-context `affected` — including the
+        // villainous-choice branches the push was introduced for (de2e0db063),
+        // which never carry `TriggeringSource`.
+        let branch_is_event_context_bound = matches!(
+            branch.effect.as_ref(),
+            Effect::GenericEffect {
+                target: None,
+                static_abilities,
+                ..
+            } if static_abilities
+                .iter()
+                .any(|s| matches!(s.affected, Some(TargetFilter::TriggeringSource)))
+        );
+        if !branch_is_event_context_bound
+            && !resolved
+                .targets
+                .iter()
+                .any(|target| matches!(target, TargetRef::Player(pid) if *pid == player))
+        {
+            resolved.push_target(TargetRef::Player(player));
+        }
+
+        // CR 608.2c + CR 701.55d: Instructions after a multi-player branch choice
+        // run once, after the final chooser's selected branch. Keeping the runtime
+        // continuation in the typed choice carrier preserves its exact resolved
+        // context without converting it back into an AbilityDefinition.
+        if is_final_chooser {
+            if let Some(continuation) = continuation {
+                crate::game::ability_utils::append_to_sub_chain(&mut resolved, *continuation);
+            }
+        }
+        resolved
+    });
 
     // CR 608.2: replay the carried prompt-time context around branch
     // resolution (the ChooseZoneChoice mirror) so
@@ -735,6 +744,7 @@ mod tests {
         let food = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Food".to_string(),
                 power: PtValue::Fixed(0),
@@ -758,6 +768,7 @@ mod tests {
         let treasure = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),

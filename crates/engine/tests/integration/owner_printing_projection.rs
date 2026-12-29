@@ -8,10 +8,10 @@
 //! the authority their displayed name comes from.
 //!
 //! Concealment: a card that can hide its name (turned face down before it enters, CR 708.3 and
-//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 730.2a, CR 730.2e, CR 730.2f)
+//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 731.2a, CR 731.2e, CR 731.2f)
 //! forgets its printing on the authoritative object, and no later face write puts one back, so a
 //! concealed printing is gone for the rest of the game. The one exception is a reversal: the
-//! cast reversal (CR 733.1) and the action-rejection snapshot restore replay the exact recorded
+//! cast reversal (CR 734.1) and the action-rejection snapshot restore replay the exact recorded
 //! values, which returns the pre-cast printing to a card that is back in hand face up.
 //!
 //! Sentinels: these historical privacy fixtures stamp each card by hand with its
@@ -512,6 +512,7 @@ fn captures_take_the_live_printing() {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         },
         vec![],
@@ -731,7 +732,7 @@ fn projection_clears_printing_with_the_name() {
     board.assert_exposure_rule("projection");
 }
 
-/// CR 723.4: a player who controls another player's turn sees what that player sees, so
+/// CR 724.4: a player who controls another player's turn sees what that player sees, so
 /// the controlling player receives the controlled player's hand printings; the opponent
 /// still does not.
 #[test]
@@ -1703,6 +1704,7 @@ fn raw_event_channel_forwards_printing_only_beside_its_name() {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         },
         vec![],
@@ -2114,7 +2116,7 @@ fn cancelled_face_down_cast_returns_the_card_to_hand_without_resurrecting_a_prin
     board.assert_nowhere("CNCL", "after the cancel");
 }
 
-/// CR 702.37a + CR 708.2 + CR 733.1: a face-down cast cancelled during mana payment reports
+/// CR 702.37a + CR 708.2 + CR 734.1: a face-down cast cancelled during mana payment reports
 /// `SpellCastCancelled` once to the caster, the opponent and a spectator, and the event does not
 /// show the opponent or spectator which card it was. The cast is driven only through the
 /// public `CastSpell` and `ChooseAlternativeCast` actions with manual payment.
@@ -2198,7 +2200,7 @@ fn assert_printing_in_owner_forms_only(board: &Board, tag: &str, step: &str) {
 }
 
 /// Glacial Stalker in P0's hand and an opposing source of an unconditional "cast a spell: pay 2
-/// life" tax, whose payment is made by the very action that turns the card face down.
+/// life" tax, paid after turning the card face down.
 ///
 /// The tax source is NO PRINTED CARD: no printed permanent imposes a life additional cost on
 /// every spell. The nearest, **Liesa, Shroud of Dusk** ({2}{W}{W}{B}, Legendary Creature —
@@ -2247,15 +2249,13 @@ fn face_down_cast_under_a_life_tax(tag: &str, life: i32) -> (Board, ObjectId) {
     (board, morph)
 }
 
-/// Restoration authorities: a cast cancelled after a cost was paid is reversed through the
-/// recorded cast undo edits, which replay a diff of the states around the action that paid. Here
-/// the tax's life payment is made by the same action that turns the card face down, so that
-/// diff holds the card's printing from before the action and the cancel writes it back: the
-/// card is in hand face up with its real name and the printing it held before the cast. (When
-/// the paying action comes after the turn-down, the diff holds the cleared printing instead.)
+/// CR 601.2g–h + CR 734.1: the payment inverse must span the earlier concealment.
 #[test]
-fn cancelled_face_down_cast_that_paid_a_cost_with_the_turn_down_restores_the_recorded_printing() {
+fn cancelled_face_down_cast_paid_after_turn_down_restores_the_recorded_printing() {
     let (mut board, morph) = face_down_cast_under_a_life_tax("PAID", 20);
+    // Force of Will pauses after life, but its alternative cannot also
+    // cast Glacial Stalker face down. Breach requires a graveyard cast.
+    crate::support::add_exile_tax(board.state_mut(), 1);
     board.act(GameAction::ChooseAlternativeCast {
         choice: AlternativeCastDecision::Alternative,
     });
@@ -2265,6 +2265,9 @@ fn cancelled_face_down_cast_that_paid_a_cost_with_the_turn_down_restores_the_rec
         "reach: the cast waits at mana payment, got {:?}",
         board.state().waiting_for
     );
+    assert_eq!(board.state().players[0].life, 20);
+    board.act(GameAction::PassPriority);
+    crate::support::assert_exile_payment(board.state());
     assert_eq!(board.state().players[0].life, 18, "reach: the tax was paid");
     let reversal = serde_json::to_value(board.state()).expect("state serializes")
         ["spell_cast_reversal"]
@@ -2897,8 +2900,8 @@ impl HiddenBoard {
 }
 
 /// `GameAction::Transform` is refused on the merged survivor and on an unmerged face-down
-/// permanent: neither is represented by a double-faced card or token (CR 701.27c), and the pile
-/// contains no double-faced component that could turn (CR 730.2i), so no stored face — and no
+/// permanent: neither is represented by a double-faced card or token (CR 701.27d), and the pile
+/// contains no double-faced component that could turn (CR 731.2i), so no stored face — and no
 /// concealed printing — is applied. A never-hidden double-faced card transformed the same way keeps its
 /// own printing, beside its back face's name.
 ///
@@ -2919,7 +2922,7 @@ fn transform_cannot_write_a_concealed_printing_back() {
                 h.board.runner.act(GameAction::Transform { object_id }),
                 Err(EngineError::InvalidAction(msg)) if msg == "This permanent can't transform"
             ),
-            "CR 701.27c: {object_id:?} isn't represented by a double-faced card or token"
+            "CR 701.27d: {object_id:?} isn't represented by a double-faced card or token"
         );
         assert!(!h.board.state().objects[&object_id].transformed);
     }

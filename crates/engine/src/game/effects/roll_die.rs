@@ -1260,6 +1260,7 @@ mod tests {
         state.liminal_entries.insert(
             roller,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -1386,7 +1387,7 @@ mod tests {
         );
         assert!(without_the_handover(&state, &before) == before);
 
-        // CR 104.4b + CR 732: no saved order can answer a die roll's prompt (its
+        // CR 104.4b + CR 733: no saved order can answer a die roll's prompt (its
         // replacements' branches can prompt, so the auto-choice key refuses them),
         // so the pipeline records no loop decision here; the handover of the tally
         // is tested on `PreEntryRulesView::replace` itself.

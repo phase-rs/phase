@@ -646,7 +646,6 @@ fn castability_does_not_double_count_mana_used_to_activate_a_filter_land() {
             &state,
             PlayerId(0),
             spell,
-            ManualManaAbilityScope::AnyManual,
         ),
         "the filter land's tap-cost activation belongs to exact auto-payment, not the manual fallback"
     );
@@ -1005,7 +1004,6 @@ fn castability_follows_a_manual_nonland_producer_through_a_filter_land_payment()
         &state,
         PlayerId(0),
         spell,
-        ManualManaAbilityScope::AnyManual,
     ));
     assert!(
         can_feasibly_pay_mana_cost(&state, PlayerId(0), Some(spell), &cost),
@@ -1142,7 +1140,6 @@ fn tapped_relic_can_use_a_new_legend_to_pay_a_second_creature_spell() {
         &state,
         PlayerId(0),
         spell,
-        ManualManaAbilityScope::AnyManual,
     ));
     assert!(can_feasibly_pay_mana_cost(
         &state,
@@ -5230,6 +5227,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -12318,7 +12316,7 @@ fn tolarian_terror_self_cost_reduction_applies_from_hand() {
     }
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's discount counts instant cards,
+/// CR 601.2f + CR 716.2: Hearth Elemental's discount counts instant cards,
 /// sorcery cards, and permanent cards that have an Adventure exactly once.
 #[test]
 fn hearth_elemental_self_cost_reduction_counts_adventures() {
@@ -13404,6 +13402,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -13422,6 +13421,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -23577,6 +23577,7 @@ fn self_return_to_hand_cost_only_offers_source() {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             )
@@ -24027,7 +24028,7 @@ fn cancel_targeted_activated_ability_does_not_untap_source() {
     assert!(events.is_empty());
 }
 
-/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// CR 601.2 + CR 734.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
 /// target.") cancelled at target choice emits exactly one
 /// `SpellCastCancelled` naming the bolt and the hand it returned to.
 #[test]
@@ -24075,7 +24076,7 @@ fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
 
-/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// CR 601.2 + CR 734.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
 /// target.") cancelled at mana payment emits exactly one `SpellCastCancelled`
 /// naming the bolt and the hand it returned to.
 #[test]
@@ -24135,7 +24136,7 @@ fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
 
-/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
+/// CR 702.34 + CR 734.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
 /// from the graveyard and cancelled returns to the graveyard and emits one
 /// `SpellCastCancelled`.
 #[test]
@@ -24182,7 +24183,7 @@ fn cancel_flashback_think_twice_returns_to_graveyard() {
     assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
 }
 
-/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
+/// CR 903.8 + CR 734.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
 /// creature tokens, where X is the number of Goblins you control.") cast as a
 /// commander from the command zone and cancelled returns to the command zone.
 #[test]
@@ -24232,7 +24233,7 @@ fn cancel_commander_cast_returns_to_command_zone() {
     assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
 }
 
-/// CR 601.2i + CR 733.1: a completed cast (Grizzly Bears) emits no
+/// CR 601.2i + CR 734.1: a completed cast (Grizzly Bears) emits no
 /// `SpellCastCancelled`.
 #[test]
 fn completed_cast_emits_no_spell_cast_cancelled() {
@@ -24266,7 +24267,7 @@ fn completed_cast_emits_no_spell_cast_cancelled() {
         .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
 }
 
-/// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
+/// CR 734.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
 /// create a 1/1 red Elemental creature token.") must not trigger when the cast
 /// of Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") is
 /// cancelled; the undone announcement creates no token and puts no trigger on
@@ -24769,7 +24770,7 @@ fn cancel_cast_during_target_selection_returns_to_priority() {
     assert_eq!(state.stack[0].id, obj_id);
     assert!(!state.players[0].hand.is_empty());
 
-    // CR 601.2 + CR 733.1: Cancel -> the placeholder stack entry is popped and the
+    // CR 601.2 + CR 734.1: Cancel -> the placeholder stack entry is popped and the
     // card remains in hand (no zone revert needed because no zone change
     // has been committed yet).
     let result = apply_as_current(&mut state, GameAction::CancelCast).unwrap();
@@ -24848,7 +24849,7 @@ fn spell_is_on_stack_during_target_selection() {
     }
 }
 
-/// CR 601.2 + CR 733.1: Cancelling from `ManaPayment` pops the placeholder stack
+/// CR 601.2 + CR 734.1: Cancelling from `ManaPayment` pops the placeholder stack
 /// entry pushed at announcement. Exercises the Convoke path which keeps
 /// the PendingCast on outer `GameState::pending_cast`.
 #[test]
@@ -27766,6 +27767,7 @@ fn modal_x_target_legality_chooses_x_before_targets() {
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Eldrazi Spawn".to_string(),
                 power: PtValue::Fixed(0),
@@ -29845,7 +29847,7 @@ fn create_adventure_in_hand(state: &mut GameState, player: PlayerId) -> ObjectId
     obj_id
 }
 
-/// CR 715.3a + CR 304.1: Adventure instant faces (Blow Off Steam, Stomp)
+/// CR 716.3a + CR 304.1: Adventure instant faces (Blow Off Steam, Stomp)
 /// must be castable at instant speed even when the creature face fails
 /// sorcery-speed timing outside main phases (issue #4001).
 #[test]
@@ -32658,6 +32660,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -32781,6 +32784,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
             has_x_in_cost: true,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -32863,6 +32867,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -34766,6 +34771,7 @@ fn granted_escape_requires_exile_cost_payment() {
 
     let card_id = state.objects.get(&obj_id).unwrap().card_id;
 
+    add_mana(&mut state, PlayerId(0), ManaType::Red, 2);
     let waiting = handle_cast_spell(&mut state, PlayerId(0), obj_id, card_id, &mut Vec::new())
         .expect("granted escape should start cost payment");
     assert!(matches!(
@@ -34860,7 +34866,7 @@ fn escape_grant_from_graveyard_source_does_not_apply_to_itself() {
 }
 
 #[test]
-fn escape_phyrexian_cost_deducts_life_after_exile() {
+fn escape_phyrexian_cost_deducts_life_once_before_exile_selection() {
     let mut state = setup_game_at_main_phase();
     let card_id_counter = state.next_object_id;
     let obj_id = create_object(
@@ -34927,6 +34933,36 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
 
     let waiting = handle_cast_spell(&mut state, PlayerId(0), obj_id, card_id, &mut events)
         .expect("escape cast should begin");
+    assert!(filler_ids
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Graveyard));
+    // CR 107.4f + CR 601.2h: confirm the life-only shard before paying
+    // either component. The exile prompt carries the prepaid mana receipt.
+    match waiting {
+        WaitingFor::PhyrexianPayment { shards, .. } => {
+            assert_eq!(shards.len(), 1);
+            assert!(matches!(
+                shards[0].options,
+                crate::types::game_state::ShardOptions::LifeOnly
+            ));
+        }
+        other => panic!("expected PhyrexianPayment (LifeOnly), got {other:?}"),
+    }
+    assert_eq!(
+        state.players[0].life, life_before,
+        "CR 601.2h: life must not be deducted before the caster confirms"
+    );
+
+    let choices = vec![crate::types::game_state::ShardChoice::PayLife];
+    let waiting = super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
+        &mut state,
+        PlayerId(0),
+        &choices,
+        &mut events,
+    )
+    .expect("resume with PayLife must succeed");
+
+    assert_eq!(state.players[0].life, life_before - 2);
     let (exile_cards, pending_cast) = match waiting {
         WaitingFor::PayCost {
             kind: PayCostKind::ExileFromZone { .. },
@@ -34943,7 +34979,7 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
     };
 
     let chosen: Vec<ObjectId> = exile_cards.iter().copied().take(3).collect();
-    let waiting2 = super::casting_costs::handle_exile_for_cost(
+    let completed = super::casting_costs::handle_exile_for_cost(
         &mut state,
         PlayerId(0),
         crate::types::zones::ExileCostSourceZone::Graveyard,
@@ -34956,41 +34992,10 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
     )
     .expect("exile cost selection should succeed");
 
-    // CR 107.4f + CR 601.2g + CR 601.2h: With empty pool and no mana sources,
-    // the Phyrexian {U/P} shard is `LifeOnly` (payable only with 2 life, not
-    // mana), so the Auto cast opens no `ManaPayment` window and pauses directly
-    // at `PhyrexianPayment` to let the caster confirm or cancel (issue #704).
-    // The three escape cards remain in the graveyard until the commit completes.
-    assert!(
-        chosen
-            .iter()
-            .all(|id| state.objects[id].zone == Zone::Graveyard),
-        "CR 601.2h: the escape exile waits for the commit"
-    );
-    match waiting2 {
-        WaitingFor::PhyrexianPayment { shards, .. } => {
-            assert_eq!(shards.len(), 1);
-            assert!(matches!(
-                shards[0].options,
-                crate::types::game_state::ShardOptions::LifeOnly
-            ));
-        }
-        other => panic!("expected PhyrexianPayment (LifeOnly), got {other:?}"),
-    }
-    assert_eq!(
-        state.players[0].life, life_before,
-        "CR 601.2h: life must not be deducted before the caster confirms"
-    );
-
-    let choices = vec![crate::types::game_state::ShardChoice::PayLife];
-    super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-        &mut state,
-        PlayerId(0),
-        &choices,
-        &mut events,
-    )
-    .expect("resume with PayLife must succeed");
-
+    assert!(matches!(completed, WaitingFor::Priority { .. }));
+    assert!(chosen
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Exile));
     assert_eq!(
         state.players[0].life,
         life_before - 2,
@@ -40554,7 +40559,7 @@ mod prototype_cast_flow {
         obj_id
     }
 
-    /// CR 718.2 + CR 718.3b: the prototype cost is an alternative
+    /// CR 719.2 + CR 719.3b: the prototype cost is an alternative
     /// CHARACTERISTIC, not an alternative cost (CR 118.9) — the one-shot
     /// free-cast rider is the single alternative cost applied, so it zeroes
     /// a prototyped cast exactly as it zeroes a normal cast. Mirror image of
@@ -40583,7 +40588,7 @@ mod prototype_cast_flow {
         assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
         assert!(
             matches!(prepared.mana_cost, ManaCost::NoCost),
-            "the free-cast rider must zero the prototyped cast (CR 718.2), got {:?}",
+            "the free-cast rider must zero the prototyped cast (CR 719.2), got {:?}",
             prepared.mana_cost
         );
     }
@@ -40647,7 +40652,7 @@ mod prototype_cast_flow {
     }
 }
 
-/// CR 702.162a + CR 712.14a: More Than Meets the Eye end-to-end. A transform
+/// CR 702.162a + CR 712.11a: More Than Meets the Eye end-to-end. A transform
 /// DFC in hand with `Keyword::MoreThanMeetsTheEye(cost)` offers
 /// `WaitingFor::AlternativeCastChoice { keyword: MoreThanMeetsTheEye }` when
 /// both costs are affordable; selecting the alternative cost casts the spell
@@ -40766,7 +40771,7 @@ mod mtmte_cast_flow {
         .expect("MTMTE alternative cast must succeed");
         assert_eq!(state.stack.len(), 1, "the spell must be on the stack");
         let stacked = state.objects.get(&obj).unwrap();
-        // CR 712.11a: a spell cast converted is put onto the stack with
+        // CR 712.8a: a spell cast converted is put onto the stack with
         // its back face up. This must be true before resolution, not only
         // after the permanent enters.
         assert_eq!(
@@ -40790,7 +40795,7 @@ mod mtmte_cast_flow {
             Zone::Battlefield,
             "the creature must resolve onto the battlefield"
         );
-        // CR 712.14a: converted cast enters with the back face up.
+        // CR 712.11a: converted cast enters with the back face up.
         assert!(
             resolved.transformed,
             "MTMTE converted cast must enter transformed (back face up)"
@@ -45128,6 +45133,7 @@ fn generous_ent_forestcycling_legal_when_creature_cast_is_unaffordable() {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
         )
@@ -49907,7 +49913,7 @@ fn a_free_grant_still_casts_the_evoker_without_the_evoke_election() {
     assert_ne!(prepared.casting_variant, CastingVariant::Evoke);
 }
 
-/// CR 718.2 + CR 718.3b: prototyped casting swaps alternative
+/// CR 719.2 + CR 719.3b: prototyped casting swaps alternative
 /// CHARACTERISTICS — the prototype mana cost IS the spell's mana cost, not
 /// an alternative cost per CR 118.9. A free grant plus the Prototype
 /// election is therefore legal and must stay admitted.
@@ -49936,7 +49942,7 @@ fn a_free_grant_keeps_the_prototype_election_from_exile() {
         exiled,
         Some(CastingVariant::Prototype),
     )
-    .expect("a free grant plus the prototype election is one alternative cost (CR 718.2)");
+    .expect("a free grant plus the prototype election is one alternative cost (CR 719.2)");
     assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
 }
 
@@ -50214,7 +50220,7 @@ fn free_play_from_exile_grant_still_casts_the_evoker_without_the_evoke_election(
     );
 }
 
-/// CR 718.2 + CR 718.3b (R7, extension per plan review): prototyped casting
+/// CR 719.2 + CR 719.3b (R7, extension per plan review): prototyped casting
 /// swaps alternative CHARACTERISTICS, not cost — so the Ozai-shape free
 /// grant stacks with the Prototype election exactly like the
 /// `ExileWithAltCost`-free shape pinned by
@@ -50246,7 +50252,7 @@ fn free_play_from_exile_grant_keeps_the_prototype_election_from_exile() {
         Some(CastingVariant::Prototype),
     )
     .expect(
-        "an Ozai-shape free grant plus the prototype election is one alternative cost (CR 718.2)",
+        "an Ozai-shape free grant plus the prototype election is one alternative cost (CR 719.2)",
     );
     assert_eq!(prepared.casting_variant, CastingVariant::Prototype);
 }
@@ -51742,7 +51748,7 @@ fn bounded_object_exile_land_permissions_share_the_exile_play_ledger() {
     );
 }
 
-/// CR 715.3d + CR 116.2a: an exiled land-front adventurer's own Adventure
+/// CR 716.3d + CR 116.2a: an exiled land-front adventurer's own Adventure
 /// permission is elected before a coexisting once-per-turn impulse grant, so
 /// playing it spends none of that grant's slot and the sibling land sharing
 /// the grant's source stays playable.
@@ -52684,7 +52690,7 @@ fn valgavoth_alternative_cost_zeroes_mana_but_additional_keeps_it() {
 mod flash_timing_grant_seam {
     use super::*;
     use crate::game::effects::effect::resolve as resolve_effect;
-    use crate::game::turns::execute_untap;
+    use crate::game::turns::{advance_phase, execute_untap};
     use crate::game::zones::move_to_zone;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{Duration, PlayerScope, ResolvedAbility, StaticDefinition};
@@ -52843,11 +52849,13 @@ mod flash_timing_grant_seam {
         );
     }
 
-    /// (c) The grant expires at the grantee's next untap step (CR 611.2a:
-    /// `UntilNextTurnOf { Controller }`). It survives the opponent's untap
-    /// step and is pruned on the controller's.
+    /// (c) The grant expires at the grantee's next turn start (CR 611.2a:
+    /// `UntilNextTurnOf { Controller }` is pruned by `finish_enter_phase` at
+    /// natural Untap entry, after the outgoing cleanup's mana drain). It
+    /// survives the opponent's turn and the opponent's untap step and is pruned
+    /// when the controller's next turn begins.
     #[test]
-    fn grant_expires_at_grantee_next_untap() {
+    fn grant_expires_at_grantee_next_turn() {
         let mut state = setup_game_at_main_phase();
         let teferi = teferi_on_battlefield(&mut state, PlayerId(0));
         let sorcery = sorcery_in_hand(&mut state, PlayerId(0), CardId(701));
@@ -52855,22 +52863,39 @@ mod flash_timing_grant_seam {
         grant_teferi_flash(&mut state, PlayerId(0), teferi);
         assert!(sorcery_has_flash(&state, PlayerId(0), sorcery));
 
-        // Opponent (P1) untap step first — the P0-controlled grant survives.
-        state.active_player = PlayerId(1);
+        // P1's turn begins through the committed cleanup→Untap boundary: the
+        // P0-controlled grant survives.
         let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(1),
+            "reach guard: P1's turn began"
+        );
+        assert!(
+            sorcery_has_flash(&state, PlayerId(0), sorcery),
+            "grant must survive the opponent's turn beginning"
+        );
         execute_untap(&mut state, &mut events);
         assert!(
             sorcery_has_flash(&state, PlayerId(0), sorcery),
             "grant must survive the opponent's untap step"
         );
 
-        // P0's own untap step — the grant expires (CR 611.2a / CR 514.2).
-        state.active_player = PlayerId(0);
+        // P0's next turn begins: natural Untap entry's `finish_enter_phase`
+        // prunes the UntilNextTurnOf grant after the cleanup drain.
         let mut events = Vec::new();
-        execute_untap(&mut state, &mut events);
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(0),
+            "reach guard: P0's next turn began"
+        );
         assert!(
             state.transient_continuous_effects.is_empty(),
-            "the UntilNextTurnOf grant must be pruned at the controller's untap step"
+            "the UntilNextTurnOf grant must be pruned when the controller's next turn begins"
         );
         assert!(
             !sorcery_has_flash(&state, PlayerId(0), sorcery),
@@ -55468,6 +55493,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -59325,6 +59351,7 @@ mod malcolm_cost_selection {
                     (offered, 1),
                     "{others:?} against {bears} Grizzly Bears"
                 );
+                assert_eq!(cast.selections, 1);
             }
         }
     }
@@ -60056,9 +60083,9 @@ fn resolution_test_face_legality(
     )
 }
 
-/// CR 701.18b + CR 712.12 + CR 305.2b + CR 305.3: only a Play policy admits
+/// CR 701.18b + CR 712.9 + CR 305.2b + CR 305.3: only a Play policy admits
 /// the land face of a spell//land modal card, and only while that land play
-/// is legal now. The spell face is judged independently (CR 712.11c).
+/// is legal now. The spell face is judged independently (CR 712.8c).
 #[test]
 fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
     use ResolutionFaceAction::{Cast, PlayLand};
@@ -60116,7 +60143,7 @@ fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
     );
 }
 
-/// CR 712.12: a Play policy's filter judges the land face being played, on the
+/// CR 712.9: a Play policy's filter judges the land face being played, on the
 /// projection that elects it — not the card's front. Bala Ged Recovery //
 /// Bala Ged Sanctuary in exile: a Land filter admits Sanctuary even though the
 /// card's front is a sorcery, and a Sorcery filter rejects the land face even
@@ -60190,7 +60217,7 @@ fn resolution_land_back_face_admission_reads_the_policy_filter_on_the_played_fac
     ));
 }
 
-/// CR 712.12 + CR 305.2a: when the land face is a Play election's only legal
+/// CR 712.9 + CR 305.2a: when the land face is a Play election's only legal
 /// face, it is returned for the caller to play and no temporary permission
 /// remains. The same card under a Cast policy is rejected outright: a Cast
 /// instruction never elects a land face (CR 601.2).
@@ -60240,7 +60267,7 @@ fn resolution_play_election_plays_the_only_legal_land_face_and_leaves_no_permiss
     assert!(cast_state.objects[&spell].casting_permissions.is_empty());
 }
 
-/// CR 712.12 + CR 305.2a: with both faces legal, a Play election offers both
+/// CR 712.9 + CR 305.2a: with both faces legal, a Play election offers both
 /// plus `CancelCast`; electing the land face plays it during resolution by its
 /// back face, consumes the allowance, and leaves no permission.
 #[test]
@@ -60714,7 +60741,7 @@ fn resolution_trial_mana_lower_bound_defers_to_an_offered_alternative_cost() {
     ));
 }
 
-/// CR 712.14a: a transformed-resolution permission keeps a transforming DFC's
+/// CR 712.11a: a transformed-resolution permission keeps a transforming DFC's
 /// front face on the stack and lets the established post-entry transform make
 /// it enter on its back face.  Pre-swapping here would double-transform it.
 #[test]
@@ -63051,8 +63078,6 @@ fn resolve_discard_requirement_source_card_scope_is_not_auto_paid() {
 /// real choice or a two-card arrangement prompts. CR 400.2 + CR 402.3: a filtered
 /// set narrower than the discardable hand prompts, so the prompt never reveals how
 /// many hidden cards match.
-/// The spell route's reveal-then-mana gate is covered by the reader rows in
-/// `tests/integration/issue_11684_forced_discard_cost.rs`.
 #[test]
 fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     let mut state = setup_game_at_main_phase();
@@ -63073,14 +63098,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
 
     // (a) The whole discardable hand is the one required card.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a],),
         DiscardCostSelection::Forced(vec![a])
     );
 
@@ -63093,14 +63111,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (b) A real choice of one card among two.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a, b],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a, b],),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a, b],
@@ -63109,14 +63120,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     // (c) CR 400.2: a filter leaves one eligible card among two in hand, so the
     // lack of choice is hidden information and the prompt stays.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a],),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a],
@@ -63124,14 +63128,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (d) CR 404.3: two cards that go to the graveyard together are arranged.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            2,
-            vec![a, b],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 2, vec![a, b],),
         DiscardCostSelection::Prompt {
             count: 2,
             eligible: vec![a, b],
@@ -63155,14 +63152,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
         Zone::Hand,
     );
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            hand_source,
-            1,
-            vec![card],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), hand_source, 1, vec![card],),
         DiscardCostSelection::Forced(vec![card])
     );
 }
@@ -63985,7 +63975,7 @@ mod x_sentinel_tap_creatures_activation_cost {
 /// to tap.
 ///
 /// Production route: `GameAction::CastSpell` → `DecideOptionalCost { index: 0 }` →
-/// `pay_additional_cost_with_source`'s `Aggregate` sub-arm →
+/// `pay_cost_leg`'s `Aggregate` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` (the fixed
 /// line) → `ChooseXValue` → `ManaPayment` → resolution.
 #[cfg(test)]
@@ -64573,7 +64563,7 @@ mod hazel_x_sentinel_mana_ability {
 }
 
 /// CR 601.2h ("Partial payments are not allowed") — the SPELL-CAST ADDITIONAL
-/// COST registration site (`pay_additional_cost_with_source`) hardcoded
+/// COST registration site (`pay_cost_leg`) hardcoded
 /// `min_count: 0` for its fixed-`Count` sub-arm.
 ///
 /// This is a live, currently-exploitable defect on a real printed card: Battle
@@ -64584,7 +64574,7 @@ mod hazel_x_sentinel_mana_ability {
 /// a `[min_count, count]` range check.
 ///
 /// Production route: `handle_cast_spell` (flashback variant) →
-/// `pay_additional_cost_with_source`'s `TapCreatures`/`Count` sub-arm →
+/// `pay_cost_leg`'s `TapCreatures`/`Count` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` →
 /// `pay_tap_creatures_selection`.
 #[cfg(test)]
@@ -64665,7 +64655,7 @@ mod battle_screech_flashback_partial_payment {
     }
 
     /// The BEHAVIORAL discriminator. Reverting the `sacrifice_cost_bounds`
-    /// derivation in `pay_additional_cost_with_source` restores `min_count: 0`,
+    /// derivation in `pay_cost_leg` restores `min_count: 0`,
     /// which makes the two-of-three selection below return `Ok` and actually tap
     /// two creatures to pay a "tap three" cost — a direct CR 601.2h violation.
     #[test]
@@ -65029,7 +65019,7 @@ mod unreadable_additional_cost_is_refused_not_free {
         );
     }
 
-    /// CR 601.2 + CR 733.1: a force-submitted cast that is refused mid-
+    /// CR 601.2 + CR 734.1: a force-submitted cast that is refused mid-
     /// announcement must not wedge — `CancelCast` returns the game to the
     /// moment before the proposal.
     #[test]
@@ -65049,7 +65039,7 @@ mod unreadable_additional_cost_is_refused_not_free {
                 targets: vec![TargetRef::Object(victim)],
             })
             .expect_err("the unreadable additional cost must refuse the cast");
-        // CR 733.1: the rejected action was rolled back, so the announcement is
+        // CR 734.1: the rejected action was rolled back, so the announcement is
         // still live and must be backed out explicitly.
         assert_eq!(runner.state().stack.len(), 1);
         runner
@@ -65134,7 +65124,7 @@ mod unreadable_additional_cost_is_refused_not_free {
             format!("{err:?}").contains("Cost not implemented"),
             "the refusal must name the unreadable cost, got {err:?}"
         );
-        // CR 733.1: the illegal action is reversed — nothing was destroyed, no
+        // CR 734.1: the illegal action is reversed — nothing was destroyed, no
         // mana was spent, and the spell is still in hand.
         assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&bystander].zone, Zone::Battlefield);
@@ -67732,7 +67722,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
     );
 }
 
-/// CR 715.2b + CR 715.3 + CR 715.3d / CR 720.2b + CR 720.3 + CR 720.3d:
+/// CR 716.2b + CR 716.3 + CR 716.3d / CR 721.2b + CR 721.3 + CR 721.3d:
 /// Non-copy resolution casts of Adventure (`Bonecrusher Giant // Stomp`) and
 /// Omen (`Dirgur Island Dragon // Skimming Strike`) set `CastingVariant::Adventure`
 /// / `CastingVariant::Omen` WITHOUT setting `modal_back_face = true`, preventing
@@ -67881,7 +67871,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
                 front: true,
                 back: false,
             },
-            "CR 715.3a: creature-only policy must reject Stomp (Instant — Adventure)"
+            "CR 716.3a: creature-only policy must reject Stomp (Instant — Adventure)"
         );
 
         let p1_life_before = state.players[1].life;
@@ -67953,11 +67943,11 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
         assert_eq!(
             obj.zone,
             Zone::Exile,
-            "CR 715.3d: Adventure resolves to exile"
+            "CR 716.3d: Adventure resolves to exile"
         );
         assert_eq!(
             obj.name, "Bonecrusher Giant",
-            "CR 715.4: single restore must return normal front face (not double-swapped to Stomp)"
+            "CR 716.4: single restore must return normal front face (not double-swapped to Stomp)"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
@@ -67967,7 +67957,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
             obj.casting_permissions
                 .iter()
                 .any(|p| matches!(p, CastingPermission::AdventureCreature)),
-            "CR 715.3d: resolved Adventure grants AdventureCreature permission"
+            "CR 716.3d: resolved Adventure grants AdventureCreature permission"
         );
     }
 
@@ -68061,11 +68051,11 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
         assert_eq!(
             obj.zone,
             Zone::Library,
-            "CR 720.3d: Omen shuffles into library"
+            "CR 721.3d: Omen shuffles into library"
         );
         assert_eq!(
             obj.name, "Dirgur Island Dragon",
-            "CR 720.4: single restore must return normal front face"
+            "CR 721.4: single restore must return normal front face"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
@@ -68074,7 +68064,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
     }
 }
 
-/// CR 715.2a + CR 715.4 + CR 733.1 + CR 608.2g: When a non-copy `{X}` Adventure
+/// CR 716.2a + CR 716.4 + CR 734.1 + CR 608.2g: When a non-copy `{X}` Adventure
 /// card (`Horn of Valhalla // Ysgard's Call`, `{1}{W}` // `{X}{W}{W}`) is
 /// elected onto its Adventure face (`CastingVariant::Adventure`,
 /// `modal_back_face == false`, `cast_face_committed == true`) and rejected
@@ -68224,12 +68214,12 @@ fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commi
         );
         assert_eq!(
             obj.name, "Horn of Valhalla",
-            "CR 715.4 + CR 733.1: rejected Adventure must restore normal front face ({reject_action:?})"
+            "CR 716.4 + CR 734.1: rejected Adventure must restore normal front face ({reject_action:?})"
         );
         assert_eq!(
             obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
             Some(LayoutKind::Adventure),
-            "CR 715.2a: rejected Adventure must restore LayoutKind::Adventure ({reject_action:?})"
+            "CR 716.2a: rejected Adventure must restore LayoutKind::Adventure ({reject_action:?})"
         );
         assert!(!obj.modal_back_face);
         assert!(

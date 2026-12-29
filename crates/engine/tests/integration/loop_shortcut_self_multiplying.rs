@@ -1,4 +1,4 @@
-//! CR 707.2 + CR 732.2a: a loop whose token copies each carry the trigger that made them is
+//! CR 707.2 + CR 733.2a: a loop whose token copies each carry the trigger that made them is
 //! offered, and its take applies the repetitions between its measured and last ones.
 //!
 //! Board G: Scute Swarm, Retreat to Coralhelm, Budoka Gardener and Forests under P0, Azorius
@@ -279,14 +279,14 @@ fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
     certificate.per_cycle.as_ref()
 }
 
-/// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it
+/// CR 707.2 + CR 733.2a: a period whose copies multiply states no fixed repetition, so it
 /// publishes no signature and no preview.
 fn assert_multiplying_states_nothing(state: &GameState) {
     assert_eq!(offered_signature(state), None);
     assert!(p0_shortcut(state).1.is_empty());
 }
 
-/// CR 111.1 + CR 732.2a: one Insect token a repetition, every repetition.
+/// CR 111.1 + CR 733.2a: one Insect token a repetition, every repetition.
 fn assert_one_token_every_repetition(state: &GameState) {
     let signature = offered_signature(state).expect("the unbounded road publishes its signature");
     assert_eq!(signature.scope, SignatureScope::Unbounded);
@@ -297,7 +297,7 @@ fn assert_one_token_every_repetition(state: &GameState) {
     assert!(signature.period.growth.is_zero(), "{signature:?}");
 }
 
-/// CR 400.2 + CR 732.2a: the offer states the cards whose abilities make up one repetition, in
+/// CR 400.2 + CR 733.2a: the offer states the cards whose abilities make up one repetition, in
 /// order, but not Azorius Chancery, whose return leaves it in its owner's hand, a hidden zone; and
 /// `entries` as one repetition's net change.
 fn assert_period_states(
@@ -451,7 +451,7 @@ fn the_take_of_a_self_multiplying_loop_performs_every_repetition() {
             ),
             (3, 3, 3, 0)
         );
-        // CR 732.2c: the take performs the record's choices; the player submitted no new order.
+        // CR 733.2c: the take performs the record's choices; the player submitted no new order.
         assert_eq!(taken.decision_templates, offer.decision_templates);
     }
 }
@@ -505,7 +505,7 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
         (named(board.state(), SCUTE), board.state().players[0].life),
         (2, 19)
     );
-    // CR 732.2a: the statement's net change is the first repetition, whose objects it names: the
+    // CR 733.2a: the statement's net change is the first repetition, whose objects it names: the
     // two Scutes each make a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}.
     // No multiple of it is a count's consequence, so no published count states a magnitude.
     assert_eq!(
@@ -526,7 +526,7 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     assert_eq!(
         p0_period(board.state()).and_then(|period| period.entries),
         Some(vec![
-            entry(InteractionShortcutPreviewFamily::Mana, None, 2),
+            entry(InteractionShortcutPreviewFamily::Mana, Some(0), 2),
             entry(InteractionShortcutPreviewFamily::Life, Some(0), -2),
             entry(InteractionShortcutPreviewFamily::Tokens, None, 2),
         ])
@@ -1266,7 +1266,7 @@ fn shortened_to_eleven(
     )
 }
 
-/// CR 732.2b + CR 732.2c: in `server-release`, P1 holding Relic of Progenitus ("{T}: Target player
+/// CR 733.2b + CR 733.2c: in `server-release`, P1 holding Relic of Progenitus ("{T}: Target player
 /// exiles a card from their graveyard.") shortens board G's declared 12 to 11. The performance that
 /// decides place 11 measures repetitions 1 and 2, applies 3 to 10 and performs 11, and the take is
 /// that performance: 2·2¹¹ = 4096 Scutes, P1 holding priority on an empty stack, within 26 s
@@ -1295,7 +1295,7 @@ fn a_shorten_of_board_g_at_eleven_in_release_budget() {
     assert!(secs <= 26.0, "the Shorten at 11 took {secs:.3} s");
 }
 
-/// CR 117.1 + CR 732.2b: in `server-release`, P1 holds nothing at board G's offer, so its Shorten
+/// CR 117.1 + CR 733.2b: in `server-release`, P1 holds nothing at board G's offer, so its Shorten
 /// at 11 names no different choice; the performance measures repetitions 1 and 2 and counts the
 /// rest, within 1 s of the Shorten, and the board keeps its 2 Scutes. Performing every
 /// repetition decides the same. Regenerate with `cargo test --profile server-release -p
@@ -1339,7 +1339,7 @@ fn a_tripling_take_applies_its_middle_repetitions() {
     );
 }
 
-/// CR 732.2a: a declaration that pins Retreat to Coralhelm's target may lead with the aim latched
+/// CR 733.2a: a declaration that pins Retreat to Coralhelm's target may lead with the aim latched
 /// before it, so its first repetition is performed by itself. The next two are measured, the middle
 /// ones applied and the last performed: 2·2⁶ = 128 Scutes.
 #[test]
@@ -1397,7 +1397,7 @@ fn a_doubling_take_beside_a_counting_static_reaches_the_performed_state() {
     assert_taken(board.state(), taken, 5, 2, [[2, 2], [2, 32]]);
 }
 
-/// CR 613.1 + CR 732.2c: no settle inside the applied repetitions or the tallied run is read, so
+/// CR 613.1 + CR 733.2c: no settle inside the applied repetitions or the tallied run is read, so
 /// those points are recorded: a larger count settles no more and records more.
 #[test]
 fn a_multiplying_take_settles_no_more_for_a_larger_count() {
@@ -1570,7 +1570,7 @@ fn a_performed_doubling_take_drains_its_last_run() {
     assert_eq!(created, vec![2, 256]);
 }
 
-/// CR 732.2a + CR 401.2: board G beside Carnival of Souls ("Whenever a creature enters, you lose 1
+/// CR 733.2a + CR 401.2: board G beside Carnival of Souls ("Whenever a creature enters, you lose 1
 /// life and add {B}.") and Liliana the Repentant ("Whenever another creature or planeswalker you
 /// control enters, mill two cards."), P1's Syr Konrad, the Grim ("Whenever another creature dies,
 /// or a creature card is put into a graveyard from anywhere other than the battlefield, ...,

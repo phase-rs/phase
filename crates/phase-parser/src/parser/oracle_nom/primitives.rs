@@ -64,6 +64,49 @@ pub fn parse_article(input: &str) -> OracleResult<'_, ()> {
     value((), alt((tag("an "), tag("a ")))).parse(input)
 }
 
+/// Grammatical number carried by a possessive apostrophe mark.
+///
+/// `'s` / `’s` is singular (`"that player's"`); a bare `'` / `’` is plural
+/// (`"your opponents'"`). Shared by the life-lock possessor grammar and the
+/// battlefield-entry owner clause, and the single axis later duration
+/// possessives consume, so singular and plural spellings cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PossessiveMark {
+    Singular,
+    Plural,
+}
+
+/// Strict SINGULAR possessive view (`'s` / `’s`). Rejects a bare
+/// apostrophe, which belongs to [`parse_plural_possessive_mark`].
+pub(crate) fn parse_singular_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    value(
+        PossessiveMark::Singular,
+        alt((tag::<_, _, OracleError<'_>>("'s"), tag("\u{2019}s"))),
+    )
+    .parse(input)
+}
+
+/// Strict PLURAL possessive view (bare `'` / `’`). The `not(tag("s"))`
+/// lookahead makes the rejection of `'s` / `’s` explicit, so a plural stem can
+/// never silently consume a singular mark (`"opponents's"` fails closed).
+pub(crate) fn parse_plural_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    value(
+        PossessiveMark::Plural,
+        terminated(
+            alt((tag::<_, _, OracleError<'_>>("'"), tag("\u{2019}"))),
+            not(tag("s")),
+        ),
+    )
+    .parse(input)
+}
+
+/// Shared longest-first possessive-mark axis: `'s` / `’s` singular
+/// first, then bare `'` / `’` plural. Used by `enters_under.rs`; the strict
+/// views above are consumed by the life-lock possessor arms.
+pub(crate) fn parse_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    alt((parse_singular_possessive_mark, parse_plural_possessive_mark)).parse(input)
+}
+
 /// Parse a bare anaphoric object pronoun that names a previously-referenced
 /// object: `it`, `them`, `him`, or `her`. Returns the matched pronoun slice.
 ///
@@ -2784,5 +2827,74 @@ mod tests {
                 "{input:?} must be declined"
             );
         }
+    }
+
+    /// The shared possessive-mark axis is longest-first and its strict
+    /// singular/plural views never cross-match.
+    #[test]
+    fn possessive_mark_views_are_strict_and_longest_first() {
+        fn assert_derives<T: Copy + Clone + std::fmt::Debug + PartialEq + Eq>() {}
+        assert_derives::<PossessiveMark>();
+
+        // Longest-first combined view: `'s`/`’s` is never short-matched by the
+        // bare apostrophe arm.
+        assert_eq!(
+            parse_possessive_mark("'s"),
+            Ok(("", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_possessive_mark("\u{2019}s"),
+            Ok(("", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_possessive_mark("' control"),
+            Ok((" control", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_possessive_mark("\u{2019} rest"),
+            Ok((" rest", PossessiveMark::Plural))
+        );
+
+        // Strict singular view accepts `'s` / `’s` only.
+        assert_eq!(
+            parse_singular_possessive_mark("'s tail"),
+            Ok((" tail", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_singular_possessive_mark("\u{2019}s tail"),
+            Ok((" tail", PossessiveMark::Singular))
+        );
+        assert!(parse_singular_possessive_mark("' tail").is_err());
+        assert!(parse_singular_possessive_mark("\u{2019} tail").is_err());
+
+        // Strict plural view accepts a bare apostrophe at eof or before space,
+        // and rejects `'s` / `’s` through its `not(tag("s"))` lookahead.
+        assert_eq!(
+            parse_plural_possessive_mark("'"),
+            Ok(("", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("\u{2019}"),
+            Ok(("", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("' control"),
+            Ok((" control", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("\u{2019} rest"),
+            Ok((" rest", PossessiveMark::Plural))
+        );
+        assert!(parse_plural_possessive_mark("'s").is_err());
+        assert!(parse_plural_possessive_mark("\u{2019}s").is_err());
+        assert!(parse_plural_possessive_mark("'s control").is_err());
+        assert!(parse_plural_possessive_mark("\u{2019}s control").is_err());
+
+        let mark = parse_singular_possessive_mark("'s")
+            .expect("reach guard: singular mark parses")
+            .1;
+        let copied = mark;
+        assert_eq!(copied, mark);
+        assert_eq!(format!("{mark:?}"), "Singular");
     }
 }
