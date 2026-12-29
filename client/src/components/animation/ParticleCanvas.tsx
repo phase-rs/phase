@@ -5,7 +5,6 @@ import { ParticleSystem } from "./particleSystem";
 import {
   emitExplosion,
   emitProjectile,
-  emitSpellImpact,
   emitDamageFlash,
   emitPlayerDamage,
   emitHealEffect,
@@ -21,7 +20,6 @@ import {
 export interface ParticleCanvasHandle {
   explosion: (x: number, y: number, color?: RGB) => void;
   projectile: (fromX: number, fromY: number, toX: number, toY: number, durationMs: number, color?: RGB) => void;
-  spellImpact: (x: number, y: number, color?: RGB) => void;
   damageFlash: (x: number, y: number, amount: number) => void;
   playerDamage: (x: number, y: number, amount: number) => void;
   healEffect: (x: number, y: number, amount: number) => void;
@@ -70,10 +68,6 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(
           const s = getSystem();
           if (s) emitProjectile(s, fromX, fromY, toX, toY, durationMs, color);
         },
-        spellImpact(x, y, color) {
-          const s = getSystem();
-          if (s) emitSpellImpact(s, x, y, color);
-        },
         damageFlash(x, y, amount) {
           const s = getSystem();
           if (s) emitDamageFlash(s, x, y, amount);
@@ -121,6 +115,7 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(
     return (
       <canvas
         ref={canvasRef}
+        data-particle-canvas=""
         style={{
           position: "fixed",
           inset: 0,

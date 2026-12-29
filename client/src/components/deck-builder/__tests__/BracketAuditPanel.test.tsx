@@ -20,15 +20,23 @@ const ORACLE = "Thassa's Oracle";
 const CONSULTATION = "Demonic Consultation";
 const GAME_CHANGERS = [ORACLE, "Rhystic Study", "Cyclonic Rift"];
 
-const OFFICIAL = {
-  source_document: "Introducing Commander Brackets Beta",
-  source_published: "2025-02-11",
-  source_url: "https://example.com/brackets",
+// `SRC_FORMAT_PAGE` and `SRC_UPDATE_2026_12_14` in crates/engine/src/game/bracket_estimate.rs.
+const FORMAT_PAGE = {
+  source_document: "MTG Commander Format",
+  source_published: "2026-12-14",
+  source_url: "https://magic.wizards.com/en/formats/commander",
+};
+const UPDATE_2026_12_14 = {
+  source_document: "Commander Brackets Beta Update",
+  source_published: "2026-12-14",
+  source_url:
+    "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026",
 };
 
 // Mirrors the engine test `yuriko_breaks_the_combo_then_drops_the_game_changers`
-// (crates/engine/tests/integration/bracket_explanation.rs): B4 from an early
-// two-card combo, then B3 -> B2 by dropping the three Game Changers.
+// (crates/engine/tests/integration/bracket_explanation.rs): B4 from a two-card
+// combo, then B3 -> B2 by dropping the three Game Changers. That test's list is
+// synthetic (under the real 2026-12-14 list, Demonic Consultation is also a Game Changer).
 const oracleCombo: ExplainedCombo = {
   pieces: [deck(ORACLE), deck(CONSULTATION)],
   outcomes: [{ kind: "wins" }],
@@ -39,11 +47,11 @@ const comboReason: BracketReason = {
   floor: "optimized",
   source: {
     kind: "combo_floor",
-    trigger: { kind: "early_two_card", reading: "including_arguable", assemble_ceiling: 6 },
+    trigger: { kind: "standalone_two_card" },
     combos: [oracleCombo],
   },
-  official_line: "No intentional early-game two-card infinite combos.",
-  ...OFFICIAL,
+  official_line: "No two-card combos that create a loop, lock, or win",
+  ...FORMAT_PAGE,
   cuts: [
     {
       kind: "break_combo",
@@ -66,8 +74,8 @@ const gameChangersReason: BracketReason = {
     cards: GAME_CHANGERS.map(deck),
     combos: [],
   },
-  official_line: "Bracket 1 and 2 decks exclude Game Changers.",
-  ...OFFICIAL,
+  official_line: "Brackets 1 and 2: no Game Changers",
+  ...FORMAT_PAGE,
   cuts: [{ kind: "remove_cards", count: 3, from: GAME_CHANGERS.map(deck) }],
 };
 
@@ -85,7 +93,9 @@ const extraTurnsReason: BracketReason = {
     combos: [],
   },
   official_line: "No intentional two-card infinite combos, mass land denial, or extra-turn cards.",
-  ...OFFICIAL,
+  source_document: "Introducing Commander Brackets Beta",
+  source_published: "2025-02-11",
+  source_url: "https://example.com/brackets",
   cuts: [],
 };
 
@@ -94,6 +104,7 @@ function makeEstimate(overrides: Partial<BracketEstimate> = {}): BracketEstimate
     tier: "optimized",
     axes: {
       game_changers: { count: 3, contributing: GAME_CHANGERS },
+      permanent_fast_mana: { count: 0, contributing: [] },
       mass_land_denial: { count: 0, contributing: [] },
       extra_turns: { count: 1, contributing: ["Time Warp"] },
       efficient_tutors: { count: 0, contributing: [] },
@@ -159,10 +170,16 @@ const tab = (name: string | RegExp) => screen.getByRole("tab", { name });
 describe("BracketAuditPanel", () => {
   it("opens on Why with the estimate in large type", () => {
     renderPanel(makeEstimate());
-    expect(screen.getByText("B4 Optimized")).toBeInTheDocument();
+    expect(screen.getByText("B4 High-Power")).toBeInTheDocument();
     expect(tab("Why B4")).toHaveAttribute("aria-selected", "true");
     expect(tab("Bring it down")).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByText("Early two-card combo")).toBeInTheDocument();
+    expect(screen.getByText("Two-card combo")).toBeInTheDocument();
+  });
+
+  it("names the declared bracket with its WotC label", () => {
+    renderPanel(makeEstimate(), 5);
+    expect(screen.getByText("B4 High-Power")).toBeInTheDocument();
+    expect(screen.getByText("Declared: B5 Unlimited")).toBeInTheDocument();
   });
 
   it("switches to Bring it down and back with the arrow keys", () => {
@@ -179,31 +196,37 @@ describe("BracketAuditPanel", () => {
   });
 
   it("keeps an expanded Why reason open on that reason when the one above it goes", () => {
-    const landDenialReason: BracketReason = {
+    const extraTurns = ["Time Warp", "Temporal Manipulation"];
+    const twoExtraTurnsReason: BracketReason = {
       floor: "optimized",
       source: {
         kind: "card_rule",
-        axis: "mass_land_denial",
+        axis: "extra_turns",
         comparator: "GE",
-        threshold: 1,
-        observed: 1,
+        threshold: 2,
+        observed: 2,
         tier_below: "upgraded",
-        allowed_below: 0,
-        cards: [deck("Armageddon")],
+        allowed_below: 1,
+        cards: extraTurns.map(deck),
         combos: [],
       },
-      official_line: "you should not expect to see these cards anywhere in Brackets 1-3",
-      ...OFFICIAL,
-      cuts: [{ kind: "remove_cards", count: 1, from: [deck("Armageddon")] }],
+      official_line:
+        "A good basic heuristic for this is whether you have more than one extra-turn card in your deck.",
+      ...UPDATE_2026_12_14,
+      cuts: [{ kind: "remove_cards", count: 1, from: extraTurns.map(deck) }],
     };
     const withBoth = makeEstimate({
+      axes: { ...makeEstimate().axes, extra_turns: { count: 2, contributing: extraTurns } },
       explanation: {
-        why: [landDenialReason, comboReason],
-        steps: [{ lands_on: "upgraded", reasons: [landDenialReason, comboReason] }],
+        why: [twoExtraTurnsReason, comboReason],
+        steps: [
+          { lands_on: "upgraded", reasons: [twoExtraTurnsReason, comboReason] },
+          { lands_on: "core", reasons: [gameChangersReason] },
+        ],
       },
     });
     const view = renderPanel(withBoth);
-    const comboHeader = () => screen.getByRole("button", { name: /Early two-card combo/ });
+    const comboHeader = () => screen.getByRole("button", { name: /^Two-card combo/ });
     fireEvent.click(comboHeader());
     expect(comboHeader()).toHaveAttribute("aria-expanded", "true");
 
@@ -297,6 +320,77 @@ describe("BracketAuditPanel", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("These rule out declaring B1:")).toBeInTheDocument();
     expect(screen.getByText("Extra Turns: 1")).toBeInTheDocument();
+  });
+
+  it("titles a Permanent Fast Mana reason with the axis name and the engine's count", () => {
+    const fastMana = ["Mox Diamond", "Chrome Mox"];
+    const fastManaReason: BracketReason = {
+      floor: "optimized",
+      source: {
+        kind: "card_rule",
+        axis: "permanent_fast_mana",
+        comparator: "GE",
+        threshold: 1,
+        observed: 2,
+        tier_below: "upgraded",
+        allowed_below: 0,
+        cards: fastMana.map(deck),
+        combos: [],
+      },
+      official_line: "Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category",
+      source_document: "MTG Commander Format",
+      source_published: "2026-12-14",
+      source_url: "https://magic.wizards.com/en/formats/commander",
+      cuts: [{ kind: "remove_cards", count: 2, from: fastMana.map(deck) }],
+    };
+    // The engine's B4 PFM ladder (Phase 3 bracket_explanation: a_single_permanent_fast_mana_card_is_b4_and_sol_ring_is_not, with two PFM Game Changers instead of one)
+    // steps down through Upgraded, then Core on the Game Changers rule.
+    const gcReason: BracketReason = {
+      floor: "upgraded",
+      source: {
+        kind: "card_rule",
+        axis: "game_changers",
+        comparator: "GE",
+        threshold: 1,
+        observed: 2,
+        tier_below: "core",
+        allowed_below: 0,
+        cards: fastMana.map(deck),
+        combos: [],
+      },
+      official_line: "Brackets 1 and 2: no Game Changers",
+      source_document: "MTG Commander Format",
+      source_published: "2026-12-14",
+      source_url: "https://magic.wizards.com/en/formats/commander",
+      cuts: [{ kind: "remove_cards", count: 2, from: fastMana.map(deck) }],
+    };
+    renderPanel(
+      makeEstimate({
+        axes: {
+          ...makeEstimate().axes,
+          game_changers: { count: 2, contributing: fastMana },
+          permanent_fast_mana: { count: 2, contributing: fastMana },
+        },
+        explanation: {
+          why: [fastManaReason],
+          steps: [
+            { lands_on: "upgraded", reasons: [fastManaReason] },
+            { lands_on: "core", reasons: [gcReason] },
+          ],
+        },
+      }),
+    );
+    expect(screen.getByText("Permanent Fast Mana: 2")).toBeInTheDocument();
+    expect(screen.queryByText(/bracket\.axis\./)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mox Diamond" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Chrome Mox" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Permanent Fast Mana: 2/ }));
+    expect(screen.getByText("B3 allows none; this deck has 2.")).toBeInTheDocument();
+    expect(
+      screen.getByText("“Bracket 3: 0 - 3 Game Changers, none from the Permanent Fast Mana category”"),
+    ).toBeInTheDocument();
+    // Reach-guard: the panel took the stepped-ladder branch, not the B2 base-floor branch.
+    expect(screen.queryByText(/Nothing in this deck raises it/)).not.toBeInTheDocument();
   });
 
   it("keeps both tab panels in the page, wired to their tabs, with only the selected one filled", () => {
@@ -415,6 +509,17 @@ describe("BracketAuditPanel", () => {
       />,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("links About brackets to the official Commander format page", () => {
+    const { container } = renderPanel(makeEstimate());
+    const link = screen.getByRole("link", { name: /About brackets/ });
+    expect(link).toHaveAttribute("href", "https://magic.wizards.com/en/formats/commander");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+    expect(
+      container.querySelector('a[href*="introducing-commander-brackets-beta"]'),
+    ).toBeNull();
   });
 
   it("renders the card-data-unavailable placeholder", () => {

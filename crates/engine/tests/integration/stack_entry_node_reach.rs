@@ -8,13 +8,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TriggerCondition,
+    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, StackAbilityKind,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{AbilityTargeter, GameEvent, Targeter};
 use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -936,6 +936,84 @@ fn every_routed_single_target_effect_acts_on_its_declared_target() {
     }
 }
 
+const TALON_GATES_OF_MADARA: &str = "When this land enters, up to one target creature phases out.\n{T}: Add {C}.\n{1}, {T}: Add one mana of any color.\n{4}: Put this card from your hand onto the battlefield.";
+
+/// CR 115.6: "up to one target creature phases out" with no target chosen acts
+/// on nothing; with one chosen, it acts only on that creature.
+#[test]
+fn talon_gates_phase_out_acts_on_nothing_when_its_target_is_declined() {
+    for declined in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mine = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let theirs = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let gates = scenario
+            .add_land_to_hand(P0, "Talon Gates of Madara")
+            .from_oracle_text(TALON_GATES_OF_MADARA)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&gates].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: gates,
+                card_id,
+            })
+            .expect("play Talon Gates of Madara");
+        let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "the enters trigger asks for its target, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(target_slots.len(), 1);
+        for id in [mine, theirs] {
+            assert!(
+                target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(id)),
+                "hostile fixture: a creature a population read would also name"
+            );
+        }
+        let chosen = (!declined).then_some(TargetRef::Object(theirs));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: chosen.clone(),
+            })
+            .expect("answer the target prompt");
+
+        let phased_out = |runner: &GameRunner| -> Vec<TargetRef> {
+            [mine, theirs]
+                .into_iter()
+                .filter(|id| runner.state().objects[id].is_phased_out())
+                .map(TargetRef::Object)
+                .collect()
+        };
+        let top = runner.state().stack.back().expect("the enters trigger");
+        assert!(
+            top.source_id == gates && matches!(top.kind, StackEntryKind::TriggeredAbility { .. }),
+            "reach guard: the entry is the enters trigger"
+        );
+        assert!(
+            phased_out(&runner).is_empty(),
+            "reach guard: the trigger is still pending"
+        );
+        let nodes = reach(runner.state(), top.id);
+        assert_eq!(nodes.len(), 1, "reach guard: a single node");
+        assert!(matches!(nodes[0].0, Effect::PhaseOut { .. }));
+        let expected = Vec::from_iter(chosen);
+        assert_eq!(nodes[0].2, expected, "declined: {declined}");
+
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            phased_out(&runner),
+            expected,
+            "engine agreement, declined: {declined}"
+        );
+    }
+}
+
 #[test]
 fn brain_freeze_mills_the_player_it_declares() {
     let mill: Effect = serde_json::from_str(
@@ -1714,6 +1792,7 @@ fn a_damage_trigger_reads_the_damaged_player_through_its_scoped_player() {
         source,
         scoped_life_loss(),
         Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -1918,7 +1997,7 @@ fn entropic_battlecruiser_each_opponent_nodes_act_on_nothing() {
     let ship = scenario
         .add_creature_from_oracle(P0, "Entropic Battlecruiser", 3, 10, ENTROPIC_BATTLECRUISER)
         .id();
-    // CR 721.2a: the attack trigger is printed in the 8+ striation.
+    // CR 722.2a: the attack trigger is printed in the 8+ striation.
     scenario.with_counter(ship, CounterType::Generic("charge".to_string()), 8);
     let mut runner = scenario.build();
     runner.pass_both_players();
@@ -2874,14 +2953,14 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
     for aimed_by_spell in [false, true] {
         let mut state = GameState::new_two_player(42);
         let warded = creature(&mut state, PlayerId(1));
-        let (aimer, aimed_entry) = if aimed_by_spell {
+        let (aimer, aimed_entry, targeter) = if aimed_by_spell {
             let spell = spell_object(&mut state, PlayerId(0));
             push_spell(
                 &mut state,
                 PlayerId(0),
                 node(Effect::NoOp, vec![TargetRef::Object(warded)], spell),
             );
-            (spell, spell)
+            (spell, spell, None)
         } else {
             let pinger = creature(&mut state, PlayerId(0));
             state.stack.push_back(StackEntry {
@@ -2893,7 +2972,11 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                     ability: Box::new(node(Effect::NoOp, vec![TargetRef::Object(warded)], pinger)),
                 },
             });
-            (pinger, ObjectId(800))
+            let targeter = Targeter::Ability(AbilityTargeter {
+                kind: StackAbilityKind::Activated,
+                stack_entry: Some(ObjectId(800)),
+            });
+            (pinger, ObjectId(800), Some(targeter))
         };
         let ward = push_trigger(
             &mut state,
@@ -2904,18 +2987,15 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                 target: TargetRef::Object(warded),
                 source_id: aimer,
                 source_controller: PlayerId(0),
-                targeter: None,
+                targeter,
             }),
         );
         let acted_on = reach(&state, ward)[0].2.clone();
-        if aimed_by_spell {
-            assert_eq!(acted_on, vec![TargetRef::Object(aimer)]);
-        } else {
-            assert!(
-                !acted_on.contains(&TargetRef::Object(aimer)),
-                "the source permanent is not what ward counters: {acted_on:?}"
-            );
-        }
+        assert_eq!(
+            acted_on,
+            vec![TargetRef::Object(aimed_entry)],
+            "ward counters the entry that targeted, not its source permanent (spell: {aimed_by_spell})"
+        );
         let runner = resolve_raw(state);
         assert!(
             !runner.state().stack.iter().any(|e| e.id == aimed_entry),
@@ -3506,6 +3586,7 @@ fn a_node_below_a_choice_published_for_a_scoped_player_acts_on_nothing() {
         let aimed = creature(&mut state, PlayerId(0));
         let source = creature(&mut state, PlayerId(1));
         let event = damaged.then_some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -3924,8 +4005,12 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
             Vec::new(),
             source,
         );
-        // Every creature the filter matches, not a target to choose.
-        phase_out.optional_targeting = true;
+        // CR 115.10a: every creature the filter matches, not a target to choose.
+        // `Resolution` is how another phase-out that announces no target,
+        // "Enchanted creature phases out" (Vanishing), is timed. Synthetic: no
+        // printed phase-out selects by power. The nearest card is The City on the
+        // Edge of Forever, "All artifacts and creatures phase out".
+        phase_out.target_choice_timing = TargetChoiceTiming::Resolution;
         let mut root = node(first, Vec::new(), source);
         root.sub_ability = Some(Box::new(phase_out));
         state.stack.push_back(StackEntry {

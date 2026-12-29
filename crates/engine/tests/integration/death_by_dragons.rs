@@ -14,6 +14,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     GameState, PendingTokenSubstitute, ReplacementChoiceKind, TokenSubstituteChoice, WaitingFor,
 };
@@ -3139,14 +3140,14 @@ fn death_by_dragons_candidate_source_leaves_with_non_chooser_doubling_first() {
     candidate_source_leaves_with_non_chooser_prompt_stands(false);
 }
 
-/// CR 800.4b + CR 608.2f + CR 616.1 + CR 704.5a (P1-SBA): the chooser leaves
-/// via SBA while a token park exists — P0 casts Dragons targeting P2, P1
-/// controls Jinnie Fay. Documented sim: P1 is SBA-dead-but-undiscovered at 0
-/// life (state edit before the accept); P1 accepts while still in the game;
-/// the #962 net discovers the loss at the accept boundary with the substitute
-/// park live. The survivors continue: P0's Dragon, no P1 token, completion.
+/// CR 704.3 + CR 704.4 + CR 608.2f + CR 616.1: the chooser's loss is due while a
+/// token park exists — P0 casts Dragons targeting P2, P1 controls Jinnie Fay.
+/// P1's life total is made up, not from a printed play: the test writes it
+/// before the accept. P1 is still in the game until a player would receive priority,
+/// so P1 accepts, chooses the Cat and creates it in the one shared event with
+/// P0's Dragon. The spell then finishes and P1 loses (CR 704.5a), taking the Cat.
 #[test]
-fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
+fn death_by_dragons_chooser_at_zero_life_answers_before_the_loss() {
     let mut scenario = game();
     let jinnie = scenario
         .add_creature_from_oracle(P1, "Jinnie Fay, Jetmir's Second", 3, 4, JINNIE_FAY)
@@ -3158,7 +3159,7 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
 
     let _ = runner.cast(dragons).target_player(P2).resolve();
     assert_jinnie_optional_parked(&runner, jinnie);
-    // Documented sim: P1 is SBA-dead-but-undiscovered at 0 life.
+    // Made up, not from a printed play: P1 fell to 0 life earlier in this resolution.
     runner
         .state_mut()
         .players
@@ -3167,13 +3168,41 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
         .expect("P1")
         .life = 0;
     answer_optional(&mut runner, P1, jinnie, ACCEPT);
-    // P1 accepted while still in the game; the accept boundary discovered the
-    // loss through the SBA net — P1 never conceded.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { player: P1, .. }
+        ),
+        "P1 at 0 life still chooses Cat or Dog, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !runner.state().players[1].is_eliminated,
+        "CR 104.3b: no player would receive priority yet"
+    );
+    let events = runner
+        .act(GameAction::ChooseBranch { index: 0 })
+        .expect("P1 chooses the Cat branch")
+        .events;
+    let (created, mut names): (Vec<ObjectId>, Vec<&str>) = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } => Some((*object_id, name.as_str())),
+            _ => None,
+        })
+        .unzip();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Cat", "Dragon"],
+        "P1's chosen Cat is created with P0's Dragon"
+    );
     assert!(
         runner.state().players[1].is_eliminated,
-        "reach guard: P1 left the game via the SBA net"
+        "CR 704.5a: P1 loses once the spell has resolved"
     );
-    // No branch answer was ever submitted; the survivors continue.
     assert_clause_completed(&runner, dragons);
 
     let state = runner.state();
@@ -3182,7 +3211,7 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
     assert_dragon(state, p0_tokens[0], P0);
     assert!(
         controlled_tokens(state, P1).is_empty(),
-        "the departed chooser creates no tokens"
+        "CR 800.4a: P1's token left the game with P1"
     );
     assert!(
         controlled_tokens(state, P2).is_empty(),
@@ -3190,8 +3219,8 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
     );
     assert_eq!(
         last_created_sorted(state),
-        sorted(vec![p0_tokens[0]]),
-        "the created referent must be P0's Dragon"
+        sorted(created),
+        "the created referent is both tokens of the one event"
     );
 }
 

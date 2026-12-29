@@ -42,6 +42,9 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "MeldPairChoice",
     "MeldAttackTargetChoice",
     "EntryAttackTargetChoice",
+    // CR 509.4: choose which attacker a token entering blocking blocks
+    // (board pick via TargetingOverlay, answered by ChooseTarget).
+    "EntryBlockingAttackerChoice",
     // Cast / activation chain — ManaPayment + PhyrexianPayment share ManaPaymentUI.
     ...MANA_PAYMENT_WAITING_FOR_TYPES,
     "ManaSourceSelection",
@@ -60,7 +63,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "ModalFaceChoice",
     "AlternativeCastChoice",
     "SpliceOffer",
-    // CR 702.140c + CR 730.2a: mutate top/bottom merge choice (MutateMergeChoiceModal).
+    // CR 702.140c + CR 731.2a: mutate top/bottom merge choice (MutateMergeChoiceModal).
     "MutateMergeChoice",
     // CR 702.99a: cipher encode-on-resolve choice (CipherEncodeChoiceModal).
     "CipherEncodeChoice",
@@ -74,7 +77,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "CollectEvidenceChoice",
     // Multi-step target / offer choices rendered by CardChoiceModal.
     "MultiTargetSelection", // verified rendered: CardChoiceModal.tsx:216 case → :218 → MultiTargetSelectionModal (:1448)
-    // CR 715.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
+    // CR 716.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
     // unified special-cast offer (Adventure / Miracle / Madness / Cascade /
     // Discover / Paradigm); dispatches on `data.kind.type`.
     "CastOffer",
@@ -93,7 +96,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "CombatTaxPayment",
     // Triggers / resolution-time choices
     "OrderTriggers",
-    // CR 732.2a/b/c: interactive loop-shortcut declare + accept-or-shorten
+    // CR 733.2a/b/c: interactive loop-shortcut declare + accept-or-shorten
     // (DeclareShortcutModal / RespondToShortcutModal).
     "LoopShortcut",
     "RespondToShortcut",

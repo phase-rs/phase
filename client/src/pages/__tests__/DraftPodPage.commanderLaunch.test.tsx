@@ -114,7 +114,33 @@ const mockHostAdapter = {
       if (at >= 0) hostListeners.splice(at, 1);
     };
   }),
-  initialize: vi.fn(async () => {}),
+  initialize: vi.fn(async (
+    config: { preferredRoomCode?: string },
+    installation: {
+      enter(): Promise<() => void>;
+      isPreparingCurrent(): boolean;
+      prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+        locator: null;
+        commit(): () => void;
+      };
+      isPublishedCurrent(locator: null): boolean;
+    },
+  ) => {
+    const release = await installation.enter();
+    try {
+      if (!installation.isPreparingCurrent()) throw new Error("superseded");
+      const prepared = installation.prepare({
+        roomCode: config.preferredRoomCode ?? "ABCDE",
+        status: "lobby",
+        view: null,
+        workspaceState: null,
+      });
+      if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+      prepared.commit()();
+    } finally {
+      release();
+    }
+  }),
   dispose: vi.fn(async () => {}),
   commanderSeatDecks,
   boosterPackPoolForGame,
@@ -124,6 +150,7 @@ const mockHostAdapter = {
 };
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   // `function`, not an arrow: `hostDraft` calls `new DraftPodHostAdapter()`,
   // and an arrow function is not a constructor.
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {

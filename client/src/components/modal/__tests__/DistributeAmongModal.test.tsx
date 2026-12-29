@@ -104,7 +104,7 @@ function seedAllocation(viewerInteraction: ViewerInteraction | null, player = 0,
         scope: { type: "DamageReplacement", data: { destination: { Player: 1 }, rows } },
       },
     }).build();
-  setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction, dispatch: dispatchMock });
+  setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction });
 }
 
 describe("damage redirection", () => {

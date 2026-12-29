@@ -6,9 +6,10 @@ use engine::types::mana::ManaColor;
 use crate::config::AiDifficulty;
 use crate::deck_profile::DeckArchetype;
 
-/// Where a candidate's tier came from. Declared outranks estimated because a
-/// declaration is the only source that can produce `Cedh`; the estimator never
-/// does. Declaration order is used only through `provenance_rank`.
+/// Where a candidate's tier came from: `Declared` is the deck owner's tag and
+/// `Estimated` is the engine's reading of the deck's contents. Either may be
+/// `Cedh`. Declared outranks estimated. Declaration order is used only through
+/// `provenance_rank`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LabelProvenance {

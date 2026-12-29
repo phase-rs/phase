@@ -104,11 +104,11 @@ fn resolve_single_object_targets(
     if matches!(filter, TargetFilter::LastCreated) {
         return state.last_created_token_ids.clone();
     }
-    // CR 722.3a: a self-referential "this creature becomes prepared" (e.g.
+    // CR 723.3a: a self-referential "this creature becomes prepared" (e.g.
     // Stensian Sanguinist's combat-damage delayed trigger) carries no explicit
     // object target — the subject is the ability's own source.
     //
-    // CR 400.7 + CR 110.1 + CR 722.3a: the SelfRef binding resolves only while
+    // CR 400.7 + CR 110.1 + CR 723.3a: the SelfRef binding resolves only while
     // the source is still its exact captured incarnation on the battlefield.
     // A source that changed zones is a new object, so a pending trigger must
     // not prepare the graveyard card, and a same-id blink return must not
@@ -178,18 +178,18 @@ fn has_prepare_face(state: &GameState, object_id: ObjectId) -> bool {
     // `LayoutKind::Prepare` for cards whose printed `CardLayout::Prepare(_, _)`
     // supplies the prepare-spell face. Biblioplex-style "target creature
     // becomes prepared" no-ops on creatures lacking this face.
-    // CR 722.2b + CR 707.2: read through the effective-face authority so a
+    // CR 723.2b + CR 707.2: read through the effective-face authority so a
     // Layer-1 copy of a preparation creature has the prepare spell too.
     effective_prepare_face(obj).is_some()
 }
 
-/// CR 722.3a-c: Prepare — resolver for `Effect::BecomePrepared`.
+/// CR 723.3a-c: Prepare — resolver for `Effect::BecomePrepared`.
 ///
 /// Applies to each subject `resolve_object_targets` selects (one for the
 /// `Single` scope, the whole population for `All`). Per subject: no-op (and no
 /// event emitted) if it is already prepared or lacks a prepare face (Biblioplex
 /// gate). Otherwise sets `prepared = Some(PreparedState)`, creates its linked
-/// exile copy (CR 722.3c) and emits `BecamePrepared`.
+/// exile copy (CR 723.3c) and emits `BecamePrepared`.
 pub fn resolve_become_prepared(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -207,7 +207,7 @@ pub fn resolve_become_prepared(
     Ok(())
 }
 
-/// CR 722.3b: Prepare — resolver for `Effect::BecomeUnprepared`.
+/// CR 723.3b: Prepare — resolver for `Effect::BecomeUnprepared`.
 ///
 /// Applies to each subject `resolve_object_targets` selects (one for the
 /// `Single` scope, the whole population for `All`). Per subject: no-op (and no
@@ -259,7 +259,7 @@ fn unprepare_object_inner(
     }
 }
 
-/// CR 722.3a: Direct-call variant that gives a specific object the prepared
+/// CR 723.3a: Direct-call variant that gives a specific object the prepared
 /// designation, emitting `BecamePrepared` only when the toggle actually fires.
 /// Mirrors [`unprepare_object`] for the opposite direction. Enforces the same
 /// two gates as `resolve_become_prepared`: the object must have a prepare-spell
@@ -287,7 +287,7 @@ pub fn prepare_object(state: &mut GameState, object_id: ObjectId, events: &mut V
     events.push(GameEvent::BecamePrepared { object_id });
 }
 
-/// CR 601.2c / CR 722.3c: After pushing a freshly cast prepare/paradigm copy
+/// CR 601.2c / CR 723.3c: After pushing a freshly cast prepare/paradigm copy
 /// to the stack, open target selection via `WaitingFor::CopyRetarget` if the
 /// copy's ability requires targets. The copy is not a copy of an
 /// already-targeted spell, so each slot starts with no chosen target and
@@ -306,7 +306,14 @@ pub(crate) fn open_copy_target_selection(
     if !state.stack.iter().any(|e| e.id == copy_id) {
         return Err(format!("copy stack entry {copy_id:?} not found"));
     }
-    // CR 601.2c / CR 722.3c: This is a cast of a fresh copy, not a copied
+    // CR 707.12 + CR 601.2c: A stack copy entering fresh target announcement
+    // (`CopyChoiceMode::Announce`) must carry `is_copy = true` so departure
+    // repair and persisted snapshot restore (`copy_choice::uncommitted_copy_ability`)
+    // recognize it as an uncommitted spell copy.
+    if let Some(obj) = state.objects.get_mut(&copy_id) {
+        obj.is_copy = true;
+    }
+    // CR 601.2c / CR 723.3c: This is a cast of a fresh copy, not a copied
     // already-targeted spell, so the walk announces (nothing is kept, no
     // "current" is seeded from battlefield order); every offered target comes
     // from the production casting walk.
@@ -361,9 +368,9 @@ pub(crate) fn cleanup_failed_prepared_copy_cast(state: &mut GameState, copy_id: 
     }
 }
 
-/// CR 722.3c: The prepared permanent this object is the linked prepare-spell
+/// CR 723.3c: The prepared permanent this object is the linked prepare-spell
 /// copy of, if any. The link counts only while the copy is in exile, the zone
-/// CR 722.3c keeps it in; a copy displaced elsewhere is no longer the linked
+/// CR 723.3c keeps it in; a copy displaced elsewhere is no longer the linked
 /// copy. Single definition of the "linked prepare copy" relation.
 pub(crate) fn linked_prepared_copy_source(object: &GameObject) -> Option<ObjectId> {
     object
@@ -371,14 +378,14 @@ pub(crate) fn linked_prepared_copy_source(object: &GameObject) -> Option<ObjectI
         .filter(|_| object.zone == Zone::Exile)
 }
 
-/// CR 722.3c: Whether `object` is the linked prepare-spell copy waiting in
+/// CR 723.3c: Whether `object` is the linked prepare-spell copy waiting in
 /// exile. That copy is cast only through its prepared permanent's
 /// `CastPreparedCopy` action, so the generic exile cast paths exclude it.
 pub(crate) fn is_linked_prepared_copy(object: &GameObject) -> bool {
     linked_prepared_copy_source(object).is_some()
 }
 
-/// CR 722.3c + CR 702.26b + CR 702.26d: Whether `object` is a prepared
+/// CR 723.3c + CR 702.26b + CR 702.26d: Whether `object` is a prepared
 /// permanent on the battlefield — it "remains on the battlefield and has the
 /// prepared designation". A phased-out permanent is treated as though it is not
 /// on the battlefield, so it does not qualify while phased out. Shared by
@@ -388,7 +395,7 @@ pub(crate) fn is_prepared_permanent_in_play(object: &GameObject) -> bool {
     object.zone == Zone::Battlefield && !object.is_phased_out() && object.prepared.is_some()
 }
 
-/// CR 722.3c: The linked copy "remains in exile for as long as the prepared
+/// CR 723.3c: The linked copy "remains in exile for as long as the prepared
 /// permanent remains on the battlefield and has the prepared designation. This
 /// is an exception to rule 704.5e." Live read of the source on every call, so a
 /// departed, unprepared, phased-out or missing source never protects its copy.
@@ -398,7 +405,8 @@ pub(crate) fn is_retained_linked_prepared_copy(state: &GameState, object: &GameO
         .is_some_and(is_prepared_permanent_in_play)
 }
 
-fn linked_prepared_copy_id(state: &GameState, source_id: ObjectId) -> Option<ObjectId> {
+/// CR 723.3c: The linked prepare-spell copy of `source_id`, waiting in exile.
+pub fn linked_prepared_copy_id(state: &GameState, source_id: ObjectId) -> Option<ObjectId> {
     state.objects.values().find_map(|object| {
         (linked_prepared_copy_source(object) == Some(source_id)).then_some(object.id)
     })
@@ -475,11 +483,11 @@ pub(crate) fn replay_remove_linked_prepared_copy_if_idle(
         .expect("validated linked idle copy must cease during zone replay");
 }
 
-/// CR 722.3c + CR 707.2: Clear, on a clone of the prepared permanent, every
+/// CR 723.3c + CR 707.2: Clear, on a clone of the prepared permanent, every
 /// piece of state the permanent holds that its prepare-spell copy does not
 /// acquire. The copy "has only the characteristics of that permanent's prepare
 /// spell", and a copy never takes the original's status, counters or stickers.
-/// Single construction-site authority for the CR 722.3c copy.
+/// Single construction-site authority for the CR 723.3c copy.
 ///
 /// Fields not cleared here are either rewritten for the copy afterwards (the
 /// prepare-face characteristics via `apply_back_face_to_object`, plus the
@@ -488,17 +496,18 @@ pub(crate) fn replay_remove_linked_prepared_copy_if_idle(
 /// layer pass re-seeds: printed front-face metadata, `intensity`,
 /// `perpetual_mods`, `transformation_count`, `trigger_occurrence_state` and
 /// `timestamp`.
-fn strip_non_copiable_state(copy: &mut GameObject) {
+pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     // CR 400.7: the battlefield-exit authority clears the designations, cast
     // provenance, cast-payment stamps and merge identity that belong to the
     // permanent, not to a new object built from its card.
     copy.reset_for_battlefield_exit();
 
-    // CR 707.2 + CR 722.3c: a Prepare copy acquires the prepare spell's
-    // characteristics, not the donor's live resolution effects. Face writers
-    // preserve those effects for same-object changes, so clear them here at the
-    // distinct-object construction boundary before installing the copied face.
-    copy.replacement_definitions.clear();
+    // CR 707.2: a copy inherits the source's printed (characteristic)
+    // replacement effects (e.g., "enters tapped", "enters with N counters"),
+    // NOT resolution-installed riders or shields on the source object.
+    copy.replacement_definitions
+        .retain(|r| !r.is_resolution_installed());
+    crate::game::casting_costs::retire_spell_graveyard_replacement_rider(copy);
 
     // CR 707.2 + CR 110.5: status (tapped, flipped, face down, phased out),
     // counters and stickers are not copied.
@@ -510,7 +519,7 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.counters_mut(Reader::Bookkeeping).clear();
     crate::game::stickers::remove_stickers_from_copy(copy);
 
-    // CR 722.3c: only the prepare spell's characteristics — none of the
+    // CR 723.3c: only the prepare spell's characteristics — none of the
     // permanent's battlefield state (marked damage, attachment and pairing
     // relationships, entry bookkeeping, combat-assignment flags, face
     // orientation) and none of the alternative forms it was cast or exists in.
@@ -528,7 +537,7 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     // CR 707.2: a per-permanent extra loyalty-activation grant is a "this turn"
     // effect on the permanent, not a copiable value, so the copy does not inherit it.
     copy.extra_loyalty_activations_this_turn = 0;
-    copy.assigns_damage_from_toughness = false;
+    copy.damage_assignment_basis = None;
     copy.assigns_damage_as_though_unblocked = false;
     copy.assigns_no_combat_damage = false;
     copy.transformed = false;
@@ -550,11 +559,13 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.layer1_name_origin = None;
     copy.copied_room_halves = None;
     copy.copied_prepare_face = None;
+    copy.copied_solve_condition = None;
+    copy.case_state = None;
     copy.double_faced_token_alternative = None;
     copy.base_name_origin = None;
 
-    // CR 707.2: the choices made while casting are copied only from an object
-    // on the stack; the permanent's own cast (kicker, additional costs, modes,
+    // CR 707.2: the choices made while casting are copied only when copying a
+    // spell; the permanent's own cast (kicker, additional costs, modes,
     // alternative cost, timing permission, cost-paid object) is not the
     // copy's, and the copy's later cast records its own.
     copy.kickers_paid.clear();
@@ -582,7 +593,7 @@ fn synthesize_prepared_copy_object(
     source_id: ObjectId,
     controller: PlayerId,
 ) -> Result<(ObjectId, crate::types::identifiers::CardId), String> {
-    // CR 722.3c: Materialize the distinct prepare-face copy in exile at the
+    // CR 723.3c: Materialize the distinct prepare-face copy in exile at the
     // prepared-state transition. Legacy saves that carry only the designation
     // may also call this lazily once to restore the required linked copy.
     let (src_clone, card_id) = {
@@ -603,7 +614,7 @@ fn synthesize_prepared_copy_object(
 
     let mut copy_obj = src_clone;
     copy_obj.id = copy_id;
-    // allow-raw-zone: prepared-copy birth in exile has no from-zone event (CR 722.3c).
+    // allow-raw-zone: prepared-copy birth in exile has no from-zone event (CR 723.3c).
     copy_obj.zone = Zone::Exile;
     // Assigned before the strip below: the battlefield-exit reset seeds
     // `base_controller` from `owner`, which must already be the copy's owner
@@ -611,7 +622,7 @@ fn synthesize_prepared_copy_object(
     copy_obj.controller = controller;
     copy_obj.owner = controller;
     strip_non_copiable_state(&mut copy_obj);
-    // CR 722.3c + CR 707.12: this is a castable copy of a card in exile, not a
+    // CR 723.3c + CR 707.12: this is a castable copy of a card in exile, not a
     // token. A token outside the battlefield would cease to exist under CR
     // 111.7; a permanent-spell copy instead becomes a token only as it resolves
     // under CR 111.13 + CR 707.10f.
@@ -622,6 +633,11 @@ fn synthesize_prepared_copy_object(
     copy_obj.prepared_copy_source = Some(source_id);
     // Do not re-enter alternative-face casting logic for this synthetic copy.
     copy_obj.back_face = None;
+    copy_obj.set_stored_perpetual_base(None);
+    // CR 723.3c: a Prepare copy has only the prepare spell's characteristics,
+    // not the permanent's printed front-face replacements. Clear them before
+    // installing the prepare face.
+    copy_obj.replacement_definitions.clear();
     apply_back_face_to_object(&mut copy_obj, back.clone());
     copy_obj.casting_permissions.clear();
     copy_obj
@@ -650,12 +666,22 @@ fn synthesize_prepared_copy_object(
     Ok((copy_id, card_id))
 }
 
+/// CR 704.5e + CR 707.12: Cease an ephemeral uncast card-copy object if it
+/// remains off the stack and is not a retained CR 723.3c prepared copy.
+pub(crate) fn cease_ephemeral_uncast_copy(state: &mut GameState, object_id: ObjectId) {
+    if state.objects.get(&object_id).is_some_and(|obj| {
+        obj.is_copy && obj.zone != Zone::Stack && !is_retained_linked_prepared_copy(state, obj)
+    }) {
+        cleanup_failed_prepared_copy_cast(state, object_id);
+    }
+}
+
 fn can_cast_prepared_copy_now_in_simulated_state(
     simulated: &mut GameState,
     controller: PlayerId,
     source_id: ObjectId,
 ) -> bool {
-    // CR 722.3c + CR 702.26b + CR 702.26d: only the controller of a prepared
+    // CR 723.3c + CR 702.26b + CR 702.26d: only the controller of a prepared
     // permanent on the battlefield (phased in) may cast its copy. Checked before
     // any lazy synthesis so a rejected source never gains a copy.
     if !simulated.objects.get(&source_id).is_some_and(|source| {
@@ -738,7 +764,7 @@ fn mark_prepare_copy_cancel_rollback(
     }
 }
 
-/// CR 722.3c + CR 707.12 + CR 601.2: Cast the retained prepare-spell copy
+/// CR 723.3c + CR 707.12 + CR 601.2: Cast the retained prepare-spell copy
 /// (face `b`) from exile through the normal spell-casting
 /// pipeline so costs/targets/modes are handled by the same single authority as
 /// every other cast.
@@ -748,7 +774,7 @@ pub fn cast_prepared_copy(
     controller: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, String> {
-    // CR 722.3c + CR 702.26b + CR 702.26d: only the controller of a prepared
+    // CR 723.3c + CR 702.26b + CR 702.26d: only the controller of a prepared
     // permanent on the battlefield (phased in) may cast its copy. Checked before
     // the lazy re-synthesis below so a rejected cast never resurrects a copy.
     if !state.objects.get(&source_id).is_some_and(|source| {
@@ -781,12 +807,12 @@ pub fn cast_prepared_copy(
         }
     };
 
-    // CR 601.2 + CR 733.1 + CR 722.3c: If the cast is cancelled before completion,
+    // CR 601.2 + CR 734.1 + CR 723.3c: If the cast is cancelled before completion,
     // restore the source's prepared marker and leave the linked copy waiting in
     // exile (the cast announcement never moved it).
     mark_prepare_copy_cancel_rollback(state, &mut waiting, source_id, copy_id);
 
-    // CR 722.3c: "Doing so unprepares it." Unprepare-at-cast, not at resolve —
+    // CR 723.3c: "Doing so unprepares it." Unprepare-at-cast, not at resolve —
     // so countered / fizzled copies still leave the source unprepared. Single
     // authority via `unprepare_object`.
     unprepare_object_inner(state, source_id, events, true);
@@ -854,7 +880,7 @@ mod tests {
         );
     }
 
-    // CR 722.3a-b: Parser tests for "becomes prepared" / "becomes unprepared"
+    // CR 723.3a-b: Parser tests for "becomes prepared" / "becomes unprepared"
     // imperative patterns.
     #[test]
     fn parse_target_becomes_prepared() {
@@ -990,12 +1016,12 @@ mod tests {
             assert_eq!(
                 copies.len(),
                 1,
-                "CR 722.3c: entering prepared creates one copy"
+                "CR 723.3c: entering prepared creates one copy"
             );
             copies[0]
         };
 
-        // CR 722.3c + CR 704.5e: the copy made as the permanent entered prepared
+        // CR 723.3c + CR 704.5e: the copy made as the permanent entered prepared
         // survives the state-based actions checked before priority.
         crate::game::sba::check_state_based_actions(&mut state, &mut Vec::new());
         assert_eq!(linked_copies(&state, object_id), vec![copy]);
@@ -1180,7 +1206,7 @@ mod tests {
 
         assert!(state.objects[&id].prepared.is_some());
         let copy_id = linked_prepared_copy_id(&state, id)
-            .expect("CR 722.3c creates the linked prepare-face copy immediately");
+            .expect("CR 723.3c creates the linked prepare-face copy immediately");
         assert_eq!(state.objects[&copy_id].zone, Zone::Exile);
         assert!(state.exile.contains(&copy_id));
         assert!(state.objects[&copy_id].is_copy);
@@ -1196,7 +1222,7 @@ mod tests {
         assert_eq!(linked_prepared_copy_id(&state, id), Some(copy_id));
     }
 
-    /// CR 722.2b + CR 707.2: a permanent that is a Layer-1 copy of a preparation
+    /// CR 723.2b + CR 707.2: a permanent that is a Layer-1 copy of a preparation
     /// creature has the prepare spell (gate and linked copy come from the
     /// copied face); a preparation creature copying something else has none.
     #[test]
@@ -1216,7 +1242,7 @@ mod tests {
         prepare_object(&mut state, clone, &mut events);
         assert!(state.objects[&clone].prepared.is_some());
         let copy_id = linked_prepared_copy_id(&state, clone)
-            .expect("CR 722.3c: the copy's linked prepare-face copy exists");
+            .expect("CR 723.3c: the copy's linked prepare-face copy exists");
         assert_eq!(state.objects[&copy_id].zone, Zone::Exile);
 
         let loses = setup_creature(&mut state);
@@ -1261,7 +1287,7 @@ mod tests {
         assert!(state.objects.contains_key(&unrelated));
     }
 
-    /// CR 722.3c + CR 704.5e + CR 702.26b/d: the linked-copy retention building
+    /// CR 723.3c + CR 704.5e + CR 702.26b/d: the linked-copy retention building
     /// block. Every false row is built from the same freshly prepared pair as
     /// the true row and changes exactly one input.
     #[test]
@@ -1358,7 +1384,7 @@ mod tests {
         assert_eq!(state.objects[&copy].owner, PlayerId(0));
     }
 
-    /// CR 722.3c + CR 111.2 / CR 707.10 by analogy: the copy's controller (the
+    /// CR 723.3c + CR 111.2 / CR 707.10 by analogy: the copy's controller (the
     /// prepared permanent's controller) creates it and owns it; its owner-seeded
     /// `base_controller` names that player, never the source card's owner.
     #[test]
@@ -1387,7 +1413,7 @@ mod tests {
         );
     }
 
-    /// CR 707.2 + CR 110.5 + CR 722.3c + CR 903.3: the copy-hygiene building
+    /// CR 707.2 + CR 110.5 + CR 723.3c + CR 903.3: the copy-hygiene building
     /// block resets every permanent-only field it owns, whatever the clone
     /// carried in.
     #[test]
@@ -1426,6 +1452,7 @@ mod tests {
         obj.flipped = true;
         obj.face_down = true;
         obj.face_down_cause = Some(FaceDownCause::Morph);
+        obj.face_down_marks_public = Some(true);
         obj.phase_status = PhaseStatus::PhasedOut {
             cause: PhaseOutCause::Directly,
         };
@@ -1457,8 +1484,29 @@ mod tests {
             name: "Jump".to_string(),
             ..Default::default()
         });
+        let printed_replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .description("This permanent enters tapped.".to_string());
+        let mut resolution_replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .description("Resolution rider".to_string());
+        resolution_replacement.origin = crate::types::ability::DefinitionOrigin::Resolution;
+        obj.replacement_definitions.push(printed_replacement);
+        obj.replacement_definitions.push(resolution_replacement);
 
         strip_non_copiable_state(&mut obj);
+
+        // CR 707.2: Printed characteristic replacement survives copy stripping;
+        // resolution-installed replacement riders are removed.
+        assert_eq!(obj.replacement_definitions.len(), 1);
+        assert!(
+            !obj.replacement_definitions[0].is_resolution_installed(),
+            "printed characteristic replacement must survive strip_non_copiable_state"
+        );
+        assert_eq!(
+            obj.replacement_definitions[0].description.as_deref(),
+            Some("This permanent enters tapped.")
+        );
 
         assert!(obj.counters(Reader::Outside).is_empty());
         assert!(obj.stickers.is_empty());
@@ -1474,6 +1522,7 @@ mod tests {
         assert!(!obj.flipped);
         assert!(!obj.face_down);
         assert_eq!(obj.face_down_cause, None);
+        assert_eq!(obj.face_down_marks_public, None);
         assert_eq!(obj.phase_status, PhaseStatus::PhasedIn);
         assert!(obj.chosen_attributes.is_empty());
         assert_eq!(obj.entered_battlefield_turn, None);
@@ -1502,11 +1551,11 @@ mod tests {
         assert_eq!(obj.double_faced_token_alternative, None);
     }
 
-    /// CR 400.7 + CR 707.2 + CR 722.3c: the prepared copy of a permanent that
+    /// CR 400.7 + CR 707.2 + CR 723.3c: the prepared copy of a permanent that
     /// dealt combat damage is born in exile with no damage history (the
     /// damage-kind latch belongs to the permanent, and `eval_source_has_dealt_damage`
     /// reads it in any zone), while the source keeps its own latch and Any-set
-    /// entry. A prepare face is an Instant or Sorcery (CR 722.3c), so the copy
+    /// entry. A prepare face is an Instant or Sorcery (CR 723.3c), so the copy
     /// never reaches the battlefield; the entry-reset leg below is a
     /// function-level pin only, not a production path.
     #[test]
@@ -1556,7 +1605,7 @@ mod tests {
 
     #[test]
     fn prepare_object_noop_without_prepare_face() {
-        // CR 722.3a Biblioplex gate — an object with no prepare-spell face
+        // CR 723.3a Biblioplex gate — an object with no prepare-spell face
         // can't gain the prepared designation (matches the debug SetPrepared
         // path's single-authority guarantee).
         let mut state = GameState::new_two_player(42);
@@ -1875,7 +1924,7 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.prepared = Some(PreparedState);
-            // CR 722.3c + CR 118.9a: prepared-copy casting must use the
+            // CR 723.3c + CR 118.9a: prepared-copy casting must use the
             // prepare face's mana cost, not any stale free-cast permission that
             // happened to be stored on the battlefield source before cloning.
             source
@@ -1950,7 +1999,7 @@ mod tests {
         assert!(stack_copy.is_copy, "the synthesized object is a card copy");
         assert!(
             !stack_copy.is_token,
-            "CR 722.3c + CR 707.12: the synthesized exile/stack copy is not yet a token"
+            "CR 723.3c + CR 707.12: the synthesized exile/stack copy is not yet a token"
         );
 
         crate::game::stack::resolve_top(&mut state, &mut Vec::new());
@@ -2098,7 +2147,7 @@ mod tests {
     // ---- EffectScope::All: "Each creature you control becomes (un)prepared" ----
 
     /// A battlefield creature controlled (and owned) by `controller`, with or
-    /// without a prepare spell (CR 722.2a).
+    /// without a prepare spell (CR 723.2a).
     fn add_prepare_creature(
         state: &mut GameState,
         controller: PlayerId,
@@ -2166,7 +2215,7 @@ mod tests {
             .collect()
     }
 
-    /// CR 722.3c: every linked exile copy of `source`'s prepare spell.
+    /// CR 723.3c: every linked exile copy of `source`'s prepare spell.
     fn linked_copies(state: &GameState, source: ObjectId) -> Vec<ObjectId> {
         state
             .objects
@@ -2215,7 +2264,7 @@ mod tests {
         }
     }
 
-    /// CR 722.3a + CR 722.3c + CR 608.2h: every creature the ability's controller
+    /// CR 723.3a + CR 723.3c + CR 608.2h: every creature the ability's controller
     /// controls that has a prepare spell becomes prepared, with one linked exile
     /// copy each; the population is read at resolution.
     #[test]
@@ -2241,7 +2290,7 @@ mod tests {
         for id in [a, b, f] {
             assert!(state.objects[&id].prepared.is_some());
             let copies = linked_copies(&state, id);
-            assert_eq!(copies.len(), 1, "CR 722.3c: one linked copy");
+            assert_eq!(copies.len(), 1, "CR 723.3c: one linked copy");
             assert_eq!(state.objects[&copies[0]].controller, PlayerId(0));
         }
         for id in [c, source, d] {
@@ -2257,7 +2306,7 @@ mod tests {
         )));
     }
 
-    /// CR 722.3a: an already-prepared creature can't gain the designation again —
+    /// CR 723.3a: an already-prepared creature can't gain the designation again —
     /// no second event and no second linked copy.
     #[test]
     fn become_prepared_all_skips_already_prepared() {
@@ -2369,7 +2418,7 @@ mod tests {
         assert!(state.objects[&a].prepared.is_none());
     }
 
-    /// CR 722.3b + CR 722.3c: the unprepare mirror removes the designation from
+    /// CR 723.3b + CR 723.3c: the unprepare mirror removes the designation from
     /// each creature in the population, and the linked copy does not outlive it.
     /// Paired: the single scope on A alone leaves B prepared.
     #[test]
@@ -2439,7 +2488,7 @@ mod tests {
         assert!(state.objects[&b].prepared.is_none());
     }
 
-    /// CR 109.5 + CR 722.3c: "you control" follows the controller, not the owner,
+    /// CR 109.5 + CR 723.3c: "you control" follows the controller, not the owner,
     /// and the linked copy is created by the prepared permanent's controller.
     #[test]
     fn become_prepared_all_follows_controller_not_owner() {
@@ -2531,7 +2580,7 @@ mod tests {
         state.current_trigger_events.clear();
     }
 
-    /// CR 608.2k + CR 722.3a: the event's object becomes prepared; the ability's
+    /// CR 608.2k + CR 723.3a: the event's object becomes prepared; the ability's
     /// eligible source does not.
     #[test]
     fn become_prepared_event_referent_prepares_the_event_object() {
@@ -2617,7 +2666,7 @@ mod tests {
         )));
     }
 
-    /// CR 722.3a + CR 110.1 + CR 400.7: an event referent that has left the
+    /// CR 723.3a + CR 110.1 + CR 400.7: an event referent that has left the
     /// battlefield is not a permanent and cannot become prepared, even with a
     /// prepare face. Paired: an event referent on the battlefield does.
     #[test]
@@ -2648,7 +2697,7 @@ mod tests {
     /// The tap event a "becomes tapped" trigger carries, stamped with the
     /// incarnation of the permanent that is on the battlefield now.
     fn tapped_event_for(state: &GameState, object_id: ObjectId) -> GameEvent {
-        GameEvent::permanent_tapped(state, object_id, None)
+        GameEvent::permanent_tapped(state, object_id, None, None)
     }
 
     /// CR 400.7: blink `id` (battlefield -> exile -> battlefield) so it returns as
@@ -2670,7 +2719,7 @@ mod tests {
         obj.back_face = Some(BackFaceForTest::prepare());
     }
 
-    /// CR 400.7 + CR 608.2k + CR 722.3a: the trigger event names the incarnation
+    /// CR 400.7 + CR 608.2k + CR 723.3a: the trigger event names the incarnation
     /// that became tapped. Paired with the same-incarnation positive, a referent
     /// that blinked before the trigger resolved is a new object and is not
     /// prepared; the new object is not related to the old one.
@@ -2751,6 +2800,7 @@ mod tests {
         let dealer = add_prepare_creature(&mut state, PlayerId(0), "Dealer", true);
         let ability = ResolvedAbility::new(event_referent_prepare(), vec![], source, PlayerId(0));
         let damage = |state: &GameState| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -2804,6 +2854,7 @@ mod tests {
                 ..Default::default()
             });
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -2934,7 +2985,7 @@ mod tests {
         );
     }
 
-    /// CR 722.3a: an event referent without a prepare spell is skipped. Paired:
+    /// CR 723.3a: an event referent without a prepare spell is skipped. Paired:
     /// an eligible event referent in the same state becomes prepared.
     #[test]
     fn become_prepared_event_referent_without_a_prepare_face_is_skipped() {
@@ -2993,7 +3044,7 @@ mod tests {
         );
     }
 
-    /// CR 722.3b + CR 608.2k: only the event's object loses the designation.
+    /// CR 723.3b + CR 608.2k: only the event's object loses the designation.
     #[test]
     fn become_unprepared_event_referent_unprepares_only_the_event_object() {
         let mut state = GameState::new_two_player(42);

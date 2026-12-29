@@ -39,14 +39,18 @@ const database = {
     name: "Island", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Island"] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {U}.)", ...noAbilities,
   },
+  "sol ring": {
+    name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "{T}: Add {C}{C}.", ...noAbilities,
+  },
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] }, card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
     power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
   },
 };
 
-function boardObject(id: number, owner: number, kind: "land" | "creature", overrides: Record<string, unknown> = {}) {
-  const card = kind === "land" ? database.island : database["grizzly bears"];
+function boardObject(id: number, owner: number, kind: "land" | "artifact" | "creature", overrides: Record<string, unknown> = {}) {
+  const card = kind === "land" ? database.island : kind === "artifact" ? database["sol ring"] : database["grizzly bears"];
   const stat = kind === "creature" ? 2 : null;
   return {
     ...nativeObjectDefaults, id, card_id: id, owner, controller: owner, zone: "Battlefield",
@@ -58,7 +62,7 @@ function boardObject(id: number, owner: number, kind: "land" | "creature", overr
   };
 }
 
-type Seat = { lands: number; creatures: number; tokens: number };
+type Seat = { lands: number; creatures: number; tokens: number; artifacts?: number; commander?: boolean };
 /** The reported board. Ids are stable per seat and kind, so a later state changes exactly the permanents it differs in. Each land
  *  and creature carries its own counter so none pile up; the tokens are identical, so they form one pile. */
 const REPORTED: Seat[] = [{ lands: 6, creatures: 4, tokens: 6 }, { lands: 7, creatures: 5, tokens: 7 }, { lands: 6, creatures: 3, tokens: 13 }];
@@ -70,10 +74,13 @@ type Moment = { creaturesTapped?: boolean; declaringAttackers?: boolean };
 /** `creaturesTapped`: the viewer's creatures have attacked (CR 508.1f: declaring attackers taps them). */
 function boardState(seats: Seat[], { creaturesTapped = false, declaringAttackers = false }: Moment = {}) {
   const objects: ReturnType<typeof boardObject>[] = [];
-  seats.forEach(({ lands, creatures, tokens }, seat) => {
+  const commanders: ReturnType<typeof boardObject>[] = [];
+  seats.forEach(({ lands, creatures, tokens, artifacts = 0, commander = false }, seat) => {
     const tapped = seat === 0 && creaturesTapped;
     for (let i = 0; i < lands; i++) objects.push(boardObject(1000 + seat * 100 + i, seat, "land", { counters: { charge: i + 1 } }));
     for (let i = 0; i < creatures; i++) objects.push(boardObject(1050 + seat * 100 + i, seat, "creature", { counters: { P1P1: i + 1 }, tapped }));
+    for (let i = 0; i < artifacts; i++) objects.push(boardObject(1080 + seat * 100 + i, seat, "artifact"));
+    if (commander) commanders.push(boardObject(1090 + seat * 100, seat, "creature", { zone: "Command", is_commander: true }));
     for (let i = 0; i < tokens; i++) objects.push(boardObject(3000 + seat * 100 + i, seat, "creature", { is_token: true, tapped }));
   });
   const hand = Array.from({ length: 5 }, (_, i) => ({ ...boardObject(5000 + i, 0, i % 2 ? "creature" : "land"), zone: "Hand" }));
@@ -84,16 +91,16 @@ function boardState(seats: Seat[], { creaturesTapped = false, declaringAttackers
     ...nativeDefaults, rng_seed: 1, turn_number: 5, active_player: 0, phase: declaringAttackers ? "DeclareAttackers" : "PreCombatMain",
     players: seats.map((_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [] })),
     seat_order: seats.map((_, id) => id),
-    objects: Object.fromEntries([...objects, ...hand].map((object) => [object.id, object])),
-    battlefield: objects.map((object) => object.id), stack: [], exile: [], command_zone: [], next_object_id: 9000,
+    objects: Object.fromEntries([...objects, ...hand, ...commanders].map((object) => [object.id, object])),
+    battlefield: objects.map((object) => object.id), stack: [], exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 9000,
     priority_player: 0, priority_passes: [], waiting_for: waitingFor, priority_passing_modes: { 0: "FullControl" },
   };
 }
 
 const VIEWER_CREATURE = '[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-permanent-card]';
 
-async function loadBoard(page: Page) {
-  await page.setViewportSize({ width: 2000, height: 1273 });
+async function loadBoard(page: Page, seats = REPORTED, viewport = { width: 2000, height: 1273 }, preferences: Record<string, unknown> = {}) {
+  await page.setViewportSize(viewport);
   // Reduced motion only settles the tilt springs sooner; the swing below is placed by hand, as the swing places it.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -103,19 +110,20 @@ async function loadBoard(page: Page) {
   // The app's own defaults, but for the split view the report was taken in, no first-run hint and no sound, and Full Control:
   // the client sends its own passing mode after every restore, and under the default one the game would pass on by itself
   // from the step each state is placed at.
-  await page.addInitScript(() => {
+  await page.addInitScript((preferences) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        ...preferences,
       },
     }));
-  });
+  }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(REPORTED)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
@@ -252,4 +260,65 @@ test("the seat fit's look sees a swinging card at its place in the layout, in th
   // Outside the look the swing is drawn as it is.
   const drawn = await page.locator(VIEWER_CREATURE).first().evaluate((card) => getComputedStyle(card).translate);
   expect(drawn).toBe("160px -360px");
+});
+
+// Six players in a small window: the creature row of a crowded opponent folds to one card. The fold and the seat's zoom depend on
+// each other, and small resizes used to throw the seat from one pair to another and back. Of the boards tried, only the one with
+// full cards, an artifact and a commander did so at this size.
+test("an opponent's creature row settles on one layout over twelve small resizes", async ({ page }) => {
+  test.setTimeout(120_000);
+  const crowded: Seat = { lands: 3, creatures: 4, tokens: 5, artifacts: 1, commander: true };
+  const bare: Seat = { lands: 0, creatures: 1, tokens: 0 };
+  const board = (opponent: Seat) => [{ lands: 0, creatures: 2, tokens: 0, artifacts: 1 }, opponent, bare, bare, bare, bare];
+  await loadBoard(page, board(crowded), { width: 1280, height: 540 }, { battlefieldCardDisplay: "full_card", cardSize: "medium", animationSpeedMultiplier: 0 });
+  const layout = () => page.getByTestId("player-area-1").evaluate((area) => {
+    const seat = Array.from(area.querySelectorAll<HTMLElement>(":scope > *")).find((node) => !node.hasAttribute("data-seat-hold"))!;
+    const isMeasured = area.querySelector(":scope > [data-seat-hold]") !== null;
+    return `${isMeasured ? "measuring " : ""}${area.querySelector("[data-pile-layout]") ? "folded" : "spread out"} at ${Number(seat.style.zoom || 1).toFixed(2)}`;
+  });
+  /** The layout once nothing has changed for longer than the fit waits between its looks. */
+  const settled = async () => {
+    let before = await layout();
+    for (let still = 0, guard = 0; still < 12; guard++) {
+      if (guard === 100) throw new Error(`the seat never settled: ${before}`);
+      await page.waitForTimeout(150);
+      const after = await layout();
+      still = after === before && !after.startsWith("measuring") ? still + 1 : 0;
+      before = after;
+    }
+    return before;
+  };
+  const seen: string[] = [];
+  for (let resize = 0; resize < 12; resize++) {
+    await page.setViewportSize({ width: resize % 2 ? 1280 : 1284, height: 540 });
+    seen.push(await settled());
+  }
+  // The two widths may differ a little in zoom, but not in what they show, and the seat is not left at its smallest size (0.35).
+  const after = seen.slice(2);
+  expect([...new Set(after.map((entry) => entry.split(" at ")[0]))], seen.join("; ")).toEqual(["folded"]);
+  const zooms = after.map((entry) => Number(entry.split(" at ")[1]));
+  expect(Math.max(...zooms) - Math.min(...zooms), seen.join("; ")).toBeLessThanOrEqual(0.05);
+  expect(Math.min(...zooms), seen.join("; ")).toBeGreaterThan(0.5);
+
+  await test.step("the row opens again once three creatures are left and the window is larger", async () => {
+    await restore(page, board({ ...crowded, creatures: 3, tokens: 0 }));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    expect(await settled()).toMatch(/^spread out/);
+  });
+  await test.step("and ends as before when the board and the window go back", async () => {
+    await page.setViewportSize({ width: 1280, height: 540 });
+    await restore(page, board(crowded));
+    expect(await settled()).toBe(seen.at(-1));
+  });
+  await test.step("the folded row stays inside its seat on a phone with the log open", async () => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    expect(await settled()).toMatch(/^folded/);
+    const below = await page.getByTestId("player-area-1").evaluate((area) => {
+      const seat = Array.from(area.querySelectorAll<HTMLElement>(":scope > *")).find((node) => !node.hasAttribute("data-seat-hold"))!;
+      const card = area.querySelector("[data-pile-layout] [data-permanent-card]")!.getBoundingClientRect();
+      return card.bottom - seat.parentElement!.getBoundingClientRect().bottom;
+    });
+    expect(below, "px of the front card below its seat").toBeLessThanOrEqual(1);
+  });
 });

@@ -2,25 +2,29 @@
 
 use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
-use engine::game::engine::apply_with_rejection;
-use engine::game::game_object::{AttachTarget, BackFaceData};
+use engine::game::combat::AttackTarget;
+use engine::game::engine::{apply_with_rejection, select_priority_passing_mode};
+use engine::game::game_object::{AttachTarget, BackFaceData, DisplaySource};
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CardPlayMode, CastingPermission, Duration, Effect,
-    PlayFromExileProvenance, QuantityExpr, TargetFilter,
+    PlayFromExileProvenance, QuantityExpr, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::card::TokenImageRef;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, GameState,
-    LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
-    StackEntryKind, TurnBoundary, WaitingFor,
+    ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
+    GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    PriorityPassingMode, StackEntryKind, TriggerSourceContext, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::{Keyword, WardCost};
@@ -47,25 +51,31 @@ fn entries_naming(entries: &[GameLogEntry], id: ObjectId) -> Vec<&GameLogEntry> 
     entries.iter().filter(|entry| names(entry, id)).collect()
 }
 
-fn is_move_line(entry: &GameLogEntry, id: ObjectId, from: Zone, to: Zone) -> bool {
+fn is_move_line(
+    entry: &GameLogEntry,
+    id: ObjectId,
+    from: Zone,
+    to: Zone,
+    expected_name: Option<&str>,
+) -> bool {
     matches!(
         entry.segments.as_slice(),
         [
-            LogSegment::CardName { object_id, .. },
+            LogSegment::CardName { object_id, name },
             LogSegment::Text(moves),
             LogSegment::Zone(logged_from),
             LogSegment::Text(_),
             LogSegment::Zone(logged_to),
-        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to
+        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to && expected_name.is_none_or(|n| name == n)
     )
 }
 
-fn has_elimination_line(entries: &[GameLogEntry], player: PlayerId) -> bool {
+fn has_loss_line(entries: &[GameLogEntry], player: PlayerId, expected: &str) -> bool {
     entries.iter().any(|entry| {
         matches!(
             entry.segments.as_slice(),
             [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
-                if *player_id == player && text == " is eliminated"
+                if *player_id == player && text == expected
         )
     })
 }
@@ -186,7 +196,8 @@ fn library_departures_into_public_zones_are_logged() {
         milled_entries[0],
         milled,
         Zone::Library,
-        Zone::Graveyard
+        Zone::Graveyard,
+        None
     ));
 
     let mut scenario = GameScenario::new();
@@ -209,7 +220,8 @@ fn library_departures_into_public_zones_are_logged() {
         entry,
         found,
         Zone::Library,
-        Zone::Battlefield
+        Zone::Battlefield,
+        None
     )));
 }
 
@@ -353,7 +365,13 @@ fn face_up_library_exile_stays_named() {
         assert!(!state.objects[&id].face_down);
         let naming = entries_naming(entries, id);
         assert_eq!(naming.len(), 1, "{entries:?}");
-        assert!(is_move_line(naming[0], id, Zone::Library, Zone::Exile));
+        assert!(is_move_line(
+            naming[0],
+            id,
+            Zone::Library,
+            Zone::Exile,
+            None
+        ));
     }
 }
 
@@ -388,7 +406,8 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
         entry,
         graveyard,
         Zone::Graveyard,
-        Zone::Exile
+        Zone::Exile,
+        None
     )));
     for id in [hand, library, face_down] {
         assert!(entries_naming(entries, id).is_empty(), "{entries:?}");
@@ -404,7 +423,7 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
             .collect();
         !(zones.len() == 2 && zones[0] == zones[1])
     }));
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(entries, P2, " loses the game: concession"));
 }
 
 /// CR 800.4a: only the sweep's moves are hidden; the leaver's own face-up exile earlier in the
@@ -433,10 +452,20 @@ fn leavers_same_batch_face_up_exile_is_logged() {
     let entries = &result.log_entries;
     let kept_entries = entries_naming(entries, kept);
     assert_eq!(kept_entries.len(), 1, "{entries:?}");
-    assert!(is_move_line(kept_entries[0], kept, Zone::Hand, Zone::Exile));
+    assert!(is_move_line(
+        kept_entries[0],
+        kept,
+        Zone::Hand,
+        Zone::Exile,
+        None
+    ));
     assert!(entries_naming(entries, drawn).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, deep).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(
+        entries,
+        P2,
+        " loses the game: life total at 0 or less"
+    ));
 }
 
 /// CR 800.4a + CR 800.4j: the sweep stays hidden when the same action carries play into the
@@ -460,7 +489,7 @@ fn turn_crossing_elimination_keeps_hidden_cards_unnamed() {
     let entries = &result.log_entries;
     assert!(entries_naming(entries, hand).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, library).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P0));
+    assert!(has_loss_line(entries, P0, " loses the game: concession"));
 }
 
 /// Pins a known limit: in a turn segment the batch leaves through a turn start, the leaver's own
@@ -497,7 +526,11 @@ fn turn_crossing_elimination_hides_leavers_face_up_exile() {
     assert!(kept_move < eliminated && eliminated < turn_start);
 
     assert!(
-        has_elimination_line(&result.log_entries, P2),
+        has_loss_line(
+            &result.log_entries,
+            P2,
+            " loses the game: life total at 0 or less"
+        ),
         "{:?}",
         result.log_entries
     );
@@ -553,7 +586,7 @@ fn adventure_face() -> BackFaceData {
     }
 }
 
-/// CR 400.7 + CR 715.4: lines about the Adventure spell name the face it had on the stack, not
+/// CR 400.7 + CR 716.4: lines about the Adventure spell name the face it had on the stack, not
 /// the creature it becomes in exile.
 #[test]
 fn adventure_resolution_names_the_adventure_face() {
@@ -596,7 +629,7 @@ fn adventure_resolution_names_the_adventure_face() {
         .and_then(card_name);
     let exile = entries
         .iter()
-        .find(|entry| is_move_line(entry, card, Zone::Stack, Zone::Exile))
+        .find(|entry| is_move_line(entry, card, Zone::Stack, Zone::Exile, None))
         .and_then(card_name);
     assert_eq!(
         damage.as_deref(),
@@ -897,7 +930,7 @@ fn saga_search_exile_look_is_not_gained_by_taking_the_saga() {
     assert_eq!(view_name(state, P0, found), "Probe Found");
 }
 
-/// CR 714.3c + CR 714.2b: the Saga's chapter II, reached through turn flow, turns the card
+/// CR 715.3c + CR 715.2b: the Saga's chapter II, reached through turn flow, turns the card
 /// face up and logs it publicly.
 #[test]
 fn saga_search_exile_face_down_stays_hidden_until_chapter_two() {
@@ -975,7 +1008,7 @@ fn face_up_search_exile_stays_public() {
         assert!(
             entries
                 .iter()
-                .any(|entry| is_move_line(entry, id, Zone::Library, Zone::Exile)),
+                .any(|entry| is_move_line(entry, id, Zone::Library, Zone::Exile, None)),
             "{entries:?}"
         );
     }
@@ -1850,7 +1883,7 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     }
 }
 
-/// CR 406.3a + CR 702.168b + CR 733.1: a card exiled face down by Gonti, Lord of Luxury may be
+/// CR 406.3a + CR 702.168b + CR 734.1: a card exiled face down by Gonti, Lord of Luxury may be
 /// cast face down via `GameAction::PlayFaceDown` by the authorized player, rejects unauthorized
 /// probes identically to a nonexistent object, preserves face-down exile status on failed payment,
 /// and resolves onto the battlefield face down under the caster's control without leaking its
@@ -2310,7 +2343,7 @@ fn strip_json_field(value: &mut Value, field: &str) -> usize {
     }
 }
 
-/// CR 406.3a + CR 702.168b + CR 733.1: Casting a Gonti face-down exiled card with Disguise via
+/// CR 406.3a + CR 702.168b + CR 734.1: Casting a Gonti face-down exiled card with Disguise via
 /// `CastSpell { payment_mode: CastPaymentMode::Manual }` enters `WaitingFor::ManaPayment` with
 /// `restore_face_down_in_origin_zone == Some(true)`. Round-tripping that paused state through
 /// `PersistedGameState` and cancelling preserves face-down exile without leaking identity, legacy
@@ -2796,8 +2829,6 @@ fn face_up_exile_to_hand_stays_public() {
     }
 }
 
-const YEDORA: &str = "Whenever another nontoken creature you control dies, you may return it to the battlefield face down under its owner's control. It's a Forest land. (It has no other types or abilities.)";
-
 /// Acts until the stack is empty and priority returns, picking from `picks` at every card choice;
 /// returns every event.
 fn drive_to_empty_stack(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<GameEvent> {
@@ -2826,33 +2857,453 @@ fn drive_to_empty_stack(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<Game
     panic!("the stack never emptied");
 }
 
-/// CR 400.2: a face-down return from the graveyard, a public zone, is not hidden from opponents.
+/// Passes priority until the current stack empties or a non-Priority prompt appears,
+/// returning the last `ActionResult` produced by passing priority.
+fn pass_until_stack_empty_or_prompt(runner: &mut GameRunner) -> ActionResult {
+    let mut last = None;
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                last = Some(
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("PassPriority must succeed"),
+                );
+            }
+            _ => break,
+        }
+    }
+    last.expect("expected at least one PassPriority while resolving the stack")
+}
+
+/// CR 400.2 + CR 404.2 + CR 708.3: Yedora's face-down return from the public
+/// graveyard publishes a Graveyard → Battlefield log row naming the card on the
+/// accept action's own `ActionResult.log_entries`, while the returned permanent
+/// stays face down.
 #[test]
 fn face_down_return_from_a_public_zone_stays_public() {
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Yedora, Grave Gardener", 5, 5, YEDORA);
-    let bear = scenario.add_creature(P0, "Probe Bear", 2, 2).id();
-    let kill = add_free_instant(
-        &mut scenario,
+    scenario.with_mana_pool(
         P0,
-        "Probe Murder",
-        &[],
-        "Destroy target creature.",
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
     );
+    scenario.add_real_card(P0, "Yedora, Grave Gardener", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
     let mut runner = scenario.build();
-    let _ = runner.cast(kill).target_objects(&[bear]).commit();
-    let events = drive_to_empty_stack(&mut runner, &[]);
-    let state = runner.state();
-    assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
-    assert!(state.objects[&bear].face_down);
-    assert_eq!(
-        viewer_named_moves(&events, state, P1, bear, "Probe Bear"),
-        vec![
-            (Zone::Battlefield, Zone::Graveyard),
-            (Zone::Graveyard, Zone::Battlefield)
-        ]
+
+    let _ = runner.cast(murder).target_objects(&[bear]).commit();
+    // Pass priority to resolve Murder (killing Grizzly Bears) and then begin
+    // resolving Yedora's triggered ability up to its mandatory optional prompt.
+    let mut saw_dies_line = false;
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected Priority while resolving Murder/Yedora, got {:?}",
+            runner.state().waiting_for
+        );
+        let step = runner
+            .act(GameAction::PassPriority)
+            .expect("PassPriority should advance Murder and Yedora's trigger");
+        if step.log_entries.iter().any(|entry| {
+            is_move_line(
+                entry,
+                bear,
+                Zone::Battlefield,
+                Zone::Graveyard,
+                Some("Grizzly Bears"),
+            )
+        }) {
+            saw_dies_line = true;
+        }
+    }
+    assert!(
+        saw_dies_line,
+        "Murder resolution must publish a dies log row naming Grizzly Bears"
     );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "Yedora's trigger must prompt P0 unconditionally, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Graveyard,
+        "Grizzly Bears must be in the graveyard before accepting Yedora's return"
+    );
+
+    // Accept Yedora's optional return and inspect the accept action's own
+    // published `log_entries` and opponent-filtered events.
+    let accepted = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting Yedora's optional return must succeed");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after accepting Yedora, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
+    assert!(
+        state.objects[&bear].face_down,
+        "returned Grizzly Bears must be face down"
+    );
+    assert!(
+        accepted.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            bear,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            Some("Grizzly Bears")
+        )),
+        "accepting Yedora must publish a Graveyard -> Battlefield row naming Grizzly Bears: {:?}",
+        accepted.log_entries
+    );
+    assert_eq!(
+        viewer_named_moves(&accepted.events, state, P1, bear, "Grizzly Bears"),
+        vec![(Zone::Graveyard, Zone::Battlefield)],
+        "opponent event channel must retain the public Graveyard -> Battlefield move"
+    );
+}
+
+/// Whether any published log row names `id` as `name`.
+fn log_names(entries: &[GameLogEntry], id: ObjectId, name: &str) -> bool {
+    entries.iter().any(|entry| {
+        entry.segments.iter().any(|segment| {
+            matches!(
+                segment,
+                LogSegment::CardName { object_id, name: logged } if *object_id == id && logged == name
+            )
+        })
+    })
+}
+
+/// The departure face the `from -> to` move of `id` recorded in `events`.
+fn departure_face(events: &[GameEvent], id: ObjectId, from: Zone, to: Zone) -> Option<FaceState> {
+    events.iter().find_map(|event| match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(moved_from),
+            to: moved_to,
+            record,
+        } if *object_id == id && *moved_from == from && *moved_to == to => {
+            record.departed_face_down
+        }
+        _ => None,
+    })
+}
+
+/// CR 406.3 + CR 701.24a: a card that went through a shuffled face-down pile onto
+/// the battlefield face down left exile face down, and the log of that action has no
+/// row naming it as that permanent. A face-up departure into the pile
+/// (`public_origin`, CR 400.2) keeps its row, with the name cleared; a hidden one
+/// (a library card) has no row at all.
+fn assert_pile_move_concealment(
+    result: &ActionResult,
+    state: &GameState,
+    id: ObjectId,
+    name: &str,
+    public_origin: Option<Zone>,
+) {
+    let entries = &result.log_entries;
+    assert_eq!(
+        state.objects[&id].zone,
+        Zone::Battlefield,
+        "reach guard: {name}"
+    );
+    assert!(
+        state.objects[&id].face_down,
+        "reach guard: {name} returned face down"
+    );
+    assert_eq!(
+        departure_face(&result.events, id, Zone::Exile, Zone::Battlefield),
+        Some(FaceState::FaceDown),
+        "{name} must have been exiled face down in the pile"
+    );
+    if let Some(origin) = public_origin {
+        assert!(
+            entries
+                .iter()
+                .any(|entry| is_move_line(entry, id, origin, Zone::Exile, Some(""))),
+            "{name}'s public departure into the pile keeps an unnamed row: {entries:?}"
+        );
+    }
+    assert!(
+        !log_names(entries, id, name),
+        "no row of this action's log may name {name}: {entries:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| is_move_line(entry, id, Zone::Exile, Zone::Battlefield, None)),
+        "the face-down pile's Exile -> Battlefield move stays out of the log: {entries:?}"
+    );
+    assert!(
+        !viewer_named_moves(&result.events, state, P1, id, name)
+            .contains(&(Zone::Exile, Zone::Battlefield)),
+        "the opponent's events must not name {name} leaving the pile"
+    );
+}
+
+/// CR 400.2 + CR 406.3 + CR 701.40a: discriminating pair for
+/// `face_down_return_from_a_public_zone_stays_public` — Ghastly Conscription exiles
+/// the creature cards face down, shuffles that pile, and manifests them, so the
+/// log of that action omits both manifest return rows and names neither card.
+#[test]
+fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let runeclaw = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Graveyard, db);
+    let spell = scenario.add_real_card(P0, "Ghastly Conscription", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let _ = runner.cast(spell).target_player(P1).commit();
+    let resolved = pass_until_stack_empty_or_prompt(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Ghastly Conscription, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    for (id, name) in [(bears, "Grizzly Bears"), (runeclaw, "Runeclaw Bear")] {
+        assert_pile_move_concealment(&resolved, state, id, name, Some(Zone::Graveyard));
+    }
+}
+
+/// CR 406.3 + CR 701.24a + CR 701.58a: Expose the Culprit mode 2 exiles the chosen
+/// face-up creatures with disguise in a face-down pile, shuffles that pile, and
+/// cloaks them — the selection action's published log cannot tie either printed
+/// card to its cloaked permanent.
+#[test]
+fn expose_the_culprit_cloak_from_face_down_pile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let dog_walker = scenario.add_real_card(P0, "Dog Walker", Zone::Battlefield, db);
+    let granite_witness = scenario.add_real_card(P0, "Granite Witness", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Expose the Culprit", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let _ = runner.cast(spell).modes(&[1]).commit();
+    let _ = pass_until_stack_empty_or_prompt(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseObjectsSelection { player, .. } if player == P0
+        ),
+        "Expose the Culprit mode 2 must prompt P0, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let selected = runner
+        .act(GameAction::SelectTargets {
+            targets: vec![
+                TargetRef::Object(dog_walker),
+                TargetRef::Object(granite_witness),
+            ],
+        })
+        .expect("selecting Dog Walker and Granite Witness must succeed");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Expose the Culprit, got stack={} waiting={:?}",
+        state.stack.len(),
+        state.waiting_for
+    );
+    for (id, name) in [
+        (dog_walker, "Dog Walker"),
+        (granite_witness, "Granite Witness"),
+    ] {
+        assert_pile_move_concealment(&selected, state, id, name, Some(Zone::Battlefield));
+    }
+}
+
+/// CR 406.3 + CR 701.24a + CR 701.40a: Jeskai Infiltrator's compound "exile it and
+/// the top card of your library in a face-down pile, shuffle that pile, then
+/// manifest those cards" exiles both cards face down. The trigger-resolution log
+/// omits both manifest return rows and never names the library card.
+#[test]
+fn jeskai_infiltrator_manifest_from_face_down_pile_stays_hidden_in_log() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let infiltrator = scenario.add_real_card(P0, "Jeskai Infiltrator", Zone::Battlefield, db);
+    let top_card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "expected DeclareAttackers, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(infiltrator, engine::game::combat::AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("Jeskai Infiltrator attacks P1");
+    // Pass through blocks and combat damage until the combat-damage trigger has
+    // resolved and both pile members are on the battlefield.
+    let mut trigger_resolved = None;
+    for _ in 0..16 {
+        let step = match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                })
+                .expect("P1 declares no blockers"),
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("PassPriority advances combat"),
+            other => panic!("unexpected waiting state during Jeskai Infiltrator combat: {other:?}"),
+        };
+        if runner.state().objects[&top_card].zone == Zone::Battlefield {
+            trigger_resolved = Some(step);
+            break;
+        }
+    }
+    let resolved =
+        trigger_resolved.expect("Jeskai Infiltrator's combat-damage trigger must resolve");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected empty stack and Priority after Jeskai Infiltrator's trigger"
+    );
+    assert_pile_move_concealment(
+        &resolved,
+        state,
+        infiltrator,
+        "Jeskai Infiltrator",
+        Some(Zone::Battlefield),
+    );
+    // CR 401.2: the library card never showed its face, so it has no row at all.
+    assert_pile_move_concealment(&resolved, state, top_card, "Grizzly Bears", None);
+    assert!(
+        !resolved.log_entries.iter().any(|entry| is_move_line(
+            entry,
+            top_card,
+            Zone::Library,
+            Zone::Exile,
+            None
+        )),
+        "the face-down Library -> Exile move stays out of the log: {:?}",
+        resolved.log_entries
+    );
+    assert!(
+        !viewer_named_moves(&resolved.events, state, P1, top_card, "Grizzly Bears")
+            .contains(&(Zone::Library, Zone::Exile)),
+        "the opponent's events must not name the library card exiled face down"
+    );
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.3: the Exile-origin counterpart — Shorecrasher
+/// Elemental exiles itself FACE UP and returns face down, so each published Exile →
+/// Battlefield row and the opponent's events name it. A second activation after it
+/// was turned face up is public too: the departure is the face it had as it left,
+/// not anything left over from the earlier face-down return.
+#[test]
+fn shorecrasher_elemental_face_up_exile_return_stays_named_in_log() {
+    const NAME: &str = "Shorecrasher Elemental";
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // {U} per activation, plus megamorph {4}{U} to turn it face up between them.
+    scenario.with_mana_pool(
+        P0,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let elemental = scenario.add_real_card(P0, NAME, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    for activation in 1..=2 {
+        if activation == 2 {
+            runner
+                .act(GameAction::TurnFaceUp {
+                    object_id: elemental,
+                    x: Some(0),
+                })
+                .expect("turn Shorecrasher Elemental face up for its megamorph cost");
+            assert!(
+                !runner.state().objects[&elemental].face_down,
+                "reach guard: Shorecrasher Elemental is face up before the second activation"
+            );
+        }
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: elemental,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::default(),
+            })
+            .expect("activating Shorecrasher Elemental must succeed");
+        let resolved = pass_until_stack_empty_or_prompt(&mut runner);
+        let state = runner.state();
+        assert!(
+            state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "activation {activation}: expected empty stack and Priority"
+        );
+        assert_eq!(state.objects[&elemental].zone, Zone::Battlefield);
+        assert!(
+            state.objects[&elemental].face_down,
+            "activation {activation}: Shorecrasher Elemental returned face down"
+        );
+        assert_eq!(
+            departure_face(&resolved.events, elemental, Zone::Exile, Zone::Battlefield),
+            Some(FaceState::FaceUp),
+            "activation {activation}: it left a face-up exile"
+        );
+        let entries = &resolved.log_entries;
+        for (from, to) in [
+            (Zone::Battlefield, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| is_move_line(entry, elemental, from, to, Some(NAME))),
+                "activation {activation}: {from:?} -> {to:?} must be named: {entries:?}"
+            );
+        }
+        assert!(
+            viewer_named_moves(&resolved.events, state, P1, elemental, NAME)
+                .contains(&(Zone::Exile, Zone::Battlefield)),
+            "activation {activation}: the opponent's events keep the public face-up return"
+        );
+    }
 }
 
 /// Casts `spell` from P0's hand at P1 and drives it to completion, picking `found` first.
@@ -3164,4 +3615,1182 @@ fn face_down_search_exiles_come_only_from_the_library() {
         }
     }
     assert!(face_down_exiles > 0);
+}
+
+/// CR 810.8a: P0 is the player whose draw fails (CR 704.5b), but the team loses
+/// as one. Its teammate still has cards, so a row must not say that P1 tried to
+/// draw from an empty library.
+#[test]
+fn a_shared_life_loss_is_reported_for_the_team() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P1, P2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Card 1", "Card 2", "Card 3"]);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Sign in Blood",
+            false,
+            "Target player draws two cards and loses 2 life.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut state = scenario.build().state().clone();
+    state.active_player = P2;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+    let mut runner = GameRunner::from_state(state);
+
+    assert!(!runner.state().players[1].library.is_empty());
+    runner.cast(spell).target_player(P0).commit();
+    let mut losses = Vec::new();
+    for _ in 0..4 {
+        if runner.state().players[1].is_eliminated {
+            break;
+        }
+        let result = runner.act(GameAction::PassPriority).expect("pass priority");
+        losses.extend(
+            result
+                .log_entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.segments.iter().any(|segment| {
+                        matches!(segment, LogSegment::Text(text) if text.contains("loses the game") || text.contains("is eliminated"))
+                    })
+                })
+                .map(|entry| entry.segments),
+        );
+    }
+
+    // One loss, one row: not one per teammate.
+    assert_eq!(
+        losses,
+        [vec![
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(
+                "'s team loses the game: attempted to draw from an empty library".into(),
+            ),
+        ]]
+    );
+}
+
+/// Passes once under a standing Auto-pass for both seats, so that one action settles the stack.
+fn settle_in_one_action(runner: &mut GameRunner) -> ActionResult {
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
+    }
+    runner.act(GameAction::PassPriority).expect("pass priority")
+}
+
+fn failure_rows(result: &ActionResult) -> Vec<Vec<LogSegment>> {
+    result
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            entry.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve"))
+            })
+        })
+        .map(|entry| entry.segments.clone())
+        .collect()
+}
+
+/// CR 608.2b + CR 716.3b: Stomp is the spell that doesn't resolve, even if the card has become
+/// Bonecrusher Giant in the graveyard and Planar Void exiles it within the same action.
+#[test]
+fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Planar Void", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let calm = scenario.add_real_card(P1, "Blossoming Calm", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::White)]);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&giant].card_id;
+    let mut result = runner
+        .act(GameAction::CastSpell {
+            object_id: giant,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the card");
+    if matches!(result.waiting_for, WaitingFor::CastOffer { .. }) {
+        result = runner
+            .act(GameAction::ChooseAdventureFace { creature: false })
+            .expect("choose Stomp");
+    }
+    assert!(
+        matches!(result.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(calm).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+
+    // The one pass also takes the windows over Planar Void's trigger.
+    let last = settle_in_one_action(&mut runner);
+    let position = |wanted: &dyn Fn(&GameEvent) -> bool| last.events.iter().position(wanted);
+    let failed = position(&|event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == giant && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let exiled = position(&|event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. }
+            if *object_id == giant)
+    });
+    assert!(
+        failed.is_some() && failed < exiled,
+        "one action holds the failed spell, then the exile: {failed:?} {exiled:?}"
+    );
+    assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+const KRENKO: &str = "Krenko, Mob Boss";
+/// The name Witness Protection gives the creature it enchants.
+const BUSINESSPERSON: &str = "Legitimate Businessperson";
+
+/// A game in P0's precombat main phase with these real cards and basic lands. Returns the
+/// battlefield cards and the hand cards in the order given.
+fn token_game(
+    battlefield: &[(PlayerId, &str)],
+    hand: &[(PlayerId, &str)],
+    lands: &[(PlayerId, ManaColor, usize)],
+) -> (GameRunner, Vec<ObjectId>, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fill_libraries(&mut scenario, &[P0, P1]);
+    for &(player, color, count) in lands {
+        for _ in 0..count {
+            scenario.add_basic_land(player, color);
+        }
+    }
+    let mut place = |cards: &[(PlayerId, &str)], zone| -> Vec<ObjectId> {
+        cards
+            .iter()
+            .map(|&(player, name)| scenario.add_real_card(player, name, zone, db))
+            .collect()
+    };
+    let battlefield = place(battlefield, Zone::Battlefield);
+    let hand = place(hand, Zone::Hand);
+    (scenario.build(), battlefield, hand)
+}
+
+/// Passes through the opponent's turn to P0's next precombat main phase, where the tokens P0 has
+/// now can attack (CR 302.6).
+fn pass_to_own_next_main(runner: &mut GameRunner) {
+    let start = runner.state().turn_number;
+    for _ in 0..600 {
+        let state = runner.state();
+        if state.turn_number >= start + 2
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            return;
+        }
+        let action = match state.waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("the turn cycle advances");
+    }
+    panic!("did not reach P0's next main phase");
+}
+
+/// Passes priority until `done`, keeping trigger order, and returns the rows of those passes.
+fn pass_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) -> Vec<GameLogEntry> {
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        drain_order_triggers_with_identity(runner.state_mut());
+        if done(runner.state()) {
+            return rows;
+        }
+        rows.extend(runner.act(GameAction::PassPriority).unwrap().log_entries);
+    }
+    panic!("the wait did not end: {:?}", runner.state().waiting_for);
+}
+
+fn created_tokens(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Krenko's ability with no other Goblin on P0's side: one token.
+fn make_goblin(runner: &mut GameRunner, krenko: ObjectId) -> ObjectId {
+    let outcome = runner.activate(krenko, 0).resolve();
+    let [token] = created_tokens(outcome.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    token
+}
+
+/// Casts `spell`, resolves it and returns the rows of the whole play.
+fn cast_rows(runner: &mut GameRunner, spell: ObjectId, targets: &[ObjectId]) -> Vec<GameLogEntry> {
+    let before = runner.state().clone();
+    let outcome = runner.cast(spell).target_objects(targets).resolve();
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+}
+
+/// Declares `attackers` against P1 this turn and returns the declaration's rows.
+fn attack_rows(runner: &mut GameRunner, attackers: &[ObjectId]) -> Vec<GameLogEntry> {
+    runner.advance_to_phase(Phase::DeclareAttackers);
+    let attacks: Vec<_> = attackers
+        .iter()
+        .map(|&attacker| (attacker, AttackTarget::Player(P1)))
+        .collect();
+    runner.declare_attackers(&attacks).unwrap().log_entries
+}
+
+/// Finishes the declared combat without blocks and returns its rows.
+fn combat_damage_rows(runner: &mut GameRunner) -> Vec<GameLogEntry> {
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        let state = runner.state();
+        if matches!(state.phase, Phase::EndCombat | Phase::PostCombatMain) {
+            return rows;
+        }
+        // CR 509.1: P1 declares blockers even with no creature to block with.
+        let action = if matches!(state.waiting_for, WaitingFor::DeclareBlockers { .. }) {
+            GameAction::DeclareBlockers {
+                assignments: vec![],
+            }
+        } else {
+            GameAction::PassPriority
+        };
+        rows.extend(runner.act(action).unwrap().log_entries);
+    }
+    panic!("combat did not end: {:?}", runner.state().waiting_for);
+}
+
+fn first_card(entry: &GameLogEntry) -> Option<(&str, ObjectId)> {
+    entry.segments.iter().find_map(|segment| match segment {
+        LogSegment::CardName { name, object_id } => Some((name.as_str(), *object_id)),
+        _ => None,
+    })
+}
+
+/// The rows that name `id` before any other card.
+fn rows_led_by(entries: &[GameLogEntry], id: ObjectId) -> Vec<&GameLogEntry> {
+    entries
+        .iter()
+        .filter(|entry| first_card(entry).is_some_and(|(_, lead)| lead == id))
+        .collect()
+}
+
+/// The first row led by `id` whose text contains `phrase`.
+fn row_led_by<'a>(entries: &'a [GameLogEntry], id: ObjectId, phrase: &str) -> &'a GameLogEntry {
+    rows_led_by(entries, id)
+        .into_iter()
+        .find(|entry| {
+            entry
+                .segments
+                .iter()
+                .any(|segment| matches!(segment, LogSegment::Text(text) if text.contains(phrase)))
+        })
+        .unwrap_or_else(|| panic!("no row led by {id:?} with {phrase:?}: {entries:?}"))
+}
+
+fn token_image(state: &GameState, id: ObjectId) -> Option<TokenImageRef> {
+    state.objects[&id].token_image_ref.clone()
+}
+
+/// What this turn's record of `id` leaving the battlefield says about it.
+fn departed_context(state: &GameState, id: ObjectId) -> &TriggerSourceContext {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .find(|record| record.object_id == id && record.from_zone == Some(Zone::Battlefield))
+        .and_then(|record| record.trigger_source_context())
+        .expect("the departure is on record")
+}
+
+fn assert_hides_its_picture(state: &GameState, token: ObjectId) {
+    let object = &state.objects[&token];
+    assert!(object.face_down);
+    assert_eq!(object.display_source, DisplaySource::Token);
+    assert!(object.token_image_ref.is_some());
+}
+
+/// A Goblin token's rows show the picture the board shows; Krenko's own rows show none.
+#[test]
+fn token_rows_carry_the_board_picture() {
+    let (mut runner, board, _) = token_game(&[(P0, KRENKO)], &[], &[]);
+    let krenko = board[0];
+    let before = runner.state().clone();
+    let made = runner.activate(krenko, 0).resolve();
+    let rows = resolve_log_entries(made.events(), &before, made.state());
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    assert_eq!(
+        row_led_by(&rows, token, " token is created").token_image_ref,
+        picture
+    );
+    let krenko_rows = rows_led_by(&rows, krenko);
+    assert!(!krenko_rows.is_empty());
+    assert!(krenko_rows.iter().all(|row| row.token_image_ref.is_none()));
+
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_eq!(
+        row_led_by(&rows, token, " attacks ").token_image_ref,
+        picture
+    );
+    let rows = combat_damage_rows(&mut runner);
+    assert_eq!(
+        row_led_by(&rows, token, " combat damage to ").token_image_ref,
+        picture
+    );
+}
+
+/// Krenko's 1/1 dies to Elesh Norn's -2/-2 and ceases to exist (CR 704.5d) in the action that
+/// makes it, so its rows read the picture from its departure.
+#[test]
+fn a_token_made_and_dead_in_one_action_keeps_its_picture() {
+    let (mut runner, board, _) = token_game(
+        &[(P0, KRENKO), (P1, "Elesh Norn, Grand Cenobite")],
+        &[],
+        &[],
+    );
+    let before = runner.state().clone();
+    let made = runner.activate(board[0], 0).resolve();
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    assert!(!made.state().objects.contains_key(&token));
+    let picture = departed_context(made.state(), token)
+        .lki
+        .token_image_ref
+        .clone();
+    assert!(picture.is_some());
+
+    let created_and_died = |after: &GameState| {
+        let rows = resolve_log_entries(made.events(), &before, after);
+        let died = rows
+            .iter()
+            .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Graveyard, None))
+            .expect("the death row");
+        (
+            row_led_by(&rows, token, " token is created")
+                .token_image_ref
+                .clone(),
+            died.token_image_ref.clone(),
+        )
+    };
+    assert_eq!(
+        created_and_died(made.state()),
+        (picture.clone(), picture.clone())
+    );
+
+    // A turn that starts later in the batch clears both. The death row then has no name to show a
+    // picture beside.
+    let mut next_turn = made.state().clone();
+    next_turn.zone_changes_this_turn.clear();
+    next_turn.lki_cache.clear();
+    assert_eq!(created_and_died(&next_turn), (picture, None));
+}
+
+/// CR 708.2: Cyber Conversion turns a token face down. The object keeps its picture, but no row
+/// about it shows that picture.
+#[test]
+fn a_face_down_token_gives_nothing_away() {
+    let game = || {
+        let (mut runner, board, hand) = token_game(
+            &[(P0, KRENKO)],
+            &[(P0, "Cyber Conversion"), (P1, "Lightning Bolt")],
+            &[(P0, ManaColor::Blue, 2), (P1, ManaColor::Red, 1)],
+        );
+        let token = make_goblin(&mut runner, board[0]);
+        let rows = cast_rows(&mut runner, hand[0], &[token]);
+        assert_hides_its_picture(runner.state(), token);
+        let turned = row_led_by(&rows, token, " is turned face down");
+        assert_eq!(turned.token_image_ref, None);
+        (runner, token, hand[1])
+    };
+
+    let (mut runner, token, _) = game();
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_hides_its_picture(runner.state(), token);
+    let attack = row_led_by(&rows, token, " attacks ");
+    assert_eq!(first_card(attack), Some(("", token)));
+    assert_eq!(attack.token_image_ref, None);
+
+    let (mut runner, token, bolt) = game();
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, bolt, &[token]);
+    assert!(departed_context(runner.state(), token)
+        .lki
+        .token_image_ref
+        .is_some());
+    let about_token = rows_led_by(&rows, token);
+    assert!(about_token.iter().any(|row| is_move_line(
+        row,
+        token,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        None
+    )));
+    assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
+}
+
+/// CR 708.2 + CR 612.8: Witness Protection names a face-down token; its rows show that name and
+/// still no picture, both while it lives and as it dies.
+#[test]
+fn a_named_face_down_token_gives_no_picture() {
+    let game = || {
+        let (mut runner, board, hand) = token_game(
+            &[(P0, KRENKO)],
+            &[
+                (P0, "Cyber Conversion"),
+                (P0, "Witness Protection"),
+                (P1, "Lightning Bolt"),
+            ],
+            &[(P0, ManaColor::Blue, 3), (P1, ManaColor::Red, 1)],
+        );
+        let token = make_goblin(&mut runner, board[0]);
+        runner.cast(hand[0]).target_object(token).resolve();
+        runner.cast(hand[1]).target_object(token).resolve();
+        assert_hides_its_picture(runner.state(), token);
+        assert_eq!(runner.state().objects[&token].name, BUSINESSPERSON);
+        (runner, token, hand[2])
+    };
+
+    let (mut runner, token, _) = game();
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_hides_its_picture(runner.state(), token);
+    let attack = row_led_by(&rows, token, " attacks ");
+    assert_eq!(first_card(attack), Some((BUSINESSPERSON, token)));
+    assert_eq!(attack.token_image_ref, None);
+
+    let (mut runner, token, bolt) = game();
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, bolt, &[token]);
+    assert!(departed_context(runner.state(), token)
+        .lki
+        .token_image_ref
+        .is_some());
+    let about_token = rows_led_by(&rows, token);
+    assert!(about_token.iter().any(|row| is_move_line(
+        row,
+        token,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        Some(BUSINESSPERSON)
+    )));
+    assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
+}
+
+/// Exiles P0's Goblin `token` with Path to Exile, stops at the "may search" choice and returns the
+/// token's move row. State-based actions wait for that choice (CR 704.3), so the token is still in
+/// `objects`, face up, with its picture and its own name.
+fn exile_row_while_path_waits(
+    runner: &mut GameRunner,
+    path: ObjectId,
+    token: ObjectId,
+) -> GameLogEntry {
+    let before = runner.state().clone();
+    let outcome = runner
+        .cast(path)
+        .target_object(token)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
+        ),
+        "expected the search choice, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let waiting = &outcome.state().objects[&token];
+    assert_eq!(waiting.zone, Zone::Exile);
+    assert!(!waiting.face_down);
+    assert_eq!(waiting.display_source, DisplaySource::Token);
+    assert!(waiting.token_image_ref.is_some());
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+        .into_iter()
+        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Exile, Some("Goblin")))
+        .expect("the exile row names the Goblin")
+}
+
+/// CR 708.9: a face-down token is revealed as it is exiled, but it left face down, so its exile
+/// row carries no picture.
+#[test]
+fn a_face_down_token_exiled_before_a_choice_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Cyber Conversion"), (P0, "Path to Exile")],
+        &[(P0, ManaColor::Blue, 2), (P0, ManaColor::White, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    let row = exile_row_while_path_waits(&mut runner, hand[1], token);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.lki.token_image_ref.is_some());
+    assert_eq!(row.token_image_ref, None);
+}
+
+/// A token that left face up keeps its picture in its exile row while it waits to cease to exist.
+#[test]
+fn a_face_up_token_exiled_before_a_choice_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Path to Exile")],
+        &[(P0, ManaColor::White, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+
+    let row = exile_row_while_path_waits(&mut runner, hand[0], token);
+    assert_eq!(row.token_image_ref, picture);
+}
+
+/// Returns P0's Goblin `token` to P0's hand with Recoil, stops at the discard choice and returns
+/// the token's move row. `cards_in_hand` are the two cards P0 holds besides Recoil: a token isn't a
+/// card (CR 111.6), so it takes two cards to give P0 a choice (CR 701.9b). State-based actions wait
+/// for that choice (CR 704.3), so the token is still in `objects`, face up in the hand.
+fn hand_row_while_recoil_waits(
+    runner: &mut GameRunner,
+    recoil: ObjectId,
+    token: ObjectId,
+    cards_in_hand: [ObjectId; 2],
+) -> GameLogEntry {
+    let before = runner.state().clone();
+    let outcome = runner.cast(recoil).target_object(token).resolve();
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::DiscardChoice { player, cards, .. }
+                if *player == P0 && cards_in_hand.iter().all(|card| cards.contains(card))
+        ),
+        "expected the discard choice, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let waiting = &outcome.state().objects[&token];
+    assert_eq!(waiting.zone, Zone::Hand);
+    assert!(!waiting.face_down);
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+        .into_iter()
+        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Hand, Some("Goblin")))
+        .expect("the move row names the Goblin")
+}
+
+/// CR 400.2: the hand is hidden, but the token left the battlefield in public, so its move row
+/// keeps its picture.
+#[test]
+fn a_face_up_token_returned_to_hand_before_a_choice_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Recoil"),
+            (P0, "Grizzly Bears"),
+            (P0, "Lightning Bolt"),
+        ],
+        &[(P0, ManaColor::Blue, 2), (P0, ManaColor::Black, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+
+    let row = hand_row_while_recoil_waits(&mut runner, hand[0], token, [hand[1], hand[2]]);
+    assert_eq!(row.token_image_ref, picture);
+}
+
+/// CR 708.9: a face-down token is revealed as it returns to hand, but it left face down, so its
+/// move row carries no picture.
+#[test]
+fn a_face_down_token_returned_to_hand_before_a_choice_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Cyber Conversion"),
+            (P0, "Recoil"),
+            (P0, "Grizzly Bears"),
+            (P0, "Lightning Bolt"),
+        ],
+        &[(P0, ManaColor::Blue, 4), (P0, ManaColor::Black, 1)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    let row = hand_row_while_recoil_waits(&mut runner, hand[1], token, [hand[2], hand[3]]);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.lki.token_image_ref.is_some());
+    assert_eq!(row.token_image_ref, None);
+}
+
+/// CR 708.2 + CR 707.2: Mirrorweave on a face-down Goblin makes a Soldier token a nameless copy
+/// that is still face up. Its attack row has no name and no picture.
+#[test]
+fn a_face_up_copy_of_a_face_down_token_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Raise the Alarm"),
+            (P0, "Cyber Conversion"),
+            (P0, "Mirrorweave"),
+        ],
+        &[(P0, ManaColor::Blue, 4), (P0, ManaColor::White, 2)],
+    );
+    let goblin = make_goblin(&mut runner, board[0]);
+    let raised = runner.cast(hand[0]).resolve();
+    let soldier = created_tokens(raised.events())[0];
+    let goblin_picture = token_image(runner.state(), goblin);
+    assert!(goblin_picture.is_some());
+    assert_ne!(token_image(runner.state(), soldier), goblin_picture);
+
+    pass_to_own_next_main(&mut runner);
+    runner.cast(hand[1]).target_object(goblin).resolve();
+    runner.cast(hand[2]).target_object(goblin).resolve();
+    let rows = attack_rows(&mut runner, &[soldier]);
+
+    assert_hides_its_picture(runner.state(), goblin);
+    assert_eq!(token_image(runner.state(), goblin), goblin_picture);
+    let copy = &runner.state().objects[&soldier];
+    assert!(copy.is_token && !copy.face_down);
+    assert_eq!(copy.display_source, DisplaySource::Token);
+    assert_eq!(copy.name, "");
+    // Known defect: a copy of a face-down token takes that token's exact picture. When that is
+    // fixed, this assertion becomes `None`; the row stays without a picture, and
+    // `a_nameless_face_up_token_gives_no_picture` keeps proving the no-name rule.
+    assert_eq!(copy.token_image_ref, goblin_picture);
+
+    let attack = row_led_by(&rows, soldier, " attacks ");
+    assert_eq!(first_card(attack), Some(("", soldier)));
+    assert_eq!(attack.token_image_ref, None);
+}
+
+/// CR 708.8: Break Open turns the token face up, and its row names it, so the picture is public
+/// again.
+#[test]
+fn a_token_turned_face_up_shows_its_picture_again() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Cyber Conversion"), (P1, "Break Open")],
+        &[(P0, ManaColor::Blue, 2), (P1, ManaColor::Red, 2)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, hand[1], &[token]);
+    let turned = row_led_by(&rows, token, " is turned face up");
+    assert_eq!(first_card(turned), Some(("Goblin", token)));
+    assert_eq!(turned.token_image_ref, picture);
+}
+
+/// CR 708.8: Break Open, Cyber Conversion and Break Open turn a face-down token up, down and up
+/// again in one action. All three rows take the name it ends with, but the middle one is about a
+/// face-down token and carries no picture.
+#[test]
+fn a_token_turned_face_down_and_up_in_one_action_hides_its_picture_between() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Cyber Conversion"),
+            (P1, "Break Open"),
+            (P1, "Cyber Conversion"),
+            (P1, "Break Open"),
+        ],
+        // Spare Islands: Break Open's generic mana may take one.
+        &[
+            (P0, ManaColor::Blue, 2),
+            (P1, ManaColor::Red, 4),
+            (P1, ManaColor::Blue, 4),
+        ],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    pass_priority_to(&mut runner, P1);
+    for &spell in &hand[1..] {
+        runner.cast(spell).target_object(token).commit();
+    }
+    assert_eq!(runner.state().stack.len(), 3);
+    // A standing Auto-pass, so that the one pass below resolves all three spells.
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
+    }
+    let result = runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(!runner.state().objects[&token].face_down);
+    assert_eq!(token_image(runner.state(), token), picture);
+
+    let turnings: Vec<_> = rows_led_by(&result.log_entries, token)
+        .into_iter()
+        .filter_map(|row| match row.segments.as_slice() {
+            [LogSegment::CardName { name, .. }, LogSegment::Text(turned)]
+                if turned.starts_with(" is turned face ") =>
+            {
+                Some((name.as_str(), turned.as_str(), row.token_image_ref.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        turnings,
+        [
+            ("Goblin", " is turned face up", picture.clone()),
+            ("Goblin", " is turned face down", None),
+            ("Goblin", " is turned face up", picture),
+        ]
+    );
+}
+
+/// CR 614.6 + CR 704.5d: under Hallowed Moonlight Krenko's Goblin is created in exile and ceases to
+/// exist without ever having been on the battlefield. Its creation row still shows its picture.
+#[test]
+fn a_token_created_in_exile_keeps_its_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Hallowed Moonlight")],
+        &[(P0, ManaColor::White, 2)],
+    );
+    runner.cast(hand[0]).resolve();
+    let before = runner.state().clone();
+    let made = runner.activate(board[0], 0).resolve();
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    assert!(!made.state().objects.contains_key(&token));
+    let moves: Vec<_> = made
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from,
+                to,
+                record,
+            } if *object_id == token => Some((*from, *to, record)),
+            _ => None,
+        })
+        .collect();
+    let [(None, Zone::Exile, birth)] = moves[..] else {
+        panic!("the Goblin's only move is its creation in exile: {moves:?}");
+    };
+    let picture = birth
+        .trigger_source_context()
+        .and_then(|context| context.lki.token_image_ref.clone());
+    assert!(picture.is_some());
+
+    let rows = resolve_log_entries(made.events(), &before, made.state());
+    let created = row_led_by(&rows, token, " token is created");
+    assert_eq!(first_card(created), Some(("Goblin", token)));
+    assert_eq!(created.token_image_ref, picture);
+}
+
+/// Krenko's Goblin and Goblin Spymaster's Goblin share a name but not a picture: each damage row
+/// shows the picture of the token that deals the damage.
+#[test]
+fn tokens_with_the_same_name_keep_their_own_pictures() {
+    let (mut runner, board, _) = token_game(&[(P0, KRENKO), (P1, "Goblin Spymaster")], &[], &[]);
+    let krenko = board[0];
+    let plain = make_goblin(&mut runner, krenko);
+    // Goblin Spymaster gives P0 a Goblin in P0's end step.
+    pass_to_own_next_main(&mut runner);
+    let state = runner.state();
+    let others: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            object.is_token && object.controller == P0 && *id != plain
+        })
+        .collect();
+    let [forced] = others[..] else {
+        panic!("Goblin Spymaster makes one token: {others:?}");
+    };
+    let pictures = [plain, forced].map(|token| token_image(state, token));
+    assert!(pictures.iter().all(Option::is_some));
+    assert_ne!(pictures[0], pictures[1]);
+
+    // CR 508.1d: the second Goblin makes each of P0's creatures attack if able.
+    attack_rows(&mut runner, &[krenko, plain, forced]);
+    let rows = combat_damage_rows(&mut runner);
+    for (token, picture) in [plain, forced].into_iter().zip(pictures) {
+        let damage = row_led_by(&rows, token, " combat damage to ");
+        assert_eq!(first_card(damage), Some(("Goblin", token)));
+        assert_eq!(damage.token_image_ref, picture);
+    }
+}
+
+/// CR 707.2: a token that Mirrorweave makes a copy of Grizzly Bears looks like the card, so its
+/// rows carry no token picture.
+#[test]
+fn a_token_that_copies_a_card_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO), (P0, "Grizzly Bears")],
+        &[(P0, "Mirrorweave")],
+        &[(P0, ManaColor::Blue, 4)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    pass_to_own_next_main(&mut runner);
+    assert!(token_image(runner.state(), token).is_some());
+    runner.cast(hand[0]).target_object(board[1]).resolve();
+
+    let attack = attack_rows(&mut runner, &[token]);
+    let damage = combat_damage_rows(&mut runner);
+    for row in [
+        row_led_by(&attack, token, " attacks "),
+        row_led_by(&damage, token, " combat damage to "),
+    ] {
+        assert_eq!(first_card(row), Some(("Grizzly Bears", token)));
+        assert_eq!(row.token_image_ref, None);
+    }
+}
+
+/// CR 707.2: a card that copies a token is not a token, so a row that names it first carries no
+/// picture, even when a real token comes second.
+#[test]
+fn a_card_that_copies_a_token_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO), (P0, "Grizzly Bears")],
+        &[(P0, "Mirrorweave")],
+        &[(P0, ManaColor::Blue, 4)],
+    );
+    let bears = board[1];
+    let token = make_goblin(&mut runner, board[0]);
+    pass_to_own_next_main(&mut runner);
+    runner.cast(hand[0]).target_object(token).resolve();
+
+    let attack = attack_rows(&mut runner, &[bears, token]);
+    assert!(token_image(runner.state(), bears).is_some());
+    let attack = row_led_by(&attack, bears, " attack ");
+    assert!(names(attack, token));
+    assert_eq!(attack.token_image_ref, None);
+
+    let damage = combat_damage_rows(&mut runner);
+    let bears_damage = row_led_by(&damage, bears, " combat damage to ");
+    assert_eq!(bears_damage.token_image_ref, None);
+    let token_damage = row_led_by(&damage, token, " combat damage to ");
+    assert!(token_damage.token_image_ref.is_some());
+}
+
+/// CR 704.5d: the Clue is gone once its cost is paid; the row about its ability resolving later
+/// still shows it.
+#[test]
+fn a_later_row_about_a_dead_token_keeps_its_picture() {
+    let (mut runner, _, hand) = token_game(
+        &[],
+        &[(P0, "Thraben Inspector")],
+        &[(P0, ManaColor::White, 3)],
+    );
+    let entered = runner.cast(hand[0]).resolve();
+    let [clue] = created_tokens(entered.events())[..] else {
+        panic!("Thraben Inspector makes one Clue");
+    };
+    let picture = token_image(runner.state(), clue);
+    assert!(picture.is_some());
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: clue,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(!runner.state().objects.contains_key(&clue));
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let rows = pass_until(&mut runner, |state| state.stack.is_empty());
+    assert_eq!(
+        row_led_by(&rows, clue, "'s effect resolves").token_image_ref,
+        picture
+    );
+}
+
+/// Agate Instigator's offspring token is drawn as the card, so a row about it after its death
+/// carries no token picture either.
+#[test]
+fn a_dead_token_drawn_as_a_card_gives_no_picture() {
+    let (mut runner, _, hand) = token_game(
+        &[],
+        &[
+            (P0, "Agate Instigator"),
+            (P0, "Grizzly Bears"),
+            (P0, "Lightning Bolt"),
+        ],
+        &[(P0, ManaColor::Red, 6), (P0, ManaColor::Green, 4)],
+    );
+    let [agate, bears, bolt] = hand[..] else {
+        panic!("three cards in hand");
+    };
+    let entered = runner.cast(agate).accept_optional().resolve();
+    let [token] = created_tokens(entered.events())[..] else {
+        panic!("offspring makes one token");
+    };
+
+    // Both Instigators trigger on the Bears; the token dies with the two triggers on the stack.
+    runner.cast(bears).commit();
+    pass_until(&mut runner, |state| {
+        state.objects[&bears].zone == Zone::Battlefield
+    });
+    let live = &runner.state().objects[&token];
+    assert!(live.token_image_ref.is_some());
+    assert_eq!(live.display_source, DisplaySource::Card);
+    runner.cast(bolt).target_object(token).commit();
+    pass_until(&mut runner, |state| {
+        state.stack.iter().all(|entry| entry.id != bolt)
+    });
+    assert!(!runner.state().objects.contains_key(&token));
+    assert_eq!(runner.state().stack.len(), 2);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.printed_ref.is_some());
+    assert!(departed.lki.token_image_ref.is_some());
+
+    let rows = pass_until(&mut runner, |state| state.stack.is_empty());
+    let damage = row_led_by(&rows, token, " damage to ");
+    assert_eq!(first_card(damage), Some(("Agate Instigator", token)));
+    assert_eq!(damage.token_image_ref, None);
+}
+
+/// CR 608.2b + CR 616.1: Stomp's move to the graveyard waits for P0 to order Rest in Peace and
+/// Dauthi Voidwalker. The card is Bonecrusher Giant again by then, but the spell that didn't
+/// resolve is Stomp, and it is reported once, after the answer.
+#[test]
+fn a_failed_adventure_paused_by_competing_replacements_is_named_once_after_the_answer() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Dauthi Voidwalker", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_object(bears)
+        .commit();
+    assert_eq!(runner.state().objects[&giant].name, "Stomp");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    // Two passes resolve Unsummon, and two more take Stomp off the stack.
+    for _ in 0..4 {
+        let passed = runner.act(GameAction::PassPriority).expect("pass priority");
+        assert_eq!(failure_rows(&passed), Vec::<Vec<LogSegment>>::new());
+    }
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "{:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&giant].zone, Zone::Stack);
+    assert_eq!(state.objects[&giant].name, "Bonecrusher Giant");
+
+    let answered = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("choose a replacement");
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(
+        failure_rows(&answered),
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// Activates P0's first ability of `source` at `target` and leaves it on the stack.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: ObjectId) -> ObjectId {
+    let depth = runner.state().stack.len();
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the ability");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        announced.waiting_for
+    );
+    let activated = runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("choose the target");
+    assert_eq!(activated.waiting_for, WaitingFor::Priority { player: P0 });
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), depth + 1);
+    stack.back().expect("the ability is on the stack").id
+}
+
+/// Responds with P1's Unsummon on `bears`, then settles the stack in one action. In that action
+/// the ability `failed` loses its only target, and `source` dies later, named `name_at_death`.
+fn unsummon_then_settle(
+    runner: &mut GameRunner,
+    unsummon: ObjectId,
+    bears: ObjectId,
+    failed: ObjectId,
+    source: ObjectId,
+    name_at_death: &str,
+) -> ActionResult {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    let last = settle_in_one_action(runner);
+    let failure = event_position(&last, |event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == failed && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let death = move_position(&last, source, Zone::Battlefield, Zone::Graveyard);
+    assert!(
+        failure.is_some() && failure < death,
+        "one action holds the failed ability, then the death: {failure:?} {death:?}"
+    );
+    assert_eq!(
+        named_moves(&last.events, source, name_at_death),
+        [(Zone::Battlefield, Zone::Graveyard)]
+    );
+    // CR 400.7: the card in the graveyard has its printed name again.
+    assert_eq!(runner.state().objects[&source].name, "Mirage Mirror");
+    last
+}
+
+/// CR 608.2b: Mirage Mirror's upper activation fails, the lower one makes it a Forest, and
+/// Generous Gift destroys it, all in one action. The row must not say that a Forest's ability
+/// failed, and nothing at the ends of the action shows which name the Mirror had in between.
+#[test]
+fn a_failed_ability_is_unnamed_when_its_source_changes_its_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let gift = scenario.add_real_card(P0, "Generous Gift", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::White); 7]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner.cast(gift).target_object(mirror).commit();
+    activate_onto_stack(&mut runner, mirror, forest);
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(&mut runner, unsummon, bears, failed, mirror, "Forest");
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::Text("A spell or ability".into()),
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// CR 608.2b: Mirage Mirror is a Prodigal Sorcerer before the action, when its ability fails and
+/// when Murder destroys it, so the row names it, although the card is a Mirage Mirror again in
+/// the graveyard.
+#[test]
+fn a_failed_ability_names_a_source_that_dies_under_the_same_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Black); 5]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+    runner.activate(mirror, 0).target_object(sorcerer).resolve();
+    assert_eq!(runner.state().objects[&mirror].name, "Prodigal Sorcerer");
+
+    runner.cast(murder).target_object(mirror).commit();
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(
+        &mut runner,
+        unsummon,
+        bears,
+        failed,
+        mirror,
+        "Prodigal Sorcerer",
+    );
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::CardName {
+                name: "Prodigal Sorcerer".into(),
+                object_id: mirror,
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
 }

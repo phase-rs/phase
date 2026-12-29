@@ -19,6 +19,7 @@ import { buildGameState, buildLegalActionsResult } from "../../../test/factories
 import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { cutAnnouncements } from "../../../animation/announcedEvents.ts";
 import { ContestOverlay } from "../ContestOverlay.tsx";
 import { STARE_FINALE_MS } from "../staring.ts";
 
@@ -26,6 +27,8 @@ const commitEngineSnapshot = useGameStore.getState().commitEngineSnapshot;
 
 const dispatchActionMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../game/dispatch", () => ({ dispatchAction: dispatchActionMock }));
+const playContestCueMock = vi.hoisted(() => vi.fn());
+vi.mock("../../../game/contestAudio.ts", () => ({ playContestCue: playContestCueMock }));
 
 /** Mounts the page's real global shortcut handler next to the overlay. */
 function GlobalShortcuts() {
@@ -67,11 +70,13 @@ function showContest(contest: ContestState, adapter: Partial<EngineAdapter> | nu
 beforeEach(() => {
   useContestStore.getState().reset();
   useMultiplayerStore.setState({ playerNames: new Map([[1, "Alice"]]) });
+  playContestCueMock.mockClear();
 });
 
 afterEach(() => {
   cleanup();
-  useGameStore.setState({ waitingFor: null, adapter: null, events: [], commitEngineSnapshot });
+  useGameStore.setState({ waitingFor: null, adapter: null, events: [], commitEngineSnapshot, gameMode: null });
+  useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
 });
 
 describe("ContestOverlay keyboard focus", () => {
@@ -731,7 +736,10 @@ describe("ContestOverlay local host tick", () => {
     consoleError.mockRestore();
   });
 
-  it("keeps an accepted settlement when its snapshot read fails once, and delivers its events exactly once", async () => {
+  it.each([
+    { between: "nothing happens", disconnect: false },
+    { between: "the connection drops", disconnect: true },
+  ])("keeps an accepted settlement when its snapshot read fails once, and delivers its events exactly once when $between before the retry", async ({ disconnect }) => {
     const resolved: GameEvent = {
       type: "PhysicalContestResolved",
       data: { kind: "Staring", participants: [0, 1], result: { Outcome: "Tie" } },
@@ -739,7 +747,10 @@ describe("ContestOverlay local host tick", () => {
     const snapshot = {} as EngineSnapshot;
     const getSnapshot = vi
       .fn()
-      .mockRejectedValueOnce(new Error("worker restarting"))
+      .mockImplementationOnce(async () => {
+        if (disconnect) cutAnnouncements();
+        throw new Error("worker restarting");
+      })
       .mockResolvedValue(snapshot);
     // The engine settled on the first drive; from then on it reports NotInContest and
     // could never recreate the resolution events.
@@ -760,6 +771,7 @@ describe("ContestOverlay local host tick", () => {
     expect(commitEngineSnapshot).toHaveBeenCalledTimes(1);
     expect(commitEngineSnapshot).toHaveBeenCalledWith(snapshot, {
       events: [resolved],
+      announcedEvents: disconnect ? [] : [resolved],
       logEntries: [],
     });
     // The retry came before the engine was driven any further.
@@ -859,5 +871,81 @@ describe("ContestOverlay local host tick", () => {
     expect(driveContest.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(consoleError).toHaveBeenCalled();
     consoleError.mockRestore();
+  });
+});
+
+describe("ContestOverlay for a watcher", () => {
+  const decided = (winner: number, loser: number): ContestResult => ({
+    Outcome: { Decided: { winner, loser, reason: "Inactivity" } },
+  });
+
+  const settle = (result: ContestResult) => {
+    const event: GameEvent = {
+      type: "PhysicalContestResolved",
+      data: { kind: "Staring", participants: [0, 1], result },
+    };
+    act(() => useGameStore.setState({ events: [event] }));
+  };
+
+  it("shows both contestants by name, the spectating status and no contest button", () => {
+    showContest(contestState("Active"), { submitContestClick: vi.fn(() => true) });
+    useGameStore.setState({ gameMode: "spectate" });
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+    render(<ContestOverlay />);
+
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Watching the contest…");
+    expect(screen.getByText("Ada vs. Grace")).toBeInTheDocument();
+    expect(screen.getByText("Ada: 0")).toBeInTheDocument();
+    expect(screen.getByText("Grace: 0")).toBeInTheDocument();
+    expect(screen.queryByText(/You/)).not.toBeInTheDocument();
+  });
+
+  it("announces the winner's name and plays the neutral cue", () => {
+    useGameStore.setState({
+      gameMode: "spectate",
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    });
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+    render(<ContestOverlay />);
+
+    settle(decided(1, 0));
+
+    expect(screen.getByText("Grace won the contest.")).toBeInTheDocument();
+    expect(screen.queryByText(/You (won|lost)/)).not.toBeInTheDocument();
+    expect(playContestCueMock).toHaveBeenCalledWith("neutral");
+    expect(playContestCueMock).not.toHaveBeenCalledWith("lose");
+  });
+
+  it("keeps the lose cue and text for the seated player who lost", () => {
+    useGameStore.setState({
+      gameMode: "ai",
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    });
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+    render(<ContestOverlay />);
+
+    settle(decided(1, 0));
+
+    expect(screen.getByText("You lost the contest.")).toBeInTheDocument();
+    expect(playContestCueMock).toHaveBeenCalledWith("lose");
+  });
+
+  it("keeps the lose cue for a seated player who is not in the contest", () => {
+    useGameStore.setState({
+      gameMode: "online",
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    });
+    useMultiplayerStore.setState({
+      activePlayerId: 2,
+      isSpectator: false,
+      playerNames: new Map([[0, "Ada"], [1, "Grace"]]),
+    });
+    render(<ContestOverlay />);
+
+    settle(decided(1, 0));
+
+    expect(screen.getByText("Grace won the contest.")).toBeInTheDocument();
+    expect(playContestCueMock).toHaveBeenCalledWith("lose");
   });
 });

@@ -14,10 +14,11 @@ function setWaitingFor(waitingFor: WaitingFor | undefined) {
   useGameStore.setState({ waitingFor });
 }
 
-/** Stub a battlefield card element so `useObjectAnchors` finds a live anchor. */
+/** Stub a visible battlefield card for the shared live-rect hook. */
 function anchorEl(id: number) {
   const el = document.createElement("div");
   el.setAttribute("data-object-id", String(id));
+  el.getBoundingClientRect = () => new DOMRect(100, 100, 80, 60);
   document.body.appendChild(el);
 }
 

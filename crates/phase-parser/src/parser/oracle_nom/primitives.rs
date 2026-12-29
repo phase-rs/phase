@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{char, digit1, multispace0, satisfy, space0};
+use nom::character::complete::{alphanumeric1, char, digit1, multispace0, satisfy, space0};
 use nom::combinator::{all_consuming, eof, map, map_res, not, opt, peek, recognize, value, verify};
 use nom::multi::many1;
 use nom::sequence::{delimited, preceded, terminated};
@@ -12,17 +12,26 @@ use nom::Parser;
 
 use super::error::{OracleError, OracleResult};
 use crate::parser::oracle_ir::ast::AnaphorNumber;
-use crate::types::ability::{AggregateFunction, ObjectProperty, PtValue};
+use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
-use crate::types::keywords::KeywordKind;
-use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::keywords::{Keyword, KeywordKind};
+use crate::types::mana::{ManaCost, ManaCostShard, ManaType};
 use crate::types::player::PlayerCounterKind;
 
 pub use crate::types::text_grammar::parse_color;
 use crate::types::text_grammar::parse_digit_number;
 pub use crate::types::text_grammar::parse_number;
 pub(crate) use crate::types::text_grammar::parse_your_commanders_color_identity;
+
+/// CR 106.1b: a mana type word names one of the five colors or colorless.
+pub(crate) fn parse_mana_type_word(input: &str) -> OracleResult<'_, ManaType> {
+    alt((
+        value(ManaType::Colorless, tag("colorless")),
+        map(parse_color, ManaType::from),
+    ))
+    .parse(input)
+}
 
 /// CR 702.8a: Flash is a static ability that functions in every zone from
 /// which its card could be played.
@@ -807,6 +816,45 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
     )))
 }
 
+/// A bare keyword name read as a presence test, "[object] has <keyword>".
+/// CR 702.11e, CR 702.16a, CR 702.124n: variants sharing the keyword's kind count.
+/// Trample over planeswalkers (CR 702.19c) has a separate kind and does not.
+pub(crate) fn parse_keyword_presence_kind(input: &str) -> OracleResult<'_, KeywordKind> {
+    // `Keyword::from_str` reads bare "protection" as `Unknown`, and "partner" is
+    // deliberately absent from `KEYWORDS`.
+    let bare: OracleResult<'_, KeywordKind> = terminated(
+        alt((
+            value(KeywordKind::Protection, tag("protection")),
+            value(KeywordKind::Partner, tag("partner")),
+        )),
+        not(peek(alphanumeric1)),
+    )
+    .parse(input);
+    if bare.is_ok() {
+        return bare;
+    }
+    let (rest, name) = parse_keyword_name(input)?;
+    let Ok(keyword) = name.parse::<Keyword>();
+    match keyword.kind() {
+        KeywordKind::Unknown => Err(nom::Err::Error(OracleError::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        ))),
+        kind => Ok((rest, kind)),
+    }
+}
+
+/// CR 702.43a: keyword names whose keyword defines a triggered ability that
+/// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
+/// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
+/// names in that grammar are listed (one today: Modular). The caller
+/// supplies the trailing word boundary (" triggered ability …"), as
+/// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
+/// sibling) does.
+pub(crate) fn parse_triggered_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
+    value(AbilityTag::Modular, tag("modular")).parse(input)
+}
+
 /// Parse an alt-cost keyword name (lowercase Oracle text) into its `KeywordKind`
 /// discriminant. Used by rider parsers that refer to a named alt-cost keyword
 /// (e.g., "using its blitz ability", "using their sneak abilities"). Extend the
@@ -1522,6 +1570,25 @@ mod tests {
     use super::*;
     use crate::types::mana::ManaColor;
     use nom::bytes::complete::tag;
+
+    /// CR 702.43a: the triggered-keyword tag combinator recognises exactly the
+    /// keywords a printed card names in "a <keyword> triggered ability would …"
+    /// (Modular, Zabaz, the Glimmerwasp) and leaves the trailing word boundary
+    /// to the caller. Activated-keyword tags (Boast) and triggered keywords no
+    /// printed card names in that grammar (Backup, Evolve) are rejected.
+    #[test]
+    fn parse_triggered_ability_tag_accepts_only_printed_triggered_keywords() {
+        assert_eq!(
+            parse_triggered_ability_tag("modular triggered"),
+            Ok((" triggered", AbilityTag::Modular))
+        );
+        for rejected in ["boast", "backup", "evolve"] {
+            assert!(
+                parse_triggered_ability_tag(rejected).is_err(),
+                "{rejected} must not parse as a triggered-keyword tag"
+            );
+        }
+    }
 
     /// The total wrapper keeps `parse_period_sentence`'s contract (terminal '.'
     /// kept, leading whitespace excluded) and adds exactly one thing: the

@@ -1,0 +1,512 @@
+Frozen recordings for PR #12352 (replay format version 12), written by the released v0.148.0.
+Never regenerate them with a newer engine: they are what v0.148.0 wrote, byte for byte.
+
+In v0.148.0 a Class level ability marked whatever had its source's id by then. In "returned_class",
+Boomerang returns Barbarian Class in response to its level ability, Scroll of Fate manifests it, and
+the face-down card then becomes level 2. A card face down in a merged permanent lost its face: in
+"buried_card", Migratory Greathorn is mutated on top of a card that Cryptic Coat cloaked, and after
+Boomerang that card is in hand without a name; in "buried_card_turned_down", Cyber Conversion turns
+the merged permanent face down first. "ordinary_class_and_case" is the control.
+
+Generating tag and commit: v0.148.0, 7b2e7baa436d05a26ec6136357613f8d4aea9784
+Toolchain: the tag's rust-toolchain, nightly-2026-11-19
+Writer: ReplayLog::push_action after every action that apply() accepted, serialized with
+  serde_json::to_string. Public actions only; the start state is reconstruct_initial_state of the
+  header, as in ReplayPlayer::load. Card data: v0.148.0's integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/tests/integration/zz_card_identity_v148_recordings.rs and a matching `mod` line in
+shard_5.rs:
+
+  CARGO_INCREMENTAL=0 FIXTURE_DIR=<out> cargo test --locked -p phase-engine --test integration_5 \
+    generate_card_identity_v148_recordings -- --nocapture
+
+ordinary_class_and_case_v0_148_v12.json
+  16441 bytes, SHA-256 242812725a5aaf2304497ff05376ccdaa8fae205bc80d6e08fc71e143dc9d24c
+  seed 0, 230 actions
+  GEN self-check seek(230) == live final state: true
+  GEN final: turn=13 phase=End hand=[] battlefield=["Mountain", "Ornithopter", "Ornithopter", "Mountain", "Barbarian Class level 2", "Mountain", "Ornithopter", "Mountain", "Ornithopter", "Mountain", "Mountain", "Mountain", "Case of the Crimson Pulse solved", "Ornithopter", "Ornithopter"] graveyard=[] library=45 stack=0
+
+returned_class_v0_148_v12.json
+  14179 bytes, SHA-256 1904acab31cf128f6f508f3c75306210481e4c7175749fe27cc728ff21177b44
+  seed 1, 201 actions
+  GEN self-check seek(201) == live final state: true
+  GEN final: turn=13 phase=PreCombatMain hand=["Boomerang", "Barbarian Class level 1", "Boomerang", "Boomerang"] battlefield=["Island", "Island", "Island", "Scroll of Fate", "Island", "Mountain", "Mountain", "face down level 2"] graveyard=["Boomerang"] library=47 stack=0
+
+buried_card_v0_148_v12.json
+  15771 bytes, SHA-256 3646a68f56dbb11352c96c2a342489d832e0a0b9457974ae8cdf661b0b2a885a
+  seed 2, 230 actions
+  GEN self-check seek(230) == live final state: true
+  GEN final: turn=15 phase=PreCombatMain hand=["Migratory Greathorn", "Cryptic Coat", "Cryptic Coat", "Boomerang", "Boomerang", "Migratory Greathorn", ""] battlefield=["Island", "Island", "Forest", "Cryptic Coat", "Island"] graveyard=["Boomerang", "Boomerang", "Boomerang"] library=45 stack=0
+
+buried_card_turned_down_v0_148_v12.json
+  14569 bytes, SHA-256 c4526e53762833d9cbbef3291425cfabb181500bcaaaacc6f5eb45e258314fbd
+  seed 4, 205 actions
+  GEN self-check seek(205) == live final state: true
+  GEN final: turn=13 phase=PreCombatMain hand=["Boomerang", "Boomerang", "Boomerang", "Boomerang", "Migratory Greathorn", ""] battlefield=["Island", "Forest", "Island", "Cryptic Coat", "Island", "Island"] graveyard=["Cyber Conversion", "Boomerang"] library=46 stack=0
+
+Generator:
+
+//! Scratch generator for the v0.148.0 recordings of returned and buried cards.
+
+use std::sync::Arc;
+
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::database::ComboTable;
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::engine::apply;
+use engine::game::merge::MergeSide;
+use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::types::ability::TargetRef;
+use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::match_config::MatchConfig;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replay::{ReplayHeader, ReplayLog};
+use engine::types::zones::Zone;
+
+const P0: PlayerId = PlayerId(0);
+
+struct Game {
+    file: &'static str,
+    deck: &'static [(&'static str, usize)],
+    /// What P0 wants to do now, or nothing. The object is the target or the choice.
+    plan: fn(&GameState) -> Option<(Want, ObjectId)>,
+    done: fn(&GameState) -> bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Want {
+    Cast(&'static str),
+    Activate,
+}
+
+fn mine(state: &GameState, zone: Zone, name: &str) -> Vec<ObjectId> {
+    let ids: Vec<ObjectId> = match zone {
+        Zone::Battlefield => state.battlefield.iter().copied().collect(),
+        _ => state.players[0].hand.iter().copied().collect(),
+    };
+    ids.into_iter()
+        .filter(|id| {
+            let o = &state.objects[id];
+            o.controller == P0 && !o.face_down && o.name == name
+        })
+        .collect()
+}
+
+fn untapped(state: &GameState, name: &str) -> usize {
+    mine(state, Zone::Battlefield, name)
+        .into_iter()
+        .filter(|id| !state.objects[id].tapped)
+        .count()
+}
+
+fn my_main(state: &GameState) -> bool {
+    state.active_player == P0 && state.phase == Phase::PreCombatMain && state.stack.is_empty()
+}
+
+fn face_down(state: &GameState) -> Option<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].face_down)
+}
+
+fn pile(state: &GameState) -> Option<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].merged_components.len() == 2)
+}
+
+const CLASS: &str = "Barbarian Class";
+
+/// Level 2, Boomerang on the Class in response, and back through Scroll of Fate before it resolves.
+fn returned_class(state: &GameState) -> Option<(Want, ObjectId)> {
+    let none = ObjectId(0);
+    let class = mine(state, Zone::Battlefield, CLASS).first().copied();
+    let scroll = mine(state, Zone::Battlefield, "Scroll of Fate")
+        .first()
+        .copied();
+    if my_main(state) {
+        if face_down(state).is_some() {
+            return None;
+        }
+        if scroll.is_none() {
+            return Some((Want::Cast("Scroll of Fate"), none));
+        }
+        let Some(class) = class else {
+            return Some((Want::Cast(CLASS), none));
+        };
+        let ready = untapped(state, "Island") >= 4
+            && untapped(state, "Mountain") >= 2
+            && !state.objects[&scroll?].tapped
+            && !mine(state, Zone::Hand, "Boomerang").is_empty();
+        return ready.then_some((Want::Activate, class));
+    }
+    let [entry] = &state.stack.iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let source = entry.source_id;
+    if class == Some(source) {
+        return Some((Want::Cast("Boomerang"), source));
+    }
+    let in_hand = state.players[0].hand.contains(&source);
+    (in_hand && state.objects[&source].name == CLASS).then_some((Want::Activate, scroll?))
+}
+
+/// Cloak a card, mutate on top of it, optionally turn the pile down, and return it to hand.
+fn buried(state: &GameState, turn_down: bool) -> Option<(Want, ObjectId)> {
+    if !my_main(state) {
+        return None;
+    }
+    let none = ObjectId(0);
+    if let Some(pile) = pile(state) {
+        let down = state.objects[&pile].face_down;
+        if turn_down && !down {
+            return (untapped(state, "Island") >= 4
+                && !mine(state, Zone::Hand, "Boomerang").is_empty())
+            .then_some((Want::Cast("Cyber Conversion"), pile));
+        }
+        return Some((Want::Cast("Boomerang"), pile));
+    }
+    match face_down(state) {
+        Some(cloaked) => Some((Want::Cast("Migratory Greathorn"), cloaked)),
+        None => Some((Want::Cast("Cryptic Coat"), none)),
+    }
+}
+
+/// The control: a Class levelled up and a Case solved without leaving.
+fn ordinary(state: &GameState) -> Option<(Want, ObjectId)> {
+    if !my_main(state) {
+        return None;
+    }
+    let none = ObjectId(0);
+    let class = mine(state, Zone::Battlefield, CLASS).first().copied();
+    let cast = |name: &'static str| !mine(state, Zone::Hand, name).is_empty();
+    if class.is_none() && cast(CLASS) {
+        return Some((Want::Cast(CLASS), none));
+    }
+    if mine(state, Zone::Battlefield, CASE).is_empty() && cast(CASE) {
+        return Some((Want::Cast(CASE), none));
+    }
+    if cast("Ornithopter") {
+        return Some((Want::Cast("Ornithopter"), none));
+    }
+    class
+        .filter(|class| state.objects[class].class_level == Some(1))
+        .map(|class| (Want::Activate, class))
+}
+
+const CASE: &str = "Case of the Crimson Pulse";
+
+const GAMES: [Game; 4] = [
+    Game {
+        file: "ordinary_class_and_case_v0_148_v12.json",
+        deck: &[(CLASS, 6), (CASE, 6), ("Ornithopter", 28), ("Mountain", 20)],
+        plan: ordinary,
+        done: |state| {
+            let solved = |id: &ObjectId| {
+                state.objects[id]
+                    .case_state
+                    .as_ref()
+                    .is_some_and(|case| case.is_solved)
+            };
+            state.stack.is_empty()
+                && mine(state, Zone::Battlefield, CASE).iter().any(solved)
+                && mine(state, Zone::Battlefield, CLASS)
+                    .iter()
+                    .any(|id| state.objects[id].class_level == Some(2))
+        },
+    },
+    Game {
+        file: "returned_class_v0_148_v12.json",
+        deck: &[
+            (CLASS, 10),
+            ("Boomerang", 12),
+            ("Scroll of Fate", 10),
+            ("Island", 16),
+            ("Mountain", 12),
+        ],
+        plan: returned_class,
+        done: |state| state.stack.is_empty() && face_down(state).is_some(),
+    },
+    Game {
+        file: "buried_card_v0_148_v12.json",
+        deck: &[
+            ("Cryptic Coat", 10),
+            ("Migratory Greathorn", 12),
+            ("Boomerang", 12),
+            ("Island", 14),
+            ("Forest", 12),
+        ],
+        plan: |state| buried(state, false),
+        done: |state| {
+            state.stack.is_empty()
+                && pile(state).is_none()
+                && !mine(state, Zone::Battlefield, "Cryptic Coat").is_empty()
+                && face_down(state).is_none()
+        },
+    },
+    Game {
+        file: "buried_card_turned_down_v0_148_v12.json",
+        deck: &[
+            ("Cryptic Coat", 9),
+            ("Migratory Greathorn", 10),
+            ("Boomerang", 9),
+            ("Cyber Conversion", 9),
+            ("Island", 14),
+            ("Forest", 9),
+        ],
+        plan: |state| buried(state, true),
+        done: |state| {
+            state.stack.is_empty()
+                && pile(state).is_none()
+                && !mine(state, Zone::Battlefield, "Cryptic Coat").is_empty()
+                && face_down(state).is_none()
+        },
+    },
+];
+
+fn header(game: &Game, seed: u64) -> ReplayHeader {
+    let deck = game
+        .deck
+        .iter()
+        .flat_map(|(name, n)| std::iter::repeat_n(name.to_string(), *n))
+        .collect();
+    ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::historic(),
+        match_config: MatchConfig::default(),
+        player_count: 2,
+        first_player: Some(0),
+        seed,
+        deck_data: Some(DeckList {
+            player: PlayerDeckList {
+                main_deck: deck,
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: vec!["Island".to_string(); 60],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    }
+}
+
+fn facts(state: &GameState) -> String {
+    let names = |ids: Vec<ObjectId>| {
+        ids.iter()
+            .map(|id| {
+                let o = &state.objects[id];
+                let down = if o.face_down { "face down" } else { "" };
+                let level = o
+                    .class_level
+                    .map_or(String::new(), |level| format!(" level {level}"));
+                let solved = if o.case_state.as_ref().is_some_and(|case| case.is_solved) {
+                    " solved"
+                } else {
+                    ""
+                };
+                format!("{}{down}{level}{solved}", o.name)
+            })
+            .collect::<Vec<_>>()
+    };
+    format!(
+        "turn={} phase={:?} hand={:?} battlefield={:?} graveyard={:?} library={} stack={}",
+        state.turn_number,
+        state.phase,
+        names(state.players[0].hand.iter().copied().collect()),
+        names(
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| state.objects[id].controller == P0)
+                .collect()
+        ),
+        names(state.players[0].graveyard.iter().copied().collect()),
+        state.players[0].library.len(),
+        state.stack.len(),
+    )
+}
+
+fn names_target(action: &GameAction, wanted: ObjectId) -> bool {
+    match action {
+        GameAction::ChooseTarget { target } => *target == Some(TargetRef::Object(wanted)),
+        GameAction::SelectTargets { targets } => targets == &vec![TargetRef::Object(wanted)],
+        GameAction::SelectCards { cards } => cards == &vec![wanted],
+        _ => false,
+    }
+}
+
+fn run(
+    game: &Game,
+    seed: u64,
+    db: &Arc<CardDatabase>,
+    combos: &ComboTable,
+) -> Option<(ReplayLog, GameState, Vec<String>)> {
+    let header = header(game, seed);
+    let mut live = reconstruct_initial_state(&header, Some(db), combos).expect("initial state");
+    let mut log = ReplayLog::new(header);
+    let mut trace = Vec::new();
+    let mut wanted = ObjectId(0);
+    for _ in 0..1500 {
+        if live.turn_number > 16 || matches!(live.waiting_for, WaitingFor::GameOver { .. }) {
+            return None;
+        }
+        if matches!(live.waiting_for, WaitingFor::Priority { player: P0 }) && (game.done)(&live) {
+            return Some((log, live, trace));
+        }
+        let state = &live;
+        let (actor, action) = match state.waiting_for.clone() {
+            WaitingFor::MulliganDecision { pending, .. } => (
+                pending[0].player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            ),
+            WaitingFor::Priority { player } => {
+                let mut choice = None;
+                if player == P0 && (my_main(state) || !state.stack.is_empty()) {
+                    let legal = legal_actions_full(state).0;
+                    if my_main(state) {
+                        choice = legal
+                            .iter()
+                            .find(|a| matches!(a, GameAction::PlayLand { .. }))
+                            .cloned();
+                    }
+                    if choice.is_none() {
+                        if let Some((want, object)) = (game.plan)(state) {
+                            choice = legal
+                                .iter()
+                                .find(|a| match (want, a) {
+                                    (Want::Cast(name), GameAction::CastSpell { object_id, .. }) => {
+                                        state.objects[object_id].name == name
+                                    }
+                                    (
+                                        Want::Activate,
+                                        GameAction::ActivateAbility { source_id, .. },
+                                    ) => *source_id == object,
+                                    _ => false,
+                                })
+                                .cloned();
+                            wanted = object;
+                        }
+                    }
+                }
+                (player, choice.unwrap_or(GameAction::PassPriority))
+            }
+            WaitingFor::DeclareAttackers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            ),
+            WaitingFor::DeclareBlockers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+            ),
+            WaitingFor::MutateMergeChoice { player, .. } => (
+                player,
+                GameAction::ChooseMutateMergeSide {
+                    side: MergeSide::Top,
+                },
+            ),
+            WaitingFor::CastingVariantChoice {
+                player, options, ..
+            } => {
+                let index = options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Mutate)
+                    .unwrap_or(0);
+                (player, GameAction::ChooseCastingVariant { index })
+            }
+            WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+                let class = cards
+                    .iter()
+                    .copied()
+                    .find(|id| Some(*id) == state.stack.last().map(|entry| entry.source_id));
+                (
+                    player,
+                    GameAction::SelectCards {
+                        cards: vec![class.unwrap_or(cards[0])],
+                    },
+                )
+            }
+            other => {
+                let actor = other.acting_player().unwrap();
+                let legal = legal_actions_full(state).0;
+                let pick = legal
+                    .iter()
+                    .find(|a| names_target(a, wanted))
+                    .or(legal.first())
+                    .unwrap_or_else(|| panic!("no action for {other:?}"));
+                (actor, pick.clone())
+            }
+        };
+        let seq = log.actions.len();
+        let label = format!("{actor:?} {}", action.variant_name());
+        if let Err(error) = apply(&mut live, actor, action.clone()) {
+            println!(
+                "GEN {} seed {seed} seq {seq}: {label} rejected: {error:?}",
+                game.file
+            );
+            return None;
+        }
+        log.push_action(actor, action);
+        if label.contains("PassPriority") && live.stack.is_empty() {
+            continue;
+        }
+        trace.push(format!("seq {seq}: {label} -> {}", facts(&live)));
+    }
+    None
+}
+
+#[test]
+fn generate_card_identity_v148_recordings() {
+    let Ok(out) = std::env::var("FIXTURE_DIR") else {
+        return;
+    };
+    let db =
+        Arc::new(CardDatabase::from_integration_fixture_cached().expect("integration fixture"));
+    let combos = ComboTable::default();
+    for game in &GAMES {
+        let Some((seed, (log, live, trace))) =
+            (0..60u64).find_map(|seed| Some((seed, run(game, seed, &db, &combos)?)))
+        else {
+            println!("GEN {}: no seed gets there", game.file);
+            continue;
+        };
+        for line in &trace {
+            println!("GEN {line}");
+        }
+        println!(
+            "GEN {} seed={seed} total_actions={}",
+            game.file,
+            log.actions.len()
+        );
+        println!("GEN final: {}", facts(&live));
+        let json = serde_json::to_string(&log).unwrap();
+        assert!(json.contains("\"format_version\":12"));
+        let mut player =
+            ReplayPlayer::load(serde_json::from_str(&json).unwrap(), Some(&db), &combos)
+                .expect("load");
+        let len = player.len();
+        let end = serde_json::to_value(player.seek(len).expect("seek end")).unwrap();
+        assert!(end == serde_json::to_value(&live).unwrap());
+        println!("GEN self-check seek({len}) == live final state: true");
+        std::fs::write(std::path::Path::new(&out).join(game.file), &json).unwrap();
+        println!("GEN FIXTURE {} ({} bytes)", game.file, json.len());
+    }
+}

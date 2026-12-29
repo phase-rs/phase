@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
+use crate::database::mtgjson::hidden_face_key;
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::bracket_estimate::{estimate_bracket, ComboDeclaration, CommanderBracketTier};
 use crate::starter_decks::DeckData;
@@ -50,7 +51,7 @@ impl DeckEntry {
     /// through here, so the split-card override can never be silently skipped by
     /// a call site that clones a face directly.
     ///
-    /// CR 712.8a + CR 710.2 + CR 715.4 + CR 709.4: the entry keeps the face its
+    /// CR 712.6a + CR 710.2 + CR 716.4 + CR 709.4: the entry keeps the face its
     /// name resolved to as its identity and physical card, and caches the WHOLE
     /// card's off-stack characteristics (mana value, mana costs, type line) from
     /// the database's one off-stack authority (`off_stack_headers`): a
@@ -65,12 +66,12 @@ impl DeckEntry {
             card.metadata.off_stack_mana_value_override = Some(combined);
         }
         // CR 709.4b: a split card keeps each half's cost for symbol-reading checks;
-        // CR 712.8a: a card named by a back face reads its front face's cost.
+        // CR 712.6a: a card named by a back face reads its front face's cost.
         let costs = db.off_stack_mana_costs_for_face(face);
         if costs.as_slice() != std::slice::from_ref(&face.mana_cost) {
             card.metadata.off_stack_mana_costs = costs;
         }
-        // CR 712.8a + CR 710.2 + CR 715.4: a card named by another face has its
+        // CR 712.6a + CR 710.2 + CR 716.4: a card named by another face has its
         // front face's characteristics -- types, abilities, keywords, statics.
         if let Some(front) = db.off_stack_front_face_of(face) {
             card.metadata.off_stack_face = Some(Box::new(front.clone()));
@@ -84,7 +85,7 @@ impl DeckEntry {
         Self { card, count }
     }
 
-    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics this
+    /// CR 712.6a + CR 710.2 + CR 716.4: the face whose characteristics this
     /// entry's whole card has off the battlefield and stack — the recorded front
     /// face of a double-faced, flip or adventurer card named by another face
     /// (cached on `card.metadata.off_stack_face` by `from_resolved_face`), else
@@ -100,7 +101,7 @@ impl DeckEntry {
             .unwrap_or(&self.card)
     }
 
-    /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
+    /// CR 709.4c + CR 712.6a: This entry's OFF-STACK type line — both halves'
     /// card types, supertypes and subtypes for a split card (the combined override
     /// cached on `card.metadata.off_stack_card_type` by `from_resolved_face`),
     /// else `off_stack_face().card_type`: the front face's for a card named by
@@ -115,7 +116,7 @@ impl DeckEntry {
             .unwrap_or(&self.off_stack_face().card_type)
     }
 
-    /// CR 709.4b + CR 712.8a: the mana costs whose symbols this entry exposes —
+    /// CR 709.4b + CR 712.6a: the mana costs whose symbols this entry exposes —
     /// one per half for a split card, the front face's for a card named by
     /// another face (cached by `from_resolved_face`), else the face's own.
     /// The single accessor for effects that refer specifically to the symbols in
@@ -128,7 +129,7 @@ impl DeckEntry {
         }
     }
 
-    /// CR 202.3d + CR 709.4b + CR 712.8a: This entry's OFF-STACK mana value — the
+    /// CR 202.3d + CR 709.4b + CR 712.6a: This entry's OFF-STACK mana value — the
     /// load-time combined value of both halves for a split card, the front face's
     /// for a card named by another face (cached on
     /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`),
@@ -167,7 +168,7 @@ pub struct PlayerDeckPayload {
     /// Oathbreaker keeps its separate signature-spell slot.
     #[serde(default)]
     pub companion: Vec<DeckEntry>,
-    /// CR 717.2: Optional supplementary Attraction deck (typically 10 cards).
+    /// CR 718.2: Optional supplementary Attraction deck (typically 10 cards).
     #[serde(default)]
     pub attraction_deck: Vec<DeckEntry>,
     /// CR 901.15a: Optional shared Planechase planar deck. Only
@@ -266,7 +267,7 @@ pub struct PlayerDeckList {
     /// and is what payloads that predate this field deserialize to.
     #[serde(default)]
     pub bracket_tier: Option<CommanderBracketTier>,
-    /// The deck owner's answer to the two-card-infinite-combo barometer. Defaults to
+    /// The deck owner's answer to the two-card-combo barometer. Defaults to
     /// `Undeclared` when omitted — every payload that predates this field is unanswered,
     /// which is deliberately NOT the same as a declared absence.
     #[serde(default)]
@@ -480,7 +481,7 @@ pub fn round_trip_name(db: &CardDatabase, face: &CardFace) -> String {
     };
     match db.get_face_by_name(&face.name) {
         Some(found) if found.scryfall_oracle_id.as_deref() == Some(oracle_id) => face.name.clone(),
-        Some(_) | None => format!("{} [{}]", face.name.to_lowercase(), oracle_id),
+        Some(_) | None => hidden_face_key(&face.name.to_lowercase(), oracle_id),
     }
 }
 
@@ -2374,7 +2375,7 @@ pub fn create_command_zone_card_from_card_face(
     obj_id
 }
 
-/// CR 717.2: Create an Attraction in the supplementary deck (command zone).
+/// CR 718.2: Create an Attraction in the supplementary deck (command zone).
 pub fn create_attraction_deck_card(
     state: &mut GameState,
     card_face: &CardFace,
@@ -2385,7 +2386,7 @@ pub fn create_attraction_deck_card(
     let obj = state.objects.get_mut(&obj_id).expect("just created");
     apply_card_face_to_object(obj, card_face);
     obj.in_attraction_deck = true;
-    // allow-raw-zone: new Attraction deck object is born into command-zone bookkeeping (CR 717.2).
+    // allow-raw-zone: new Attraction deck object is born into command-zone bookkeeping (CR 718.2).
     state.command_zone.retain(|id| *id != obj_id);
     state
         .players
@@ -2636,12 +2637,12 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     state.outside_game_cards_brought_in.clear();
     state.sideboard_submitted.clear();
 
-    // CR 903.5e: Commander-style formats (Commander, Brawl, etc.) do not start
+    // CR 903.5f: Commander-style formats (Commander, Brawl, etc.) do not start
     // the game with a sideboard. Phase's deck builder reuses the sideboard
     // slot as a builder-only "Maybeboard" staging area, so the submitted list
     // may carry extra entries for these formats — drop them here so wish /
     // search-outside-the-game effects (Karn the Great Creator, etc.) correctly
-    // see an empty sideboard pool per CR 903.5e. The validator (see
+    // see an empty sideboard pool per CR 903.5f. The validator (see
     // `deck_validation.rs`) accepts the entries; this is the rule-enforcement
     // boundary.
     let drop_sideboard = matches!(
@@ -3874,8 +3875,8 @@ pub fn load_and_hydrate_decks(
 pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardDatabase) {
     super::printed_cards::rehydrate_game_from_card_db(state, db);
     // CR 205.3m: Seed the creature subtype vocabulary from the full
-    // card corpus (not just loaded decks) so token-only types like
-    // Saproling and not-in-this-deck types like Golem are recognized
+    // card corpus (not just loaded decks) so types printed only on cards
+    // outside this deck, like Saproling and Golem, are recognized
     // by `SharesQuality::CreatureType` (Coat of Arms #1471), the
     // Changeling expansion, and `ChoiceType::CreatureType` (Morophon
     // #1472). The deck-only union performed by `load_deck_into_state`
@@ -4717,7 +4718,7 @@ mod tests {
 
     #[test]
     fn load_deck_drops_sideboard_for_commander_format() {
-        // CR 903.5e: a Commander player does not start the game with a
+        // CR 903.5f: a Commander player does not start the game with a
         // sideboard. The deck-builder's Maybeboard reuses the sideboard slot,
         // so any submitted entries must be dropped here — Karn the Great
         // Creator and similar effects depend on `current_sideboard` being
@@ -5463,45 +5464,45 @@ mod tests {
     fn load_and_hydrate_seeds_creature_types_from_card_database() {
         // CR 205.3m + #1471/#1472: the creature type vocabulary must come from
         // the full CardDatabase corpus, not just from the loaded decks. A deck
-        // that lists only Grizzly Bears must still recognize "Saproling" and
-        // "Golem" as creature types because they appear on cards in the DB
-        // (Saproling token producers, Golem artifact creatures, etc.).
+        // that lists only Grizzly Bears must still recognize "Testling" and
+        // "Testgolem" as creature types because they appear on cards in the DB.
+        // They are made up, so the committed vocabulary cannot supply them.
         //
         // This is the building-block test for SharesQuality::CreatureType
         // (Coat of Arms) and ChoiceType::CreatureType (Morophon) — once the
         // vocabulary is populated from the corpus, both effects see the
         // complete creature-type universe regardless of deck composition.
         let bears = make_creature_face();
-        let saproling_token = CardFace {
-            name: "Saproling Token".to_string(),
+        let testling = CardFace {
+            name: "Testling".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Saproling".to_string()],
+                subtypes: vec!["Testling".to_string()],
             },
             ..make_creature_face()
         };
-        let golem_creature = CardFace {
-            name: "Walking Golem".to_string(),
+        let testgolem = CardFace {
+            name: "Walking Testgolem".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![
                     crate::types::card_type::CoreType::Artifact,
                     crate::types::card_type::CoreType::Creature,
                 ],
-                subtypes: vec!["Golem".to_string()],
+                subtypes: vec!["Testgolem".to_string()],
             },
             ..make_creature_face()
         };
         let db_json = serde_json::json!({
             "grizzly bears": bears.clone(),
-            "saproling token": saproling_token,
-            "walking golem": golem_creature,
+            "testling": testling,
+            "walking testgolem": testgolem,
         })
         .to_string();
         let db = CardDatabase::from_json_str(&db_json).unwrap();
 
-        // Deck lists ONLY Grizzly Bears — Saproling and Golem must still be
+        // Deck lists ONLY Grizzly Bears — Testling and Testgolem must still be
         // recognized after hydration because the DB knows about them.
         let payload = DeckPayload {
             player: PlayerDeckPayload {
@@ -5519,16 +5520,31 @@ mod tests {
         load_and_hydrate_decks(&mut state, &payload, Some(&db));
 
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Saproling"),
-            "Saproling must be recognized via corpus seeding (#1471 Coat of Arms)"
+            state.all_creature_types.iter().any(|i| i == "Testling"),
+            "Testling must be recognized via corpus seeding (#1471 Coat of Arms)"
         );
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Golem"),
-            "Golem must be recognized via corpus seeding (#1472 Morophon)"
+            state.all_creature_types.iter().any(|i| i == "Testgolem"),
+            "Testgolem must be recognized via corpus seeding (#1472 Morophon)"
         );
         assert!(
             state.all_creature_types.iter().any(|i| i == "Bear"),
             "deck-listed subtype must still appear"
+        );
+        // CR 205.3m: the dialog offers a type neither the deck nor the corpus prints.
+        assert!(
+            crate::game::effects::choose::compute_options(
+                &state,
+                &crate::types::ability::ChoiceType::creature_type(),
+                PlayerId(0),
+                crate::types::identifiers::ObjectId(0),
+                None,
+                None,
+                &[],
+            )
+            .iter()
+            .any(|option| option == "Army"),
+            "Army must be offered although no card face prints it"
         );
         // Sorted and deduped.
         let mut sorted = state.all_creature_types.clone();
@@ -5542,11 +5558,14 @@ mod tests {
         // The db == None path must still seed creature types from the loaded
         // deck (the existing fallback behavior in `load_deck_into_state`).
         // This guards against regressing the safety net when callers do not
-        // thread a CardDatabase through.
+        // thread a CardDatabase through. The subtype is made up, so only the
+        // deck can supply it.
+        let mut testbear = make_creature_face();
+        testbear.card_type.subtypes = vec!["Testbear".to_string()];
         let payload = DeckPayload {
             player: PlayerDeckPayload {
                 main_deck: vec![DeckEntry {
-                    card: make_creature_face(),
+                    card: testbear,
                     count: 1,
                 }],
                 ..Default::default()
@@ -5557,7 +5576,7 @@ mod tests {
 
         let mut state = GameState::new_two_player(42);
         load_and_hydrate_decks(&mut state, &payload, None);
-        assert!(state.all_creature_types.iter().any(|i| i == "Bear"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testbear"));
     }
 
     #[test]
@@ -5568,7 +5587,7 @@ mod tests {
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Angel".to_string(), "Cleric".to_string()],
+                subtypes: vec!["Testangel".to_string(), "Testcleric".to_string()],
             },
             ..make_creature_face()
         };
@@ -5587,9 +5606,10 @@ mod tests {
 
         load_deck_into_state(&mut state, &payload);
 
-        // Commander creature subtypes are collected for Changeling CDA
-        assert!(state.all_creature_types.iter().any(|i| i == "Angel"));
-        assert!(state.all_creature_types.iter().any(|i| i == "Cleric"));
+        // Commander creature subtypes are collected for Changeling CDA. They are
+        // made up, so the committed vocabulary cannot supply them.
+        assert!(state.all_creature_types.iter().any(|i| i == "Testangel"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testcleric"));
     }
 
     fn twin_face_json(oracle_id: &str) -> serde_json::Value {

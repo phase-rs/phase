@@ -1472,7 +1472,7 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         let _bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
 
         let mut runner = scenario.build();
-        // CR 714.3c: entering PreCombatMain adds the 3rd lore counter and triggers Chapter III.
+        // CR 715.3c: entering PreCombatMain adds the 3rd lore counter and triggers Chapter III.
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
@@ -2128,7 +2128,7 @@ fn ingris_simultaneous_attack_triggers_surface_controller_ordering_choice() {
 // A-F2 / B-F1 — Countered Stomp Adventure + Sorcerer Class + Chandra's Phoenix
 // ============================================================================
 
-/// CR 715.3 + CR 400.7 + CR 608.2h: Casting Bonecrusher Giant as its Adventure
+/// CR 716.3 + CR 400.7 + CR 608.2h: Casting Bonecrusher Giant as its Adventure
 /// face **Stomp** (red Instant) under Level 3 **Sorcerer Class**, then having P1
 /// counter Stomp with **Counterspell**, moves the card to P0's graveyard with
 /// its Creature face restored while capturing Stomp's red Instant stack LKI.
@@ -2196,7 +2196,7 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
             .card_types
             .core_types
             .contains(&CoreType::Creature),
-        "reach-guard: CR 715.4 restored Bonecrusher Giant's Creature face in the graveyard"
+        "reach-guard: CR 716.4 restored Bonecrusher Giant's Creature face in the graveyard"
     );
     assert_eq!(
         runner.state().stack.len(),
@@ -2228,12 +2228,12 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
         .expect("DamageRecord for countered Stomp must be recorded");
     assert!(
         record.source_core_types.contains(&CoreType::Instant),
-        "CR 715.3 + CR 608.2h: DamageRecord must snapshot Stomp's stack CoreType::Instant, got {:?}",
+        "CR 716.3 + CR 608.2h: DamageRecord must snapshot Stomp's stack CoreType::Instant, got {:?}",
         record.source_core_types
     );
     assert!(
         !record.source_core_types.contains(&CoreType::Creature),
-        "CR 715.3: DamageRecord must NOT read Bonecrusher Giant's graveyard Creature face, got {:?}",
+        "CR 716.3: DamageRecord must NOT read Bonecrusher Giant's graveyard Creature face, got {:?}",
         record.source_core_types
     );
     assert!(
@@ -2241,6 +2241,29 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
         "DamageRecord must snapshot Stomp's Red color, got {:?}",
         record.source_colors
     );
+
+    // The count names Stomp, and has no picture: the zone change recorded the Giant's face.
+    let departure = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter_map(|change| change.trigger_source_context.as_ref())
+        .find(|context| {
+            context.identity.reference.object_id == giant
+                && Some(context.identity.reference.incarnation) == record.source_incarnation
+        })
+        .expect("Stomp's zone change is recorded");
+    assert_eq!(departure.lki.name, "Bonecrusher Giant", "reach-guard");
+    assert!(departure.printed_ref.is_some(), "reach-guard");
+    let tally = runner.state().damage_tally.get().as_ref();
+    let [row] = tally.expect("a hit was counted").cards.as_slice() else {
+        panic!("one card dealt damage, got {tally:?}");
+    };
+    assert_eq!(
+        (row.player, row.card.name.as_str(), row.damage),
+        (P0, "Stomp", 1)
+    );
+    assert_eq!(row.card.printed_ref, None);
 
     // Chandra's Phoenix observed red Instant damage to an opponent and returned to P0's hand!
     assert_eq!(

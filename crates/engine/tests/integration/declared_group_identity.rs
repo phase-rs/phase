@@ -524,9 +524,8 @@ fn seed_records(state: &mut GameState) {
         .find(|o| o.name == "Bear" && o.controller == P1)
         .expect("P1's Bear")
         .id;
-    state
-        .counter_added_this_turn
-        .push_back(engine::types::game_state::CounterAddedRecord {
+    state.counter_added_this_turn.insert(
+        engine::types::game_state::CounterAddedRecord {
             actor: P1,
             object_id: bear,
             incarnation: Some(0),
@@ -537,14 +536,13 @@ fn seed_records(state: &mut GameState) {
             subtypes: vec![],
             supertypes: vec![],
             keywords: vec![],
-            power: (Some(2)).into(),
-            toughness: (Some(2)).into(),
             colors: vec![],
             mana_value: 0,
             controller: P1,
             owner: P1,
-            counters: Default::default(),
-        });
+        },
+        std::num::NonZeroU32::MIN,
+    );
     state
         .damage_dealt_this_turn
         .push_back(engine::types::game_state::DamageRecord {
@@ -1456,6 +1454,7 @@ fn may_draw() -> AbilityDefinition {
 fn unless_lose() -> AbilityDefinition {
     let mut payload = def(lose(dp(G)));
     payload.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },

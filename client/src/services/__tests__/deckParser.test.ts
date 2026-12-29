@@ -973,6 +973,14 @@ describe('sourcePrinting capture', () => {
     expect(repairParsedDeck({ main: [entry, malformed], sideboard: [] }).main).toEqual([{ count: 2, name: 'Forest' }]);
   });
 
+  it('keeps set-only printings apart from numbered ones and exports them without a printing', () => {
+    const setOnly = { count: 1, name: 'Counterspell', sourcePrinting: { setCode: '5ed' } };
+    const numbered = { ...setOnly, sourcePrinting: { setCode: '5ed', collectorNumber: '77' } };
+    const deck = repairParsedDeck({ main: [setOnly, numbered, setOnly], sideboard: [] });
+    expect(deck.main).toEqual([{ ...setOnly, count: 2 }, numbered]);
+    expect(exportMtgaDeck({ main: [{ ...setOnly, finishIntent: 'foil' }], sideboard: [] })).toContain('1 Counterspell *F*');
+  });
+
   it('merges matching printings case-insensitively by set and keeps collector numbers exact', () => {
     const entry = { count: 2, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276a' } };
     expect(deduplicateEntries([
@@ -1344,6 +1352,17 @@ describe('registered supplementary decks', () => {
     const mixed = parse(`Attractions\n200 Clown Extruder${suffix}\nContraptions\n200 Arms Depot${suffix}`);
     expect(mixed.attraction_deck).toEqual(Array(200).fill('Clown Extruder'));
     expect(mixed.contraption_deck).toEqual(Array(200).fill('Arms Depot'));
+  });
+
+  it.each([
+    ['.dck', '', '[Sideboard]'],
+    ['MTGA', ' (UNF) 235', 'Sideboard'],
+  ])('bounds the main deck and sideboard of an imported %s list', (_format, suffix, heading) => {
+    const list = (islands: number) => `1500 Plains${suffix}\n${heading}\n${islands} Island${suffix}`;
+    const deck = detectAndParseDeck(list(500));
+    expect(deck.main).toEqual([expect.objectContaining({ count: 1500, name: 'Plains' })]);
+    expect(deck.sideboard).toEqual([expect.objectContaining({ count: 500, name: 'Island' })]);
+    expect(() => detectAndParseDeck(list(501))).toThrow(RangeError);
   });
 
   it('round-trips a mixed deck and the entire sheet registration in both formats', () => {

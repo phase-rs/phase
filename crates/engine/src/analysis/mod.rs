@@ -12,13 +12,13 @@
 //! - [`loop_states_equal_modulo_resources`] — the **complement** of the existing
 //!   strict CR 104.4b loop equality (`types::game_state::loop_states_equal`):
 //!   board/zones/tap-state must be identical, but the monotone resources are
-//!   allowed to differ. This is what distinguishes a *net-progress* (CR 732.2)
+//!   allowed to differ. This is what distinguishes a *net-progress* (CR 733.2)
 //!   loop from a *mandatory-draw* (CR 104.4b) loop.
 //!
 //! The strict comparison treats differing life/damage/counters as different
 //! states. The detector needs the inverse:
 //! "same board, resources may differ" → a beneficial loop that should be
-//! shortcut (CR 732.2a) rather than drawn (CR 104.4b / CR 732.4).
+//! shortcut (CR 733.2a) rather than drawn (CR 104.4b / CR 733.4).
 //!
 //! - [`sim`] — the offline simulation harness ([`LoopProbe`] / [`accumulate_events`])
 //!   that drives `GameRunner::act` and *feeds* the event-fed `ResourceVector`
@@ -60,7 +60,8 @@ pub use ability_graph::{
 pub use ability_graph::{pair_audit_report, PairAuditReport, COMBO_AUDIT_BLIND_SPOT};
 #[cfg(any(test, feature = "combo-verify"))]
 pub use corpus::{
-    corpus_len, drive_row, row, ComboRow, DeferralBucket, ResourceFamily, RowReport, RowStatus,
+    corpus_len, drive_row, row, ComboRow, Deferral, Driven, Expect, NotReached, ResourceFamily,
+    RowReport, RowStatus,
 };
 pub use decision_template::{
     predictability_gate, resolve, ConcreteDecision, ConcreteTarget, DecisionSlot, DecisionSource,

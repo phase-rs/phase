@@ -364,6 +364,7 @@ fn classes(f: TargetFilter) -> Vec<(&'static str, Effect)> {
                 choice_optional: false,
                 reveal: false,
                 cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
         ),
         (

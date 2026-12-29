@@ -1,4 +1,4 @@
-//! Tests for the CR 730 merge building block (Mutate Phase 1).
+//! Tests for the CR 731 merge building block (Mutate Phase 1).
 //!
 //! The first group exercises the merge PRIMITIVE directly ([`merge_object_onto`],
 //! [`split_merged_permanent_on_leave`]) per the building-block testing principle.
@@ -95,8 +95,8 @@ fn missing_top_component_refuses_a_merge_before_mutating_the_pile() {
 
 #[test]
 fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
-    // CR 730.2c: the merged permanent keeps the TARGET's ObjectId.
-    // CR 730.2a: on TOP, the rider supplies the copiable characteristics.
+    // CR 731.2c: the merged permanent keeps the TARGET's ObjectId.
+    // CR 731.2a: on TOP, the rider supplies the copiable characteristics.
     let (mut state, host, rider, _p0) = two_creatures();
     let mut events = Vec::new();
     merge_object_onto(&mut state, rider, host, MergeSide::Top, &mut events);
@@ -107,7 +107,7 @@ fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
         vec![rider, host],
         "topmost-first order: rider on top, host underneath"
     );
-    // CR 730.2a: topmost (rider) characteristics copied onto the survivor.
+    // CR 731.2a: topmost (rider) characteristics copied onto the survivor.
     assert_eq!(survivor.name, "Rider");
     assert_eq!(survivor.power(Reader::Outside), Some(4));
     assert_eq!(survivor.toughness(Reader::Outside), Some(4));
@@ -117,7 +117,7 @@ fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
 
 #[test]
 fn merge_bottom_keeps_targets_own_characteristics() {
-    // CR 730.2a: on BOTTOM, the target keeps its own copiable characteristics.
+    // CR 731.2a: on BOTTOM, the target keeps its own copiable characteristics.
     let (mut state, host, rider, _p0) = two_creatures();
     let mut events = Vec::new();
     merge_object_onto(&mut state, rider, host, MergeSide::Bottom, &mut events);
@@ -174,7 +174,7 @@ fn merge_unions_component_abilities_per_cr_702_140e() {
     );
 }
 
-/// CR 730.2d: a merged permanent is a token only if its TOPMOST component is a
+/// CR 731.2d: a merged permanent is a token only if its TOPMOST component is a
 /// token. Mutating a card on top of a creature token (the host) makes the merged
 /// permanent NONTOKEN while merged; the survivor's intrinsic token-ness is
 /// captured and restored when the pile leaves the battlefield, so the CR 111.7
@@ -192,7 +192,7 @@ fn merge_card_on_top_of_token_host_is_nontoken_and_restores_on_leave() {
     merge_object_onto(&mut state, rider, host, MergeSide::Top, &mut events);
     assert!(
         !state.objects.get(&host).unwrap().is_token,
-        "card on top of a token host → nontoken merged permanent (CR 730.2d)"
+        "card on top of a token host → nontoken merged permanent (CR 731.2d)"
     );
     assert_eq!(
         state.objects.get(&host).unwrap().pre_merge_is_token,
@@ -221,12 +221,12 @@ fn merge_card_on_top_of_token_host_is_nontoken_and_restores_on_leave() {
         .expect("merged survivor emits a battlefield-to-graveyard ZoneChanged event");
     assert!(
         !leave_record.is_token,
-        "the leave event observes the card-on-top merged permanent as nontoken (CR 730.2d)"
+        "the leave event observes the card-on-top merged permanent as nontoken (CR 731.2d)"
     );
     let o = state.objects.get(&host).unwrap();
     assert!(
         o.is_token,
-        "the token host is a token again when the pile leaves (CR 730.2d + CR 111.7)"
+        "the token host is a token again when the pile leaves (CR 731.2d + CR 111.7)"
     );
     assert_eq!(
         o.pre_merge_is_token, None,
@@ -234,7 +234,7 @@ fn merge_card_on_top_of_token_host_is_nontoken_and_restores_on_leave() {
     );
 }
 
-/// CR 730.2d: when the token host is TOPMOST (a card mutated underneath it), the
+/// CR 731.2d: when the token host is TOPMOST (a card mutated underneath it), the
 /// merged permanent stays a token — and no override is captured because the
 /// topmost token-ness already matches the survivor's.
 #[test]
@@ -247,7 +247,7 @@ fn merge_card_under_token_host_keeps_token_no_override() {
     merge_object_onto(&mut state, rider, host, MergeSide::Bottom, &mut events);
     assert!(
         state.objects.get(&host).unwrap().is_token,
-        "token host on top (card underneath) → merged permanent stays a token (CR 730.2d)"
+        "token host on top (card underneath) → merged permanent stays a token (CR 731.2d)"
     );
     assert_eq!(
         state.objects.get(&host).unwrap().pre_merge_is_token,
@@ -256,7 +256,7 @@ fn merge_card_under_token_host_keeps_token_no_override() {
     );
 }
 
-/// CR 730.2d regression guard: an all-card merge (no token component) is nontoken
+/// CR 731.2d regression guard: an all-card merge (no token component) is nontoken
 /// and captures no override — the common case must be untouched.
 #[test]
 fn merge_all_card_components_stays_nontoken_no_override() {
@@ -276,7 +276,7 @@ fn merge_all_card_components_stays_nontoken_no_override() {
     );
 }
 
-/// CR 730.2d + CR 730.2 (stacking): the topmost-derived token-ness is re-applied
+/// CR 731.2d + CR 731.2 (stacking): the topmost-derived token-ness is re-applied
 /// on each merge, and the survivor's intrinsic value is captured exactly ONCE so a
 /// multi-mutate token host still restores correctly on leave.
 #[test]
@@ -311,7 +311,7 @@ fn merge_stacking_onto_token_host_captures_intrinsic_token_ness_once() {
 
 #[test]
 fn merge_is_same_object_no_etb_event() {
-    // CR 730.2b/c: the merged permanent is NOT considered to have entered the
+    // CR 731.2b/c: the merged permanent is NOT considered to have entered the
     // battlefield. The merge emits `Mutated` but NO `ZoneChanged`-to-battlefield.
     let (mut state, host, rider, p0) = two_creatures();
     let mut events = Vec::new();
@@ -333,12 +333,12 @@ fn merge_is_same_object_no_etb_event() {
                 if *object_id == host && *to == Zone::Battlefield
         )
     });
-    assert!(!has_etb, "no battlefield ETB event (CR 730.2b)");
+    assert!(!has_etb, "no battlefield ETB event (CR 731.2b)");
 }
 
 #[test]
 fn leave_split_routes_each_component_to_its_owners_graveyard() {
-    // CR 730.3: when a merged permanent leaves, EACH component goes to its
+    // CR 731.3: when a merged permanent leaves, EACH component goes to its
     // appropriate zone. Here both components are owned by player 0, so both end up
     // in player 0's graveyard. The surviving object rides the normal move; the
     // absorbed component is routed by the split.
@@ -357,7 +357,7 @@ fn leave_split_routes_each_component_to_its_owners_graveyard() {
     );
     assert!(
         gy.contains(&rider),
-        "rider (absorbed component) is split out to its owner's graveyard (CR 730.3)"
+        "rider (absorbed component) is split out to its owner's graveyard (CR 731.3)"
     );
     // The survivor's merge identity is cleared on battlefield exit (CR 400.7).
     assert!(
@@ -370,7 +370,7 @@ fn leave_split_routes_each_component_to_its_owners_graveyard() {
     );
 }
 
-/// CR 730.3 + CR 712.21: a merged permanent is a SINGLE permanent — when it
+/// CR 731.3 + CR 713.8: a merged permanent is a SINGLE permanent — when it
 /// leaves the battlefield, "leaves the battlefield" / "dies" observers must
 /// trigger exactly once (for the survivor), not once per component card. Those
 /// observers key on a zone change whose origin is the battlefield, so the
@@ -379,7 +379,7 @@ fn leave_split_routes_each_component_to_its_owners_graveyard() {
 /// graveyard with `from == None` (it did not independently leave the
 /// battlefield). Each component still produces a `to == Graveyard` zone change,
 /// so "whenever a card is put into a graveyard from anywhere" fires per card
-/// (CR 712.21: "a card is put into a graveyard" triggers once per card).
+/// (CR 713.8: "a card is put into a graveyard" triggers once per card).
 #[test]
 fn merged_permanent_leaving_emits_single_battlefield_exit_event() {
     let (mut state, host, rider, _p0) = two_creatures();
@@ -397,7 +397,7 @@ fn merged_permanent_leaving_emits_single_battlefield_exit_event() {
     let battlefield_exits = count_zone_changes(&events, Some(Zone::Battlefield), None);
     assert_eq!(
         battlefield_exits, 1,
-        "exactly one battlefield-exit event (CR 730.3: one permanent leaves) — \
+        "exactly one battlefield-exit event (CR 731.3: one permanent leaves) — \
          the survivor's; the absorbed component must not emit its own"
     );
 
@@ -414,7 +414,7 @@ fn merged_permanent_leaving_emits_single_battlefield_exit_event() {
          so it does not trigger leaves-the-battlefield / dies observers"
     );
 
-    // CR 712.21: both cards are put into a graveyard (per-card graveyard observers
+    // CR 713.8: both cards are put into a graveyard (per-card graveyard observers
     // still fire for each component).
     assert_eq!(
         count_zone_changes(&events, None, Some(Zone::Graveyard)),
@@ -423,7 +423,7 @@ fn merged_permanent_leaving_emits_single_battlefield_exit_event() {
     );
 }
 
-/// CR 730.3 + CR 712.21: the single-battlefield-exit invariant must hold
+/// CR 731.3 + CR 713.8: the single-battlefield-exit invariant must hold
 /// regardless of pile size — a creature mutated twice (three components) leaving
 /// the battlefield still produces exactly ONE battlefield-exit event, so a
 /// death payoff (Blood Artist, Midnight Reaper, etc.) triggers once, not thrice.
@@ -449,9 +449,9 @@ fn merged_stack_leaving_emits_single_battlefield_exit_regardless_of_pile_size() 
     assert_eq!(
         count_zone_changes(&events, Some(Zone::Battlefield), None),
         1,
-        "a 3-component pile still leaves the battlefield as ONE permanent (CR 730.3)"
+        "a 3-component pile still leaves the battlefield as ONE permanent (CR 731.3)"
     );
-    // All three cards reach the graveyard (CR 712.21: per-card graveyard observers).
+    // All three cards reach the graveyard (CR 713.8: per-card graveyard observers).
     assert_eq!(
         count_zone_changes(&events, None, Some(Zone::Graveyard)),
         3,
@@ -492,7 +492,7 @@ fn zone_change_origin(events: &[GameEvent], id: ObjectId) -> Option<Option<Zone>
     })
 }
 
-/// CR 730.3c: When a merged permanent is exiled, an effect that finds the object
+/// CR 731.3c: When a merged permanent is exiled, an effect that finds the object
 /// it became (a flicker/blink's "return it") must act on ALL component cards, not
 /// just the survivor. The absorbed component is recorded with a back-link to the
 /// survivor and is re-collected by `expand_returned_merge_components` — but ONLY
@@ -515,11 +515,11 @@ fn exile_records_component_backlink_and_continuity_return_collects_all() {
     assert_eq!(
         state.objects.get(&rider).unwrap().split_from_merge_survivor,
         Some(ObjectIncarnationRef::from_object(&state.objects[&host])),
-        "absorbed component records the survivor it split from (CR 730.3c)"
+        "absorbed component records the survivor it split from (CR 731.3c)"
     );
 
     // A continuity reference ("return it") resolving to the survivor expands to
-    // include the co-exiled component (CR 730.3c) — the event binding recorded a
+    // include the co-exiled component (CR 731.3c) — the event binding recorded a
     // keyed pin for that referent.
     let expanded = expand_returned_merge_components(
         &state,
@@ -549,7 +549,7 @@ fn exile_records_component_backlink_and_continuity_return_collects_all() {
     );
 }
 
-/// CR 730.3c + CR 400.7 + CR 608.2c: departure evidence must name the exact
+/// CR 731.3c + CR 400.7 + CR 608.2c: departure evidence must name the exact
 /// referent. An ability that carries an unrelated object's pin or an unrelated
 /// forwarded result (an earlier instruction in the chain moved some other
 /// card) has not found the object a merged permanent became; a fresh selection
@@ -610,32 +610,17 @@ fn unrelated_target_context_is_not_a_departure_of_the_selected_survivor() {
     );
 }
 
-/// CR 730.3c + CR 400.7e + CR 603.10a: a `TriggeringSource` reference finds the
-/// object a merged permanent became only when the trigger event is that
-/// referent's own departure from the battlefield. The same referent under an
-/// unrelated object's zone-change event is not a departure of it.
+/// CR 731.3c + CR 400.7e + CR 603.10a: a `TriggeringSource` reference finds the
+/// object a merged permanent became from the trigger event's departure record,
+/// so it still finds the components after the survivor moves again.
 #[test]
-fn triggering_source_expands_only_for_the_referents_own_departure() {
-    let (mut state, host, rider, p0) = two_creatures();
+fn triggering_source_expands_from_the_recorded_departure() {
+    let (mut state, host, rider, _) = two_creatures();
     state.battlefield.retain(|&id| id != rider);
     let mut events = Vec::new();
     merge_object_onto(&mut state, rider, host, MergeSide::Top, &mut events);
-    let bystander = crate::game::zones::create_object(
-        &mut state,
-        crate::types::identifiers::CardId(9702),
-        p0,
-        "Bystander".to_string(),
-        Zone::Battlefield,
-    );
     let mut departure_events = Vec::new();
     crate::game::zones::move_to_zone(&mut state, host, Zone::Exile, &mut departure_events);
-    let mut unrelated_events = Vec::new();
-    crate::game::zones::move_to_zone(
-        &mut state,
-        bystander,
-        Zone::Graveyard,
-        &mut unrelated_events,
-    );
     let zone_change_of = |events: &[GameEvent], id: ObjectId| {
         events
             .iter()
@@ -644,18 +629,6 @@ fn triggering_source_expands_only_for_the_referents_own_departure() {
             .expect("the move publishes its zone change")
     };
     let ability = fresh_reference(host);
-
-    state.current_trigger_event = Some(zone_change_of(&unrelated_events, bystander));
-    assert_eq!(
-        expand_returned_merge_components(
-            &state,
-            &ability,
-            vec![host],
-            &TargetFilter::TriggeringSource
-        ),
-        vec![host],
-        "another object's departure is not evidence for this referent"
-    );
 
     state.current_trigger_event = Some(zone_change_of(&departure_events, host));
     assert_eq!(
@@ -668,9 +641,16 @@ fn triggering_source_expands_only_for_the_referents_own_departure() {
         vec![host, rider],
         "the referent's own battlefield departure finds every card it became"
     );
+
+    crate::game::zones::move_to_zone(&mut state, host, Zone::Graveyard, &mut Vec::new());
+    assert_eq!(
+        expand_returned_merge_components(&state, &ability, vec![], &TargetFilter::TriggeringSource),
+        vec![rider],
+        "the recorded departure still finds the card the survivor left behind"
+    );
 }
 
-/// CR 730.3c + CR 400.7 + CR 601.2c: a `ParentTarget` whose announced
+/// CR 731.3c + CR 400.7 + CR 601.2c: a `ParentTarget` whose announced
 /// incarnation is exactly one behind the referent's current one was moved by an
 /// earlier instruction of the same resolution ("Exile target creature you
 /// control, then return that card"), so it finds every card the merged
@@ -731,7 +711,7 @@ fn announced_incarnation_one_behind_is_a_same_chain_departure() {
     );
 }
 
-/// CR 730.3c + CR 730.3: the returned components come back as SEPARATE, non-merged
+/// CR 731.3c + CR 731.3: the returned components come back as SEPARATE, non-merged
 /// objects, and the survivor back-link clears on battlefield entry.
 #[test]
 fn flicker_returns_components_unmerged_and_clears_backlink() {
@@ -743,7 +723,7 @@ fn flicker_returns_components_unmerged_and_clears_backlink() {
     crate::game::zones::move_to_zone(&mut state, host, Zone::Exile, &mut events);
 
     // Return the whole pile — what the `ChangeZone` return loop does for each
-    // expanded id (CR 730.3c).
+    // expanded id (CR 731.3c).
     let to_return = expand_returned_merge_components(
         &state,
         &departure_reference(&state, host),
@@ -763,7 +743,7 @@ fn flicker_returns_components_unmerged_and_clears_backlink() {
         );
         assert!(
             o.merged_components.is_empty(),
-            "components return un-merged (CR 730.3)"
+            "components return un-merged (CR 731.3)"
         );
         assert_eq!(
             o.split_from_merge_survivor, None,
@@ -823,7 +803,7 @@ fn split_component_backlink_clears_on_non_battlefield_zone_move() {
     );
 }
 
-/// CR 730.2: the absorbed (non-surviving) component is part of ONE battlefield
+/// CR 731.2: the absorbed (non-surviving) component is part of ONE battlefield
 /// object — it must NOT be observable as an independent permanent. This pins the
 /// two confirmed `state.objects`-scan victims (`FilterProp::NameMatchesAnyPermanent`
 /// and the mana-source enumeration) via the shared
@@ -876,7 +856,7 @@ fn absorbed_component_is_not_an_independent_permanent() {
     let ctx = FilterContext::from_source_with_controller(probe, p0);
     assert!(
         !matches_target_filter(&state, probe, &filter, &ctx),
-        "CR 730.2: an absorbed merge component must not count as a same-name permanent"
+        "CR 731.2: an absorbed merge component must not count as a same-name permanent"
     );
 
     // Victim 2 — mana-source enumeration. Give the absorbed component a mana
@@ -891,7 +871,7 @@ fn absorbed_component_is_not_an_independent_permanent() {
     );
 }
 
-/// CR 730.3 + CR 400.7: when the merged permanent leaves the battlefield, the
+/// CR 731.3 + CR 400.7: when the merged permanent leaves the battlefield, the
 /// surviving object reverts to its OWN card identity (name, P/T, abilities) —
 /// it must NOT keep the topmost component's characteristics in the graveyard.
 #[test]
@@ -920,7 +900,7 @@ fn merge_survivor_reverts_to_its_own_card_on_leave() {
     crate::game::zones::move_to_zone(&mut state, host, Zone::Graveyard, &mut events);
 
     let survivor = state.objects.get(&host).unwrap();
-    // CR 730.3 + CR 400.7: reverted to its OWN card.
+    // CR 731.3 + CR 400.7: reverted to its OWN card.
     assert_eq!(survivor.name, "Host", "survivor reverts to its own name");
     assert_eq!(
         survivor.power(Reader::Outside),
@@ -941,12 +921,12 @@ fn merge_survivor_reverts_to_its_own_card_on_leave() {
         "merge layer effect id is cleared on leave"
     );
     assert!(survivor.merged_components.is_empty());
-    // Both components land in the graveyard (CR 730.3).
+    // Both components land in the graveyard (CR 731.3).
     let gy = &state.players.iter().find(|p| p.id == p0).unwrap().graveyard;
     assert!(gy.contains(&host) && gy.contains(&rider));
 }
 
-/// CR 730.2 multi-instance stacking: mutating a SECOND creature onto an
+/// CR 731.2 multi-instance stacking: mutating a SECOND creature onto an
 /// already-merged permanent extends the component stack, re-derives copiable
 /// characteristics from the new topmost component, and unions ALL components'
 /// abilities (CR 702.140e). This is Otrimi's core gameplay loop.
@@ -977,13 +957,13 @@ fn merge_stacking_extends_stack_and_unions_all_abilities() {
     merge_object_onto(&mut state, rider2, host, MergeSide::Top, &mut events);
 
     let survivor = state.objects.get(&host).unwrap();
-    // CR 730.2c: still the host's ObjectId; the whole stack is recorded.
+    // CR 731.2c: still the host's ObjectId; the whole stack is recorded.
     assert_eq!(
         survivor.merged_components,
         vec![rider2, rider1, host],
         "topmost-first: rider2, then rider1, then host"
     );
-    // CR 730.2a: copiable characteristics come from the new topmost (rider2).
+    // CR 731.2a: copiable characteristics come from the new topmost (rider2).
     assert_eq!(survivor.name, "Rider2");
     assert_eq!(survivor.power(Reader::Outside), Some(6));
     // CR 702.140e: union of ALL three components' abilities.
@@ -1052,7 +1032,7 @@ fn merge_stacking_bottom_rebuilds_layer_effect_without_rewriting_base() {
     );
 }
 
-/// CR 730.3: when a 3-component merged permanent leaves, every component is put
+/// CR 731.3: when a 3-component merged permanent leaves, every component is put
 /// into its owner's zone and the survivor reverts to its own identity.
 #[test]
 fn merge_stacking_leave_routes_all_components_and_restores_survivor() {
@@ -1116,7 +1096,7 @@ fn graveyard_exile_replacement() -> crate::types::ability::ReplacementDefinition
         )
 }
 
-/// CR 730.3d: "If multiple replacement effects could be applied to the event of a
+/// CR 731.3d: "If multiple replacement effects could be applied to the event of a
 /// merged permanent leaving the battlefield or being put into the new zone,
 /// applying one of those replacement effects to the object applies it to all
 /// components of the object."
@@ -1126,7 +1106,7 @@ fn graveyard_exile_replacement() -> crate::types::ability::ReplacementDefinition
 /// ONCE on the merged-permanent leave event (the survivor's ZoneChange) and its
 /// chosen destination — Exile — must propagate to EVERY component, NOT just the
 /// survivor. The redirect is explicitly NOT re-consulted per component
-/// (CR 730.3d): the survivor's resolved destination is what every component
+/// (CR 731.3d): the survivor's resolved destination is what every component
 /// follows.
 ///
 /// Drives the REAL pipeline (`zone_pipeline::move_object`), so `replace_event`
@@ -1159,7 +1139,7 @@ fn cr_730_3d_redirect_on_merged_leave_propagates_to_all_components() {
 
     // Route the survivor's leave THROUGH the pipeline so the redirect fires. The
     // merged permanent "leaves the battlefield" → its event is a single ZoneChange
-    // (CR 730.3 — one permanent leaves), which RIP redirects to exile.
+    // (CR 731.3 — one permanent leaves), which RIP redirects to exile.
     let result = move_object(
         &mut state,
         ZoneMoveRequest::effect(host, Zone::Graveyard, host),
@@ -1170,7 +1150,7 @@ fn cr_730_3d_redirect_on_merged_leave_propagates_to_all_components() {
         "the merged-permanent leave with a single applicable redirect resolves synchronously"
     );
 
-    // CR 730.3d: BOTH components honor the survivor's redirected destination.
+    // CR 731.3d: BOTH components honor the survivor's redirected destination.
     assert_eq!(
         state.objects[&host].zone,
         Zone::Exile,
@@ -1180,7 +1160,7 @@ fn cr_730_3d_redirect_on_merged_leave_propagates_to_all_components() {
         state.objects[&rider].zone,
         Zone::Exile,
         "absorbed component follows the SAME redirect applied to the merged \
-         permanent (CR 730.3d) — not the pre-replacement graveyard default"
+         permanent (CR 731.3d) — not the pre-replacement graveyard default"
     );
     let gy = &state.players.iter().find(|p| p.id == P0).unwrap().graveyard;
     assert!(
@@ -1189,7 +1169,7 @@ fn cr_730_3d_redirect_on_merged_leave_propagates_to_all_components() {
     );
 }
 
-/// CR 730.3e (first clause): "If a replacement effect applies to a 'card' being
+/// CR 731.3e (first clause): "If a replacement effect applies to a 'card' being
 /// put into a zone without also including tokens, that effect applies to all
 /// components of the merged permanent if it's not a token, including components
 /// that are tokens."
@@ -1200,7 +1180,7 @@ fn cr_730_3d_redirect_on_merged_leave_propagates_to_all_components() {
 /// including the token component, which would otherwise have gone to the
 /// graveyard (then ceased to exist). This is the merged-permanent destination
 /// following the survivor's resolved outcome regardless of per-component
-/// token-ness (CR 730.3e first clause + CR 730.3d).
+/// token-ness (CR 731.3e first clause + CR 731.3d).
 #[test]
 fn cr_730_3e_nontoken_merged_leave_carries_token_component_with_redirect() {
     use crate::game::scenario::GameScenario;
@@ -1221,7 +1201,7 @@ fn cr_730_3e_nontoken_merged_leave_carries_token_component_with_redirect() {
         .push(graveyard_exile_replacement());
 
     let mut events = Vec::new();
-    // CR 730.2d: the merged permanent is a token only if the TOPMOST component
+    // CR 731.2d: the merged permanent is a token only if the TOPMOST component
     // is a token — merge the token rider underneath so the card host stays
     // topmost and the survivor remains a non-token (the clause-1 premise).
     merge_object_onto(
@@ -1234,7 +1214,7 @@ fn cr_730_3e_nontoken_merged_leave_carries_token_component_with_redirect() {
     state.battlefield.retain(|&id| id != token_rider);
     assert!(
         !state.objects[&host].is_token,
-        "premise: the merged permanent must be NON-token for 730.3e clause 1"
+        "premise: the merged permanent must be NON-token for 731.3e clause 1"
     );
 
     let result = move_object(
@@ -1253,12 +1233,12 @@ fn cr_730_3e_nontoken_merged_leave_carries_token_component_with_redirect() {
         state.objects[&token_rider].zone,
         Zone::Exile,
         "the TOKEN component of a NON-TOKEN merged permanent follows the redirect \
-         too (CR 730.3e first clause: applies to all components if the merged \
+         too (CR 731.3e first clause: applies to all components if the merged \
          permanent is not a token, including token components)"
     );
 }
 
-/// CR 730.3e + CR 111.1: a CARD-SCOPED graveyard→exile `Moved` redirect,
+/// CR 731.3e + CR 111.1: a CARD-SCOPED graveyard→exile `Moved` redirect,
 /// mirroring Leyline of the Void's "If a card would be put into [a] graveyard
 /// from anywhere, exile it instead" — `valid_card: NonToken`, so it does NOT
 /// match a token (a dying token reaches the graveyard; dies-triggers fire). This
@@ -1298,12 +1278,12 @@ fn graveyard_exile_replacement_card_scoped() -> crate::types::ability::Replaceme
         )
 }
 
-/// CR 730.3e (SECOND clause): "If the merged permanent is a token but some of its
+/// CR 731.3e (SECOND clause): "If the merged permanent is a token but some of its
 /// components are cards, the merged permanent and its token components are put
 /// into the appropriate zone, and the components that are cards are moved by the
 /// replacement effect."
 ///
-/// A TOKEN merged permanent (token topmost per CR 730.2d) with a CARD component
+/// A TOKEN merged permanent (token topmost per CR 731.2d) with a CARD component
 /// leaves the battlefield under a CARD-SCOPED graveyard→exile redirect (Leyline
 /// class). The redirect does NOT match the token survivor, so the survivor + its
 /// token components take the graveyard default; the CARD component is moved by
@@ -1329,7 +1309,7 @@ fn cr_730_3e_token_survivor_card_component_split_routes_card_to_redirect() {
         .push(graveyard_exile_replacement_card_scoped());
 
     let mut events = Vec::new();
-    // CR 730.2d: merge the card rider UNDERNEATH so the token host stays topmost
+    // CR 731.2d: merge the card rider UNDERNEATH so the token host stays topmost
     // and the merged permanent is a TOKEN (the clause-2 premise).
     merge_object_onto(
         &mut state,
@@ -1341,7 +1321,7 @@ fn cr_730_3e_token_survivor_card_component_split_routes_card_to_redirect() {
     state.battlefield.retain(|&id| id != card_rider);
     assert!(
         state.objects[&token_host].is_token,
-        "premise: the merged permanent must be a TOKEN for 730.3e clause 2"
+        "premise: the merged permanent must be a TOKEN for 731.3e clause 2"
     );
 
     let result = move_object(
@@ -1351,12 +1331,12 @@ fn cr_730_3e_token_survivor_card_component_split_routes_card_to_redirect() {
     );
     assert!(matches!(result, ZoneMoveResult::Done));
 
-    // CR 730.3e clause 2: the CARD component is moved by the card-scoped redirect.
+    // CR 731.3e clause 2: the CARD component is moved by the card-scoped redirect.
     assert_eq!(
         state.objects[&card_rider].zone,
         Zone::Exile,
         "the CARD component of a TOKEN merged permanent is moved by the \
-         card-scoped redirect to exile (CR 730.3e clause 2)"
+         card-scoped redirect to exile (CR 731.3e clause 2)"
     );
     // The TOKEN survivor takes the pre-replacement graveyard default (the
     // card-scoped redirect did not match it); it then ceases to exist via the
@@ -1379,7 +1359,7 @@ fn cr_730_3e_token_survivor_card_component_split_routes_card_to_redirect() {
     );
 }
 
-/// CR 730.3e clause-1 SIBLING assertion (token-INCLUSIVE redirect): the same
+/// CR 731.3e clause-1 SIBLING assertion (token-INCLUSIVE redirect): the same
 /// token-survivor + card-component pile under a TOKEN-INCLUSIVE redirect (Rest in
 /// Peace, `valid_card: None`) sends EVERYTHING to exile — the redirect matches the
 /// token survivor too, so no clause-2 split occurs. Pins that the clause-2 split
@@ -1671,7 +1651,7 @@ mod cast_pipeline {
         );
     }
 
-    /// CR 702.140c + CR 730.2: a legal target at resolution pauses for the merge
+    /// CR 702.140c + CR 731.2: a legal target at resolution pauses for the merge
     /// choice; choosing TOP merges into ONE object that keeps the TARGET's id,
     /// unions the abilities, and does NOT reset summoning sickness.
     #[test]
@@ -1714,29 +1694,29 @@ mod cast_pipeline {
         .expect("ChooseMutateMergeSide(Top) must be accepted");
         assert!(state.active_mutate_merge_frame().is_none());
 
-        // CR 730.2c: exactly ONE battlefield object survives at that slot, keeping
+        // CR 731.2c: exactly ONE battlefield object survives at that slot, keeping
         // the TARGET's id.
         assert!(
             state.battlefield.contains(&target),
-            "CR 730.2c: the target's ObjectId survives on the battlefield"
+            "CR 731.2c: the target's ObjectId survives on the battlefield"
         );
         assert!(
             !state.battlefield.contains(&spell),
-            "CR 730.2b: the mutating spell did not enter as a separate permanent"
+            "CR 731.2b: the mutating spell did not enter as a separate permanent"
         );
         let survivor = state.objects.get(&target).unwrap();
         assert_eq!(
             survivor.merged_components,
             vec![spell, target],
-            "CR 730.2a: rider on top, target underneath"
+            "CR 731.2a: rider on top, target underneath"
         );
         // CR 702.140e: union of abilities (target's Flying + spell's Trample).
         assert!(survivor.keywords.contains(&Keyword::Flying));
         assert!(survivor.keywords.contains(&Keyword::Trample));
-        // CR 730.2c: no ETB / summoning-sickness reset on the surviving object.
+        // CR 731.2c: no ETB / summoning-sickness reset on the surviving object.
         assert!(
             !survivor.summoning_sick,
-            "CR 730.2c: a merge is not an ETB — summoning sickness is unchanged"
+            "CR 731.2c: a merge is not an ETB — summoning sickness is unchanged"
         );
     }
 
@@ -1906,7 +1886,7 @@ mod cast_pipeline {
 }
 
 // ---------------------------------------------------------------------------
-// CR 730.3c: finding the components of a merged permanent that left the
+// CR 731.3c: finding the components of a merged permanent that left the
 // battlefield (tracked-set membership predicates and zone projection).
 //
 // Every row below is SYNTHETIC: it stages the merge with `merge_object_onto`,
@@ -2050,7 +2030,7 @@ pub(crate) mod finding {
         tracked_set_finds_component(&d.state, d.set, d.rider, Some(reader), caused_by)
     }
 
-    /// CR 730.3c: with the full E1 provenance (one publisher before the reader,
+    /// CR 731.3c: with the full E1 provenance (one publisher before the reader,
     /// a zone-transition action, every member stamped by it) the component
     /// split from the sacrificed member is found, in both forms. This control
     /// holds in every row below that expects a rejection.
@@ -2075,7 +2055,7 @@ pub(crate) mod finding {
         }
     }
 
-    /// CR 730.3c + CR 400.7 (U1): only a battlefield departure can be found. A
+    /// CR 731.3c + CR 400.7 (U1): only a battlefield departure can be found. A
     /// member whose recorded departure is from a graveyard has no components,
     /// even when an object is co-pinned to that member's successor incarnation.
     /// Revert sensitivity: dropping the battlefield-origin conjunct finds it.
@@ -2097,11 +2077,11 @@ pub(crate) mod finding {
             .get_mut(&d.set)
             .and_then(|origins| origins.get_mut(&d.host))
             .expect("the host has a recorded origin")
-            .departed_from = Zone::Graveyard;
+            .departed_from = Some(Zone::Graveyard);
         assert!(!finds(&d, &reader, None));
     }
 
-    /// CR 730.3c + CR 400.7 (U2): the enumeration form of U1: members only.
+    /// CR 731.3c + CR 400.7 (U2): the enumeration form of U1: members only.
     /// Nearest printed card: Doomsday (see U1). SYNTHETIC.
     #[test]
     fn u2_doomsday_witness_enumeration_form_returns_members_only() {
@@ -2117,14 +2097,14 @@ pub(crate) mod finding {
             .get_mut(&d.set)
             .and_then(|origins| origins.get_mut(&d.host))
             .expect("the host has a recorded origin")
-            .departed_from = Zone::Graveyard;
+            .departed_from = Some(Zone::Graveyard);
         assert_eq!(
             tracked_set_found_objects(&d.state, d.set, Some(&reader), None),
             vec![d.host]
         );
     }
 
-    /// CR 730.3c + CR 400.7 (B2, U4): a component split at an EARLIER departure
+    /// CR 731.3c + CR 400.7 (B2, U4): a component split at an EARLIER departure
     /// of the same member id is not found. The host leaves with its rider (pin to
     /// incarnation 1), returns, and is sacrificed again; the set's recorded
     /// departure is the later one (successor incarnation 3), so the rider's pin
@@ -2232,7 +2212,7 @@ pub(crate) mod finding {
         assert!(finds(&control, &reader, None), "control: no extra member");
     }
 
-    /// CR 730.3c + CR 608.2c + CR 614.6 (U8, D4): a component inherits its
+    /// CR 731.3c + CR 608.2c + CR 614.6 (U8, D4): a component inherits its
     /// member's producer action. A reader bound to `Exiled` does not find a
     /// component whose member was `Sacrificed`; a reader bound to `Sacrificed`
     /// does. Revert sensitivity: no inheritance finds both.
@@ -2314,7 +2294,7 @@ pub(crate) mod finding {
         );
     }
 
-    /// CR 400.7 + CR 730.3 (U10): the primitive and the per-set helper.
+    /// CR 400.7 + CR 731.3 (U10): the primitive and the per-set helper.
     /// `departure_successor(id, k)` is `of(id, k + 1)`; the helper returns the
     /// `(component, member)` pair with no provenance applied (no reader, no
     /// carrier); a membership-only set (no recorded departure) returns empty
@@ -2357,7 +2337,7 @@ pub(crate) mod finding {
         }
     }
 
-    /// R2g. CR 730.3c (D2 enumeration form): the targeting enumerator over a
+    /// R2g. CR 731.3c (D2 enumeration form): the targeting enumerator over a
     /// tracked-set filter returns the members, then the components its reader
     /// finds, and agrees with the filter predicate for every object.
     ///
@@ -2428,7 +2408,7 @@ pub(crate) mod finding {
         effect
     }
 
-    /// R-CS. CR 730.3c + CR 400.7 + CR 704.5d: the bound move path expands a
+    /// R-CS. CR 731.3c + CR 400.7 + CR 704.5d: the bound move path expands a
     /// tracked-set referent from the set's recorded battlefield departure, not
     /// from the survivor object, so a ceased token survivor still yields its
     /// component; two publishers before the reader are E3 and find nothing.
@@ -2507,7 +2487,7 @@ pub(crate) mod finding {
 
     /// SYNTHETIC STEP (precedent: `tests/integration/tracked_set_zone_scan_merged.rs`):
     /// merge `rider` under `host` with `merge_object_onto` instead of a real
-    /// mutate cast (CR 730.2); the rider leaves hand and battlefield first, as a
+    /// mutate cast (CR 731.2); the rider leaves hand and battlefield first, as a
     /// resolving mutate spell would.
     pub(crate) fn merge_under(runner: &mut GameRunner, rider: ObjectId, host: ObjectId) {
         let state = runner.state_mut();
@@ -2540,12 +2520,12 @@ pub(crate) mod finding {
     ///
     /// Board: a host with Gemrazer merged under it is destroyed by Murder
     /// ("Destroy target creature.", CR 701.8a), so both cards are in the
-    /// graveyard and Gemrazer is pinned to the host's successor (CR 730.3). A
+    /// graveyard and Gemrazer is pinned to the host's successor (CR 731.3). A
     /// second creature card is in the graveyard; one fodder creature is on the
     /// battlefield. Victimize targets the host card and the other card and
     /// sacrifices the fodder (CR 701.21a), which is the set's one member.
     ///
-    /// CR 730.3c + CR 400.7: "the chosen cards" are two targeted graveyard
+    /// CR 731.3c + CR 400.7: "the chosen cards" are two targeted graveyard
     /// cards, not "the new object that a merged permanent becomes as it leaves
     /// the battlefield". Exactly those two return; Gemrazer stays.
     ///
@@ -2592,7 +2572,7 @@ pub(crate) mod finding {
             assert_eq!(
                 state.objects[&gemrazer].zone,
                 Zone::Graveyard,
-                "CR 730.3: the component went to the graveyard with the host"
+                "CR 731.3: the component went to the graveyard with the host"
             );
             assert_eq!(
                 state.objects[&gemrazer].split_from_merge_survivor,
@@ -2620,7 +2600,7 @@ pub(crate) mod finding {
         assert_eq!(
             outcome.zone_of(gemrazer),
             Zone::Graveyard,
-            "CR 730.3c + CR 400.7: Gemrazer was not chosen and stays in the graveyard"
+            "CR 731.3c + CR 400.7: Gemrazer was not chosen and stays in the graveyard"
         );
     }
 
@@ -2634,7 +2614,7 @@ pub(crate) mod finding {
     /// successor. Gruesome Menagerie's chooser publishes the chosen host as a
     /// membership-only set: no battlefield departure is recorded.
     ///
-    /// CR 730.3c + CR 400.7: "those cards" are the chosen cards. A card freshly
+    /// CR 731.3c + CR 400.7: "those cards" are the chosen cards. A card freshly
     /// chosen from the graveyard is a new object, not the object a merged
     /// permanent became as it left the battlefield, so Gemrazer is not found
     /// and stays in the graveyard.
@@ -2688,7 +2668,7 @@ pub(crate) mod finding {
             assert_eq!(
                 state.objects[&gemrazer].zone,
                 Zone::Graveyard,
-                "CR 730.3: the component went to the graveyard with the host"
+                "CR 731.3: the component went to the graveyard with the host"
             );
             assert_eq!(
                 state.objects[&gemrazer].split_from_merge_survivor,
@@ -2738,7 +2718,7 @@ pub(crate) mod finding {
         assert_eq!(
             state.objects[&gemrazer].zone,
             Zone::Graveyard,
-            "CR 730.3c + CR 400.7: Gemrazer was not chosen and stays in the graveyard"
+            "CR 731.3c + CR 400.7: Gemrazer was not chosen and stays in the graveyard"
         );
     }
 
@@ -2748,7 +2728,7 @@ pub(crate) mod finding {
     /// next upkeep, you may cast this card from exile without paying its mana
     /// cost.)"
     ///
-    /// CR 730.3c: "return it" finds every object the exiled merged creature
+    /// CR 731.3c: "return it" finds every object the exiled merged creature
     /// became. Card-topped: the host card and Gemrazer both return, unmerged.
     /// Token-topped: Gemrazer returns; the token stays in exile (CR 111.8) and
     /// ceases to exist (CR 704.5d). CR 702.88a: cast from hand, Ephemerate is
@@ -2796,7 +2776,7 @@ pub(crate) mod finding {
             assert_eq!(
                 outcome.zone_of(gemrazer),
                 Zone::Battlefield,
-                "token_topped={token_topped}: CR 730.3c: Gemrazer returns"
+                "token_topped={token_topped}: CR 731.3c: Gemrazer returns"
             );
             let state = runner.state();
             assert_eq!(
@@ -2812,11 +2792,11 @@ pub(crate) mod finding {
                 assert_eq!(
                     outcome.zone_of(host),
                     Zone::Battlefield,
-                    "CR 730.3c: the host card returns"
+                    "CR 731.3c: the host card returns"
                 );
                 assert!(
                     state.objects[&host].merged_components.is_empty(),
-                    "CR 730.3: the components return unmerged"
+                    "CR 731.3: the components return unmerged"
                 );
             }
         }

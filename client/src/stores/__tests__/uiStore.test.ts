@@ -15,7 +15,7 @@ describe("uiStore", () => {
         hoveredObjectId: null,
         inspectedObjectId: null,
         inspectedCardName: null,
-        inspectedFaceIndex: 0,
+        inspectedFaceName: null,
         altHeld: false,
         selectedCardIds: [],
         autoPass: false,
@@ -40,7 +40,7 @@ describe("uiStore", () => {
   });
 
   it("keeps a public log card name when its live object is unavailable", () => {
-    act(() => useUiStore.getState().inspectObjectSticky(99, 0, "cursor", "Pithing Needle"));
+    act(() => useUiStore.getState().inspectObjectSticky(99, undefined, "cursor", "Pithing Needle"));
 
     expect(useUiStore.getState()).toMatchObject({
       inspectedObjectId: 99,
@@ -72,9 +72,9 @@ describe("uiStore", () => {
     });
 
     // Re-hover / face flip on the same card keeps the reader pinned.
-    act(() => useUiStore.getState().inspectObject(5, 1));
+    act(() => useUiStore.getState().inspectObject(5, "Back"));
     expect(useUiStore.getState().inspectedObjectId).toBe(5);
-    expect(useUiStore.getState().inspectedFaceIndex).toBe(1);
+    expect(useUiStore.getState().inspectedFaceName).toBe("Back");
     expect(useUiStore.getState().altHeld).toBe(true);
   });
 
@@ -84,10 +84,10 @@ describe("uiStore", () => {
       useUiStore.getState().setAltHeld(true);
     });
 
-    act(() => useUiStore.getState().inspectObjectSticky(5, 1));
+    act(() => useUiStore.getState().inspectObjectSticky(5, "Back"));
     expect(useUiStore.getState()).toMatchObject({
       inspectedObjectId: 5,
-      inspectedFaceIndex: 1,
+      inspectedFaceName: "Back",
       previewSticky: true,
       altHeld: true,
     });
@@ -113,6 +113,20 @@ describe("uiStore", () => {
     act(() => useUiStore.getState().suppressCardReturnPreview("b", restoreSince(mark)));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     act(() => useUiStore.getState().releaseCardReturnPreview("b"));
+  });
+
+  it("ends a touch hold without closing a published card name shown since", () => {
+    const store = useUiStore.getState();
+    act(() => {
+      store.inspectObjectSticky(5);
+      store.beginTouchHold(5);
+      store.inspectObject("Bala Ged Recovery", undefined, "immediate");
+      store.endTouchHold(5);
+    });
+    expect(useUiStore.getState()).toMatchObject({
+      touchHoldObjectId: null, inspectedObjectId: null, inspectedCardName: "Bala Ged Recovery", deliberateInspection: null,
+    });
+    act(() => useUiStore.getState().dismissPreview());
   });
 
   it("addSelectedCard appends to selectedCardIds", () => {

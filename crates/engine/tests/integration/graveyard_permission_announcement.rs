@@ -1185,7 +1185,7 @@ fn a_two_permission_cast_is_payable_by_some_option() {
         "no single exact cost before the announcement"
     );
     assert!(
-        engine::game::casting::graveyard_cast_payable_by_some_option(
+        engine::game::casting::announced_cast_payable_by_some_option(
             runner.state(),
             P0,
             bears,
@@ -1203,7 +1203,7 @@ fn a_two_permission_cast_with_no_payable_option_is_not_offered() {
     let (mut runner, bears) = bears_board(true, true);
     runner.state_mut().players[0].mana_pool = Default::default();
     assert!(
-        !engine::game::casting::graveyard_cast_payable_by_some_option(
+        !engine::game::casting::announced_cast_payable_by_some_option(
             runner.state(),
             P0,
             bears,
@@ -1800,7 +1800,7 @@ fn aura_only_mana_pays_an_announced_bestow() {
             "aura-only {aura_only}: the engine offers bestow"
         );
         assert!(
-            engine::game::casting::graveyard_cast_payable_by_some_option(
+            engine::game::casting::announced_cast_payable_by_some_option(
                 runner.state(),
                 P0,
                 satyr,

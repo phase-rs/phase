@@ -100,11 +100,17 @@ fn loyalty_activation_cap(
     ability_index: usize,
     restriction_gates: Option<&super::restrictions::ActivationRestrictionStaticGates>,
 ) -> u32 {
-    let player_extra = state
-        .extra_loyalty_activations_this_turn
-        .get(&player)
-        .copied()
-        .unwrap_or(0);
+    // The Chain Veil grants its extra activation "for each planeswalker you
+    // control", so a permanent that isn't one now gets none (CR 101.1).
+    let player_extra = if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
+        state
+            .extra_loyalty_activations_this_turn
+            .get(&player)
+            .copied()
+            .unwrap_or(0)
+    } else {
+        0
+    };
     // The permanent-scoped grant covers only the permanent's own ability: the
     // card's ruling (not CR text) says it does not apply to a loyalty ability the
     // permanent gained. CR 613.1f applies ability-adding effects in layer 6,
@@ -140,11 +146,10 @@ fn can_activate_loyalty_ability_impl(
         None => return false,
     };
 
-    // CR 306.5d: Must be a planeswalker on the battlefield controlled by player.
-    if !obj.card_types.core_types.contains(&CoreType::Planeswalker) {
-        return false;
-    }
-    if obj.zone != crate::types::zones::Zone::Battlefield {
+    // CR 606.3: "a loyalty ability of a permanent they control": the permanent
+    // need not be a planeswalker (Grand Master of Flowers, Robaran Mercenaries).
+    // CR 702.26b: a phased-out permanent is treated as though it does not exist.
+    if !obj.is_phased_in_permanent() {
         return false;
     }
     if obj.controller != player {
@@ -442,10 +447,10 @@ pub fn handle_activate_loyalty_with_payment_mode(
 
 /// CR 606.3 + CR 606.1: Record a loyalty-ability activation against both the
 /// per-permanent counter (`loyalty_activations_this_turn` — gates re-activation
-/// of this planeswalker) and the per-player counter
+/// of this permanent) and the per-player unfiltered count
 /// (`loyalty_abilities_activated_this_turn` — read by
-/// `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for The Chain Veil's
-/// intervening-if trigger).
+/// `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no source
+/// filter).
 ///
 /// CR 606.3 + CR 602.5b: The per-permanent counter persists across same-turn
 /// control changes (it's a property of the permanent, not the activator).
@@ -558,6 +563,8 @@ fn complete_loyalty_activation(
     let record = super::casting::take_activation_record(&mut resolved, player)?;
     record_loyalty_activation(state, pw_id, player);
 
+    let entry_id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
     let assigned_targets = declared_targets_in_chain(&resolved);
     let crime_candidate = super::casting::targets_commit_crime(state, &assigned_targets, player);
     emit_targeting_events(
@@ -566,13 +573,14 @@ fn complete_loyalty_activation(
         pw_id,
         player,
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Activated,
+            crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Activated,
+                stack_entry: Some(entry_id),
+            },
         )),
         events,
     );
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
     // CR 603.4: Stamp the loyalty-ability index for per-turn resolution tracking.
     let mut resolved_with_idx = resolved;
     resolved_with_idx.ability_index = Some(ability_index);
@@ -1095,12 +1103,7 @@ mod tests {
         assert!(state.objects[&pw].loyalty_activations_this_turn > 0);
         assert!(!state.stack.is_empty());
 
-        // Non-walker holder pin (P1-R2 preservation): the same quoted def
-        // direct-installed on a non-walker object refuses via the planeswalker
-        // type check (`:88`) — which precedes the restriction consult
-        // (`:155-172`) — both before and after the attach. Pins
-        // gate-structural stability, not the fix; excluded from the revert-red
-        // claim.
+        // CR 606.3: the permanent need not be a planeswalker.
         let holder = create_object(
             &mut state,
             CardId(777),
@@ -1111,13 +1114,17 @@ mod tests {
         state.objects.get_mut(&holder).unwrap().abilities = Arc::new(vec![quoted_def]);
         state.stack.clear();
         state.phase = Phase::PreCombatMain;
-        state.active_player = PlayerId(0);
+        state.active_player = PlayerId(1);
         state.priority_player = PlayerId(0);
         let result = handle_activate_loyalty(&mut state, PlayerId(0), holder, 0, &mut events);
         assert!(
             result.is_err(),
-            "non-walker holder must refuse pre- and post-fix"
+            "off-turn activation must refuse (AsSorcery)"
         );
+        state.active_player = PlayerId(0);
+        let result = handle_activate_loyalty(&mut state, PlayerId(0), holder, 0, &mut events);
+        assert!(result.is_ok(), "own-main-empty activation must allow");
+        assert_eq!(state.objects[&holder].loyalty_activations_this_turn, 1);
     }
 
     /// Build the Phase 3 activation board: Bolas(4) with one hand-built printed

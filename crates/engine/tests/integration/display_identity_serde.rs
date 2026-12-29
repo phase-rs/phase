@@ -144,6 +144,7 @@ fn legacy_latched_snapshot_without_token_art_deserializes() {
 fn printed_card_copy_token_spec() -> CopyTokenSpec {
     CopyTokenSpec {
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(sample_values()),
         display: DisplayIdentity {
             display_source: DisplaySource::Card,

@@ -1,7 +1,8 @@
 //! X-reference detection — the single authority for "does this spell/ability's
 //! payoff depend on the chosen X?", shared by the ramp policy (`x_value.rs`,
-//! which prefers max X) and the no-op gate (`x_cast_gate.rs`, which rejects a
-//! cast whose only affordable X is 0).
+//! which prefers max X) and the no-op gate (`x_cast_gate.rs`, which vetoes or
+//! discourages a cast whose only affordable X is 0). Both also share the proof
+//! that an amount is zero at X=0 ([`quantity_is_proven_zero_at_x_zero`]).
 //!
 //! All detectors walk an ability/effect/static tree and delegate the per-`QuantityExpr`
 //! test to the engine's single authority `QuantityExpr::contains_x`
@@ -9,16 +10,15 @@
 //! references the ramp/gate also treat as X-scaled:
 //!
 //! - `CostXPaid` (CR 107.3m) — the announced X after payment, carried on the
-//!   spell object. Dynamic P/T statics granted by `{X}` abilities (Mirror
-//!   Entity) reference X this way once on the stack.
+//!   spell object. We read it in `PutCounter` counts in entry replacements
+//!   and abilities, and in granted dynamic P/T statics.
 //! - the engine's `QuantityRef::PreviousEffectAmount` — the numeric result of
 //!   the immediately preceding chain effect. When that predecessor is itself
 //!   X-scaled, this is transitively 0 at X=0 (Exsanguinate's "gain life equal to
 //!   the life lost this way").
 //!
-//! Building for the class: the gate keys on these structural detectors, never a
-//! card name, so every {X}-cost spell/ability whose payoff scales with X is
-//! covered.
+//! Other paid-X effects, such as rolling X dice or drawing X cards on entry,
+//! and keywords such as Ravenous are outside this counter check.
 
 use engine::types::ability::{
     AbilityDefinition, ContinuousModification, Effect, FilterProp, PtValue, QuantityExpr,
@@ -28,17 +28,18 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::statics::{HandSizeModification, StaticMode};
 
-use crate::ability_chain::AbilityWalk;
+use super::registry::CRITICAL_MAX;
+use crate::ability_chain::{collect_scoped_nodes, AbilityScope, AbilityWalk};
 
-/// True when the spell-object-on-stack's printed triggers or replacement
-/// effects reference X. Covers X-cost creature spells whose X is consumed by
-/// cast triggers or ETB replacements rather than the resolving spell effect
-/// itself — Hydroid Krasis ("when you cast this spell, you gain X life and
-/// draw X cards" + "enters as an X/X"), Genesis Hydra ("when you cast … look
-/// at the top X cards"), Hooded Hydra / Hangarback Walker (ETB-with-X-counter
-/// replacement on the creature itself). Without this, the AI would still pick
-/// X=0 for the entire Hydra / X-counter-ETB class because their X reference
-/// is structurally outside the resolving spell ability.
+/// Penalty for spending a card, or a prepared copy, on X=0 and getting nothing.
+/// Sits at the bottom of the critical band: the strongest finite discouragement,
+/// so passing outranks the waste, while a line the search finds worth it (a
+/// creature dying for revolt) can still be chosen.
+pub(crate) const X_ZERO_WASTE_PENALTY: f64 = -CRITICAL_MAX;
+
+/// Check the spell object's triggers, replacements and abilities for X.
+/// Counter placements in entry replacements and abilities can read the paid
+/// X (`CostXPaid`, CR 107.3m), including inside expressions such as twice X.
 pub(crate) fn spell_object_references_x(state: &GameState, object_id: ObjectId) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -57,12 +58,12 @@ pub(crate) fn spell_object_references_x(state: &GameState, object_id: ObjectId) 
     }
     // ETB-X-counter and similar self-replacements stamped on the spell
     // object (consumed when the permanent enters the battlefield).
-    for replacement in obj.replacement_definitions.iter_unchecked() {
-        if let Some(exec) = &replacement.execute {
-            if ability_definition_references_x(exec) {
-                return true;
-            }
-        }
+    if obj
+        .replacement_definitions
+        .iter_unchecked()
+        .any(replacement_definition_references_x)
+    {
+        return true;
     }
     // The printed abilities themselves may reference X via repeat_for /
     // sub_ability chains (rare but cheap to scan).
@@ -200,6 +201,8 @@ fn continuous_modification_references_x(modification: &ContinuousModification) -
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index, never an X-scaled value.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -217,7 +220,7 @@ fn continuous_modification_references_x(modification: &ContinuousModification) -
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -256,12 +259,8 @@ fn quantity_ref_references_x(qty: &QuantityRef) -> bool {
     matches!(qty, QuantityRef::Variable { name } if name == "X")
 }
 
-/// Walk every `QuantityExpr` reachable from `effect` and return true if any
-/// resolves through `QuantityRef::Variable { name: "X" }` (directly, wrapped,
-/// or — for granted statics — via `CostXPaid`) or through a subject/target
-/// filter whose `Cmc`/`Counters` threshold references X. Delegates the
-/// per-expression test to `QuantityExpr::contains_x`, the engine's single
-/// authority, so the AI scores X exactly as the engine evaluates it.
+/// Check effect quantities and filters for variable X. Also read `CostXPaid`
+/// in `PutCounter` counts and granted dynamic P/T statics.
 pub(crate) fn effect_references_x(effect: &Effect) -> bool {
     match effect {
         Effect::DealDamage { amount, .. }
@@ -269,6 +268,7 @@ pub(crate) fn effect_references_x(effect: &Effect) -> bool {
         | Effect::DamageEachPlayer { amount, .. }
         | Effect::GainLife { amount, .. }
         | Effect::LoseLife { amount, .. } => amount.contains_x(),
+        Effect::PutCounter { count, .. } => expr_references_chosen_x(count),
         Effect::Draw { count, .. }
         | Effect::Mill { count, .. }
         | Effect::Discard { count, .. }
@@ -277,7 +277,6 @@ pub(crate) fn effect_references_x(effect: &Effect) -> bool {
         | Effect::Dig { count, .. }
         | Effect::ExileTop { count, .. }
         | Effect::PutAtLibraryPosition { count, .. }
-        | Effect::PutCounter { count, .. }
         | Effect::PutCounterAll { count, .. }
         | Effect::CopyTokenOf { count, .. }
         | Effect::SearchLibrary { count, .. } => count.contains_x(),
@@ -395,6 +394,88 @@ pub(crate) fn effect_references_previous_amount(effect: &Effect) -> bool {
         }
         _ => false,
     }
+}
+
+/// The scalar payloads whose zero behavior is explicit. Effects outside this
+/// set still report X-dependence through `x_reference`, but are `Unknown` for
+/// the modal veto rather than guessed to be zero.
+pub(crate) fn effect_quantity(effect: &Effect) -> Option<&QuantityExpr> {
+    match effect {
+        Effect::DealDamage { amount, .. }
+        | Effect::DamageAll { amount, .. }
+        | Effect::DamageEachPlayer { amount, .. }
+        | Effect::GainLife { amount, .. }
+        | Effect::LoseLife { amount, .. } => Some(amount),
+        Effect::Draw { count, .. }
+        | Effect::Mill { count, .. }
+        | Effect::Discard { count, .. }
+        | Effect::Scry { count, .. }
+        | Effect::Surveil { count, .. }
+        | Effect::Dig { count, .. }
+        | Effect::ExileTop { count, .. }
+        | Effect::PutAtLibraryPosition { count, .. }
+        | Effect::PutCounter { count, .. }
+        | Effect::PutCounterAll { count, .. }
+        | Effect::CopyTokenOf { count, .. }
+        | Effect::SearchLibrary { count, .. } => Some(count),
+        Effect::Sacrifice { count, .. } => count.count_expr(),
+        Effect::Token { count, .. } => Some(count),
+        _ => None,
+    }
+}
+
+/// Exact structural zero proof for a `QuantityExpr` that already references X.
+/// In particular, an `Offset { inner: X, offset: 1 }` (X+1) is not zero.
+///
+/// CR 107.3a + CR 107.3m: an entry replacement reads the X announced for the
+/// spell as `CostXPaid`, so both forms are zero when X is announced as 0.
+pub(crate) fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
+    match expr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        } => name == "X",
+        QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        } => true,
+        QuantityExpr::Fixed { value } => *value == 0,
+        QuantityExpr::Offset { inner, offset } => {
+            *offset == 0 && quantity_is_proven_zero_at_x_zero(inner)
+        }
+        QuantityExpr::ClampMin { inner, minimum } => {
+            *minimum <= 0 && quantity_is_proven_zero_at_x_zero(inner)
+        }
+        QuantityExpr::Multiply { inner, .. }
+        | QuantityExpr::DivideRounded { inner, .. }
+        | QuantityExpr::UpTo { max: inner } => quantity_is_proven_zero_at_x_zero(inner),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
+            !exprs.is_empty() && exprs.iter().all(quantity_is_proven_zero_at_x_zero)
+        }
+        QuantityExpr::Difference { left, right } => {
+            quantity_is_proven_zero_at_x_zero(left) && quantity_is_proven_zero_at_x_zero(right)
+        }
+        QuantityExpr::Power { .. } | QuantityExpr::Ref { .. } => false,
+    }
+}
+
+/// The node of `definition` that carries `effect`, when that effect happens
+/// whatever branch or mode is taken: it sits in the unconditional chain and has
+/// no condition of its own. `effect` must be a node of `definition`'s tree.
+pub(crate) fn unconditional_node<'a>(
+    definition: &'a AbilityDefinition,
+    effect: &Effect,
+) -> Option<&'a AbilityDefinition> {
+    collect_scoped_nodes(definition, AbilityScope::Unconditional)
+        .into_iter()
+        .find(|node| node.condition.is_none() && std::ptr::eq(&*node.effect, effect))
+}
+
+/// CR 107.3a + CR 601.2c: "up to X" and "X target" objects are none at X=0, so
+/// the node affects nothing.
+pub(crate) fn chooses_nothing_at_x_zero(node: &AbilityDefinition) -> bool {
+    node.multi_target
+        .as_ref()
+        .and_then(|spec| spec.max.as_ref())
+        .is_some_and(|max| expr_references_chosen_x(max) && quantity_is_proven_zero_at_x_zero(max))
 }
 
 /// True when `expr` references the chosen X either as the on-stack
@@ -547,10 +628,8 @@ mod pump_x_tests {
             }),
         });
         assert!(effect_references_x(&pump(negated, PtValue::Fixed(0))));
-        // Boundary: this detector keeps the module's discipline of delegating
-        // to the engine's `contains_x`, so the post-announcement `CostXPaid`
-        // form is NOT in class here (it is `expr_references_chosen_x`'s job on
-        // granted statics).
+        // Pump quantities use `contains_x`. Counter placements and granted
+        // dynamic P/T statics also recognize `CostXPaid`.
         assert!(!effect_references_x(&pump(
             PtValue::Quantity(QuantityExpr::Multiply {
                 factor: -1,
@@ -624,6 +703,90 @@ mod tests {
         AbilityKind, AggregateFunction, DamageChannel, SubAbilityLink, TypedFilter,
     };
     use engine::types::counter::CounterType;
+
+    #[test]
+    fn x_entry_counter_references_survive_quantity_wrappers() {
+        use crate::policies::context::{PolicyContext, SearchDepth};
+        use crate::policies::x_value::XValuePolicy;
+        use engine::database::CardDatabase;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let paid = QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        };
+        for (name, expected) in [
+            ("Walking Ballista", paid.clone()),
+            ("Chalice of the Void", paid.clone()),
+            (
+                "Primo, the Unbounded",
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: Box::new(paid),
+                },
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for land in ["Forest", "Forest", "Forest", "Forest", "Island"] {
+                scenario.add_real_card(P0, land, Zone::Battlefield, &db);
+            }
+            let id = scenario.add_real_card(P0, name, Zone::Hand, &db);
+            let mut runner = scenario.build();
+            let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
+                .find(|c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == id))
+                .expect("issued cast");
+            runner.act(cast.action).unwrap();
+            let state = runner.state();
+            let facts = crate::cast_facts::cast_facts_for_object(&state.objects[&id]);
+            let replacement = facts
+                .immediate_replacements
+                .first()
+                .expect("self-entry replacement");
+            let effect = replacement.execute.as_ref().unwrap().effect.as_ref();
+            assert!(matches!(effect, Effect::PutCounter { count, .. } if count == &expected));
+            assert!(effect_references_x(effect), "{name}");
+            assert!(replacement_definition_references_x(replacement));
+            assert!(spell_object_references_x(state, id));
+            let decision = engine::ai_support::build_decision_context(state);
+            assert!(matches!(&decision.waiting_for, WaitingFor::ChooseXValue {
+                player: P0, min: 0, max: 2, pending_cast, ..
+            } if pending_cast.object_id == id));
+            if name == "Chalice of the Void" {
+                continue;
+            }
+            let config = crate::config::AiConfig::default();
+            let context = crate::context::AiContext::empty(&config.weights);
+            for value in 0..=2 {
+                let candidate = decision
+                    .candidates
+                    .iter()
+                    .find(|c| c.action == GameAction::ChooseX { value })
+                    .expect("issued X");
+                let score = XValuePolicy.score(&PolicyContext {
+                    state,
+                    decision: &decision,
+                    candidate,
+                    ai_player: P0,
+                    config: &config,
+                    context: &context,
+                    cast_facts: None,
+                    search_depth: SearchDepth::Root,
+                });
+                assert_eq!(score, f64::from(value) / 2.0, "{name}");
+            }
+        }
+        let placement = |count| last_created_placement(CounterType::Plus1Plus1, count);
+        assert!(effect_references_x(&placement(x_quantity())));
+        assert!(!effect_references_x(&placement(QuantityExpr::Fixed {
+            value: 1
+        })));
+    }
 
     fn chain_of(effects: Vec<Effect>) -> AbilityDefinition {
         effect_chain(

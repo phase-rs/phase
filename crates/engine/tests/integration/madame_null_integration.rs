@@ -85,6 +85,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
         from: Some(Zone::Hand),
         to: Zone::Battlefield,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             object_id: entering,
             name: String::new(),
             core_types: Vec::new(),
@@ -116,6 +117,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
+            pile_hand_controller: None,
             co_departed: Vec::new(),
             co_entered: Vec::new(),
             instruction_lead: None,

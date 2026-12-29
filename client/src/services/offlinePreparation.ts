@@ -1,4 +1,10 @@
-import { canAttemptNativeEngine, nativeEngineKeyForCurrentOrigin, prepareNativeEngineForOffline } from "./nativeEngine.ts";
+import {
+  canAttemptNativeEngine,
+  nativeEngineFailure,
+  nativeEngineKeyForCurrentOrigin,
+  prepareNativeEngineForOffline,
+  type NativeEngineFailure,
+} from "./nativeEngine.ts";
 import { prepareOfflineAssets, type OfflineAssetsReadiness } from "./offlineAssets.ts";
 import { loadVisualPackBackend } from "./platform.ts";
 import { MANA_SYMBOL_SHARDS } from "./scryfall.ts";
@@ -76,6 +82,8 @@ export interface OfflinePreparationResult {
   readonly status: OfflinePreparationStatus;
   readonly capabilities: Readonly<Record<OfflinePreparationCapabilityName, OfflinePreparationCapability>>;
   readonly visualPacks: OfflinePreparationVisualCapability;
+  /** Why the native engine is not ready, when preparing it was attempted and failed. */
+  readonly nativeEngineFailure?: NativeEngineFailure;
   /** Required capabilities that are incomplete in this fresh preparation. */
   readonly requiredGaps: readonly OfflinePreparationCapabilityName[];
 }
@@ -321,14 +329,15 @@ export async function prepareForOffline({ nativeEngineEnabled }: { nativeEngineE
     if (!nativeEngineEnabled || !canAttemptNativeEngine(true)) return { status: "not-applicable" };
     return { status: "not-ready" };
   })();
+  let failure: NativeEngineFailure | undefined;
   if (nativeEngine.status === "not-ready") {
     const key = nativeEngineKeyForCurrentOrigin();
     if (key) {
       try {
         await prepareNativeEngineForOffline(key);
         nativeEngine = { status: "ready" };
-      } catch {
-        // The named capability is the user-facing diagnostic; transport owns details.
+      } catch (error) {
+        failure = nativeEngineFailure(error);
       }
     } else {
       nativeEngine = { status: "not-applicable" };
@@ -349,6 +358,7 @@ export async function prepareForOffline({ nativeEngineEnabled }: { nativeEngineE
       ...finalShellResult,
       capabilities: mergedCapabilities,
       visualPacks,
+      nativeEngineFailure: failure,
       requiredGaps: requiredGaps(mergedCapabilities),
     };
   }
@@ -360,6 +370,7 @@ export async function prepareForOffline({ nativeEngineEnabled }: { nativeEngineE
       : "failed",
     capabilities,
     visualPacks,
+    nativeEngineFailure: failure,
     requiredGaps: gaps,
   };
 }

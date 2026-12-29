@@ -19,7 +19,7 @@ use super::error::{oracle_err, OracleError, OracleResult};
 use super::filter as nom_filter;
 use super::primitives::{
     parse_article, parse_color, parse_counter_type_typed, parse_keyword_name, parse_mana_cost,
-    parse_number, parse_object_recipient_pronoun, parse_property_keyword,
+    parse_mana_type_word, parse_number, parse_object_recipient_pronoun, parse_property_keyword,
     parse_superlative_adjective, scan_at_word_boundaries,
 };
 use super::quantity as nom_quantity;
@@ -37,15 +37,16 @@ use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
-    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
-    TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition,
+    TargetFilter, ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::event_kinds::PlayerActionKind;
 use crate::types::game_state_kinds::DayNight;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
@@ -366,27 +367,31 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
     .parse(input)
 }
 
-/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
-/// live phase membership and the controller's turn. In "it isn't your
-/// <phase>", negation applies to the entire conjunction.
+/// CR 500.1 + CR 109.5 + CR 102.1: a named step or phase is live phase
+/// membership. "your" also requires the controller's turn; "a" / "an" names no
+/// player, so any player's turn qualifies. In "it isn't your <phase>",
+/// negation applies to the entire conjunction.
 pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, copula_negated) = alt((
         value(None, tag("during ")),
         map(preceded(tag("it"), parse_it_copula), Some),
     ))
     .parse(input)?;
-    let (rest, phases) = preceded(
-        tag("your "),
-        crate::parser::oracle_effect::parse_phase_name_set,
-    )
+    let (rest, turn) = alt((
+        value(Some(StaticCondition::DuringYourTurn), tag("your ")),
+        value(None, parse_article),
+    ))
     .parse(rest)?;
+    let (rest, phases) = crate::parser::oracle_effect::parse_phase_name_set(rest)?;
     let phase = StaticCondition::CurrentPhaseIs { phases };
-    let turn = StaticCondition::DuringYourTurn;
-    // Preserve the serialized operand order of both existing forms.
-    let condition = StaticCondition::And {
-        conditions: match copula_negated {
-            None => vec![turn, phase],
-            Some(_) => vec![phase, turn],
+    // Preserve the serialized operand order of both existing "your" forms.
+    let condition = match (turn, copula_negated) {
+        (None, _) => phase,
+        (Some(turn), None) => StaticCondition::And {
+            conditions: vec![turn, phase],
+        },
+        (Some(turn), Some(_)) => StaticCondition::And {
+            conditions: vec![phase, turn],
         },
     };
     let condition = if copula_negated == Some(true) {
@@ -743,8 +748,8 @@ fn parse_remaining_state_presence_conditions_tail(
         // Must precede `parse_card_exiled_with_source_condition` — both share
         // the "... exiled with [source]" tail, but this arm's leading "cards
         // with N or more different <quality>" noun phrase is the longer,
-        // more specific match.
-        parse_cards_distinct_quality_exiled_with_source_condition,
+        // more specific match. The arm also reads "... are revealed this way".
+        parse_cards_distinct_quality_in_pool_condition,
         // CR 400.1 + CR 401.1 + CR 402.1 + CR 404.1: existential absence over the
         // controller's hand, library, or graveyard. The bounded "cards in your"
         // grammar distinguishes it from the following linked-exile arm.
@@ -1322,6 +1327,7 @@ fn parse_resolution_context_conditions(input: &str) -> OracleResult<'_, StaticCo
         parse_put_onto_battlefield_this_way,
         parse_passive_discarded_this_way_count,
         parse_exiled_this_way_count,
+        parse_returned_this_way_count,
         parse_created_this_way_count,
         parse_unless_pay_condition,
         parse_player_chooses_label_condition,
@@ -1459,6 +1465,83 @@ fn parse_exiled_this_way_count(input: &str) -> OracleResult<'_, StaticCondition>
             },
             comparator,
             rhs: QuantityExpr::Fixed { value: n as i32 },
+        },
+    ))
+}
+
+/// CR 608.2c: "you return <threshold> <noun> [to your hand] this way" and
+/// "<threshold> <noun> were returned [to your hand] this way" count what the
+/// preceding return instruction returned.
+///
+/// Wording that names no destination is bound to the action, so a permanent a
+/// replacement sent elsewhere still counts (Flood of Tears ruling). Wording that
+/// names "your hand" counts only cards that arrived there (CR 614.6), and a card
+/// goes only to its owner's hand (CR 400.3).
+fn parse_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    alt((
+        parse_active_returned_this_way_count,
+        parse_passive_returned_this_way_count,
+    ))
+    .parse(input)
+}
+
+fn parse_active_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = alt((tag("you returned "), tag("you return "))).parse(input)?;
+    let (rest, subject) = parse_returned_count_subject(rest)?;
+    parse_returned_count_tail(rest, subject)
+}
+
+fn parse_passive_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, subject) = parse_returned_count_subject(input)?;
+    let (rest, _) = alt((
+        tag("were returned "),
+        tag("was returned "),
+        tag("are returned "),
+    ))
+    .parse(rest)?;
+    parse_returned_count_tail(rest, subject)
+}
+
+/// "<threshold> <noun> " — the counted subject shared by both voices.
+fn parse_returned_count_subject(
+    input: &str,
+) -> OracleResult<'_, ((u32, Comparator), TargetFilter)> {
+    let (rest, threshold) = parse_count_threshold(input)?;
+    let (filter, after) = parse_type_phrase_folding(rest);
+    if filter == TargetFilter::Any {
+        return Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    Ok((after.trim_start(), (threshold, filter)))
+}
+
+/// "[to your hand ]this way" — the tail shared by both voices.
+fn parse_returned_count_tail(
+    input: &str,
+    ((n, comparator), filter): ((u32, Comparator), TargetFilter),
+) -> OracleResult<'_, StaticCondition> {
+    let (rest, destination) = opt(value(Zone::Hand, tag("to your hand "))).parse(input)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    let filter = match destination {
+        Some(_) => add_owned_with_props(filter, ControllerRef::You, &[]),
+        None => filter,
+    };
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::FilteredTrackedSetSize {
+                    filter: Box::new(filter),
+                    caused_by: Some(ThisWayCause::Bounced),
+                    destination,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
         },
     ))
 }
@@ -2022,12 +2105,12 @@ fn parse_turn_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     .parse(input)
 }
 
-/// CR 725.1 / CR 702.131a: Parse player-state conditions.
+/// CR 726.1 / CR 702.131a: Parse player-state conditions.
 ///
 /// Handles "you're the monarch", "you have the initiative", and "you have the city's blessing".
 fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
-        // CR 725.1 + CR 109.5: monarch identity, decomposed into
+        // CR 726.1 + CR 109.5: monarch identity, decomposed into
         // subject × predicate. The subject is one `alt()`; the predicate tag is
         // matched once. Do NOT enumerate (subject × predicate) full-phrase tags.
         map(
@@ -2043,7 +2126,7 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             terminated(parse_player_identity_subject, tag("the defending player")),
             |player| StaticCondition::IsDefendingPlayer { player },
         ),
-        // CR 725.1: "if an opponent is the monarch" — a monarch exists and it
+        // CR 726.1: "if an opponent is the monarch" — a monarch exists and it
         // is not the controller. Distinct from `Not(IsMonarch)` (also true when
         // no monarch exists) and from `NoMonarch` (true only when vacant).
         map(tag("an opponent is the monarch"), |_| {
@@ -2068,12 +2151,12 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             },
             tag("you have a boon"),
         ),
-        // CR 726.3: Initiative status
+        // CR 727.3: Initiative status
         value(
             StaticCondition::IsInitiative,
             tag("you have the initiative"),
         ),
-        // CR 725.1: "there is no monarch" — no player holds the designation.
+        // CR 726.1: "there is no monarch" — no player holds the designation.
         value(
             StaticCondition::NoMonarch,
             alt((
@@ -2866,7 +2949,7 @@ fn parse_source_is_saddled(input: &str) -> OracleResult<'_, StaticCondition> {
     Ok((rest, condition))
 }
 
-/// CR 722.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
+/// CR 723.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
 /// → SourceMatchesFilter over the property-only prepared filter, wrapping the
 /// negated idiom in `Not { SourceMatchesFilter }`. The polarity is a single
 /// `alt()` axis over the affirmative ("is prepared") and the two negated
@@ -3057,7 +3140,7 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // CR 702.171b: "~ is saddled" / "this creature isn't saddled" / etc.
         // (negation composes Not { SourceIsSaddled }).
         parse_source_is_saddled,
-        // CR 722.3a: "~ is prepared" / "this creature isn't prepared" / etc.
+        // CR 723.3a: "~ is prepared" / "this creature isn't prepared" / etc.
         // (negation composes Not { SourceMatchesFilter { Typed([Prepared]) } }).
         parse_source_is_prepared,
         // CR 301.5 + CR 303.4: "~ is attached to a creature" / "this equipment is attached to a creature".
@@ -3308,6 +3391,24 @@ pub(crate) fn parse_recipient_has_counters(input: &str) -> OracleResult<'_, Stat
         },
     };
     Ok((rest, condition))
+}
+
+/// CR 700.7 + CR 611.3a: the object an attached static's condition names as the
+/// counter holder. "This Equipment" / "this Aura" (normalized to `~`) is the
+/// source (Gavel of the Righteous, Merseine); every other subject names the
+/// attached host ("it", Venarian Gold). `condition` is lowercase.
+pub(crate) fn attached_counter_holder(condition: &str) -> ObjectScope {
+    let names_source = scan_at_word_boundaries(condition, |input| {
+        preceded(
+            peek(parse_explicit_self_source_subject),
+            parse_has_counters_axes,
+        )
+        .parse(input)
+    });
+    match names_source {
+        Some(_) => ObjectScope::Source,
+        None => ObjectScope::Recipient,
+    }
 }
 
 /// CR 122.1: Counter-noun axis shared by the counter-has condition family — a
@@ -4575,19 +4676,53 @@ fn build_superlative_comparison(
     StaticCondition::QuantityComparison {
         lhs: QuantityExpr::Ref { qty: lhs_qty },
         comparator,
-        rhs: QuantityExpr::Ref {
-            qty: QuantityRef::PropertyAggregate(
-                PropertyAggregate::new(
-                    aggregate,
-                    property,
-                    CardTypeSetSource::Objects {
-                        filter: aggregate_filter,
-                    },
-                )
-                .expect("object property aggregate is valid"),
-            ),
-        },
+        rhs: population_extreme(aggregate, property, aggregate_filter),
     }
+}
+
+/// CR 608.2c + CR 208.1: the greatest or least `property` among the objects matching `filter`.
+fn population_extreme(
+    aggregate: AggregateFunction,
+    property: ObjectProperty,
+    filter: TargetFilter,
+) -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(aggregate, property, CardTypeSetSource::Objects { filter })
+                .expect("object property aggregate is valid"),
+        ),
+    }
+}
+
+/// "no other <type> has greater|less <property>", as the comparison of the referent's own
+/// property with the group's extreme.
+///
+/// CR 608.2c + CR 109.2 + CR 208.1: the group is every such permanent on the battlefield,
+/// the referent included. That makes ties pass: the referent's value is at least the maximum
+/// (at most the minimum) exactly when no other member's value is greater (less).
+pub(crate) fn parse_no_other_has_stat(
+    input: &str,
+) -> OracleResult<'_, (ObjectProperty, Comparator, QuantityExpr)> {
+    let (rest, _) = tag("no other ").parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(rest);
+    if !filter.names_enumerable_population() {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = preceded(opt(tag(" ")), tag("has ")).parse(remainder)?;
+    let (rest, (aggregate, comparator)) = alt((
+        value((AggregateFunction::Max, Comparator::GE), tag("greater ")),
+        value((AggregateFunction::Min, Comparator::LE), tag("less ")),
+    ))
+    .parse(rest)?;
+    let (rest, property) = parse_property_keyword(rest)?;
+    Ok((
+        rest,
+        (
+            property,
+            comparator,
+            population_extreme(aggregate, property, filter),
+        ),
+    ))
 }
 
 /// CR 608.2c: Spell-target gate "[least|greatest] <property> among <filter>"
@@ -4642,16 +4777,7 @@ pub(crate) fn parse_spell_target_has_superlative(
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty: lhs_qty },
             comparator,
-            rhs: QuantityExpr::Ref {
-                qty: QuantityRef::PropertyAggregate(
-                    PropertyAggregate::new(
-                        aggregate,
-                        property,
-                        CardTypeSetSource::Objects { filter },
-                    )
-                    .expect("object property aggregate is valid"),
-                ),
-            },
+            rhs: population_extreme(aggregate, property, filter),
         },
     ))
 }
@@ -4750,20 +4876,9 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
         ));
     }
 
-    // "you have exactly N life" → LifeTotal EQ N
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(rest) {
-        let (rest, n) = parse_number(rest)?;
-        let (rest, _) = tag(" life").parse(rest)?;
-        return Ok((
-            rest,
-            make_quantity_comparison(
-                QuantityRef::LifeTotal {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                n,
-            ),
-        ));
+    // "you have exactly N life" (Near-Death Experience)
+    if let Ok(parsed) = parse_exact_life(rest, PlayerScope::Controller) {
+        return Ok(parsed);
     }
 
     // CR 119: "you have at least N life more than your starting life total"
@@ -4933,15 +5048,15 @@ pub(crate) fn parse_anaphoric_player_counter_absence(
 }
 
 /// Parse "they have exactly N [or exactly M ...] cards in hand" and
-/// "they control N or more [type]" for scoped-player unless/if gates
-/// (Skullcage, Furnace Punisher class). "They" binds to
+/// "they control/own N or more [type]" for scoped-player unless/if gates
+/// (Skullcage, Furnace Punisher, Etrata, the Silencer class). "They" binds to
 /// `PlayerScope::ScopedPlayer` — the relative-player slot established by
 /// trigger `relative_player_scope` / event-player context for per-player
 /// damage and punishment riders.
 fn parse_they_scoped_player_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         parse_they_hand_size_exact_disjunction,
-        parse_they_control_count_ge,
+        parse_they_possess_count_ge,
     ))
     .parse(input)
 }
@@ -4977,9 +5092,15 @@ fn parse_they_hand_size_exact_disjunction(input: &str) -> OracleResult<'_, Stati
     Ok((rest, condition))
 }
 
-fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = terminated(
-        controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, possession) = terminated(
+        alt((
+            value(
+                PossessionAxis::Controller,
+                controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+            ),
+            value(PossessionAxis::Owner, tag("they own")),
+        )),
         tag(" "),
     )
     .parse(input)?;
@@ -4992,7 +5113,22 @@ fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
             nom::error::ErrorKind::Fail,
         )));
     }
-    let filter = inject_controller(filter, ControllerRef::ScopedPlayer);
+    let filter = match possession {
+        PossessionAxis::Controller => inject_controller(filter, ControllerRef::ScopedPlayer),
+        // CR 108.3 + CR 109.4: a card neither on the battlefield nor on the
+        // stack has an owner but no controller. CR 108.2b: a token isn't a
+        // card. Battlefield and compound populations are declined.
+        PossessionAxis::Owner => match filter {
+            TargetFilter::Typed(_)
+                if filter
+                    .extract_in_zone()
+                    .is_some_and(|zone| zone != Zone::Battlefield) =>
+            {
+                add_owned_with_props(filter, ControllerRef::ScopedPlayer, &[FilterProp::NonToken])
+            }
+            _ => return Err(oracle_err(input)),
+        },
+    };
     let consumed = remainder.as_ptr() as usize - input.as_ptr() as usize;
     Ok((
         &input[consumed..],
@@ -5077,10 +5213,13 @@ fn parse_parent_target_controller_more_life_than_you(
 }
 
 /// Parse the compound target-referent axis shared by player-or-planeswalker
-/// effects. The sequence is deliberately ordered and fail-closed: reversing
-/// its referents changes the Oracle sentence rather than expressing a variant
-/// of the same target relation.
-fn parse_player_or_planeswalker_controller_referent(input: &str) -> OracleResult<'_, ()> {
+/// effects: a life condition (Pulse of the Forge) and an acting subject
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker). The sequence is
+/// deliberately ordered and fail-closed: reversing its referents changes the
+/// Oracle sentence rather than expressing a variant of the same target relation.
+pub(crate) fn parse_player_or_planeswalker_controller_referent(
+    input: &str,
+) -> OracleResult<'_, ()> {
     let (rest, first) = parse_parent_target_referent(input)?;
     if !matches!(first, ParentTargetReferent::Player) {
         return Err(oracle_err(input));
@@ -5382,29 +5521,9 @@ pub(crate) fn type_filter_is_permanent(type_filter: &TypeFilter) -> bool {
         || type_filter_to_core_type(type_filter).is_some_and(CoreType::is_permanent_type)
 }
 
-/// The card type a type-axis filter names, or `None` for a filter that names no
-/// single card type.
+/// The card type a type-axis filter names (`TypeFilter::named_card_type`).
 pub(crate) fn type_filter_to_core_type(type_filter: &TypeFilter) -> Option<CoreType> {
-    match type_filter {
-        TypeFilter::Creature => Some(CoreType::Creature),
-        TypeFilter::Land => Some(CoreType::Land),
-        TypeFilter::Artifact => Some(CoreType::Artifact),
-        TypeFilter::Enchantment => Some(CoreType::Enchantment),
-        TypeFilter::Instant => Some(CoreType::Instant),
-        TypeFilter::Sorcery => Some(CoreType::Sorcery),
-        TypeFilter::Planeswalker => Some(CoreType::Planeswalker),
-        TypeFilter::Battle => Some(CoreType::Battle),
-        // CR 308.1: Kindred maps to its core type.
-        TypeFilter::Kindred => Some(CoreType::Kindred),
-        // CR 314.1: scheme is a card type.
-        TypeFilter::Scheme => Some(CoreType::Scheme),
-        TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Any
-        | TypeFilter::Non(_)
-        | TypeFilter::Subtype(_)
-        | TypeFilter::AnyOf(_) => None,
-    }
+    type_filter.named_card_type()
 }
 
 /// CR 109.4: whether the declared slot names an object that can have a
@@ -5588,6 +5707,11 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         }
     }
 
+    // "target player has exactly N life" (Hidetsugu's Second Rite)
+    if let Ok(parsed) = parse_exact_life(rest, player.clone()) {
+        return Some(parsed);
+    }
+
     // CR 119 + CR 603.4: "N or less life" / "N or more life" → scalar
     // comparison against the scoped player's life total. Ezio Auditore da
     // Firenze canonical for the LE arm.
@@ -5599,6 +5723,17 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         ));
     }
     None
+}
+
+/// CR 119 + CR 603.4 + CR 608.2c: "exactly N life", the life total of `player`: "if you have
+/// exactly 1 life" (Near-Death Experience), "if target player has exactly 10 life"
+/// (Hidetsugu's Second Rite).
+fn parse_exact_life(input: &str, player: PlayerScope) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(tag("exactly "), parse_number, tag(" life")).parse(input)?;
+    Ok((
+        rest,
+        make_quantity_comparison(QuantityRef::LifeTotal { player }, Comparator::EQ, n),
+    ))
 }
 
 /// CR 102.2 / CR 102.3 + CR 608.2c: Parse a relationship-qualified predicate
@@ -8590,16 +8725,10 @@ fn parse_object_put_into_graveyard_from_battlefield_this_turn(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_article(input)?;
-    let suffix = " was put into a graveyard from the battlefield this turn";
-    let (rest, type_text) = take_until(suffix).parse(rest)?;
-    let (rest, _) = tag(suffix).parse(rest)?;
-    let (filter, leftover) = parse_type_phrase_folding(type_text.trim());
-    if !leftover.trim().is_empty() || filter == TargetFilter::Any {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
+    // CR 400.7 + CR 608.2h: the shared typed tail owns the departing object's
+    // type phrase and the "put into a graveyard from the battlefield" cluster.
+    let (rest, filter) = nom_quantity::parse_put_into_graveyard_from_battlefield_population(rest)?;
+    let (rest, _) = tag(" this turn").parse(rest)?;
 
     Ok((
         rest,
@@ -9132,29 +9261,42 @@ fn parse_spell_history_condition(input: &str) -> OracleResult<'_, StaticConditio
     .parse(input)
 }
 
+/// CR 606.1 + CR 109.2: "a loyalty ability [of a <type>] this turn", yielding
+/// the described source, or `None` when the text names none.
+fn parse_a_loyalty_ability_this_turn(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    delimited(
+        tag("a loyalty ability"),
+        opt(preceded(
+            (tag(" of "), parse_article),
+            nom_target::parse_type_phrase,
+        )),
+        tag(" this turn"),
+    )
+    .parse(input)
+}
+
 /// CR 606.1 + CR 603.4: "you activated a loyalty ability of a planeswalker this
 /// turn" / "you activated a loyalty ability this turn" / "you've activated ..."
-/// — The Chain Veil class. Each loyalty activation increments the
-/// `loyalty_abilities_activated_this_turn[controller]` counter
-/// (see `planeswalker::record_loyalty_activation`); the intervening-if is true
-/// whenever the counter is `>= 1`.
+/// — The Chain Veil class. True when the controller's count of loyalty
+/// activations this turn, limited to the named source if any, is `>= 1`.
 fn parse_you_activated_loyalty_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
-    value(
-        make_quantity_ge(
-            QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            1,
-        ),
-        (
+    map(
+        preceded(
             alt((
                 value((), tag("you activated ")),
                 value((), (parse_youve, tag(" activated "))),
             )),
-            tag("a loyalty ability"),
-            opt(tag(" of a planeswalker")),
-            tag(" this turn"),
+            parse_a_loyalty_ability_this_turn,
         ),
+        |source| {
+            make_quantity_ge(
+                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                    player: PlayerScope::Controller,
+                    source,
+                },
+                1,
+            )
+        },
     )
     .parse(input)
 }
@@ -9774,11 +9916,11 @@ fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticC
     ))
 }
 
-/// CR 106.3 + CR 601.2h: Parse "{at least N | N or more | N or fewer | N or
-/// less} <color> mana {was|were} spent to cast <self>" — the Adamant threshold
+/// CR 106.1b + CR 601.2h: Parse "{at least N | N or more | N or fewer | N or
+/// less} <type> mana {was|were} spent to cast <self>" — the Adamant threshold
 /// (CR 207.2c ability word; the label itself carries no rules meaning and is
 /// peeled by the caller). Measures `CastManaSpentMetric::OfColor` — how much
-/// mana of exactly one color paid the cost — against a fixed threshold.
+/// mana of exactly one type paid the cost — against a fixed threshold.
 ///
 /// Sibling of `parse_colors_of_mana_spent_threshold` (distinct colors) and
 /// `parse_mana_spent_threshold` (total): all three share
@@ -9787,7 +9929,7 @@ fn parse_colors_of_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticC
 fn parse_color_mana_spent_threshold(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, (n, comparator)) = parse_amount_threshold(input)?;
     let (rest, _) = tag(" ").parse(rest)?;
-    let (rest, color) = parse_color(rest)?;
+    let (rest, color) = parse_mana_type_word(rest)?;
     let (rest, _) = tag(" mana ").parse(rest)?;
     let (rest, _) = alt((tag("was "), tag("were "))).parse(rest)?;
     let (rest, _) = tag("spent to cast ").parse(rest)?;
@@ -11003,19 +11145,18 @@ fn parse_you_didnt_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
         ),
         // CR 606.1 + CR 603.4: "you didn't activate a loyalty ability of a
         // planeswalker this turn" — The Chain Veil's printed end-step penalty.
-        value(
-            make_quantity_comparison(
-                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                0,
-            ),
-            (
-                tag("activate a loyalty ability"),
-                opt(tag(" of a planeswalker")),
-                tag(" this turn"),
-            ),
+        map(
+            preceded(tag("activate "), parse_a_loyalty_ability_this_turn),
+            |source| {
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    Comparator::EQ,
+                    0,
+                )
+            },
         ),
     ))
     .parse(rest)
@@ -11035,8 +11176,9 @@ fn parse_you_didnt_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
 /// still matches) — so no new `StaticCondition` variant.
 ///
 /// Affirmative twin of [`parse_source_didnt_this_turn`] (turn-scoped history
-/// ledger, hence the event-history group). Turn-scoped only; "this combat" is
-/// intentionally not accepted (no combat-scoped tracking).
+/// ledger, hence the event-history group). Turn-scoped only: the current-combat
+/// form is a trigger condition, parsed by
+/// `oracle_trigger.rs::parse_declared_this_combat_condition`.
 fn parse_source_attacked_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_explicit_self_source_subject(input)?;
     let (rest, filter) = terminated(
@@ -11741,33 +11883,49 @@ fn parse_all_cards_exiled_with_source_share_quality(
 }
 
 /// CR 202.3 + CR 607.2a: Parse
-/// "cards with N or more different <quality> are exiled with [source]" →
-/// `QuantityComparison { ObjectCountDistinct[quality](ExiledBySource) >= N }`.
+/// "cards with N or more different <quality> are exiled with [source]" and
+/// "cards with at least N different <quality> are revealed this way" →
+/// `QuantityComparison { ObjectCountDistinct[quality](pool) >= N }`
+/// (CR 202.3 + CR 607.2a + CR 608.2c). The pool is `ExiledBySource` for the
+/// first and the preceding instruction's tracked set for the second.
 ///
 /// Azor's Gateway: "If cards with five or more different mana values are
 /// exiled with Azor's Gateway, ...". Structural mirror of
 /// `parse_control_count_ge_distinct_quality` (Field of the Dead / Coven's
 /// "you control N or more [type] with different [quality]"): both read a GE
 /// threshold plus a "different <quality>" suffix into the same
-/// `ObjectCountDistinct` quantity, but here the population is the source's
-/// exile-linked pool (`ExiledBySource`) rather than a `you control` filter,
+/// `ObjectCountDistinct` quantity, but here the population is a linked or
+/// tracked pool rather than a `you control` filter,
 /// and the threshold sits inside the leading "cards with N or more different
 /// quality" noun phrase instead of after "you control".
-fn parse_cards_distinct_quality_exiled_with_source_condition(
+fn parse_cards_distinct_quality_in_pool_condition(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("cards with ").parse(input)?;
     let (rest, n) = parse_ge_threshold(rest)?;
     let (rest, _) = tag("different ").parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
-    let (rest, _) = tag(" are exiled with ").parse(rest)?;
-    let (rest, _) = parse_exiled_with_source_self_ref(rest)?;
+    let (rest, filter) = alt((
+        // CR 607.2a: the pool linked to this object.
+        value(
+            TargetFilter::ExiledBySource,
+            preceded(tag(" are exiled with "), parse_exiled_with_source_self_ref),
+        ),
+        // CR 608.2c + CR 701.20a: the cards the preceding instruction revealed.
+        value(
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            tag(" are revealed this way"),
+        ),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::ObjectCountDistinct {
-                    filter: TargetFilter::ExiledBySource,
+                    filter,
                     qualities: vec![quality],
                 },
             },
@@ -13572,23 +13730,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
             },
         ));
     }
-    let (rest, _) = alt((
-        value((), tag("at least one ")),
-        value((), tag("one or more ")),
-        value(
-            (),
-            nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
-        ),
-    ))
-    .parse(rest)?;
-    let (filter, after_filter) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
-    let (rest, _) = tag("into your hand this way").parse(after_filter.trim_start())?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "into your hand this way")?;
     Ok((
         rest,
         AbilityCondition::ZoneChangedThisWay {
@@ -13654,6 +13796,32 @@ pub fn parse_you_put_counters_on_type_this_way_condition(
 /// filter; the bounce publishes the moved cards into `state.last_zone_changed_ids`.
 pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("returned ").parse(input)?;
+    parse_cards_moved_this_way(rest, "to your hand this way")
+}
+
+/// CR 400.7 + CR 608.2c: "you return a nonland card to your hand this way"
+/// (Vengeful Rebirth).
+pub fn parse_you_return_to_hand_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("you return ").parse(input)?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "to your hand this way")?;
+    Ok((
+        rest,
+        AbilityCondition::ZoneChangedThisWay {
+            filter,
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        },
+    ))
+}
+
+/// CR 608.2c: "[quantifier] [type] <destination>", where `destination` ends the
+/// clause ("into your hand this way").
+fn parse_cards_moved_this_way<'a>(
+    input: &'a str,
+    destination: &'static str,
+) -> OracleResult<'a, TargetFilter> {
     let (rest, _) = alt((
         value((), tag("at least one ")),
         value((), tag("one or more ")),
@@ -13662,7 +13830,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
         ),
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (filter, after_filter) = parse_type_phrase_folding(rest);
     if matches!(filter, TargetFilter::Any) {
         return Err(nom::Err::Error(nom::error::Error::new(
@@ -13670,7 +13838,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::error::ErrorKind::Fail,
         )));
     }
-    let (rest, _) = tag("to your hand this way").parse(after_filter.trim_start())?;
+    let (rest, _) = tag(destination).parse(after_filter.trim_start())?;
     Ok((rest, filter))
 }
 
@@ -13704,7 +13872,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 },
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
-                    destination: None,
+                    destination: Some(Zone::Hand),
                     arrival_controller: None,
                 },
             ],
@@ -13731,6 +13899,46 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::PreviousEffectAmount {
                     channel: crate::types::ability::DamageChannel::Total,
+                    aggregate: AggregateFunction::Sum,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(threshold).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
+/// CR 608.2c + CR 122.5: Parse "<threshold | no> [<kind>] counter[s] are/were
+/// moved/removed this way" (Black Panther, Wakandan King; Bounty of the Luxa).
+/// Reads the total the preceding counter move or removal published. The kind
+/// word names what that instruction handled, so it is not filtered again.
+pub fn parse_counters_moved_or_removed_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    fn counter_noun(input: &str) -> OracleResult<'_, &str> {
+        alt((tag("counters "), tag("counter "))).parse(input)
+    }
+    let (rest, (threshold, comparator)) = alt((
+        parse_count_threshold,
+        value((0, Comparator::EQ), tag("no ")),
+    ))
+    .parse(input)?;
+    let (rest, _) = alt((
+        preceded(terminated(parse_counter_type_typed, tag(" ")), counter_noun),
+        counter_noun,
+    ))
+    .parse(rest)?;
+    let (rest, _) = alt((tag("are "), tag("is "), tag("were "), tag("was "))).parse(rest)?;
+    let (rest, _) = alt((tag("moved "), tag("removed "))).parse(rest)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: DamageChannel::Total,
                     aggregate: AggregateFunction::Sum,
                 },
             },
@@ -13778,14 +13986,14 @@ pub fn parse_you_search_library_this_way_condition(
 pub(crate) enum AffirmativeReflexiveConnector {
     BareControllerIf,
     OtherSubjectIf,
-    EchoedDiscardIf,
+    EchoedActionIf,
     ControllerWhen,
 }
 
 impl AffirmativeReflexiveConnector {
     fn condition(self) -> AbilityCondition {
         match self {
-            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedDiscardIf => {
+            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedActionIf => {
                 AbilityCondition::effect_performed()
             }
             Self::ControllerWhen => AbilityCondition::WhenYouDo,
@@ -13806,7 +14014,9 @@ pub(crate) fn parse_affirmative_reflexive_connector(
 fn parse_affirmative_reflexive_connector_form(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::{BareControllerIf, ControllerWhen, OtherSubjectIf};
+    use AffirmativeReflexiveConnector::{
+        BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
+    };
     alt((
         value(ControllerWhen, tag("when you do, ")),
         value(OtherSubjectIf, tag("if a player does, ")),
@@ -13814,6 +14024,8 @@ fn parse_affirmative_reflexive_connector_form(
         value(OtherSubjectIf, tag("if that player does, ")),
         value(OtherSubjectIf, tag("if the player does, ")),
         value(BareControllerIf, tag("if you do, ")),
+        // CR 118.12: the payment echoes the preceding action.
+        value(EchoedActionIf, tag("if you pay, ")),
         parse_discard_this_way_affirmative_connector,
     ))
     .parse(input)
@@ -13833,20 +14045,20 @@ fn parse_affirmative_reflexive_connector_form(
 fn parse_discard_this_way_affirmative_connector(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::EchoedDiscardIf;
+    use AffirmativeReflexiveConnector::EchoedActionIf;
     alt((
-        value(EchoedDiscardIf, tag("if you discard a card this way, ")),
+        value(EchoedActionIf, tag("if you discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if a player discards a card this way, "),
         ),
-        value(EchoedDiscardIf, tag("if they discard a card this way, ")),
+        value(EchoedActionIf, tag("if they discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if that player discards a card this way, "),
         ),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if the player discards a card this way, "),
         ),
     ))
@@ -13870,6 +14082,21 @@ fn parse_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2c: the past-tense negative player subject admitted only by the
+/// echoed placement connector below ("If they didn't put the card on top of
+/// their library, …" — Clash of Elements). The bare "if they didn't, …" form
+/// stays unaccepted because no printed card uses it.
+fn parse_past_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag("that player "), tag("the player "), tag("they "))),
+            alt((parse_didnt, tag("did not"))),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCondition> {
     alt((
         value(
@@ -13878,8 +14105,51 @@ fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCon
             },
             (tag("if "), parse_negated_player_subject_verb, tag(", ")),
         ),
+        parse_put_on_top_of_library_negated_connector,
         parse_discard_this_way_negated_connector,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 614.6: the echoed negated placement form — "if [subject]
+/// didn't put [object] on top of their library, " (Clash of Elements).
+///
+/// The condition is the disjunction of (a) the optional placement was declined
+/// (`Not(OptionalEffectPerformed)`, the engine's decline-branch selector) and
+/// (b) the top move itself did not put the card in a library after its own
+/// delivery settled (`Not(EffectOutcome { PutAtLibraryPositionArrived })`).
+/// The placement's saved arrival keeps a replacement that redirects the
+/// commander to the command zone (CR 903.9b + CR 614.6) distinct from an
+/// actual top placement even when intervening instructions (the damage rider)
+/// move cards later, while the damage rider above remains tied to the
+/// accept/decline choice.
+fn parse_put_on_top_of_library_negated_connector(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    value(
+        AbilityCondition::Or {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::effect_performed()),
+                },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                    }),
+                },
+            ],
+        },
+        (
+            tag("if "),
+            alt((
+                parse_negated_player_subject_verb,
+                parse_past_negated_player_subject_verb,
+            )),
+            tag(" put "),
+            take_until(" on top of their library, "),
+            tag(" on top of their library, "),
+        ),
+    )
     .parse(input)
 }
 
@@ -13973,7 +14243,7 @@ mod tests {
         TargetFilter, TriggerCondition, TypeFilter, TypedFilter, UnlessPayScaling, ZoneRef,
     };
     use crate::types::card_type::Supertype;
-    use crate::types::mana::{ManaColor, ManaCost};
+    use crate::types::mana::{ManaColor, ManaCost, ManaType};
 
     /// The "they control" sites decline every other controller phrase.
     const NOT_THEY_CONTROL: [&str; 4] = [
@@ -13982,6 +14252,64 @@ mod tests {
         "controlled by that player",
         "the chosen player controls",
     ];
+
+    /// "no other <type> has greater|less <stat>" over both directions and both stats.
+    #[test]
+    fn no_other_has_stat_covers_direction_and_stat() {
+        for (text, aggregate, comparator, property) in [
+            (
+                "no other creature has greater power",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has less power",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has greater toughness",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Toughness,
+            ),
+            (
+                "no other creature has less toughness",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Toughness,
+            ),
+        ] {
+            let (rest, parsed) = parse_no_other_has_stat(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                parsed,
+                (
+                    property,
+                    comparator,
+                    population_extreme(
+                        aggregate,
+                        property,
+                        TargetFilter::Typed(TypedFilter::creature())
+                    )
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// An empty type and a non-stat property are not this grammar; trailing words are left
+    /// for the caller's `all_consuming` to reject.
+    #[test]
+    fn no_other_has_stat_declines_what_it_cannot_read() {
+        assert!(parse_no_other_has_stat("no other has greater power").is_err());
+        assert!(parse_no_other_has_stat("no other creature has flying").is_err());
+        let (rest, _) =
+            parse_no_other_has_stat("no other creature has greater power than it").expect("head");
+        assert_eq!(rest, " than it");
+    }
 
     /// CR 508.6: the factored pair-attack grammar accepts the "that player"
     /// subject with both "didn't"/"did not" spellings (plus the curly
@@ -14061,7 +14389,7 @@ mod tests {
     #[test]
     fn they_control_count_ge_marker() {
         let (rest, condition) =
-            parse_they_control_count_ge("they control three or more creatures").unwrap();
+            parse_they_possess_count_ge("they control three or more creatures").unwrap();
         assert_eq!(rest, "");
         assert_eq!(
             condition,
@@ -14083,8 +14411,54 @@ mod tests {
         );
         for declined in NOT_THEY_CONTROL {
             assert!(
-                parse_they_control_count_ge(&format!("{declined} three or more creatures"))
+                parse_they_possess_count_ge(&format!("{declined} three or more creatures"))
                     .is_err(),
+                "{declined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn they_own_count_ge() {
+        const TAIL: &str = "exiled cards with hit counters on them";
+        for (threshold, n) in [("three or more", 3), ("at least two", 2)] {
+            let text = format!("they own {threshold} {TAIL}");
+            let (rest, condition) = parse_inner_condition(&text).unwrap();
+            assert_eq!(rest, "");
+            assert_eq!(
+                condition,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount {
+                            filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                                FilterProp::InZone { zone: Zone::Exile },
+                                FilterProp::Counters {
+                                    counters: CounterMatch::OfType(
+                                        crate::types::counter::parse_counter_type("hit")
+                                    ),
+                                    comparator: Comparator::GE,
+                                    count: QuantityExpr::Fixed { value: 1 },
+                                },
+                                FilterProp::Owned {
+                                    controller: ControllerRef::ScopedPlayer,
+                                },
+                                FilterProp::NonToken,
+                            ])),
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                }
+            );
+        }
+        for declined in [
+            "they own three or more creatures".to_string(),
+            "they own three or more exiled artifacts and creatures".to_string(),
+            format!("you own three or more {TAIL}"),
+            format!("that player owns three or more {TAIL}"),
+        ] {
+            assert!(
+                parse_they_possess_count_ge(&declined).is_err(),
                 "{declined:?}"
             );
         }
@@ -15169,7 +15543,7 @@ mod tests {
     #[test]
     fn reflexive_connector_preserves_form_condition_and_remainder() {
         use AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
         let effect = AbilityCondition::effect_performed();
         let not_effect = AbilityCondition::Not {
@@ -15182,33 +15556,34 @@ mod tests {
                 &AbilityCondition::WhenYouDo,
             ),
             ("if you do, ", Some(BareControllerIf), &effect),
+            ("if you pay, ", Some(EchoedActionIf), &effect),
             ("if a player does, ", Some(OtherSubjectIf), &effect),
             ("if they do, ", Some(OtherSubjectIf), &effect),
             ("if that player does, ", Some(OtherSubjectIf), &effect),
             ("if the player does, ", Some(OtherSubjectIf), &effect),
             (
                 "if you discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if a player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if they discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if that player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if the player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             ("if that player doesn't, ", None, &not_effect),
@@ -15226,7 +15601,9 @@ mod tests {
             ),
             ("if they don't discard a card this way, ", None, &not_effect),
         ];
-        let body = "draw a card";
+        // No printed card pairs every connector with Lightning Runner's continuation.
+        // Keep its wording fixed to check that each parser leaves the remainder intact.
+        let body = "untap all creatures you control, and after this phase, there is an additional combat phase.";
         for (connector, form, expected) in cases {
             let input = format!("{connector}{body}");
             assert_eq!(
@@ -15251,6 +15628,47 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+        // No printed card uses these subjects in Lightning Runner's “If you pay”.
+        // Reject them so only the controller's payment matches.
+        for head in ["if they pay, ", "if that player pays, "] {
+            assert!(parse_reflexive_conditional_connector(head).is_err());
+        }
+    }
+
+    #[test]
+    fn echoed_negated_put_on_top_connector_reads_choice_or_destination() {
+        let (rest, condition) = parse_reflexive_conditional_connector(
+            "if they didn't put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(
+            condition,
+            AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                        }),
+                    },
+                ],
+            }
+        );
+        let (rest, uncontracted) = parse_reflexive_conditional_connector(
+            "if they did not put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(uncontracted, condition);
+        // The past-tense spelling is accepted only inside the printed long form;
+        // the bare "if they didn't, …" connector is not printed on any card.
+        assert!(
+            parse_reflexive_conditional_connector("if they didn't, draw a card").is_err(),
+            "bare past-tense negative connector must stay rejected"
+        );
     }
 
     #[test]
@@ -15542,6 +15960,48 @@ mod tests {
             }
             other => panic!("expected QuantityComparison, got {other:?}"),
         }
+    }
+
+    /// CR 119: "exactly N life" compares for equality, beside the "N or less" and
+    /// "N or more" tails. Hidetsugu's Second Rite prints the "target player" subject.
+    #[test]
+    fn target_player_life_predicate_reads_exact_and_threshold_totals() {
+        for (text, comparator) in [
+            ("if target player has exactly 10 life", Comparator::EQ),
+            ("if target player has 10 or less life", Comparator::LE),
+            ("if target player has 10 or more life", Comparator::GE),
+        ] {
+            assert_eq!(
+                parse_condition(text),
+                Ok((
+                    "",
+                    make_quantity_comparison(
+                        QuantityRef::LifeTotal {
+                            player: PlayerScope::Target,
+                        },
+                        comparator,
+                        10,
+                    )
+                )),
+                "{text}"
+            );
+        }
+        // Near-Death Experience reads the same words for its controller.
+        assert_eq!(
+            parse_condition("if you have exactly 1 life"),
+            Ok((
+                "",
+                make_quantity_comparison(
+                    QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                    Comparator::EQ,
+                    1,
+                )
+            ))
+        );
+        assert!(parse_condition("if target player has exactly 10 or less life").is_err());
+        assert!(parse_condition("if target player has 10 life").is_err());
     }
 
     /// CR 119 + CR 603.4: sibling for the GE arm of the life-predicate
@@ -17220,6 +17680,53 @@ mod tests {
                 rhs: QuantityExpr::Fixed { value: 5 },
             }
         );
+    }
+
+    /// CR 202.3 + CR 608.2c + CR 701.20a: "cards with N different <quality>
+    /// are revealed this way" counts over the preceding reveal's tracked set.
+    /// "this way" is required.
+    #[test]
+    fn test_cards_with_different_quality_revealed_this_way() {
+        for (text, quality, n) in [
+            (
+                "cards with at least six different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with six or more different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with three or more different names are revealed this way",
+                SharedQuality::Name,
+                3,
+            ),
+        ] {
+            let (rest, c) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                c,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountDistinct {
+                            filter: TargetFilter::TrackedSet {
+                                id: TrackedSetId(0),
+                            },
+                            qualities: vec![quality],
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                },
+                "{text}"
+            );
+        }
+        assert!(parse_inner_condition(
+            "cards with at least six different mana values are revealed"
+        )
+        .is_err());
     }
 
     /// The plain existence check ("a card is exiled with ~") must still route
@@ -21216,7 +21723,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
+    /// CR 726.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
     /// parses to the generic `ScopedPlayer` anchor. Revert-failing: all three
     /// inputs return `Err` without the subject axis, which is what dropped
     /// M'Baku's intervening-if entirely.
@@ -23595,6 +24102,68 @@ mod tests {
         ));
     }
 
+    /// CR 606.1 + CR 109.2: "of a planeswalker" limits the count by the source,
+    /// in both forms; a sentence naming no source counts every loyalty ability.
+    #[test]
+    fn loyalty_activation_condition_keeps_the_named_source() {
+        let planeswalker = Some(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Planeswalker,
+        )));
+        for (text, comparator, rhs, source) in [
+            (
+                "you didn't activate a loyalty ability of a planeswalker this turn",
+                Comparator::EQ,
+                0,
+                planeswalker.clone(),
+            ),
+            (
+                "you activated a loyalty ability of a planeswalker this turn",
+                Comparator::GE,
+                1,
+                planeswalker.clone(),
+            ),
+            (
+                "you didn't activate a loyalty ability this turn",
+                Comparator::EQ,
+                0,
+                None,
+            ),
+            (
+                "you've activated a loyalty ability this turn",
+                Comparator::GE,
+                1,
+                None,
+            ),
+        ] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                condition,
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    comparator,
+                    rhs,
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A source phrase the type grammar does not read leaves the condition
+    /// unparsed, so the words are never dropped.
+    #[test]
+    fn loyalty_activation_condition_rejects_an_unread_source() {
+        for text in [
+            "you didn't activate a loyalty ability of a chandra planeswalker this turn",
+            "you activated a loyalty ability of a chandra planeswalker this turn",
+        ] {
+            assert!(parse_inner_condition(text).is_err(), "{text}");
+        }
+    }
+
     // -- "you didn't" negated event patterns --
 
     #[test]
@@ -25965,18 +26534,11 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CR 106.3 + CR 601.2h: per-color mana-spent threshold (Adamant grammar).
+    // CR 106.1b + CR 601.2h: per-type mana-spent threshold (Adamant grammar).
     // Group A — accepted forms across every axis of the composed combinator.
     // -----------------------------------------------------------------------
 
-    fn color_mana_spent(
-        text: &str,
-    ) -> (
-        CastManaObjectScope,
-        crate::types::mana::ManaColor,
-        Comparator,
-        i32,
-    ) {
+    fn color_mana_spent(text: &str) -> (CastManaObjectScope, ManaType, Comparator, i32) {
         let (rest, c) = parse_inner_condition(text)
             .unwrap_or_else(|e| panic!("expected {text:?} to parse, got {e:?}"));
         assert_eq!(rest, "", "combinator must self-delimit for {text:?}");
@@ -25997,31 +26559,32 @@ mod tests {
         }
     }
 
-    /// All five colors route through the shared `parse_color` leaf — the arm is
-    /// not hardcoded to white (the color of the first Adamant card fixed).
     #[test]
-    fn color_mana_spent_threshold_all_five_colors() {
-        use crate::types::mana::ManaColor;
+    fn color_mana_spent_threshold_all_six_types() {
         for (text, expected) in [
             (
                 "at least three white mana was spent to cast this spell",
-                ManaColor::White,
+                ManaType::White,
             ),
             (
                 "at least three blue mana was spent to cast this spell",
-                ManaColor::Blue,
+                ManaType::Blue,
             ),
             (
                 "at least three black mana was spent to cast this spell",
-                ManaColor::Black,
+                ManaType::Black,
             ),
             (
                 "at least three red mana was spent to cast this spell",
-                ManaColor::Red,
+                ManaType::Red,
             ),
             (
                 "at least three green mana was spent to cast this spell",
-                ManaColor::Green,
+                ManaType::Green,
+            ),
+            (
+                "at least three colorless mana was spent to cast this spell",
+                ManaType::Colorless,
             ),
         ] {
             let (scope, color, comparator, value) = color_mana_spent(text);
@@ -26097,7 +26660,7 @@ mod tests {
 
     // -----------------------------------------------------------------------
     // Hostile rows U1-U3: the new arm must not STEAL its siblings' phrases.
-    // Reach-guard: `color_mana_spent_threshold_all_five_colors` above proves the
+    // Reach-guard: `color_mana_spent_threshold_all_six_types` above proves the
     // arm is live, so these negatives are not vacuous.
     // -----------------------------------------------------------------------
 
@@ -28481,6 +29044,128 @@ mod tests {
             ),
             "got {c:?}"
         );
+    }
+
+    /// CR 608.2c: both printed "returned this way" clauses, plus the threshold
+    /// wordings, the active form with a destination, and the near misses.
+    #[test]
+    fn parse_inner_condition_returned_this_way_count() {
+        let parse = |text: &str| {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert!(rest.is_empty(), "must fully consume {text:?}: {rest:?}");
+            let StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::FilteredTrackedSetSize {
+                                filter,
+                                caused_by,
+                                destination,
+                            },
+                    },
+                comparator,
+                rhs: QuantityExpr::Fixed { value },
+            } = condition
+            else {
+                panic!("unexpected condition for {text:?}: {condition:?}");
+            };
+            assert_eq!(caused_by, Some(ThisWayCause::Bounced), "{text:?}");
+            (*filter, destination, comparator, value)
+        };
+
+        let (filter, destination, comparator, value) =
+            parse("you return four or more nontoken permanents you control this way");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Permanent)
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::NonToken])
+            )
+        );
+        assert_eq!((destination, comparator, value), (None, Comparator::GE, 4));
+
+        let (filter, destination, comparator, value) =
+            parse("eight or more cards were returned to your hand this way");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Owned {
+                controller: ControllerRef::You
+            }]))
+        );
+        assert_eq!(
+            (destination, comparator, value),
+            (Some(Zone::Hand), Comparator::GE, 8)
+        );
+
+        for (text, comparator, value) in [
+            (
+                "at least three creatures were returned this way",
+                Comparator::GE,
+                3,
+            ),
+            (
+                "exactly two creatures were returned this way",
+                Comparator::EQ,
+                2,
+            ),
+            (
+                "two or fewer creatures were returned this way",
+                Comparator::LE,
+                2,
+            ),
+            (
+                "fewer than two creatures were returned this way",
+                Comparator::LT,
+                2,
+            ),
+        ] {
+            let (_, destination, got_comparator, got_value) = parse(text);
+            assert_eq!(
+                (destination, got_comparator, got_value),
+                (None, comparator, value),
+                "{text:?}"
+            );
+        }
+
+        let (_, destination, comparator, value) =
+            parse("you return two or more creatures to your hand this way");
+        assert_eq!(
+            (destination, comparator, value),
+            (Some(Zone::Hand), Comparator::GE, 2)
+        );
+
+        for text in [
+            "you return a nonland card to your hand this way",
+            "eight or more cards were returned to the battlefield this way",
+            "you return four or more nontoken permanents you control",
+        ] {
+            assert!(parse_inner_condition(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn parse_you_return_to_hand_this_way_condition_binds_the_hand() {
+        let (rest, condition) = parse_you_return_to_hand_this_way_condition(
+            "you return a nonland card to your hand this way",
+        )
+        .unwrap();
+        assert!(rest.is_empty());
+        let AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(filter),
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        } = condition
+        else {
+            panic!("unexpected condition: {condition:?}");
+        };
+        assert!(filter
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Land))));
+        assert!(parse_you_return_to_hand_this_way_condition(
+            "you return four or more nontoken permanents you control this way"
+        )
+        .is_err());
     }
 
     /// CR 701.23a + CR 608.2c: only the controller's own "you search your library this way" is

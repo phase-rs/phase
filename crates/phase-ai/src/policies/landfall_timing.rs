@@ -12,6 +12,7 @@
 //! (the payoffs fetches feed) fire when their event occurs on the stack.
 
 use engine::game::game_object::GameObject;
+use engine::game::players;
 use engine::types::ability::{AbilityDefinition, CostCategory, Effect, TargetFilter, TypeFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
@@ -106,7 +107,8 @@ impl TacticalPolicy for LandfallTimingPolicy {
 
         // Non-landfall path: penalize reactive fetch cracks (opponent's turn,
         // stack non-empty) unless the AI likely needs the mana.
-        let is_reactive = ctx.state.active_player != ctx.ai_player && !ctx.state.stack.is_empty();
+        let is_reactive =
+            !players::is_turn_player(ctx.state, ctx.ai_player) && !ctx.state.stack.is_empty();
 
         if is_reactive {
             let untapped_lands = count_untapped_lands(ctx.state, ctx.ai_player);

@@ -53,7 +53,7 @@ import { canAttemptNativeEngine } from "../services/nativeEngine";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
-import { saveActiveGame, useGameStore } from "../stores/gameStore";
+import { launchAiGame } from "../services/aiGameLaunch";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
 
@@ -109,7 +109,7 @@ export function GameSetupPage() {
   const ceiling = useBestOfThreeCeiling(formatConfig?.format ?? null);
   const effectiveMatchType = cappedMatchType(matchType, ceiling);
   const bo3Disabled = playerCount !== 2 || ceiling !== "Bo3";
-  // CR 732.2a: combo (infinite-loop) detector opt-in, chosen here at creation and
+  // CR 733.2a: combo (infinite-loop) detector opt-in, chosen here at creation and
   // immutable once the game starts. Available at every player count.
   const loopDetection = usePreferencesStore((s) => s.lastLoopDetection);
   const setLoopDetection = usePreferencesStore((s) => s.setLastLoopDetection);
@@ -266,7 +266,6 @@ export function GameSetupPage() {
     if (!activeDeckName && !suppliesDeck) return;
     if (!pile.legal) return;
     if (activeDeckName && !isRandomDeckSelection(activeDeckName)) void withSavedDeckLibraryOrSkip((txn) => touchDeckPlayed(txn, activeDeckName), "run-unguarded");
-    const gameId = crypto.randomUUID();
     // Snapshot the per-seat AI config from preferences into the active-game
     // record. `AiOpponentConfig`'s `ensureAiSeatCount` effect normally syncs
     // the seat list before the user can click Start, but we re-invoke it
@@ -298,20 +297,8 @@ export function GameSetupPage() {
     // resume contract. Preserve the existing pointer only for the WASM route.
     const first = firstPlayer === "random" ? undefined : firstPlayer;
     const pileName = pileSourceParam(pile.source);
-    if (!canAttemptNativeEngine(prefs.nativeEngineEnabled) || first) {
-      saveActiveGame({
-        id: gameId,
-        mode: "ai",
-        difficulty: headDifficulty,
-        aiSeats,
-        formatConfig: submitConfig,
-        pile: pileName ?? undefined,
-        first,
-      });
-    }
-    useGameStore.setState({ gameId });
     const firstParam = first ? `&first=${first}` : "";
-    // CR 732.2a: carry the creation-time combo-detector opt-in into the game URL;
+    // CR 733.2a: carry the creation-time combo-detector opt-in into the game URL;
     // GamePage projects it onto the local MatchConfig. Omitted = Off (engine default).
     const loopMode = loopDetectionModeToQuery(loopDetection);
     const loopParam = loopMode ? `&loop=${loopMode}` : "";
@@ -327,10 +314,13 @@ export function GameSetupPage() {
     // `FORMAT_DEFAULTS` and silently discards the edit. Router state — the
     // same channel `useBroker` uses — rather than a URL param, because the
     // native-engine route above deliberately writes no resume pointer.
-    navigate(
-      `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
-      { state: { formatConfig: submitConfig, freshAiGameId: gameId } },
-    );
+    launchAiGame(navigate, {
+      formatConfig: submitConfig,
+      resume: !canAttemptNativeEngine(prefs.nativeEngineEnabled) || first
+        ? { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined, first }
+        : null,
+      query: `difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
+    });
   };
 
   // Sidebar deck preview. `selectedCompat` is now state pushed up from MyDecks
@@ -729,13 +719,13 @@ export function GameSetupPage() {
                     </button>
                   </div>
 
-                  {/* CR 732.2a: combo (infinite-loop) detector opt-in, immutable once
+                  {/* CR 733.2a: combo (infinite-loop) detector opt-in, immutable once
                       the game starts. Offered at every player count (Commander infinites). */}
                   <label className="flex flex-col gap-1">
                     <span className="text-xs text-slate-400" title={t("common:comboDetector.title")}>
                       {t("common:comboDetector.label")}
                     </span>
-                    <div className="grid grid-cols-2 gap-1 rounded-[10px] border border-gray-700 bg-gray-950/70 p-1">
+                    <div className="grid grid-cols-3 gap-1 rounded-[10px] border border-gray-700 bg-gray-950/70 p-1">
                       <button
                         type="button"
                         onClick={() => setLoopDetection({ type: "Off" })}
@@ -749,6 +739,7 @@ export function GameSetupPage() {
                       </button>
                       <button
                         type="button"
+                        title={t("common:comboDetector.interactiveTitle")}
                         onClick={() => setLoopDetection({ type: "Interactive" })}
                         className={`rounded-[7px] px-3 py-1.5 text-xs font-medium transition-colors ${
                           loopDetection.type === "Interactive"
@@ -757,6 +748,18 @@ export function GameSetupPage() {
                         }`}
                       >
                         {t("common:comboDetector.interactive")}
+                      </button>
+                      <button
+                        type="button"
+                        title={t("common:comboDetector.tournamentTitle")}
+                        onClick={() => setLoopDetection({ type: "Tournament" })}
+                        className={`rounded-[7px] px-3 py-1.5 text-xs font-medium transition-colors ${
+                          loopDetection.type === "Tournament"
+                            ? "bg-indigo-600 text-white"
+                            : "bg-gray-800 text-gray-400 hover:bg-gray-700 hover:text-gray-200"
+                        }`}
+                      >
+                        {t("common:comboDetector.tournament")}
                       </button>
                     </div>
                   </label>

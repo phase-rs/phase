@@ -49,9 +49,9 @@
 //! `ActivateAbility` candidate exits on two `matches!` before any lookup. No
 //! board scan, no `find_legal_targets`, no state clone.
 
-use engine::types::ability::PileSource;
+use engine::types::ability::{LibraryTopDisclosure, PileSource};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, PileSide, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 
@@ -60,6 +60,64 @@ use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, Tacti
 use super::strategy_helpers::permanent_board_value;
 use crate::card_value::intrinsic_value;
 use crate::features::DeckFeatures;
+
+/// CR 701.20e: Compare the revealed cards with a fixed estimate per unknown
+/// card. Running a continuation search here would expose the face-down pile.
+pub(crate) fn choose_private_library_pile(
+    state: &GameState,
+    chooser: PlayerId,
+) -> Option<GameAction> {
+    let WaitingFor::SeparatePilesChoice {
+        player,
+        current,
+        pile_source:
+            PileSource::RevealedFromLibraryTop {
+                disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+                ..
+            },
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if *player != chooser {
+        return None;
+    }
+    let frame = state.private_library_piles.as_ref()?;
+    let recipient = frame.context.controller;
+    let known = engine::game::visibility::privately_looked_at_ids(state, chooser, &|looker| {
+        looker == chooser
+    });
+    const UNKNOWN_CARD_VALUE: f64 = 1.5;
+    let face_down: f64 = current
+        .pile_a
+        .iter()
+        .map(|&id| {
+            if known.contains(&id) {
+                intrinsic_value(state, id)
+            } else {
+                UNKNOWN_CARD_VALUE
+            }
+        })
+        .sum();
+    let face_up: f64 = current
+        .pile_b
+        .iter()
+        .map(|&id| intrinsic_value(state, id))
+        .sum();
+    let opposing_recipient = engine::game::players::is_opponent(state, chooser, recipient);
+    let prefer_face_up = if opposing_recipient {
+        face_up < face_down
+    } else {
+        face_up > face_down
+    };
+    let pile = if prefer_face_up {
+        PileSide::B
+    } else {
+        PileSide::A
+    };
+    Some(GameAction::ChoosePile { pile })
+}
 
 pub struct PilePartitionPolicy;
 
@@ -206,7 +264,7 @@ mod tests {
                 eligible: eligible.iter().copied().collect(),
                 remaining_subjects: engine::im::Vector::new(),
                 completed: engine::im::Vector::new(),
-                chooser: OPP,
+                chooser: engine::types::game_state::PileChooserRole::Seat(OPP),
                 chosen_pile_effect: Box::new(AbilityDefinition::new(
                     AbilityKind::Spell,
                     Effect::Proliferate,
@@ -277,7 +335,10 @@ mod tests {
         let decision = partition_prompt(
             AI,
             &eligible,
-            PileSource::RevealedFromLibraryTop { count: 5 },
+            PileSource::RevealedFromLibraryTop {
+                count: 5,
+                disclosure: Default::default(),
+            },
         );
 
         let empty = delta_of(verdict_of(
@@ -313,7 +374,10 @@ mod tests {
         let decision = partition_prompt(
             AI,
             &eligible,
-            PileSource::RevealedFromLibraryTop { count: 5 },
+            PileSource::RevealedFromLibraryTop {
+                count: 5,
+                disclosure: Default::default(),
+            },
         );
 
         let value_balanced = delta_of(verdict_of(
@@ -368,7 +432,10 @@ mod tests {
         let decision = partition_prompt(
             OPP,
             &eligible,
-            PileSource::RevealedFromLibraryTop { count: 2 },
+            PileSource::RevealedFromLibraryTop {
+                count: 2,
+                disclosure: Default::default(),
+            },
         );
 
         assert_na(verdict_of(
@@ -386,7 +453,10 @@ mod tests {
         let decision = partition_prompt(
             AI,
             &eligible,
-            PileSource::RevealedFromLibraryTop { count: 1 },
+            PileSource::RevealedFromLibraryTop {
+                count: 1,
+                disclosure: Default::default(),
+            },
         );
         let candidate = CandidateAction {
             action: GameAction::PassPriority,

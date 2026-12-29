@@ -604,8 +604,13 @@ function proposeOrder(order: number[]) {
 }
 
 describe("new card placement strips", () => {
-  it.each(orderedPicks)("$label submits the same order by drag, button, and arrow key", ({ prompt, confirmName, endText }) => {
+  it.each(orderedPicks)("$label submits the same order by drag, button, and arrow key", async ({ prompt, confirmName, endText }) => {
     mount(prompt);
+    // A search card carries its name only once its art lookup has answered.
+    if (prompt.type === "SearchChoice") {
+      await screen.findByLabelText("Lightning Bolt");
+      await screen.findByLabelText("Counterspell");
+    }
     const candidates = prompt.type === "SearchChoice"
       ? ["Lightning Bolt", "Counterspell"].map((name) => screen.getByLabelText(name).closest("button")!)
       : screen.getAllByRole("button").filter((button) => !/pay|confirm|put on/i.test(button.textContent ?? ""));
@@ -775,7 +780,7 @@ describe("vertical ordering prompt controls", () => {
     { prompt: triggerPrompt, Modal: TriggerOrderModal, label: "First trigger" },
     { prompt: costPrompt, Modal: CostReductionOrderModal, label: "First reduction" },
   ])("$prompt.type uses grip-only drag and submits drag, button, and keyboard permutations", async ({ prompt, Modal, label }) => {
-    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(prompt).build(), dispatch: dispatchMock });
+    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(prompt).build() });
     render(<Modal />);
     const row = screen.getAllByRole("listitem")[0];
     await pointerPress(row, "touch", "y");
@@ -805,7 +810,7 @@ describe("vertical ordering prompt controls", () => {
   });
 
   it("uses the engine's cost outcomes and changes hybrid only when a new outcome is picked", () => {
-    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(costPrompt).build(), dispatch: dispatchMock });
+    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(costPrompt).build() });
     render(<CostReductionOrderModal />);
     proposeOrder([1, 0]);
     expect(screen.getByText("Same as one of the totals below")).toBeInTheDocument();

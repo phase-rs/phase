@@ -7,14 +7,17 @@ import type { PoolSortMode } from "../../stores/draftStore";
 import type {
   DraftCardInstance,
   DraftPoolColorCounts,
-  DraftPoolGroup,
   DraftPoolGroups,
   DraftPlayerView,
+  PoolListingProjection,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
+import { CardSupportBadge } from "./CardSupportBadge";
+import { draftCardHoverInfo } from "./DraftCardFace";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
 import {
   activateWorkspaceInstance,
+  deliveredGroupsProjection,
   resolveAvailableBoardSort,
 } from "./workspace/workspacePlacement";
 import type {
@@ -22,9 +25,10 @@ import type {
   DraftWorkspaceState,
   DraftZone,
 } from "./workspace/types";
-import type { DraftBoardPreferences, DraftBoardSort } from "./workspace/workspacePreferences";
-import { PopoverMenu } from "../menu/PopoverMenu";
-import { menuButtonClass } from "../menu/buttonStyles";
+import { useArrangementFocus } from "./workspace/useArrangementFocus";
+import { DraftPicksSummary } from "./workspace/DraftPicksSummary";
+import { PoolOrderingControls } from "./workspace/PoolOrderingControls";
+import type { DraftBoardOrdering, DraftBoardPreferences } from "./workspace/workspacePreferences";
 
 const EMPTY_COLOR_COUNTS: DraftPoolColorCounts = {
   white: 0,
@@ -34,13 +38,7 @@ const EMPTY_COLOR_COUNTS: DraftPoolColorCounts = {
   green: 0,
 };
 
-const COLOR_COUNT_KEYS = {
-  W: "white",
-  U: "blue",
-  B: "black",
-  R: "red",
-  G: "green",
-} as const;
+
 
 // ── Rarity badge ────────────────────────────────────────────────────────
 
@@ -97,9 +95,23 @@ export interface ControlledWorkspacePool {
   workspace: DraftWorkspaceState;
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>;
   filter: DraftWorkspaceFilter;
-  sort: DraftBoardSort;
+  /** The grouping and secondary order the list shows. */
+  ordering: DraftBoardOrdering;
+  arrangementPending?: boolean;
   onFilterChange(filter: DraftWorkspaceFilter): void;
-  onSortChange(sort: DraftBoardSort): void;
+  /** Re-sorts by a new grouping and order; absent = the list offers no grouping or order controls. */
+  onResort?(ordering: DraftBoardOrdering): void;
+  /**
+   * The engine's projection of the pool for the list's grouping and order
+   * (`project_pool_listing`); absent while it is pending, when the engine's
+   * delivered groups show in their own order.
+   */
+  projection?: PoolListingProjection;
+  /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
+  visiblePoolIds?: ReadonlySet<string>;
+  interactionLocked?: boolean;
+  /** Shown under the grouping controls, such as the pool filters. */
+  filterPanel?: ReactNode;
   onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   /** Primary control shown after sorting, such as Add lands. */
   compactPrimaryControls?: ReactNode;
@@ -116,15 +128,6 @@ interface PoolPanelProps {
   onCardHover?: (info: CardHoverInfo | null) => void;
   view?: DraftPlayerView | null;
   controlledWorkspace?: ControlledWorkspacePool;
-}
-
-function groupsForSort(sort: DraftBoardSort, groups: DraftPoolGroups): readonly DraftPoolGroup[] {
-  switch (sort) {
-    case "cmc": return groups.cmc_groups;
-    case "color": return groups.color_groups;
-    case "rarity": return groups.rarity_groups;
-    case "type": return groups.type_groups;
-  }
 }
 
 /** The phone builder's two zone tabs, Pool first. */
@@ -147,7 +150,7 @@ function ControlledPoolPanel({
     pendingFocus.current = false;
   });
   const effectiveSort = resolveAvailableBoardSort(
-    value.sort,
+    value.ordering.sort,
     value.poolGroups.workspace_capabilities,
   );
   const liveCards = new Map(value.pool.map((card) => [card.instance_id, card]));
@@ -165,25 +168,25 @@ function ControlledPoolPanel({
   const visibleIds = new Set([...liveIds].filter((instanceId) => (
     inFilter(instanceId, value.filter)
       && !(value.filter === "deck" && value.builderTabs?.basicIds?.has(instanceId))
+      // A pool filter hides physical copies only; added cards always show.
+      && (!liveCards.has(instanceId) || value.visiblePoolIds === undefined || value.visiblePoolIds.has(instanceId))
   )));
   const zoneEmpty = countFor(value.filter) === 0;
   const seenIds = new Set<string>();
-  const renderedGroups = groupsForSort(effectiveSort, value.poolGroups).flatMap((group) => {
-    const cards = group.cards.flatMap((entry) => entry.instance_ids.flatMap((instanceId) => {
+  // The engine's groups in their final order; the list shows the copies of its
+  // zone the filter keeps, in exactly that order.
+  const engineGroups = (value.projection ?? deliveredGroupsProjection(effectiveSort, value.poolGroups)).groups;
+  const renderedGroups = engineGroups.flatMap((group) => {
+    const cards = group.instance_ids.flatMap((instanceId) => {
       const card = liveCards.get(instanceId);
       if (card === undefined || !visibleIds.has(instanceId) || seenIds.has(instanceId)) return [];
       seenIds.add(instanceId);
       return [card];
-    }));
+    });
     return cards.length === 0 ? [] : [{ key: group.kind, label: t(POOL_GROUP_LABEL_KEYS[group.kind]), cards }];
   });
+  // Virtual additions, which the engine does not group, after the groups.
   const supplemental = [...visibleIds].filter((instanceId) => !seenIds.has(instanceId));
-  const sorts: DraftBoardSort[] = value.poolGroups.workspace_capabilities.rarity_group_order === null
-    ? ["cmc", "color", "type"]
-    : ["cmc", "color", "rarity", "type"];
-  const sortButtonClass = (sort: DraftBoardSort, compactTouchTarget = false) => (
-    `${compactTouchTarget ? "min-h-11" : "min-h-8"} px-2 text-xs ${effectiveSort === sort ? "bg-white/15 text-white" : "text-white/50"}`
-  );
 
   // APG tablist with automatic activation: Left/Right move selection and
   // focus together, wrapping at either end.
@@ -214,13 +217,12 @@ function ControlledPoolPanel({
   const renderCard = (instanceId: string, card?: DraftCardInstance) => {
     const basic = value.workspace.virtualBasics.find((entry) => entry.instanceId === instanceId);
     const name = card?.name ?? basic?.name ?? instanceId;
-    const sourcePrinting = card === undefined ? undefined : {
-      setCode: card.set_code,
-      collectorNumber: card.collector_number,
-    };
     const zone = value.workspace.placements[instanceId]?.zone ?? "deck";
     const targetZone = zone === "deck" ? "sideboard" : "deck";
-    const preview = { name, sourcePrinting };
+    // A Deck card previews the art the Deck shows it in; a Pool card, the copy opened.
+    const preview: CardHoverInfo = card === undefined
+      ? { name }
+      : { ...draftCardHoverInfo(card), ...(zone === "deck" && { printing: undefined }) };
     return (
       <div
         key={instanceId}
@@ -238,6 +240,7 @@ function ControlledPoolPanel({
         >
           {name}
         </button>
+        <CardSupportBadge cardName={name} placement="inline" />
         {card !== undefined && <ColorPips colors={card.colors} />}
         <button
           type="button"
@@ -260,54 +263,19 @@ function ControlledPoolPanel({
     );
   };
 
+  const arrangementFocus = useArrangementFocus(!!value.arrangementPending);
   const sortControls = (
-    <div role="group" aria-label={t("workspace.pool.sortLabel")} className="flex flex-wrap gap-1 border-b border-white/10 p-2">
+    <div {...arrangementFocus} tabIndex={-1} aria-busy={!!value.arrangementPending} role="group" aria-label={t("workspace.pool.sortLabel")} className="flex flex-wrap gap-1 border-b border-white/10 p-2">
       <div data-compact-pool-primary-controls className={`flex min-w-0 shrink-0 items-center gap-1 ${value.builderCompact ? "w-full flex-nowrap" : "flex-wrap"}`}>
-        {value.builderCompact ? (
-          <PopoverMenu
-            ariaLabel={t("workspace.sort.group")}
-            menuWidthPx={160}
-            renderTrigger={({ ref, open, toggle }) => (
-              <button
-                ref={ref}
-                type="button"
-                aria-expanded={open}
-                aria-haspopup="menu"
-                onClick={toggle}
-                className={menuButtonClass({ tone: "neutral", size: "xs", className: "min-h-11 shrink-0 whitespace-nowrap" })}
-              >
-                {t("workspace.sort.group")}
-              </button>
-            )}
-          >
-            {(close) => sorts.map((sort) => (
-              <button
-                key={sort}
-                type="button"
-                role="menuitemradio"
-                aria-checked={effectiveSort === sort}
-                aria-pressed={effectiveSort === sort}
-                onClick={() => {
-                  value.onSortChange(sort);
-                  close();
-                }}
-                className={sortButtonClass(sort, true)}
-              >
-                {t(`workspace.sort.${sort}`)}
-              </button>
-            ))}
-          </PopoverMenu>
-        ) : sorts.map((sort) => (
-          <button
-            key={sort}
-            type="button"
-            aria-pressed={effectiveSort === sort}
-            onClick={() => value.onSortChange(sort)}
-            className={sortButtonClass(sort)}
-          >
-            {t(`workspace.sort.${sort}`)}
-          </button>
-        ))}
+        {value.onResort !== undefined && (
+          <PoolOrderingControls
+            value={value.ordering}
+            hasRarity={value.poolGroups.workspace_capabilities.rarity_group_order !== null}
+            disabled={value.interactionLocked || value.arrangementPending}
+            presentation="popover"
+            onChange={value.onResort}
+          />
+        )}
         {value.compactPrimaryControls}
         {value.compactCount}
         {value.compactTrailingControls && (
@@ -362,6 +330,7 @@ function ControlledPoolPanel({
         </div>
       )}
       {(!value.builderCompact || value.builderTabs) && sortControls}
+      {value.filterPanel}
       {value.builderTabs && BUILDER_TABS.filter((filter) => filter !== value.filter).map((filter) => (
         // The inactive tab's panel exists for its tab to control, but mounts no
         // cards: only the selected panel renders its zone.
@@ -471,18 +440,13 @@ export function PoolPanel({
               })}
             </div>
           ))}
-          {/* WUBRG color-count strip (design mockup): how deep the pool is in
-              each color. */}
-          <div className="grid grid-cols-5 gap-1.5 border-b border-white/8 px-3 py-2">
-            {(["W", "U", "B", "R", "G"] as const).map((c) => (
-              <div key={c} className="flex flex-col items-center gap-1 rounded-[8px] bg-black/24 py-1.5">
-                <span className={`h-3 w-3 rounded-full ${COLOR_PIP[c]} shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]`} />
-                <span className={`font-mono text-[11px] tabular-nums ${colorCounts[COLOR_COUNT_KEYS[c]] ? "text-slate-300" : "text-slate-600"}`}>
-                  {colorCounts[COLOR_COUNT_KEYS[c]]}
-                </span>
-              </div>
-            ))}
-          </div>
+          {/* Live curve, type counts, average mana value, WUBRG color counts and
+              expandable deck statistics over the drafted pool. */}
+          <DraftPicksSummary
+            pool={pool}
+            colorCounts={colorCounts}
+            presentation="compact"
+          />
 
           {/* Sort tabs */}
           <div className="flex gap-1 border-b border-white/8 px-3 py-2">
@@ -512,7 +476,7 @@ export function PoolPanel({
                   {group.cards.map(({ card, count }) => (
                     <div
                       key={card.instance_id}
-                      onMouseEnter={onCardHover ? () => onCardHover({ name: card.name, sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number } }) : undefined}
+                      onMouseEnter={onCardHover ? () => onCardHover(draftCardHoverInfo(card)) : undefined}
                       onMouseLeave={onCardHover ? () => onCardHover(null) : undefined}
                       className="flex items-center gap-2 rounded-[10px] px-2 py-1 text-xs transition-colors hover:bg-white/5"
                     >
@@ -524,6 +488,7 @@ export function PoolPanel({
                       )}
                       <span className="truncate text-white/80">{card.name}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                        <CardSupportBadge cardName={card.name} placement="inline" />
                         <ColorPips colors={card.colors} />
                         <span className="text-white/30">{card.cmc}</span>
                       </span>

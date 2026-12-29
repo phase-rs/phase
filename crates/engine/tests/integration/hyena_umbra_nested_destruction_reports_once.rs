@@ -541,7 +541,7 @@ fn recursive_case(shield: bool) {
             ) || r.is_consumed));
     } else {
         assert_eq!(runner.state().objects[&b].zone, Zone::Exile);
-        assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == b && *source == vindicate)));
+        assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == b && *source == vindicate)));
     }
 }
 #[test]

@@ -106,8 +106,7 @@ pub fn apply_face_down_conspiracy_characteristics(obj: &mut GameObject) {
     obj.base_keywords = Vec::new();
     obj.abilities = Arc::new(Vec::new());
     obj.base_abilities = Arc::new(Vec::new());
-    obj.trigger_definitions = Default::default();
-    obj.base_trigger_definitions = Arc::new(Vec::new());
+    obj.clear_trigger_base_definitions();
     obj.replacement_definitions = Default::default();
     obj.base_replacement_definitions = Arc::new(Vec::new());
     obj.static_definitions = Default::default();

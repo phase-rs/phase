@@ -58,15 +58,7 @@ pub(crate) fn sacrifice_permanent(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<SacrificeOutcome, EngineError> {
-    let obj = state
-        .objects
-        .get(&object_id)
-        .ok_or_else(|| EngineError::InvalidAction("Sacrifice target not found".to_string()))?;
-    if obj.zone != Zone::Battlefield {
-        return Err(EngineError::ActionNotAllowed(
-            "Cannot sacrifice: permanent is not on the battlefield".to_string(),
-        ));
-    }
+    require_on_battlefield(state, object_id)?;
 
     // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
     // barred actor — no graveyard move, no leaves-the-battlefield triggers,
@@ -76,35 +68,58 @@ pub(crate) fn sacrifice_permanent(
         return Ok(SacrificeOutcome::Prohibited);
     }
 
+    Ok(
+        match sacrifice_payment_member(state, object_id, player, events)? {
+            SacrificeApply::Complete => SacrificeOutcome::Complete,
+            SacrificeApply::NeedsChoice(choice_player) => {
+                SacrificeOutcome::NeedsReplacementChoice(choice_player)
+            }
+        },
+    )
+}
+
+fn require_on_battlefield(state: &GameState, object_id: ObjectId) -> Result<(), EngineError> {
+    let obj = state
+        .objects
+        .get(&object_id)
+        .ok_or_else(|| EngineError::InvalidAction("Sacrifice target not found".to_string()))?;
+    if obj.zone != Zone::Battlefield {
+        return Err(EngineError::ActionNotAllowed(
+            "Cannot sacrifice: permanent is not on the battlefield".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 601.2h: Sacrifice one permanent of a payment whose whole selection was found
+/// legal before its first permanent left. A cost is paid in full or not at all, so
+/// a "can't be sacrificed" that returns because an earlier permanent of the same
+/// payment left (Dress Down, named before a creature Jon Irenicus gave away) doesn't
+/// stop the rest: this never asks for it again.
+pub(crate) fn sacrifice_payment_member(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<SacrificeApply, EngineError> {
+    require_on_battlefield(state, object_id)?;
     let proposed = ProposedEvent::Sacrifice {
         object_id,
         player_id: player,
         applied: HashSet::new(),
     };
-
-    match replacement::replace_event(state, proposed, events) {
+    Ok(match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
-            match apply_sacrifice_after_replacement(state, event, events) {
-                SacrificeApply::Complete => {}
-                SacrificeApply::NeedsChoice(player) => {
-                    // `state.waiting_for` is already set by the inner pass.
-                    return Ok(SacrificeOutcome::NeedsReplacementChoice(player));
-                }
-            }
+            apply_sacrifice_after_replacement(state, event, events)
         }
-        ReplacementResult::Prevented => {}
-        ReplacementResult::NeedsChoice(choice_player) => {
-            return Ok(SacrificeOutcome::NeedsReplacementChoice(choice_player));
-        }
-    }
-
-    Ok(SacrificeOutcome::Complete)
+        ReplacementResult::Prevented => SacrificeApply::Complete,
+        ReplacementResult::NeedsChoice(choice_player) => SacrificeApply::NeedsChoice(choice_player),
+    })
 }
 
-/// Outcome of delivering an accepted Sacrifice proposed event through the inner
-/// graveyard-move replacement pass. `NeedsChoice` carries the player who must
-/// order/choose among multiple applicable graveyard replacements (CR 616.1);
-/// `state.waiting_for` is already set when it is returned.
+/// Outcome of a sacrifice that nothing prohibits. `NeedsChoice` carries the player
+/// who must order/choose among multiple applicable replacements (CR 616.1). When the
+/// inner graveyard-move pass returns it, `state.waiting_for` is already set.
 pub(crate) enum SacrificeApply {
     Complete,
     NeedsChoice(PlayerId),
@@ -160,10 +175,7 @@ pub(crate) fn apply_sacrifice_after_replacement(
                         } else {
                             // CR 701.21: The delivery move completed; only an ordinary post-effect
                             // child prompt paused. Emit the sacrifice event now so observers trigger.
-                            events.push(GameEvent::PermanentSacrificed {
-                                object_id: oid,
-                                player_id: pid,
-                            });
+                            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
                         }
                         return SacrificeApply::NeedsChoice(player);
                     }
@@ -190,10 +202,7 @@ pub(crate) fn apply_sacrifice_after_replacement(
             }
             // CR 701.21: PermanentSacrificed fires regardless of the redirected
             // zone (leaves-the-battlefield is still a sacrifice).
-            events.push(GameEvent::PermanentSacrificed {
-                object_id: oid,
-                player_id: pid,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
             SacrificeApply::Complete
         }
         ProposedEvent::ZoneChange { .. } => {
@@ -239,6 +248,25 @@ impl SacrificeConsult {
 /// Voidwalker still exiles an opponent's card sacrificed alongside it). The
 /// caller delivers every `Ready` move afterwards.
 pub(crate) fn consult_sacrifice(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> SacrificeConsult {
+    // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
+    // barred actor, exactly as in `sacrifice_permanent`.
+    if is_phased_in_battlefield_permanent(state, object_id)
+        && crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
+    {
+        return SacrificeConsult::Prohibited;
+    }
+    consult_sacrifice_payment_member(state, object_id, player, events)
+}
+
+/// CR 601.2h: [`consult_sacrifice`] for one permanent of a spell's payment, which was
+/// found legal when it started. Like [`sacrifice_payment_member`], it never asks again
+/// whether the permanent may be sacrificed.
+pub(crate) fn consult_sacrifice_payment_member(
     state: &mut GameState,
     object_id: ObjectId,
     player: PlayerId,
@@ -305,11 +333,6 @@ fn consult_sacrifice_move(
     // CR 702.26b: phased-out permanents cannot be sacrificed.
     if !is_phased_in_battlefield_permanent(state, object_id) {
         return SacrificeConsult::NoMove;
-    }
-    // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
-    // barred actor, exactly as in `sacrifice_permanent`.
-    if crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id) {
-        return SacrificeConsult::Prohibited;
     }
     let proposed = ProposedEvent::Sacrifice {
         object_id,
@@ -453,27 +476,18 @@ pub(crate) fn deliver_consulted_sacrifice(
                 } else {
                     // CR 701.21: the move completed; only a post-effect child
                     // prompt paused.
-                    events.push(GameEvent::PermanentSacrificed {
-                        object_id,
-                        player_id,
-                    });
+                    events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
                 }
                 return SacrificeDelivery::NeedsChoice(choice_player);
             }
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::InnerPrevented {
             object_id,
             player_id,
         } => {
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::DirectMove { zone_event } => {
@@ -761,7 +775,7 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(
             e,
-            GameEvent::PermanentSacrificed { object_id, player_id }
+            GameEvent::PermanentSacrificed { object_id, player_id, .. }
                 if *object_id == obj_id && *player_id == PlayerId(0)
         )));
     }

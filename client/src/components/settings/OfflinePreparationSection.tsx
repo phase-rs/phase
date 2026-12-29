@@ -148,6 +148,12 @@ export function OfflinePreparationSection({ nativeEngineEnabled }: { nativeEngin
               </li>
             ))}
           </ul>
+          {result.nativeEngineFailure && (
+            <div className="mt-3 text-xs text-amber-200">
+              <p>{t(`offlinePreparation.nativeEngineFailures.${result.nativeEngineFailure.stage}`)}</p>
+              <p className="mt-1 break-all font-mono text-slate-400">{result.nativeEngineFailure.detail}</p>
+            </div>
+          )}
           {/* Card art is reported, never required — a deck plays correctly with
               none installed. Saying so plainly is the point: this panel used to
               render nothing at all in the "not-installed" case, so a device with

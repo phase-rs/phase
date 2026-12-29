@@ -1,10 +1,10 @@
 //! Regression (issue #2012): under a turn-control effect, the controller must
 //! receive the controlled player's legal actions — not an empty set.
 //!
-//! CR 723 ("Controlling Another Player"): Emrakul, the Promised End grants its
+//! CR 724 ("Controlling Another Player"): Emrakul, the Promised End grants its
 //! caster control of a target opponent during that player's next turn. Per
-//! CR 723.3 the controlled player is still the active player, so the engine's
-//! `WaitingFor` reports the controlled seat as the acting player. Per CR 723.5
+//! CR 724.3 the controlled player is still the active player, so the engine's
+//! `WaitingFor` reports the controlled seat as the acting player. Per CR 724.5
 //! the controller makes all of the controlled player's choices.
 //!
 //! `legal_actions_for_viewer` is the per-viewer authority the P2P/WASM transport
@@ -36,9 +36,9 @@ fn controller_receives_controlled_turns_legal_actions() {
     };
     {
         let state = runner.state_mut();
-        // CR 723.3: the controlled player (P1) is still the active player.
+        // CR 724.3: the controlled player (P1) is still the active player.
         state.active_player = P1;
-        // CR 723: P0 controls P1's turn.
+        // CR 724: P0 controls P1's turn.
         state.turn_decision_controller = Some(P0);
         // P1 holds priority; sync re-derives the authorized submitter (P0).
         engine::game::public_state::sync_waiting_for(state, &WaitingFor::Priority { player: P1 });
@@ -51,13 +51,13 @@ fn controller_receives_controlled_turns_legal_actions() {
         "precondition: the controlled turn should have legal actions to offer"
     );
 
-    // CR 723.5: the controller (authorized submitter) sees the controlled
+    // CR 724.5: the controller (authorized submitter) sees the controlled
     // turn's full action set.
     let (controller_actions, controller_costs, controller_by_object) =
         legal_actions_for_viewer(runner.state(), P0);
     assert_eq!(
         controller_actions, full.0,
-        "CR 723.5: the controller must receive the controlled player's legal actions"
+        "CR 724.5: the controller must receive the controlled player's legal actions"
     );
     assert_eq!(controller_costs, full.1);
     assert_eq!(controller_by_object, full.2);

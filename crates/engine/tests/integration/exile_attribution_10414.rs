@@ -491,7 +491,7 @@ fn strategic_betrayal_mass_leg_records_the_subject() {
     }
 }
 
-/// CR 608.2c + CR 730.3: Strategic Betrayal when the creature the
+/// CR 608.2c + CR 731.3: Strategic Betrayal when the creature the
 /// opponent exiles is a merged permanent made by a printed mutate cast, all
 /// through public actions and the runner's turn advance. In P0's main phase P0
 /// casts Gemrazer (real card data) for its mutate cost onto P0's own printed

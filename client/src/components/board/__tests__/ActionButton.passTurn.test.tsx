@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
 import { dispatchAction, dispatchPassTurnInteraction } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -17,10 +18,14 @@ import {
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { envelopeAutoPass, passTurnEnvelopes, passWindowEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  const dispatchAction = vi.fn();
+  const dispatchAction = vi.fn(async (_action: unknown) => undefined);
   const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
@@ -89,7 +94,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(0, priorityState(0, mode === "AutoPass" ? { priority_passing_modes: { 0: mode } } : {}));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
     expect(submitted()).toEqual([]);
@@ -100,7 +105,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(0, priorityState(0));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
     expect(sent()).toEqual([]);
@@ -111,7 +116,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     seatLocalPlayer(2, priorityState(2));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
     expect(sent()).toEqual([]);
@@ -121,7 +126,7 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
 describe("ActionButton while Pass turn is held for a response (the engine's real envelopes)", () => {
   // Held and armed windows draw one control with the same words: it cancels.
   const CANCEL = "Stop passing";
-  const NOTE = "Auto-Passing to End Step...";
+  const NOTE = "Passing…";
   const { heldOwnSeat, plainOwnRequest, delegatedController } = passTurnEnvelopes;
 
   /** The state a viewer's envelope describes: its seat, its filtered `auto_pass`,
@@ -161,9 +166,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resolve all" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "End turn" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
   });
 
@@ -182,7 +187,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     render(<ActionButton />);
 
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     expect(vi.mocked(dispatchAction).mock.calls).toEqual([
       [{ type: "SetAutoPass", data: { mode: BASE_MODE } }],
@@ -197,7 +202,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
 
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passing…")).not.toBeInTheDocument();
   });
 
   it("the primary button dispatches PassPriority, never CancelAutoPass", () => {
@@ -247,7 +252,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it("a controller's own next-turn request does not hide the hold of the seat it controls", () => {
-    // Seat 0 keeps its own "my next turn" request, controls seat 1 (CR 723.5) and
+    // Seat 0 keeps its own "my next turn" request, controls seat 1 (CR 724.5) and
     // installed seat 1's request; seat 1's window holds for the stack object, and
     // the engine publishes the reason to its submitter, seat 0 (the real
     // controller envelope, whose filtered state has no entry for seat 0).
@@ -267,7 +272,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   });
 
   it("the controlled seat gets no cancel button: the engine would withdraw nothing, so the status is a plain note", () => {
-    // Seat 1 is controlled by seat 0 (CR 723.5). Its filtered state keeps the
+    // Seat 1 is controlled by seat 0 (CR 724.5). Its filtered state keeps the
     // controller's request under its own key; the engine publishes no cancel seats.
     const env = passTurnEnvelopes.delegatedControlled;
     expect(envelopeAutoPass(env)[env.viewer]).toBeDefined();
@@ -286,7 +291,8 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     fireEvent.click(screen.getByRole("button", { name: CANCEL }));
 
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // The note says what is happening; the button beneath it stops it.
+    expect(screen.getByRole("status")).toHaveTextContent(NOTE);
   });
 
   it("the delegated controller gets the cancel button beside the real row when the request is not held", () => {
@@ -305,7 +311,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
     // The controller has no request of its own, so Pass turn is offered over
     // the spell as it is on an empty stack.
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: CANCEL }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
@@ -328,9 +334,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
 
     expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve all$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
     expect(submitted()).toEqual([]);
   });
@@ -339,7 +345,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     mountEnvelope(heldOwnSeat);
     render(<ActionButton />);
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /^Resolve All$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Resolve all$/ })).toBeEnabled();
 
     act(() => {
       const state = useGameStore.getState().gameState!;
@@ -354,9 +360,9 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
     });
 
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve all$/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Resolving Stack..." }));
     expect(sent()).toEqual([{ type: "CancelAutoPass" }]);
   });
@@ -485,7 +491,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
 
   it("withholds Pass turn from the seat that must act differently", () => {
     mount(shortenedWindow);
-    const button = screen.getByRole("button", { name: "Pass turn" });
+    const button = screen.getByRole("button", { name: "End turn" });
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(sent()).toEqual([]);
@@ -493,7 +499,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
 
   it("offers it again after the different action", () => {
     mount(shortenedDiverged);
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
   });
 });
 
@@ -505,8 +511,267 @@ describe("ActionButton for a teammate with no manual pass left", () => {
     seatLocalPlayer(0, priorityState(0, { derived: { pass_destination: null } }));
     render(<ActionButton />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+  });
+});
+
+describe("End turn while its own look is still fading", () => {
+  it.each([false, true])("takes a press over an interrupted fade and caps outgoing layers (interrupt again: %s)", (interruptAgain) => {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 1 });
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const pictures = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
+        .filter((picture) => picture.textContent?.includes("End turn"));
+
+      // An action goes to the server and stays out longer than the panel's hold, so End turn dims, and the answer
+      // comes while the first picture still shows.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(300); });
+      const [first] = pictures();
+      expect(first).toBeDefined();
+      // The fade is faked, so the strength it would show by now is written out: the lit look is partly gone.
+      first.style.opacity = "0.4";
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      const [second] = pictures();
+      expect(second).toBeDefined();
+      expect(second).not.toBe(first);
+
+      // The fade is faked, so the strength it would show at this point is written out.
+      second.style.opacity = "0.4";
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
+
+      if (interruptAgain) {
+        act(() => useMultiplayerStore.setState({ actionPending: true }));
+        act(() => { vi.advanceTimersByTime(300); });
+        const [third] = pictures();
+        expect(third).toBeDefined();
+        expect(third).not.toBe(second);
+        expect(third.querySelectorAll("[data-corner-over]")).toHaveLength(1);
+      }
+    } finally {
+      vi.useRealTimers();
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
+  });
+
+  it("moves once when the server answers within the panel's hold", () => {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 1 });
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const pictures = () => document.querySelectorAll(".corner-action-fading > *").length;
+
+      // A press that the server answers a few frames later draws nothing in between: the dimmed look never commits.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      expect(pictures()).toBe(0);
+      expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(pictures()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
+  });
+
+  /** Runs `body` with a faked, never-ending movement and fake timers, at the given animation speed. */
+  function withFakeMotion(speedMultiplier: number, body: () => void) {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: speedMultiplier });
+      body();
+    } finally {
+      vi.useRealTimers();
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
+  }
+
+  it("cross-fades new words over the whole movement, never less than half there", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
+      const frames = (of: Element) => vi.mocked(of.animate).mock.calls
+        .flatMap(([keyframes], i) => vi.mocked(of.animate).mock.contexts[i] === of ? [keyframes as Keyframe[]] : []);
+
+      act(() => seatLocalPlayer(0, priorityState(1)));
+      act(() => { vi.advanceTimersByTime(2500); });
+      expect(main()).toHaveTextContent("Waiting");
+      vi.mocked(main().animate).mockClear();
+      act(() => seatLocalPlayer(0, priorityState(0)));
+      expect(main()).toHaveTextContent("Go to Combat");
+
+      const picture = document.querySelector(".corner-action-fading > *")!;
+      const fade = frames(picture).at(-1)!.map((frame) => Number(frame.opacity));
+      // Even, to the end: at half time the old words are still half there.
+      expect(fade).toEqual(fade.map((_, i) => 1 - i / (fade.length - 1)));
+      const reveal = frames(main().querySelector("[data-corner-label]")!).at(-1)!;
+      expect(reveal.map((frame) => Number(frame.opacity))).toEqual([0.5, 1, 1]);
+    });
+  });
+
+  it("turns back from Waiting out of what is on screen when the answer comes as the word appears", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
+      const picture = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
+        .find((each) => each.dataset.cornerWas !== "endTurn")!;
+
+      act(() => seatLocalPlayer(0, priorityState(1)));
+      act(() => { vi.advanceTimersByTime(999); });
+      expect(main()).not.toHaveTextContent("Waiting");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(main()).toHaveTextContent("Waiting");
+      // The fade is faked, so the strength the old look would show 50 ms on is written out.
+      picture().style.opacity = "0.69";
+      act(() => { vi.advanceTimersByTime(50); });
+      act(() => seatLocalPlayer(0, priorityState(0)));
+
+      expect(main()).toHaveTextContent("Go to Combat");
+      const under = picture(), over = under.querySelector<HTMLElement>("[data-corner-over]")!;
+      // The picture that fades now is the whole of what showed: Waiting, with the old look still over it.
+      expect(under.querySelector(":scope > [data-corner-label]")).toHaveTextContent("Waiting");
+      expect(over).toHaveTextContent("Go to Combat");
+      expect(over.style.opacity).toBe("0.69");
+    });
+  });
+
+  it("takes no press, by pointer or keyboard, on the buttons it holds", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      expect(endTurn).toBeEnabled();
+      // Enter or Space on the focused button arrives as a click with no pointer behind it (detail 0).
+      fireEvent.click(endTurn);
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([]);
+    });
+  });
+
+  it("takes no press that began on a held button, even when it ends after the hold", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      fireEvent.pointerDown(screen.getByRole("button", { name: "End turn" }), { clientX: 0, clientY: 0 });
+      // A keyboard activation in between (no pointer behind it) does not end the pointer's press.
+      fireEvent.click(screen.getByRole("button", { name: "End turn" }));
+      // The server answers within the hold with the same buttons, and the press ends afterwards.
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      act(() => { vi.advanceTimersByTime(200); });
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      expect(endTurn).toBeEnabled();
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([]);
+      // The next press acts.
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
+    });
+  });
+
+  it("brings the buttons' own colour transition back at once when motion is turned off", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const panel = document.querySelector(".corner-action-panel");
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(panel).toHaveAttribute("data-corner-moving");
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+    });
+  });
+
+  it("changes nothing for a moment and then disables the same buttons, with motion off too", () => {
+    withFakeMotion(0, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      expect(document.querySelector(".corner-action-panel")).toHaveAttribute("data-corner-held");
+      const both = () => ["End turn", "Go to Combat"].map((name) => screen.getByRole("button", { name }));
+      // Switched off by attribute: `disabled` would take the focus from the button that was pressed.
+      for (const button of both()) {
+        expect(button).toBeEnabled();
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAttribute("data-corner-still");
+      }
+      act(() => { vi.advanceTimersByTime(260); });
+      for (const button of both()) {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).not.toHaveAttribute("data-corner-still");
+      }
+    });
+  });
+
+  it("stands the buttons' own colour transition down only while a movement runs", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      const { rerender } = render(<ActionButton />);
+      const panel = document.querySelector(".corner-action-panel");
+
+      // Drawn again with the same buttons: nothing moves, so hover and focus keep their transition.
+      rerender(<ActionButton />);
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+
+      // The buttons change (the press outlasts the hold): down for the movement, back when it ends.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(panel).toHaveAttribute("data-corner-moving");
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+    });
   });
 });

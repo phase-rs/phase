@@ -294,7 +294,7 @@ fn soul_immolation_locks_derived_cap_separately_from_recipient() {
             }
             assert_eq!(visited_mana_payment[path], manual);
             assert_eq!(events.iter().filter(|event| matches!(event,
-                GameEvent::CounterAdded { object_id, counter_type: CounterType::Minus1Minus1, count: 5, actor: P0, instruction_lead: _ } if *object_id == recipient
+                GameEvent::CounterAdded { object_id, counter_type: CounterType::Minus1Minus1, count: 5, actor: P0, instruction_lead: _, zone: _, battlefield_incarnation: _ } if *object_id == recipient
             )).count(), 1);
             assert!(matches!(
                 runner.state().waiting_for,
@@ -471,7 +471,7 @@ fn soul_immolation_recipient_owner_concession_rolls_back() {
     runner.act(select(recipient)).unwrap();
     counter_order_index(&runner, P0, "Vorinclex, Monstrous Raider");
 
-    // CR 800.4a + CR 733.1: the owner leaves with the recipient and the
+    // CR 800.4a + CR 734.1: the owner leaves with the recipient and the
     // surviving caster must reverse the incomplete cast.
     let result = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
     assert!(!result.events.iter().any(|event| matches!(event,

@@ -13,7 +13,6 @@ import {
   buildPlayer,
 } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerArea } from "../PlayerArea.tsx";
-import { inlineGroupCapacity, ROW_GAP_PX } from "../boardSizing.ts";
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
@@ -47,13 +46,6 @@ describe("PlayerArea", () => {
 
   afterEach(() => {
     cleanup();
-  });
-
-  it("accounts for card size, command space and the last row gap in a fitted lane", () => {
-    expect(inlineGroupCapacity(208, 148, 64, 70, ROW_GAP_PX)).toBe(6);
-    expect(inlineGroupCapacity(208, 147, 64, 70, ROW_GAP_PX)).toBe(3);
-    expect(inlineGroupCapacity(208 - 48, 148, 64, 70, ROW_GAP_PX)).toBe(4);
-    expect(inlineGroupCapacity(208, 148, 82, 90, ROW_GAP_PX)).toBe(2);
   });
 
   it("marks the turn owner's area with a seat-colour glow and dims the others", () => {
@@ -99,6 +91,36 @@ describe("PlayerArea", () => {
     expect(
       container.querySelector('button[title="Commander: Opponent Commander"]'),
     ).toBeInTheDocument();
+  });
+
+  it("leaves the viewer's own command cell empty only when the page draws the commander in the rail", () => {
+    const commander = buildCommanderGameObject({
+      owner: 0,
+      controller: 0,
+      name: "Own Commander",
+    });
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: [
+          buildPlayer({ id: 0, life: 40 }),
+          buildPlayer({ id: 1, life: 40 }),
+        ],
+        objects: buildObjectMap(commander),
+        next_object_id: 102,
+        next_timestamp: 2,
+        format_config: buildCommanderFormatConfig(),
+        command_zone: [commander.id],
+        commander_damage: [],
+      }),
+      legalActions: [],
+      spellCosts: {},
+    });
+
+    const { container, rerender } = render(<PlayerArea playerId={0} mode="full" />);
+    expect(container.querySelector("[data-command-dock]")).not.toBeNull();
+
+    rerender(<PlayerArea playerId={0} mode="full" commandInRail />);
+    expect(container.querySelector("[data-command-dock]")).toBeNull();
   });
 
   it("renders command-zone commanders without commander damage", () => {

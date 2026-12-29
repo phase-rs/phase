@@ -2505,6 +2505,7 @@ fn a_mana_root_prevented_above_an_unrelated_parked_batch_leaves_the_batch() {
         },
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(2),
         },
@@ -3347,6 +3348,7 @@ fn a_child_under_a_mana_root_paying_inside_a_paused_life_gain_post_effect_settle
         },
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(2),
         },
@@ -3468,6 +3470,7 @@ fn lose(amount: i32) -> AbilityDefinition {
 /// "You lose `amount` life unless you pay {2}."
 fn lose_unless_two(amount: i32) -> AbilityDefinition {
     lose(amount).unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(2),
         },
@@ -4303,6 +4306,7 @@ fn outer_player_scope_seat_waits_for_the_mana_root(child: fn(ObjectId) -> Abilit
     // "Each player loses 1 life unless that player pays {2}": the unless payer
     // is the scoped seat, as the parser emits it for that card class.
     let mut each_player = lose(1).unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(2),
         },

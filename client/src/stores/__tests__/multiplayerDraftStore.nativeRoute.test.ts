@@ -97,6 +97,10 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId, SeatPublicView } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
+import {
+  createDefaultDraftWorkspacePreferences,
+  setArrivingCardBoardPreferences,
+} from "../../components/draft/workspace/workspacePreferences";
 import type { NativeDraftReadings, ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { nextSnapshotSeq } from "../../adapter/types";
 import type { GameState, PriorityPassingMode } from "../../adapter/types";
@@ -411,6 +415,14 @@ async function resumeReattaches(view: DraftPlayerView, readings?: NativeDraftRea
 
 beforeEach(async () => {
   localStorage.clear();
+  // These rows place arrivals by mana value; fresh profiles group the Pool by
+  // color, so pin the Pool geometry the page would publish. Module state, so
+  // reset it for every row.
+  setArrivingCardBoardPreferences({
+    ...createDefaultDraftWorkspacePreferences().sideboard,
+    sort: "cmc",
+    order: "none",
+  });
   await idbClear(getDraftStore());
   recorded.adapters.length = 0;
   autosave.calls.length = 0;

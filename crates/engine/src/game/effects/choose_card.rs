@@ -106,6 +106,8 @@ pub fn resolve(
         second_keep: None,
         prior_kept: vec![],
         constraint: None,
+        explore_completion: None,
+        entry_withheld: None,
     });
 
     events.push(GameEvent::EffectResolved {

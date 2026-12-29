@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "StackTargetDisplay.current is omitted from the wire when true, so a client that relies on it to hide a stale stack target arrow cannot tell a payload from a peer that predates the field from a current target; the pairing is refused at the handshake instead of silently drawing the stale arrow"
+}

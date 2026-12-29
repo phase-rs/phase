@@ -40,6 +40,8 @@ import { parseRoomCode, stripPeerIdPrefix } from "../network/connection";
 import { evaluateDeckCompatibility } from "../services/deckCompatibility";
 import type { ParsedDeck } from "../services/deckParser";
 import { captureLaunchDeck, submitParsedDeck, type LaunchDeckSnapshot } from "../services/deckSubmission";
+import { launchAiGame } from "../services/aiGameLaunch";
+import { loopDetectionModeToQuery } from "../game/loopDetectionMode";
 import { bracketToEngineTier } from "../types/bracketEstimate";
 import type { ActionableBotLink, BotLink, HostSeed, LiveCheck, MultiplayerView } from "./multiplayerPageState";
 import {
@@ -58,6 +60,7 @@ import {
   reloadIfNoLiveGame,
   updateToLatestBuild,
 } from "../pwa/registerServiceWorker";
+import { probeDraftSpectator } from "../services/draftSpectatorSession";
 import { clearWsSession } from "../services/multiplayerSession";
 import { installServerMetricsLifecycle } from "../services/serverMetrics";
 import {
@@ -81,6 +84,7 @@ import {
   type DraftSessionOpenOutcome,
 } from "../stores/multiplayerDraftStore";
 import { storedDraftErrorMessage, useDraftPodStore } from "../stores/draftPodStore";
+import { normalizeSpectatorDraftCode, useDraftSpectatorStore } from "../stores/draftSpectatorStore";
 import { assertNever } from "../utils/assertNever";
 import { useGameStore, saveActiveGame } from "../stores/gameStore";
 import { useCardDataStore } from "../stores/cardDataStore";
@@ -227,7 +231,12 @@ function MultiplayerPageContent({
 }) {
   // Only the current page attempt may hand prepared decks to a transport.
   const preparationAttempt = useRef(0);
-  useEffect(() => () => { preparationAttempt.current += 1; }, []);
+  // The current Watch owns its lookup result and any draft probe it opens.
+  const pendingSpectate = useRef<{ serverUrl: string; controller: AbortController } | null>(null);
+  const pendingCodeJoin = useRef<{ serverUrl: string; controller: AbortController } | null>(null);
+  useEffect(() => () => {
+    preparationAttempt.current += 1;
+  }, []);
   const { t } = useTranslation("multiplayer");
   const { t: draftT } = useTranslation("draft");
   useAudioContext("lobby");
@@ -301,6 +310,33 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  useEffect(() => {
+    const unsubscribe = useMultiplayerStore.subscribe((state, previous) => {
+      const watch = pendingSpectate.current;
+      const join = pendingCodeJoin.current;
+      if (!watch && !join) return;
+      // The hosting selector remounts the lobby. A membership change only
+      // cancels lookups whose browsed authority disappeared.
+      if (state.hostingServer !== previous.hostingServer) watch?.controller.abort();
+      if (
+        state.userLobbySources === previous.userLobbySources
+        && state.directorySources === previous.directorySources
+        && state.disabledDirectorySources === previous.disabledDirectorySources
+      ) return;
+      const before = lobbySources(previous);
+      const after = lobbySources(state);
+      for (const lookup of [watch, join]) {
+        if (!lookup || lookup.controller.signal.aborted) continue;
+        const matchesOrigin = (source: LobbySource) => source.url === lookup.serverUrl;
+        if (before.some(matchesOrigin) && !after.some(matchesOrigin)) lookup.controller.abort();
+      }
+    });
+    return () => {
+      unsubscribe();
+      pendingSpectate.current?.controller.abort();
+    };
+  }, [lobbyRetryKey, view]);
+  useEffect(() => () => pendingCodeJoin.current?.controller.abort(), []);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);
@@ -719,23 +755,17 @@ function MultiplayerPageContent({
             deckName: seat.deckName,
           }));
           const headDifficulty = aiSeats[0]?.difficulty ?? "Medium";
-          const gameId = crypto.randomUUID();
           clearWsSession();
           const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
-          saveActiveGame({
-            id: gameId,
-            mode: "ai",
-            difficulty: headDifficulty,
-            aiSeats,
-            formatConfig: action.settings.formatConfig,
-            pile: pileName ?? undefined,
-          });
-          useGameStore.setState({ gameId });
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
-          navigate(
-            `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
-            { state: { launchDeck, freshAiGameId: gameId } },
-          );
+          const loopMode = loopDetectionModeToQuery(action.settings.loopDetection);
+          const loopParam = loopMode ? `&loop=${loopMode}` : "";
+          launchAiGame(navigate, {
+            formatConfig: action.settings.formatConfig,
+            resume: { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined },
+            query: `difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}${loopParam}`,
+            launchDeck,
+          });
           return true;
         }
         const deck = await prepareHostDeck(action.settings, launchDeck);
@@ -1029,7 +1059,9 @@ function MultiplayerPageContent({
 
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
-      preparationAttempt.current += 1;
+      pendingSpectate.current?.controller.abort();
+      pendingCodeJoin.current?.controller.abort();
+      const attempt = ++preparationAttempt.current;
       // Boundary guard: spectating needs an authority to watch through, so a
       // null origin here is nothing this page can open a socket on.
       if (origin === null) {
@@ -1055,19 +1087,36 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
-      // Past the branch above, `resolved` carries no draft metadata. A draft
-      // that is not in the public lobby still resolves via SpectateDraft when
-      // lookup reports not_found.
-      const lookup = await lookupJoinTargetFromStore(code, origin);
+      const watch = new AbortController();
+      pendingSpectate.current = { serverUrl: origin.url, controller: watch };
+      const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
+      const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { signal: watch.signal });
+      if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
-        navigate(`/draft-spectator?${spectatorParams.toString()}`);
+        try {
+          const serverUrl = import.meta.env.VITE_WS_URL ?? origin.url;
+          const result = await probeDraftSpectator(serverUrl, normalizeSpectatorDraftCode(code), watch.signal);
+          if (!current()) {
+            if (result.status === "found") result.session.close();
+            return;
+          }
+          if (result.status === "found") {
+            void useDraftSpectatorStore.getState().watchDraft(code, origin.url, result);
+            navigate(`/draft-spectator?${spectatorParams.toString()}`);
+            return;
+          }
+          if (result.status === "failed") {
+            showToast(result.message ?? draftT("spectator.errorGeneric"));
+            return;
+          }
+        } catch {
+          if (current()) showToast(draftT("spectator.errorGeneric"));
+          return;
+        }
+      } else if (!lookup.ok) {
+        showToast(lookup.reason === "password_required" ? t("lobbyView.passwordRequired") : lookup.message);
         return;
-      }
-      if (!lookup.ok) {
-        showToast(lookup.message);
-        return;
-      }
-      if (lookup.info.draft_metadata) {
+      } else if (lookup.info.draft_metadata) {
         watchDraft(lookup.info);
         return;
       }
@@ -1077,7 +1126,7 @@ function MultiplayerPageContent({
         `/game/${gameId}?mode=spectate&code=${encodeURIComponent(code)}&server=${encodeURIComponent(origin.url)}`,
       );
     },
-    [navigate, lookupJoinTargetFromStore, showToast, t],
+    [draftT, navigate, lookupJoinTargetFromStore, showToast, t],
   );
 
   // Join from lobby → execute immediately if deck exists, otherwise prompt
@@ -1090,7 +1139,9 @@ function MultiplayerPageContent({
       context?: LobbyGame,
       onNotFound?: () => void,
     ) => {
-      preparationAttempt.current += 1;
+      const attempt = ++preparationAttempt.current;
+      pendingCodeJoin.current?.controller.abort();
+      pendingSpectate.current?.controller.abort();
       const trimmedCode = code.trim();
 
       // Draft entries bypass the normal join-with-deck flow entirely — draft
@@ -1137,27 +1188,37 @@ function MultiplayerPageContent({
 
       // The read-only `LookupJoinTarget` RPC lets the deck picker filter by format
       // without accidentally consuming a seat on Full servers.
+      const join = new AbortController();
+      pendingCodeJoin.current = { serverUrl: origin.url, controller: join };
+      const current = () => !join.signal.aborted && attempt === preparationAttempt.current;
+      const lookupOptions = { signal: join.signal };
       let resolvedPassword = password;
       let info: JoinTargetInfo;
-      const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-      if (first.ok) {
-        info = first.info;
-      } else if (first.reason === "password_required") {
-        const entered = window.prompt(t("page.passwordPrompt"));
-        if (!entered) return;
-        resolvedPassword = entered;
-        const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-        if (!retry.ok) {
-          showToast(retry.message);
+      try {
+        const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+        if (!current()) return;
+        if (first.ok) {
+          info = first.info;
+        } else if (first.reason === "password_required") {
+          const entered = window.prompt(t("page.passwordPrompt"));
+          if (!entered || !current()) return;
+          resolvedPassword = entered;
+          const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+          if (!current()) return;
+          if (!retry.ok) {
+            showToast(retry.message);
+            return;
+          }
+          info = retry.info;
+        } else if (first.reason === "not_found" && onNotFound) {
+          onNotFound();
+          return;
+        } else {
+          showToast(first.message);
           return;
         }
-        info = retry.info;
-      } else if (first.reason === "not_found" && onNotFound) {
-        onNotFound();
-        return;
-      } else {
-        showToast(first.message);
-        return;
+      } finally {
+        if (pendingCodeJoin.current?.controller === join) pendingCodeJoin.current = null;
       }
       if (info.draft_metadata) {
         void handleJoinDraftFromLobby(trimmedCode, origin, resolvedPassword, info);

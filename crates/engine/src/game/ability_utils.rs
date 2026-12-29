@@ -8,7 +8,8 @@ use crate::types::ability::{
     effect_references_target_player, effect_stack_target_declaration_matching,
     effect_target_filter_references_chosen_player, effect_target_slot_filter,
     extract_target_filter_from_effect, fight_declared_slot_filters,
-    fight_subject_needs_target_slot, filter_references_target_opponent, is_any_target_filter,
+    fight_subject_needs_target_slot, filter_references_target_opponent,
+    give_control_recipient_slot_filter, is_any_target_filter, is_declared_opponent_recipient_shape,
     mass_all_target_filter, move_counter_stack_target_filters,
     one_sided_fight_source_supplies_quantity_creature, paired_subject_filters,
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
@@ -19,8 +20,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -47,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
+use std::rc::Rc;
 
 use super::engine::EngineError;
 use super::players;
@@ -112,7 +114,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
     resolved
 }
 
-/// CR 113.7a + CR 400.7: inherit only the source identity of a dice/coin result
+/// CR 113.7a + CR 400.7: inherit only the source identity of a dice, coin, or vote result
 /// branch (newly materialized, or announced at cast and bound to its coin), never
 /// its actor, targets, pins, or other context. A projection the branch already
 /// carries that names the same source incarnation is kept, so a choice published
@@ -128,7 +130,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// `ExactLive` reads current characteristics when incarnation and expected zone
 /// match; a departed source reads its captured LKI, not a later same-ID object.
 ///
-/// The carrier is a proxy for the flipping/rolling node, not proof of syntactic
+/// The carrier is a proxy for the node producing the result, not proof of syntactic
 /// ancestry: a same-source replacement flip inherits the activation's stamp.
 /// Resolution-segment provenance updates do not update this carrier, and
 /// off-stack mana abilities read whatever carrier is installed.
@@ -141,9 +143,6 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// retain their owning scope, including explicit emptiness; legacy missing scope
 /// is not reconstructed. Continuation die-result handoff follows
 /// [`crate::game::effects::drain_pending_continuation`].
-///
-/// This policy is dice/coin-only. Sibling branch builders in `vote.rs`,
-/// `reveal_from_hand.rs`, and `exile_top_card_contest.rs` are untouched.
 pub(crate) fn inherit_result_branch_source_identity(
     state: &GameState,
     branch: &mut ResolvedAbility,
@@ -267,6 +266,7 @@ pub fn build_resolved_from_def_with_targets(
     }
     resolved.optional_targeting = def.optional_targeting;
     resolved.optional = def.optional;
+    resolved.printed_clause = def.printed_clause.clone();
     resolved.optional_player = def.optional_player.clone();
     resolved.optional_for = def.optional_for;
     resolved.multi_target = def.multi_target.clone();
@@ -366,6 +366,23 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
     };
 }
 
+/// CR 608.2c + CR 115.10a: Whether a swapped-in "instead" override acts on
+/// the parent instruction's announced targets rather than owning a target
+/// choice of its own. A bare context ref ("that card") and a qualified
+/// reference to the parent's referent ("that card from your graveyard",
+/// "that player sacrifices …") declare no target, so the override's own
+/// list is empty by construction; the parent's announced list is the
+/// referent. An override that declares its own target (CR 601.2c) keeps
+/// its own resolution-validated list (CR 608.2b).
+fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
+    sub.effect
+        .target_filter()
+        .is_none_or(TargetFilter::is_context_ref)
+        || (crate::types::ability::effect_refs_parent_target(&sub.effect)
+            && !node_has_stack_target_declaration(sub)
+            && crate::game::effects::can_inherit_parent_targets(sub))
+}
+
 /// CR 608.2c: Apply an "instead" swap from a sub-ability override
 /// onto a parent `ResolvedAbility`. Produces a new `ResolvedAbility` whose
 /// **identity / runtime context** comes from the parent (controller, source,
@@ -390,8 +407,10 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
 /// ability_index, may_trigger_origin, illegal_targets_disposition.
 ///
 /// `targets`: an override with its own declared target filter takes its
-/// independently resolution-validated target list from `sub`; a context-ref
-/// override preserves the parent's announced targets. CR 608.2b re-validates
+/// independently resolution-validated target list from `sub`; an override
+/// that names the parent's referent — bare or inside a qualified filter —
+/// preserves the parent's announced targets (see
+/// `instead_override_reads_parent_targets`). CR 608.2b re-validates
 /// every chain node against its own filter, so retaining a nonempty but
 /// narrower parent list would silently discard targets legal only for the
 /// override.
@@ -447,19 +466,17 @@ pub(crate) fn apply_instead_swap(
     overridden.target_chooser = sub.target_chooser.clone();
     // CR 611.2e: the onset is a property of the swapped-in instruction's wording.
     overridden.entry_onset = sub.entry_onset;
-    // CR 608.2b + CR 601.2c: a swapped-in effect with its own declared target
-    // resolves against its OWN resolution-validated targets. The parent may
-    // retain a subset that still meets its narrower filter while dropping other
-    // targets that are legal only for the broad override, so emptiness is not a
-    // sound proxy for whether to adopt the override list. Context refs have no
-    // independently declared target and must retain the parent's target list.
-    if sub
-        .effect
-        .target_filter()
-        .is_some_and(|filter| !filter.is_context_ref())
-    {
+    // CR 608.2b + CR 601.2c + CR 608.2c: an override with its own declared
+    // target adopts its OWN resolution-validated list. The parent may retain a
+    // subset that still meets its narrower filter while dropping other targets
+    // that are legal only for the broad override, so emptiness is not a sound
+    // proxy for whether to adopt the override list. A context-ref or
+    // parent-referent override has no independently declared target and
+    // retains the parent's announced targets.
+    if !instead_override_reads_parent_targets(sub) {
         overridden.mirror_targets_from(sub);
     }
+    overridden.clear_printed_clauses();
     overridden
 }
 
@@ -1980,7 +1997,7 @@ pub(crate) fn emit_face_dilemma_event(
     });
 }
 
-/// CR 601.2i + CR 602.2b + CR 733.1: record the dilemma in the per-turn history
+/// CR 601.2i + CR 602.2b + CR 734.1: record the dilemma in the per-turn history
 /// once the announcement reaches the stack, so an undone announcement records nothing.
 ///
 /// The same placement publishes `GameEvent::FaceDilemmaPlaced`, the log-only
@@ -2001,7 +2018,7 @@ pub(crate) fn record_face_dilemma_after_stack_placement(
 /// per-turn history entry of a dilemma `chooser` already faced. The entry is
 /// committed once the announcement that faced it ends: when it reaches the
 /// stack ([`record_face_dilemma_after_stack_placement`]) or when its
-/// controller departs mid-announcement, which is not an undone action (CR 733.1)
+/// controller departs mid-announcement, which is not an undone action (CR 734.1)
 /// so the choice the surviving chooser made still occurred. Narration
 /// (`FaceDilemmaPlaced`) stays placement-only.
 pub(crate) fn record_face_dilemma_history(state: &mut GameState, chooser: PlayerId) {
@@ -2513,7 +2530,8 @@ fn constraint_can_prune_prefix(constraint: &TargetSelectionConstraint) -> bool {
         }
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { .. }
-        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { .. } => true,
     }
 }
 
@@ -4279,33 +4297,45 @@ fn stamp_other_batch_source_targets(ability: &mut ResolvedAbility) {
     visit(ability, &mut Vec::new());
 }
 
-/// The positions of one chain node's target occurrences, except a
-/// per-opponent fanout's player headers.
-pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
+/// The slots one chain node contributes, excluding a per-opponent fanout's
+/// player headers.
+fn chain_node_target_slots(ability: &ResolvedAbility) -> impl Iterator<Item = (usize, &TargetRef)> {
     let fanout = per_player_target_fanout_population(ability).is_some();
     ability
         .targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+        .filter(move |(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+}
+
+pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
+    chain_node_target_slots(ability)
         .map(|(position, _)| position)
         .collect()
 }
 
-/// The targets one chain node contributes to [`flatten_targets_in_chain`]'s
-/// numbering: a per-opponent fanout contributes only its object targets.
-fn chain_node_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    chain_node_positions(ability)
-        .into_iter()
-        .map(|position| ability.targets[position].clone())
-        .collect()
+pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
+    map_targets_in_chain(ability, |_, target| target.clone())
 }
 
-pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    let mut targets = chain_node_targets(ability);
-    for (_, child) in ability.child_links() {
-        targets.extend(flatten_targets_in_chain(child));
+/// Project each flattened target occurrence with the node that holds it.
+pub(super) fn map_targets_in_chain<T>(
+    ability: &ResolvedAbility,
+    mut map: impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+) -> Vec<T> {
+    fn append<T>(
+        node: &ResolvedAbility,
+        map: &mut impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+        targets: &mut Vec<T>,
+    ) {
+        targets.extend(chain_node_target_slots(node).map(|(_, target)| map(node, target)));
+        for (_, child) in node.child_links() {
+            append(child, map, targets);
+        }
     }
+
+    let mut targets = Vec::new();
+    append(ability, &mut map, &mut targets);
     targets
 }
 
@@ -4630,7 +4660,7 @@ pub(crate) fn declared_slots_ahead_of(root: &ResolvedAbility, base: &ResolvedAbi
 /// mirror them. Takes the parent's context rather than the parent so callers
 /// holding `&mut` to the parent's `sub_ability` can still ask.
 fn is_paid_instead_sub(parent_context: &SpellContext, sub: &ResolvedAbility) -> bool {
-    parent_context.additional_cost_paid
+    parent_context.replacing_cost_paid()
         && matches!(
             sub.condition,
             Some(AbilityCondition::AdditionalCostPaidInstead)
@@ -5062,13 +5092,16 @@ pub(crate) fn validate_distribution(
         return Ok(());
     }
     let mut seen = std::collections::HashSet::with_capacity(distribution.len());
-    for (recipient, amount) in distribution {
+    for (index, (recipient, amount)) in distribution.iter().enumerate() {
         if *amount == 0 {
             return Err(EffectError::InvalidParam(
                 "Each target must receive at least 1".to_string(),
             ));
         }
-        if !legal.contains(recipient) {
+        // Generated announced answers preserve target order. Check the matching
+        // slot first so validating one wide answer takes a single pass. Other
+        // legal orders and subsets still use the general membership check.
+        if legal.get(index) != Some(recipient) && !legal.contains(recipient) {
             return Err(EffectError::InvalidParam(
                 "Distribution target not in legal set".to_string(),
             ));
@@ -5311,6 +5344,10 @@ fn occurrence_binds_prior(
             .get(position)
             .is_some_and(target_filter_binds_prior_target),
         NodeSlotFilters::UniformRun(filter) => target_filter_binds_prior_target(filter),
+        NodeSlotFilters::LeadPlusRun { lead, run } => {
+            let filter = lead.get(position).unwrap_or(run);
+            target_filter_binds_prior_target(filter)
+        }
         NodeSlotFilters::None => false,
         NodeSlotFilters::NotDerivable => match &node.effect {
             Effect::Fight { subject, target } => fight_declared_slot_filters(subject, target)
@@ -5734,6 +5771,32 @@ fn validate_targets_in_chain_inner(
         // If a card ever needs both, the fix is to stop having the resolver
         // consume positionally from a flat list — not to re-add this tail.
         // (The unclaimed tail is `Dropped`.)
+        NodeValidation::Verdicts(verdicts)
+    } else if give_control_recipient_slot_filter(&validated.effect).is_some() {
+        // CR 608.2b: the announced recipient (position 0) and each object
+        // occurrence (positions 1+) are judged against their OWN filter — the
+        // recipient filter at 0, the object filter for the rest. Covers
+        // Iroh-shape (recipient+object) AND Humble-shape (recipient-only, whose
+        // terminal `None` arm would otherwise `PassThrough` an illegal
+        // recipient — the departed-opponent hole) AND Jon-shape runs.
+        // Gate-`None` nodes (Blim, Assault Suit) fall through to the generic
+        // arm exactly as today. The unclaimed tail is `Dropped` per the paired
+        // precedent — structurally safe: both assigners consume exactly the
+        // claimed slots.
+        let recipient_filter =
+            give_control_recipient_slot_filter(&validated.effect).expect("gate fired");
+        let object_filter = extract_target_filter_from_effect(&validated.effect);
+        let mut verdicts = vec![OccurrenceVerdict::Dropped; occurrence_count];
+        for (position, verdict) in verdicts.iter_mut().enumerate() {
+            let filter = if position == 0 {
+                Some(recipient_filter)
+            } else {
+                object_filter
+            };
+            *verdict = legal_or_dropped(filter.is_some_and(|filter| {
+                occurrence_is_legal(view, state, position, filter, &validated)
+            }));
+        }
         NodeValidation::Verdicts(verdicts)
     } else if let Some(role) = mana_multi_role(&validated.effect) {
         // CR 608.2b: THREE properties, all required.
@@ -6201,6 +6264,18 @@ fn validate_targets_in_chain_inner(
                 .effect
                 .target_filter()
                 .is_some_and(|f| f.is_context_ref()) =>
+            {
+                vec![OccurrenceVerdict::PassThrough; occurrence_count]
+            }
+            // CR 115.10a + CR 608.2b: a trigger event's batch, held but not chosen
+            // as targets, is not validated as targets; the pool decides which are
+            // available when the choice is made. Targets announced for the node,
+            // or carried from an announcing parent, keep the check below.
+            None if crate::game::effects::choose_from_zone::chooses_from_parent_targets(
+                &validated.effect,
+            ) && !targets_are_inherited
+                && !validated.chosen_target_slots.is_unrecorded()
+                && validated.chosen_target_slots.slots().is_empty() =>
             {
                 vec![OccurrenceVerdict::PassThrough; occurrence_count]
             }
@@ -7321,6 +7396,37 @@ fn collect_target_slots_inner(
                 );
             }
         }
+        // CR 115.1 + CR 601.2c: a `GiveControl` whose RECIPIENT is itself a
+        // declared target ("Target opponent gains control of target permanent
+        // you control" — Harmless Offering; "Target player ..." — Donate)
+        // declares that recipient BEFORE the object, matching printed order.
+        // Surfaced here, ahead of the generic object slot below, so the two
+        // slots land in declaration order.
+        // The recipient is required UNCONDITIONALLY (`optional: false`): all
+        // gate-fired recipients are required (Jon min0/max1, Coveted
+        // min0/max-null, Domineering min0/max3 — the up-to lives in the object
+        // run, never the recipient), so the BecomeCopy
+        // `targeting_is_optional()` formula is NOT mirrored and an empty legal
+        // set is always an error.
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let legal_targets =
+                    legal_targets_for_ability_filter(state, ability, filter, acc.built());
+                if legal_targets.is_empty() {
+                    return Err(no_legal_target_slots());
+                }
+                acc.push(
+                    filter,
+                    TargetSelectionSlot {
+                        legal_targets,
+                        optional: false,
+                        chooser: None,
+                        effect_kind: acc.current_effect_kind,
+                        effect_detail: acc.current_effect_detail,
+                    },
+                );
+            }
+        }
         if ability.target_choice_timing == TargetChoiceTiming::Stack
             && !effect_target_filter_references_chosen_player(&ability.effect)
         {
@@ -7369,6 +7475,40 @@ fn collect_target_slots_inner(
                             chooser: None,
                             effect_kind: acc.current_effect_kind,
                             effect_detail: acc.current_effect_detail,
+                        },
+                    );
+                }
+            } else if ability.kind == AbilityKind::Spell
+                && matches!(
+                    &ability.effect,
+                    Effect::Unimplemented {
+                        name,
+                        description: None,
+                    } if name.is_empty()
+                )
+                && state
+                    .targeting_source_object(ability.source_id)
+                    .is_some_and(|obj| obj.zone == Zone::Stack)
+            {
+                if let Some(filter) = crate::game::effects::change_targets::aura_enchant_filter(
+                    state,
+                    ability.source_id,
+                ) {
+                    // CR 303.4a: A stack Aura spell carrying the empty placeholder
+                    // effect requires a legal Enchant target at announcement.
+                    let legal_targets =
+                        legal_choices_for_ability_filter(state, ability, &filter, acc.built());
+                    if legal_targets.is_empty() {
+                        return Err(no_legal_target_slots());
+                    }
+                    acc.push(
+                        &filter,
+                        TargetSelectionSlot {
+                            legal_targets,
+                            optional: false,
+                            chooser: None,
+                            effect_kind: EffectKind::Attach,
+                            effect_detail: TargetEffectDetail::None,
                         },
                     );
                 }
@@ -7810,6 +7950,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -7892,6 +8033,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -9565,6 +9707,33 @@ fn collect_target_slot_specs(
                 });
             }
         }
+        // CR 115.1 + CR 601.2c: EXACT MIRROR of the `GiveControl` recipient slot
+        // in `collect_target_slots_inner` — same gate, same position ahead of
+        // the generic object slot below. NO assertion links spec order to
+        // slot order, so a divergence here fails silently as misaligned
+        // `TargetInstanceId`s.
+        //
+        // CR 115.3: the recipient gets its OWN `TargetInstanceId` because it is
+        // a SEPARATE instance of the word "target" ("Target opponent gains
+        // control of target permanent you control").
+        //
+        // CR 115.6: the recipient is required unconditionally — same skip
+        // authority as the slot builder's arm (`optional: false`, never the
+        // `targeting_is_optional()` formula).
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let id = TargetInstanceId::Ordinary(*next_instance);
+                *next_instance += 1;
+                specs.push(TargetSlotSpec {
+                    shared_qualities: Vec::new(),
+                    filter: filter.clone(),
+                    optional: false,
+                    instance: id,
+                    group: ability.declares_chosen_group,
+                    path: Vec::new(),
+                });
+            }
+        }
         if ability.target_choice_timing == TargetChoiceTiming::Stack {
             if let Some(filter) = extract_target_filter_from_effect(&ability.effect) {
                 if let Some(spec) = ability.multi_target.as_ref() {
@@ -9607,6 +9776,34 @@ fn collect_target_slot_specs(
                         // CR 115.6: same skip authority as the slot builder's
                         // generic single-target arm.
                         optional: ability.targeting_is_optional(),
+                        instance: id,
+                        group: ability.declares_chosen_group,
+                        path: Vec::new(),
+                    });
+                }
+            } else if ability.kind == AbilityKind::Spell
+                && matches!(
+                    &ability.effect,
+                    Effect::Unimplemented {
+                        name,
+                        description: None,
+                    } if name.is_empty()
+                )
+                && state
+                    .targeting_source_object(ability.source_id)
+                    .is_some_and(|obj| obj.zone == Zone::Stack)
+            {
+                if let Some(filter) = crate::game::effects::change_targets::aura_enchant_filter(
+                    state,
+                    ability.source_id,
+                ) {
+                    // CR 303.4a: Mirror the stack Aura placeholder slot in spec collection.
+                    let id = TargetInstanceId::Ordinary(*next_instance);
+                    *next_instance += 1;
+                    specs.push(TargetSlotSpec {
+                        shared_qualities: Vec::new(),
+                        filter,
+                        optional: false,
                         instance: id,
                         group: ability.declares_chosen_group,
                         path: Vec::new(),
@@ -10100,15 +10297,33 @@ pub(crate) fn per_player_target_fanout_population(
 /// CR 115.1: Order the available seats for presentation, active seat first.
 /// The ability's controller makes the object choices for every seat, so the
 /// order is an engine presentation convention.
+///
+/// CR 102.2 + CR 102.3: the population is read through the player-scope
+/// authority, so a teammate has no seat in "for each opponent".
 fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
+    per_player_fanout_players_for(state, ability, ability.controller)
+}
+
+/// The same seats as `controller` counts them. A retarget reads the stack
+/// entry's current controller (`retarget_pool_controller`, CR 109.5).
+fn per_player_fanout_players_for(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    controller: PlayerId,
+) -> Vec<PlayerId> {
     let Some(population) = per_player_target_fanout_population(ability) else {
         return Vec::new();
     };
-    players::apnap_order_from(state, None, ability.controller)
+    players::apnap_order_from(state, None, controller)
         .into_iter()
         .filter(|&id| {
-            (*population == PlayerFilter::All || id != ability.controller)
-                && players::player_exists_for_choice(state, id)
+            super::effects::matches_player_scope(
+                state,
+                id,
+                population,
+                controller,
+                ability.source_id,
+            ) && players::player_exists_for_choice(state, id)
         })
         .collect()
 }
@@ -10231,23 +10446,48 @@ fn legal_object_targets_for_fanout_seat(
     )
 }
 
-/// CR 115.1 + CR 115.7d: the flat retarget pool for a per-player fanout —
-/// the union of each included seat's legal object set.
+/// CR 115.1 + CR 115.7d + CR 115.7e: the flat retarget pool for a per-player
+/// fanout — the union of the legal object sets of the seats `controller` counts.
 ///
-/// A fanout slot is legal only for the player its header names, so the
-/// `You`/unbound controller in the printed filter must not be read against the
-/// retargeting spell's `pool_controller` (that offers the caster's own
-/// permanents). The pool is necessarily flat — the addressing layer marks every
-/// fanout position non-exact (`declared_position_addresses`) — so this is a
-/// UI/AI superset whose per-position legality the assignment seam still owns.
+/// A target may change to any of those seats' objects, because only the final
+/// set of targets must hold at most one per seat
+/// ([`reseat_changed_fanout_targets`]).
+/// The `You`/unbound controller in the printed filter must not be read against
+/// the retargeting spell's `pool_controller` (that offers the caster's own
+/// permanents), so each seat's objects are found with that seat bound.
 pub(crate) fn per_player_fanout_retarget_options(
     state: &GameState,
     ability: &ResolvedAbility,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
 ) -> Vec<TargetRef> {
-    per_player_fanout_players(state, ability)
+    FanoutSeats::of(state, ability, controller, trigger_context)
+        .0
         .into_iter()
-        .flat_map(|player| per_player_fanout_legal_object_targets(state, ability, player))
+        .flat_map(|(_, targets)| targets)
         .collect()
+}
+
+/// CR 115.7d: the objects of `seat` that are legal new targets for a fanout
+/// controlled by `controller`; `None` when the filter cannot be bound.
+fn fanout_seat_retarget_objects(
+    state: &GameState,
+    node: &ResolvedAbility,
+    seat: PlayerId,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Option<Vec<TargetRef>> {
+    let filter =
+        per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: seat })?;
+    Some(
+        targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+            state,
+            &filter,
+            node,
+            controller,
+            trigger_context,
+        ),
+    )
 }
 
 fn collect_per_player_target_fanout_slots(
@@ -10381,11 +10621,13 @@ fn validate_per_player_target_fanout_targets(
     // CR 608.2b: a player header is a grouping marker, not a declared slot
     // (`chain_node_positions` skips it); it is dropped from storage exactly as
     // before and never published or stamped.
-    // Limit the live population check to the new all-player shape. The
-    // opponent path historically revalidates just the announced object.
-    let live_population = (per_player_target_fanout_population(ability)
-        == Some(&PlayerFilter::All))
-    .then(|| per_player_fanout_players(state, ability));
+    // CR 608.2b + CR 102.2 + CR 102.3: an object is a legal target only while
+    // its header names a player in the fanout's population, read from the
+    // ability's current controller (CR 109.5). A copy keeps the original's
+    // targets (CR 707.10) and its controller may leave them unchanged even if
+    // illegal (CR 707.10c), so a header can name the copy controller's teammate
+    // or the copy controller.
+    let seats = per_player_fanout_players(state, ability);
     let mut current_player = None;
     ability
         .targets
@@ -10393,10 +10635,7 @@ fn validate_per_player_target_fanout_targets(
         .enumerate()
         .map(|(position, target)| match target {
             TargetRef::Player(player_id) => {
-                current_player = live_population
-                    .as_ref()
-                    .is_none_or(|players| players.contains(player_id))
-                    .then_some(*player_id);
+                current_player = seats.contains(player_id).then_some(*player_id);
                 OccurrenceVerdict::Dropped
             }
             // CR 400.7 + CR 608.2b: the occurrence must still be the object that
@@ -10892,7 +11131,7 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
         }
         // CR 115.4 + CR 615.7: a single, declared recipient for a finite
         // "next N damage" shield uses the same creature/player/planeswalker/
-        // battle domain as any other damage target. Broadcast and source-scoped
+        // battle domain as any other damage target. Broadcast and target-source
         // prevention do not declare a recipient slot.
         Effect::PreventDamage {
             amount,
@@ -10905,6 +11144,15 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
+        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
+        // damage to any target" (Martyr's Cause).
+        Effect::PreventDamage {
+            recipient_scope: EffectScope::Single,
+            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+            lifetime: RedirectionLifetime::OneOpportunity,
+            target,
+            ..
+        } => is_any_target_filter(target),
         // CR 609.7a + CR 614.9: only the role declared at THIS slot decides; a
         // declared source is never narrowed because a sibling recipient is `Any`.
         Effect::CreateDamageReplacement { .. } => match slot {
@@ -10957,7 +11205,7 @@ fn defers_conditional_target_selection(sub: &ResolvedAbility) -> bool {
         .is_some_and(AbilityCondition::has_when_you_do_marker)
         || matches!(
             &sub.condition,
-            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.additional_cost_paid
+            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.replacing_cost_paid()
         )
         // CR 608.2d + CR 601.2c + CR 700.2: sticker and bare-object choices are
         // made as the effect is applied and defer only their own picks, not the
@@ -13348,6 +13596,27 @@ fn assign_targets_recursive(
             ));
         }
     }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot pushed by
+    // `collect_target_slots`, at the SAME position in this ladder — after the
+    // companion/quantity/combat-relation slots and immediately before the
+    // generic object consumption below. Position parity is what makes
+    // `targets[0]` the recipient and `targets[1..]` the objects.
+    // The recipient is required unconditionally: a missing target is always an
+    // error (no `targeting_is_optional` escape — a Jon 0-object announcement
+    // is `[Some(P2), None]`, and the `None` belongs to the object run's own
+    // min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        if let Some(target) = targets.get(*next_target) {
+            ability.push_chosen_target(target.clone());
+            *next_target += 1;
+        } else {
+            return Err(EngineError::InvalidAction(
+                "Missing required target".to_string(),
+            ));
+        }
+    }
     if ability.target_choice_timing == TargetChoiceTiming::Stack
         && extract_target_filter_from_effect(&ability.effect).is_some()
     {
@@ -13786,6 +14055,34 @@ fn assign_selected_slots_recursive(
         }
         *next_slot += 1;
     }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot for the
+    // ONE-SLOT-AT-A-TIME `ChooseTarget` walk (the path every AI game and the
+    // scenario driver take), at the SAME position in this ladder as in
+    // `collect_target_slots_inner` — after the companion/quantity/combat-relation
+    // slots and immediately before the generic object consumption below.
+    // Position parity is what makes `targets[0]` the recipient and
+    // `targets[1..]` the objects. The recipient is required unconditionally:
+    // `None` is always an error (no `targeting_is_optional` escape — a Jon
+    // 0-object announcement is `[Some(P2), None]`, and the `None` belongs to
+    // the object run's own min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        let Some(selected_slot) = selected_slots.get(*next_slot) else {
+            return Err(EngineError::InvalidAction(
+                "Missing target selection".to_string(),
+            ));
+        };
+        match selected_slot {
+            Some(target) => ability.push_chosen_target(target.clone()),
+            None => {
+                return Err(EngineError::InvalidAction(
+                    "Missing required target".to_string(),
+                ));
+            }
+        }
+        *next_slot += 1;
+    }
     if ability.target_choice_timing == TargetChoiceTiming::Stack
         && extract_target_filter_from_effect(&ability.effect).is_some()
     {
@@ -14015,10 +14312,12 @@ struct ConstraintMember<'a> {
 /// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
 /// group-restriction characteristics. The live object answers only while it is
 /// the announced incarnation; a departed occurrence answers with that exact
-/// incarnation's exit last known information, never with a later object that
+/// incarnation's exit last known information (including `Zone::Graveyard`,
+/// which records `ExitLkiScope::IncarnationOnly` exit LKI — with card types —
+/// in `zones.rs::apply_zone_exit_cleanup`), never with a later object that
 /// reuses its id (a blinked creature returned under another controller). An
-/// occurrence that left a zone which keeps no exit record (a graveyard, a
-/// library, a hand) was neither a permanent nor a spell there, so its
+/// occurrence that left a zone which keeps no exit record (`Zone::Hand` or
+/// `Zone::Library`) was neither a permanent nor a spell there, so its
 /// controller is its owner (CR 108.4a), and its owner is a property of the card
 /// that the move does not change (CR 108.3).
 fn constraint_member(
@@ -14223,6 +14522,38 @@ fn validate_occurrence_constraints(
                     )));
                 }
             }
+            TargetSelectionConstraint::DistinctCardTypes { categories } => {
+                let Some(state) = state else {
+                    continue;
+                };
+                // CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h:
+                // Every chosen object target must cover a distinct card type
+                // from `categories`. Departed graveyard targets read their
+                // recorded `ExitLkiScope::IncarnationOnly` exit LKI captured
+                // by `zones.rs::apply_zone_exit_cleanup`.
+                let members = constraint_members(state, occurrences)?;
+                let Some(core_types) = members
+                    .iter()
+                    .map(|member| {
+                        member
+                            .characteristics
+                            .as_ref()
+                            .map(CharacteristicView::core_types)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object target is missing card types".to_string(),
+                    ));
+                };
+                if !super::effects::choose_from_zone::objects_cover_distinct_card_types(
+                    core_types, categories,
+                ) {
+                    return Err(EngineError::InvalidAction(
+                        "Selected targets must have distinct card types".to_string(),
+                    ));
+                }
+            }
         }
     }
 
@@ -14339,6 +14670,16 @@ fn node_has_target_sink(ability: &ResolvedAbility) -> bool {
     // chosen targets onto the root and the recipient/copy-source split is lost.
     if ability.target_choice_timing == TargetChoiceTiming::Stack
         && become_copy_recipient_slot_filter(&ability.effect).is_some()
+    {
+        return true;
+    }
+
+    // CR 115.1 + CR 601.2c: A `GiveControl` with an announced recipient consumes
+    // its recipient plus its object(s) into its own node, so it is a sink on
+    // the same footing as the `BecomeCopy` head above (covers Humble-shape
+    // multi-node chains, whose recipient is the node's only slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
     {
         return true;
     }
@@ -14505,6 +14846,14 @@ fn chain_has_target_sink_after_deferred_effect(sub_ability: Option<&ResolvedAbil
 enum NodeSlotFilters {
     PerSlot(Vec<TargetFilter>),
     UniformRun(TargetFilter),
+    /// CR 115.3 + CR 115.7: a mixed lead+run node — the announced
+    /// `GiveControl` recipient lead (each position its own instance, `PerSlot`
+    /// semantics) followed by an object run sharing one run id (`UniformRun`
+    /// semantics). Jon Irenicus, Coveted Falcon, Domineering Will.
+    LeadPlusRun {
+        lead: Vec<TargetFilter>,
+        run: TargetFilter,
+    },
     None,
     NotDerivable,
 }
@@ -14583,6 +14932,17 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
         lead.push(parent_target_combat_relation_slot_filter());
     }
 
+    // CR 115.1 + CR 601.2c: the announced `GiveControl` recipient lead — the
+    // cast path's recipient slot, in the cast path's order (ahead of the
+    // generic object slot Arm 9 appends below). A non-multi node flows to
+    // `PerSlot` via Arm 9's `Some(f)`; a gate-fired multi node flows to
+    // `LeadPlusRun` via the producing sub-arm there.
+    if stack_timing {
+        if let Some(recipient) = give_control_recipient_slot_filter(&ability.effect) {
+            lead.push(recipient.clone());
+        }
+    }
+
     // Arm 8 — the `TargetChoiceTiming` guard: the cast path declares no
     // generic slot for a non-`Stack` node, so neither does this.
     if !stack_timing {
@@ -14597,6 +14957,24 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
     match extract_target_filter_from_effect(&ability.effect) {
         Some(f) if ability.multi_target.is_some() && lead.is_empty() => {
             NodeSlotFilters::UniformRun(f.clone())
+        }
+        // CR 115.3 + CR 115.7: a gate-fired multi node (Jon, Coveted Falcon,
+        // Domineering Will) pairs its announced recipient lead with the object
+        // run — per-position `Filtered` pools, the lead with its own instance
+        // and the run sharing one. Fires ONLY when the lead is exactly the
+        // gate-fired recipient; every other multi+lead shape keeps today's
+        // `NotDerivable`. Premise: no `GiveControl` node carries an Arm-7 lead
+        // (`effect_target_slot_filter` has no `GiveControl` arm, and no corpus
+        // object-target prop matches `filter_prop_target_slot_filter`).
+        Some(f)
+            if ability.multi_target.is_some()
+                && lead.len() == 1
+                && give_control_recipient_slot_filter(&ability.effect) == Some(&lead[0]) =>
+        {
+            NodeSlotFilters::LeadPlusRun {
+                lead: std::mem::take(&mut lead),
+                run: f.clone(),
+            }
         }
         Some(_) if ability.multi_target.is_some() => NodeSlotFilters::NotDerivable,
         Some(f) => {
@@ -14621,7 +14999,6 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
 /// candidate set, and stores it in `WaitingFor::RetargetChoice::slot_pools[i]`.
 /// Every later consumer — `engine::apply_retarget`,
 /// `ability_utils::retarget_slot_violation`,
-/// `change_targets::forced_retarget_target_position`,
 /// `ai_support::candidates::retarget_actions` — READS that stored vector. None
 /// of them derives a candidate set; `retarget_slot_violation` cannot, because
 /// it does not take `&GameState` (phase-rs/phase#8355 round-5 defects B8/B9:
@@ -14714,12 +15091,11 @@ pub(crate) enum SlotEnforcement {
 ///       whole authority is derivable, `Legacy` otherwise.
 ///   (SC) ONE COMPUTATION PER POSITION. Exactly one expression in the engine
 ///        produces a candidate set for an addressed position:
-///        `change_targets::slot_pool`. It has exactly two call sites, both
-///        inside `change_targets.rs` — the interactive prompt-construction site
-///        in `resolve`, and the forced-retarget site in `resolve`'s
-///        `forced_to` branch. Both derive their arguments from the same stack
-///        entry by the same route, so the two sites compute the same value on
-///        the same board (row V-TWO-SITES).
+///        `change_targets::slot_pool`. It has exactly one call site,
+///        `change_targets::derive_slot_pools`, which every prompt and the
+///        completion search share, so they compute the same value on the same
+///        board. `retarget_prompt` then leaves out members no legal final set
+///        can hold (CR 115.7e).
 ///        `apply_retarget`'s admission test, `retarget_slot_violation`, and
 ///        `retarget_actions`' enumeration read the stored vector. None of them
 ///        derives a candidate set. `retarget_slot_violation` is re-signatured
@@ -14839,6 +15215,25 @@ fn emit_node(
                 ));
             }
         }
+        NodeSlotFilters::LeadPlusRun { lead, run } if positions.len() >= lead.len() => {
+            let run_id = *next_run;
+            *next_run += 1;
+            for (index, &slot) in positions.iter().enumerate() {
+                if index < lead.len() {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(lead[index].clone()),
+                        None,
+                    ));
+                } else {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(run.clone()),
+                        Some(run_id),
+                    ));
+                }
+            }
+        }
         other => {
             // Diagnostic for the coverage boundary, not a correctness-critical
             // guard — deliberately NOT attached to `None`/`NotDerivable`, which
@@ -14848,6 +15243,15 @@ fn emit_node(
                     false,
                     "node_slot_filters PerSlot length {} disagrees with {} declared targets for {:?}",
                     filters.len(),
+                    positions.len(),
+                    node.effect,
+                );
+            }
+            if let NodeSlotFilters::LeadPlusRun { lead, .. } = &other {
+                debug_assert!(
+                    false,
+                    "node_slot_filters LeadPlusRun lead length {} exceeds {} declared targets for {:?}",
+                    lead.len(),
                     positions.len(),
                     node.effect,
                 );
@@ -14863,7 +15267,10 @@ fn emit_node(
 
 /// CR 115.3 + CR 115.7a: a fanout's object positions share one instance of
 /// "target". Each position has its own address and a filter bound to the
-/// preceding player binder, which is omitted from the retarget choices.
+/// preceding player binder, which is omitted from the retarget choices. That
+/// filter judges the announced target while it is kept (CR 115.7d); a new
+/// target may belong to another player of the population, so
+/// `widen_dependent_retarget_pools` replaces the position's pool.
 fn emit_fanout_objects(
     node: &ResolvedAbility,
     path: &[ChainStep],
@@ -14872,15 +15279,11 @@ fn emit_fanout_objects(
     run: usize,
 ) {
     for &slot in positions {
-        let Some(TargetRef::Player(bound)) = node.targets[..slot]
-            .iter()
-            .rev()
-            .find(|target| matches!(target, TargetRef::Player(_)))
-        else {
+        let Some(bound) = fanout_seat_of(node, slot) else {
             continue;
         };
         let Some(filter) =
-            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: *bound })
+            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: bound })
         else {
             continue;
         };
@@ -14896,12 +15299,217 @@ fn emit_fanout_objects(
     }
 }
 
+/// The position of the player header the fanout object at `slot` belongs to.
+fn fanout_header_position(node: &ResolvedAbility, slot: usize) -> Option<usize> {
+    node.targets
+        .get(..slot)?
+        .iter()
+        .rposition(|target| matches!(target, TargetRef::Player(_)))
+}
+
+fn fanout_seat_of(node: &ResolvedAbility, slot: usize) -> Option<PlayerId> {
+    match node.targets[fanout_header_position(node, slot)?] {
+        TargetRef::Player(seat) => Some(seat),
+        TargetRef::Object(_) => None,
+    }
+}
+
+/// The objects each player of a fanout's population offers as a new target
+/// ("for each opponent, ... target creature that player controls"), read for
+/// the player who controls the spell or ability now (CR 109.5).
+struct FanoutSeats(Vec<(PlayerId, Vec<TargetRef>)>);
+
+impl FanoutSeats {
+    fn of(
+        state: &GameState,
+        node: &ResolvedAbility,
+        controller: PlayerId,
+        trigger_context: Option<targeting::StackTriggerContext<'_>>,
+    ) -> Self {
+        Self(
+            per_player_fanout_players_for(state, node, controller)
+                .into_iter()
+                .filter_map(|seat| {
+                    let targets = fanout_seat_retarget_objects(
+                        state,
+                        node,
+                        seat,
+                        controller,
+                        trigger_context,
+                    )?;
+                    Some((seat, targets))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// CR 115.7d + CR 115.7e: one object position of a fanout as the final set of
+/// targets reads it. The declaration allows one target for each player of the
+/// population, so every position of a final set fills a different seat.
+#[derive(Clone)]
+pub(crate) struct FanoutPosition {
+    slot: usize,
+    announced: PlayerId,
+    seats: Rc<FanoutSeats>,
+}
+
+impl FanoutPosition {
+    /// The seat this position fills in the final set. A kept target (`None`)
+    /// stays the target announced for its player, whoever controls it now
+    /// (CR 115.7d); a new one is the target for the player it belongs to.
+    /// `None` when a new target belongs to no player of the population.
+    pub(crate) fn seat_after(&self, new_target: Option<&TargetRef>) -> Option<PlayerId> {
+        let Some(new_target) = new_target else {
+            return Some(self.announced);
+        };
+        self.seats
+            .0
+            .iter()
+            .find_map(|(seat, targets)| targets.contains(new_target).then_some(*seat))
+    }
+}
+
+/// The object positions of `node` when it is a per-player fanout, sharing one
+/// read of its seats; empty for every other node.
+fn fanout_positions(
+    state: &GameState,
+    node: &ResolvedAbility,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Vec<FanoutPosition> {
+    if per_player_target_fanout_population(node).is_none() {
+        return Vec::new();
+    }
+    let seats = Rc::new(FanoutSeats::of(state, node, controller, trigger_context));
+    chain_node_positions(node)
+        .into_iter()
+        .filter_map(|slot| {
+            Some(FanoutPosition {
+                slot,
+                announced: fanout_seat_of(node, slot)?,
+                seats: Rc::clone(&seats),
+            })
+        })
+        .collect()
+}
+
+/// The fanout position each retarget binding addresses, `None` for a binding of
+/// any other node.
+pub(crate) fn fanout_positions_of_bindings(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    bindings: &[RetargetSlotBinding],
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Vec<Option<FanoutPosition>> {
+    let mut read: Vec<(&[ChainStep], Vec<FanoutPosition>)> = Vec::new();
+    bindings
+        .iter()
+        .map(|binding| {
+            let RetargetSlotAddress { path, slot } = &binding.address;
+            let known = match read
+                .iter()
+                .position(|(node_path, _)| *node_path == path.as_slice())
+            {
+                Some(known) => known,
+                None => {
+                    let node = node_at(chain, path)?;
+                    read.push((
+                        path,
+                        fanout_positions(state, node, controller, trigger_context),
+                    ));
+                    read.len() - 1
+                }
+            };
+            read[known]
+                .1
+                .iter()
+                .find(|position| position.slot == *slot)
+                .cloned()
+        })
+        .collect()
+}
+
+/// CR 115.7e + CR 707.10c: after a retarget is written, name each changed
+/// fanout target's own seat in its header. Only the final set is evaluated, so
+/// new targets may trade seats or take one that another change vacates. `false`
+/// when a new target belongs to no player of the population, or to one the final
+/// set already holds a target for.
+pub(crate) fn reseat_changed_fanout_targets<'a>(
+    state: &GameState,
+    post: &mut ResolvedAbility,
+    changed: impl Iterator<Item = &'a RetargetSlotAddress>,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> bool {
+    let mut changed_slots: Vec<(&[ChainStep], Vec<usize>)> = Vec::new();
+    for RetargetSlotAddress { path, slot } in changed {
+        match changed_slots
+            .iter_mut()
+            .find(|(node_path, _)| *node_path == path.as_slice())
+        {
+            Some((_, slots)) => slots.push(*slot),
+            None => changed_slots.push((path, vec![*slot])),
+        }
+    }
+    for (path, slots) in changed_slots {
+        let Some(node) = node_at(post, path) else {
+            continue;
+        };
+        let (moved, kept): (Vec<_>, Vec<_>) =
+            fanout_positions(state, node, controller, trigger_context)
+                .into_iter()
+                .partition(|position| slots.contains(&position.slot));
+        let mut taken: Vec<PlayerId> = kept.iter().map(|position| position.announced).collect();
+        let mut headers = Vec::with_capacity(moved.len());
+        for position in moved {
+            let seat = position.seat_after(Some(&node.targets[position.slot]));
+            let (Some(seat), Some(header)) = (seat, fanout_header_position(node, position.slot))
+            else {
+                return false;
+            };
+            if taken.contains(&seat) {
+                return false;
+            }
+            taken.push(seat);
+            headers.push((header, seat));
+        }
+        if let Some(node) = node_at_mut(post, path) {
+            for (header, seat) in headers {
+                node.set_target_at(header, TargetRef::Player(seat), None);
+            }
+        }
+    }
+    true
+}
+
 /// CR 601.2c + CR 115.10a: the positions of each node's targets that are
 /// declared ones, by path, as [`walk_declared_slots`] numbers them, and a
 /// per-opponent fanout's object positions. A node the numbering doesn't
 /// declare positions for (one it reads through a delegate) keeps every
 /// position it holds.
 struct DeclaredPositions(Vec<(Vec<ChainStep>, Vec<usize>)>);
+
+/// CR 707.10e: A specified destination must cover every declared position once.
+pub(crate) fn covers_declared_positions(
+    ability: &ResolvedAbility,
+    slots: &[RetargetSlotAddress],
+) -> bool {
+    let mut remaining = slots.to_vec();
+    for (path, positions) in DeclaredPositions::of(ability).0 {
+        for slot in positions {
+            let Some(index) = remaining
+                .iter()
+                .position(|address| address.path == path && address.slot == slot)
+            else {
+                return false;
+            };
+            remaining.swap_remove(index);
+        }
+    }
+    !slots.is_empty() && remaining.is_empty()
+}
 
 impl DeclaredPositions {
     fn of(root: &ResolvedAbility) -> Self {
@@ -15155,6 +15763,40 @@ pub(crate) fn live_target_pin(
     }
 }
 
+/// CR 115.7f: the announced division can't be changed, so a share stays with
+/// its position when that position's target changes. `moved` lists each changed
+/// position as its address, old target and new target. A division belongs to
+/// its own node's targets (`distribution_targets`), so only changes written at
+/// that node move its shares; another instruction's target that names the same
+/// object (CR 115.3) leaves them alone. All of a node's changes apply at once.
+pub(crate) fn move_distribution_shares(
+    ability: &mut ResolvedAbility,
+    moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+) {
+    fn walk(
+        node: &mut ResolvedAbility,
+        path: &mut Vec<ChainStep>,
+        moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+    ) {
+        if let Some(distribution) = node.distribution.as_mut() {
+            for (target, _) in distribution.iter_mut() {
+                if let Some((_, _, new)) = moved
+                    .iter()
+                    .find(|(address, old, _)| address.path == *path && old == target)
+                {
+                    *target = new.clone();
+                }
+            }
+        }
+        for (step, child) in node.child_links_mut() {
+            path.push(step);
+            walk(child, path, moved);
+            path.pop();
+        }
+    }
+    walk(ability, &mut Vec::new(), moved);
+}
+
 /// CR 115.7d + CR 115.7e + CR 400.7: for each written address (`addresses`,
 /// aligned with `picks`), whether the pick CHANGES that position — THE shared
 /// changed verdict every retarget check reads. `None` (keep) never changes.
@@ -15350,6 +15992,234 @@ fn retarget_node_bound_to_prior_object(
         .map(|(_, referent)| resolved_ability_with_bound_object_target(node, referent))
 }
 
+/// Resolution of a [`super::filter::DeclaredPlayerRef`] against an explicit ability chain
+/// (`pre`, `post`, or `stack_ability`), rather than the unedited entry on `state.stack`.
+enum ChainDeclaredPlayer {
+    /// Declared by a slot in `chain`. `address` locates that slot in `chain_retarget_slots`
+    /// (when addressable), and `player` is its current live player in `chain`.
+    Local {
+        address: Option<RetargetSlotAddress>,
+        player: Option<PlayerId>,
+    },
+    /// Not declared by any node in `chain` (e.g., a carried declared player on a delayed
+    /// trigger, or an ability chain with no player target).
+    NotLocal { carried: Option<PlayerId> },
+}
+
+fn resolve_chain_declared_player(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    node: &ResolvedAbility,
+    node_path: &[ChainStep],
+    addresses: Option<&[Option<RetargetSlotAddress>]>,
+    player_ref: super::filter::DeclaredPlayerRef,
+) -> ChainDeclaredPlayer {
+    use super::filter::DeclaredPlayerRef;
+    match player_ref {
+        DeclaredPlayerRef::Group(group) => match declared_group_player_slot(chain, group) {
+            Some(Some((declared_slot, player))) => ChainDeclaredPlayer::Local {
+                address: addresses
+                    .and_then(|addrs| addrs.get(declared_slot))
+                    .and_then(Clone::clone),
+                // CR 800.4a: a declared-group reader sees no player once that player has left.
+                player: super::players::is_alive(state, player).then_some(player),
+            },
+            Some(None) => ChainDeclaredPlayer::Local {
+                address: None,
+                player: None,
+            },
+            None => ChainDeclaredPlayer::NotLocal {
+                carried: targeting::carried_declared_player(state, chain, group),
+            },
+        },
+        DeclaredPlayerRef::TargetPlayer => {
+            // Mirror `filter::declared_target_player`: local node player target first, else
+            // the chain's first declared player slot.
+            if let Some((slot, player)) =
+                node.targets
+                    .iter()
+                    .enumerate()
+                    .find_map(|(slot, target)| match target {
+                        TargetRef::Player(player) => Some((slot, *player)),
+                        TargetRef::Object(_) => None,
+                    })
+            {
+                return ChainDeclaredPlayer::Local {
+                    address: Some(RetargetSlotAddress {
+                        path: node_path.to_vec(),
+                        slot,
+                    }),
+                    player: Some(player),
+                };
+            }
+            if let Some((declared_slot, player)) = declared_target_entries_in_chain(chain)
+                .into_iter()
+                .enumerate()
+                .find_map(|(slot, entry)| match entry.target {
+                    TargetRef::Player(player) => Some((slot, player)),
+                    TargetRef::Object(_) => None,
+                })
+            {
+                return ChainDeclaredPlayer::Local {
+                    address: addresses
+                        .and_then(|addrs| addrs.get(declared_slot))
+                        .and_then(Clone::clone),
+                    player: Some(player),
+                };
+            }
+            ChainDeclaredPlayer::NotLocal { carried: None }
+        }
+    }
+}
+
+/// CR 115.7d + CR 115.7e + CR 608.2c: bind every declared-player reference in `filter`
+/// (`DeclaredPlayer { group }`, `TargetPlayer`, `TargetOpponent`) to the player named by
+/// `chain` (`pre` or `post`).
+///
+/// Returns:
+/// - `None` when `filter` has no local declared-player dependency in `chain`.
+/// - `Some(Some(bound))` when `filter` has a local declared-player dependency and binding
+///   completed.
+/// - `Some(None)` when the bounded population walk could not complete (fail closed).
+fn retarget_filter_bound_to_chain_players(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    node: &ResolvedAbility,
+    node_path: &[ChainStep],
+    filter: &TargetFilter,
+) -> Option<Option<TargetFilter>> {
+    let refs = super::filter::declared_player_refs(filter);
+    if refs.is_empty() {
+        return None;
+    }
+    let mut has_local = false;
+    let mut table = Vec::with_capacity(refs.len());
+    for player_ref in refs {
+        match resolve_chain_declared_player(state, chain, node, node_path, None, player_ref) {
+            ChainDeclaredPlayer::Local { player, .. } => {
+                has_local = true;
+                if let Some(player) = player {
+                    table.push((player_ref, player));
+                }
+            }
+            ChainDeclaredPlayer::NotLocal { carried } => {
+                if let Some(player) = carried {
+                    table.push((player_ref, player));
+                }
+            }
+        }
+    }
+    if !has_local {
+        return None;
+    }
+    let mut bound = filter.clone();
+    if !super::filter::bind_declared_player_refs(&mut bound, &table) {
+        return Some(None);
+    }
+    Some(Some(bound))
+}
+
+/// CR 115.7d + CR 601.2c: expand `filter` across every candidate player combination its
+/// local declared-player references may hold after an edit (each slot's current live player
+/// plus every live player in that slot's pool). Returns `None` when `filter` has no local
+/// declared-player dependency.
+fn retarget_widened_player_filters(
+    state: &GameState,
+    stack_ability: &ResolvedAbility,
+    node: &ResolvedAbility,
+    binding: &RetargetSlotBinding,
+    bindings: &[RetargetSlotBinding],
+    pools: &[Vec<TargetRef>],
+    addresses: &[Option<RetargetSlotAddress>],
+) -> Option<Vec<TargetFilter>> {
+    use super::filter::DeclaredPlayerRef;
+    const MAX_PLAYER_ASSIGNMENTS: usize = 256;
+
+    let SlotEnforcement::Filtered(filter) = &binding.enforcement else {
+        return None;
+    };
+    let node_path = &binding.address.path;
+    let refs = super::filter::declared_player_refs(filter);
+    if refs.is_empty() {
+        return None;
+    }
+    let mut has_local = false;
+    let mut assignments: Vec<Vec<(DeclaredPlayerRef, PlayerId)>> = vec![Vec::new()];
+    for player_ref in refs {
+        match resolve_chain_declared_player(
+            state,
+            stack_ability,
+            node,
+            node_path,
+            Some(addresses),
+            player_ref,
+        ) {
+            ChainDeclaredPlayer::Local { address, player } => {
+                has_local = true;
+                let mut candidates = Vec::new();
+                if let Some(current) = player {
+                    candidates.push(current);
+                }
+                if let Some(referent_address) = address {
+                    if let Some(pool) = bindings
+                        .iter()
+                        .position(|b| b.address == referent_address)
+                        .and_then(|j| pools.get(j))
+                    {
+                        for target in pool {
+                            if let TargetRef::Player(candidate) = *target {
+                                let usable = match player_ref {
+                                    DeclaredPlayerRef::Group(_) => {
+                                        super::players::is_alive(state, candidate)
+                                    }
+                                    DeclaredPlayerRef::TargetPlayer => true,
+                                };
+                                if usable && !candidates.contains(&candidate) {
+                                    candidates.push(candidate);
+                                }
+                            }
+                        }
+                    }
+                }
+                if candidates.is_empty() {
+                    return Some(Vec::new());
+                }
+                if assignments.len().saturating_mul(candidates.len()) > MAX_PLAYER_ASSIGNMENTS {
+                    return None;
+                }
+                assignments = assignments
+                    .into_iter()
+                    .flat_map(|assignment| {
+                        candidates.iter().map(move |&candidate| {
+                            let mut extended = assignment.clone();
+                            extended.push((player_ref, candidate));
+                            extended
+                        })
+                    })
+                    .collect();
+            }
+            ChainDeclaredPlayer::NotLocal { carried } => {
+                if let Some(player) = carried {
+                    for assignment in &mut assignments {
+                        assignment.push((player_ref, player));
+                    }
+                }
+            }
+        }
+    }
+    if !has_local {
+        return None;
+    }
+    let mut widened_filters = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let mut bound = filter.clone();
+        if super::filter::bind_declared_player_refs(&mut bound, &assignment) {
+            widened_filters.push(bound);
+        }
+    }
+    Some(widened_filters)
+}
+
 /// CR 115.7d (second clause) + CR 115.7e ("only the final set of targets is
 /// evaluated"): every UNCHANGED addressed slot that was LEGAL in `pre` must
 /// still be legal in `post`. A slot that was ALREADY illegal — not in the
@@ -15378,7 +16248,8 @@ pub(crate) fn unchanged_targets_stay_legal(
                          node: &ResolvedAbility,
                          filter: &TargetFilter,
                          binding_index: usize,
-                         current: &TargetRef| {
+                         current: &TargetRef|
+     -> Result<bool, EngineError> {
         let address = &bindings[binding_index].address;
         // CR 400.7 + CR 608.2b: an unchanged target whose announced
         // incarnation is gone names a new object — it is already illegal, so
@@ -15387,34 +16258,45 @@ pub(crate) fn unchanged_targets_stay_legal(
         if !target_is_current_at(node, address.slot, state)
             || retarget_slot_repeats_earlier_target(chain, bindings, binding_index)
         {
-            return false;
+            return Ok(false);
         }
         // CR 115.7d + CR 601.2c: a slot that reads an earlier object a
         // declaring ancestor holds is judged against that ancestor's target in
         // `chain`, so changing the ancestor's target is checked against the
         // unchanged dependent one.
         let bound = retarget_node_bound_to_prior_object(chain, &address.path, node, filter);
+        let bound_player =
+            retarget_filter_bound_to_chain_players(state, chain, node, &address.path, filter);
+        let effective_filter = match &bound_player {
+            Some(Some(bound_filter)) => bound_filter,
+            Some(None) => return Ok(false),
+            None => filter,
+        };
         let judged = bound.as_ref().unwrap_or(node);
-        if crate::types::ability::filter_reads_declared_slot(filter) {
+        if crate::types::ability::filter_reads_declared_slot(effective_filter) {
             let view = retarget_declared_view(pre, chain);
-            targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                &view,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
+                    state,
+                    effective_filter,
+                    judged,
+                    pool_controller,
+                    &view,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
         } else {
-            targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                    state,
+                    effective_filter,
+                    judged,
+                    pool_controller,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
         }
     };
     for (i, binding) in bindings.iter().enumerate() {
@@ -15434,7 +16316,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(pre_current) = pre_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(pre, pre_node, filter, i, pre_current) {
+        if !slot_is_legal(pre, pre_node, filter, i, pre_current)? {
             // CR 115.7d FIRST clause: an already-illegal unchanged target
             // stays accepted.
             continue;
@@ -15445,7 +16327,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(post, post_node, filter, i, post_current) {
+        if !slot_is_legal(post, post_node, filter, i, post_current)? {
             return Err(EngineError::InvalidAction(
                 "Retarget: the change would make an unchanged target illegal".to_string(),
             ));
@@ -15461,7 +16343,9 @@ pub(crate) fn unchanged_targets_stay_legal(
 /// stored candidate pool over-approximates (it cannot know which referent the
 /// same submission elects), so this is the exact check for those slots. Slots
 /// with an "other targets" marker also need an exact check against the final
-/// prefix of declared occurrences.
+/// prefix of declared occurrences. A per-player fanout's filter names its player
+/// outright and reads no other target, so a target that moved to another
+/// player's seat is judged by its pool and [`reseat_changed_fanout_targets`].
 pub(crate) fn changed_dependent_targets_are_legal(
     state: &GameState,
     pre: &ResolvedAbility,
@@ -15489,18 +16373,34 @@ pub(crate) fn changed_dependent_targets_are_legal(
         }
         let bound =
             retarget_node_bound_to_prior_object(post, &binding.address.path, post_node, filter);
+        let bound_player = retarget_filter_bound_to_chain_players(
+            state,
+            post,
+            post_node,
+            &binding.address.path,
+            filter,
+        );
         let reads_declared_slot = crate::types::ability::filter_reads_declared_slot(filter);
-        if !reads_declared_slot && bound.is_none() {
+        if !reads_declared_slot && bound.is_none() && bound_player.is_none() {
             continue;
         }
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
+        let effective_filter = match &bound_player {
+            Some(Some(bound_filter)) => bound_filter,
+            Some(None) => {
+                return Err(EngineError::InvalidAction(
+                    "Retarget: a new target is illegal for the edited selection".to_string(),
+                ));
+            }
+            None => filter,
+        };
         let judged = bound.as_ref().unwrap_or(post_node);
         let legal = if reads_declared_slot {
             targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
                 state,
-                filter,
+                effective_filter,
                 judged,
                 pool_controller,
                 &view,
@@ -15509,7 +16409,7 @@ pub(crate) fn changed_dependent_targets_are_legal(
         } else {
             targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
                 state,
-                filter,
+                effective_filter,
                 judged,
                 pool_controller,
                 trigger_context,
@@ -15561,8 +16461,10 @@ pub(crate) fn declared_position_addresses(
 /// instead reads an earlier object a declaring ancestor holds
 /// ([`retarget_prior_object_referent`]) is widened the same way, with each
 /// referent bound as at announcement (`resolved_ability_with_bound_object_target`).
-/// Pools of positions whose filter reads neither, or reads several declared
-/// slots, are left untouched.
+/// A per-player fanout position offers the objects of every player in the
+/// population, and [`reseat_changed_fanout_targets`] is the exact check. Pools of
+/// positions whose filter reads neither, or reads several declared slots, are
+/// left untouched.
 pub(crate) fn widen_dependent_retarget_pools(
     state: &GameState,
     stack_ability: &ResolvedAbility,
@@ -15577,6 +16479,45 @@ pub(crate) fn widen_dependent_retarget_pools(
         let SlotEnforcement::Filtered(filter) = &bindings[i].enforcement else {
             continue;
         };
+        let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
+            continue;
+        };
+        // CR 115.7e + CR 707.10c: a fanout target may change to one of another
+        // player its current controller counts, so every position of the node
+        // offers the whole population's objects.
+        if per_player_target_fanout_population(node).is_some() {
+            let same_node = bindings[..i]
+                .iter()
+                .position(|earlier| earlier.address.path == bindings[i].address.path);
+            pools[i] = match same_node {
+                Some(earlier) => pools[earlier].clone(),
+                None => per_player_fanout_retarget_options(
+                    state,
+                    node,
+                    pool_controller,
+                    trigger_context,
+                ),
+            };
+            continue;
+        }
+        // CR 115.7d + CR 601.2c + CR 608.2c: a filter naming a local declared player
+        // (`DeclaredPlayer { group }`, `TargetPlayer`, `TargetOpponent`) is widened
+        // over each candidate player its declaring slot may hold after the edit,
+        // composing with any prior-object or declared-slot dependency on the same slot.
+        let player_variants = retarget_widened_player_filters(
+            state,
+            stack_ability,
+            node,
+            &bindings[i],
+            bindings,
+            pools,
+            &addresses,
+        );
+        let has_player_dep = player_variants.is_some();
+        let filters_to_eval: &[TargetFilter] = player_variants
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(filter));
+
         // CR 115.7d + CR 601.2c: "another target creature that player
         // controls" is legal only for the controller of the object the
         // ancestor's slot holds after the edit — its current object or any
@@ -15586,9 +16527,6 @@ pub(crate) fn widen_dependent_retarget_pools(
             if let Some((referent_address, current)) =
                 retarget_prior_object_referent(stack_ability, &bindings[i].address.path, filter)
             {
-                let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
-                    continue;
-                };
                 let mut referents = vec![current];
                 let referent_pool = bindings
                     .iter()
@@ -15602,17 +16540,19 @@ pub(crate) fn widen_dependent_retarget_pools(
                     }
                 }
                 let mut widened = Vec::new();
-                for referent in referents {
-                    let bound = resolved_ability_with_bound_object_target(node, referent);
-                    for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                        state,
-                        filter,
-                        &bound,
-                        pool_controller,
-                        trigger_context,
-                    ) {
-                        if !widened.contains(&target) {
-                            widened.push(target);
+                for eval_filter in filters_to_eval {
+                    for &referent in &referents {
+                        let bound = resolved_ability_with_bound_object_target(node, referent);
+                        for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                            state,
+                            eval_filter,
+                            &bound,
+                            pool_controller,
+                            trigger_context,
+                        ) {
+                            if !widened.contains(&target) {
+                                widened.push(target);
+                            }
                         }
                     }
                 }
@@ -15620,62 +16560,100 @@ pub(crate) fn widen_dependent_retarget_pools(
                 continue;
             }
         }
-        let [slot] = declared_slots_read_by(filter)[..] else {
-            continue;
-        };
-        let Some(Some(address)) = addresses.get(slot) else {
-            continue;
-        };
-        let Some(node) = node_at(stack_ability, &bindings[i].address.path) else {
-            continue;
-        };
-        let referent_position = bindings.iter().position(|b| &b.address == address);
-        let referent_pool = referent_position
-            .and_then(|j| pools.get(j).cloned())
-            .unwrap_or_default();
-        let mut views = vec![announced.clone()];
-        for referent in referent_pool {
-            // Electing `referent` at the referent position is a change exactly
-            // when `retarget_positions_changed` says so — a different object,
-            // or the same id returned as a new, legal object (it is drawn from
-            // that position's own pool) — so a same-id re-election gets its
-            // own view (CR 115.7e).
-            let elects = referent_position.is_some_and(|j| {
-                retarget_positions_changed(
-                    state,
-                    stack_ability,
-                    std::slice::from_ref(&bindings[j].address),
-                    &[Some(referent.clone())],
-                )
-                .first()
-                .copied()
-                .unwrap_or(false)
-            });
-            if !elects {
+        let declared_slots = declared_slots_read_by(filter);
+        if let [slot] = declared_slots[..] {
+            let Some(Some(address)) = addresses.get(slot) else {
+                if has_player_dep {
+                    let mut widened = Vec::new();
+                    for eval_filter in filters_to_eval {
+                        for target in targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                            state,
+                            eval_filter,
+                            node,
+                            pool_controller,
+                            trigger_context,
+                        ) {
+                            if !widened.contains(&target) {
+                                widened.push(target);
+                            }
+                        }
+                    }
+                    pools[i] = widened;
+                }
                 continue;
+            };
+            let referent_position = bindings.iter().position(|b| &b.address == address);
+            let referent_pool = referent_position
+                .and_then(|j| pools.get(j).cloned())
+                .unwrap_or_default();
+            let mut views = vec![announced.clone()];
+            for referent in referent_pool {
+                // Electing `referent` at the referent position is a change exactly
+                // when `retarget_positions_changed` says so — a different object,
+                // or the same id returned as a new, legal object (it is drawn from
+                // that position's own pool) — so a same-id re-election gets its
+                // own view (CR 115.7e).
+                let elects = referent_position.is_some_and(|j| {
+                    retarget_positions_changed(
+                        state,
+                        stack_ability,
+                        std::slice::from_ref(&bindings[j].address),
+                        &[Some(referent.clone())],
+                    )
+                    .first()
+                    .copied()
+                    .unwrap_or(false)
+                });
+                if !elects {
+                    continue;
+                }
+                let mut view = announced.clone();
+                if let Some(position) = view.get_mut(slot) {
+                    *position = Some(targeting::DeclaredSlotBinding::Elected(referent));
+                }
+                views.push(view);
             }
-            let mut view = announced.clone();
-            if let Some(position) = view.get_mut(slot) {
-                *position = Some(targeting::DeclaredSlotBinding::Elected(referent));
-            }
-            views.push(view);
-        }
-        let mut widened = Vec::new();
-        for view in &views {
-            for target in targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
-                state,
-                filter,
-                node,
-                pool_controller,
-                view,
-                trigger_context,
-            ) {
-                if !widened.contains(&target) {
-                    widened.push(target);
+            let mut widened = Vec::new();
+            for eval_filter in filters_to_eval {
+                for view in &views {
+                    for target in
+                        targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
+                            state,
+                            eval_filter,
+                            node,
+                            pool_controller,
+                            view,
+                            trigger_context,
+                        )
+                    {
+                        if !widened.contains(&target) {
+                            widened.push(target);
+                        }
+                    }
                 }
             }
+            pools[i] = widened;
+            continue;
         }
-        pools[i] = widened;
+        if has_player_dep {
+            let mut widened = Vec::new();
+            for eval_filter in filters_to_eval {
+                for target in
+                    targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                        state,
+                        eval_filter,
+                        node,
+                        pool_controller,
+                        trigger_context,
+                    )
+                {
+                    if !widened.contains(&target) {
+                        widened.push(target);
+                    }
+                }
+            }
+            pools[i] = widened;
+        }
     }
 }
 
@@ -16116,6 +17094,17 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
     } else {
         0
     };
+    // CR 115.1 + CR 601.2c: a `GiveControl` with an announced recipient
+    // reserves one required slot for it — gated on Stack timing plus the gate
+    // alone, NOT on `!targeting_is_optional()` (Jon reserves 1: the recipient
+    // is required while the objects are min-zero via the generic term).
+    let give_control_recipient = if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        1
+    } else {
+        0
+    };
     let current = if matches!(
         &ability.effect,
         Effect::Attach { .. } | Effect::MoveCounters { .. }
@@ -16147,6 +17136,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         + player_companion
         + target_creature_quantity_companion
         + parent_target_combat_relation_companion
+        + give_control_recipient
         + current;
 
     let rest = minimum_targets_below(state, ability);
@@ -16373,6 +17363,53 @@ fn build_mode_sequences(
             out,
         );
         current.pop();
+    }
+}
+
+/// CR 115.1 + CR 601.2c: a `GiveControl` node whose recipient is a declared
+/// target but whose committed targets never announced it — the layout written
+/// by releases before the recipient slot existed (v0.146.0 and earlier). A
+/// current node holds the recipient at position 0, or, once CR 608.2b pruned
+/// it, records that position-0 announcement in `declared_player_target_slots`.
+pub(crate) fn give_control_recipient_unannounced(node: &ResolvedAbility) -> bool {
+    node.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&node.effect).is_some()
+        && !matches!(node.targets.first(), Some(TargetRef::Player(_)))
+        && !node
+            .declared_player_target_slots
+            .iter()
+            .any(|slot| slot.declared_position == 0)
+}
+
+/// CR 115.10a + CR 102.2 / CR 800.4a: resolve a legacy node's opponent recipient as the
+/// untargeted population it was cast with; `None` when the recipient is not
+/// the opponent shape (a "target player" recipient has no untargeted reading).
+pub(crate) fn untargeted_legacy_give_control_recipient(
+    node: &ResolvedAbility,
+) -> Option<TargetFilter> {
+    match &node.effect {
+        Effect::GiveControl { recipient, .. }
+            if is_declared_opponent_recipient_shape(recipient) =>
+        {
+            Some(TargetFilter::Opponent)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `pred` holds for `node` or any node of its sub-ability chain.
+pub(crate) fn chain_any(node: &ResolvedAbility, pred: &impl Fn(&ResolvedAbility) -> bool) -> bool {
+    pred(node) || node.child_links().any(|(_, child)| chain_any(child, pred))
+}
+
+/// Applies `f` to `node` and every node of its sub-ability chain.
+pub(crate) fn chain_for_each_mut(
+    node: &mut ResolvedAbility,
+    f: &mut impl FnMut(&mut ResolvedAbility),
+) {
+    f(node);
+    for (_, child) in node.child_links_mut() {
+        chain_for_each_mut(child, f);
     }
 }
 
@@ -16867,6 +17904,7 @@ mod tests {
                     filters: vec![TargetFilter::ParentTargetSlot { index }, artifact.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
             assert_declaration_witnesses(&node(prevention), broad, &expected);
         }
@@ -17614,6 +18652,7 @@ mod tests {
                     filters: vec![context.clone(), creature.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             1,
             1,
@@ -18297,6 +19336,7 @@ mod tests {
     /// companion player slot from COST shape alone, independent of the effect.
     fn declared_target_payer(payer: TargetFilter) -> UnlessPayModifier {
         UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -19808,6 +20848,7 @@ mod tests {
 
         // A declared-target opponent payer (Athreos) surfaces the slot.
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -19835,6 +20876,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -19862,6 +20904,7 @@ mod tests {
             PlayerId(0),
         );
         ability.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -20819,6 +21862,50 @@ mod tests {
         );
     }
 
+    /// CR 115.10a + CR 608.2b: a trigger event's batch held by a "one of them"
+    /// choice is not a set of targets, so cards in a graveyard are neither pruned
+    /// nor a reason for the ability not to resolve. The same objects announced as
+    /// targets are still checked.
+    #[test]
+    fn a_bound_event_batch_is_not_validated_as_targets() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 2);
+        let batch: Vec<TargetRef> = (0..2)
+            .map(|card| {
+                TargetRef::Object(create_object(
+                    &mut state,
+                    CardId(card),
+                    PlayerId(0),
+                    "Milled".to_string(),
+                    Zone::Graveyard,
+                ))
+            })
+            .collect();
+        let effect: Effect = serde_json::from_value(serde_json::json!({
+            "type": "ChooseFromZone",
+            "count": 1,
+            "zone": "Graveyard",
+            "candidate_source": "ParentTargets"
+        }))
+        .expect("the choice");
+        let mut ability = ResolvedAbility::new(effect, batch.clone(), ObjectId(99), PlayerId(0));
+        ability.start_target_record_recursive();
+
+        let original = flatten_specified_targets_in_chain(&ability);
+        assert_eq!(original, batch, "reach: the batch enters the check");
+        let validated = validate_targets_in_chain(&state, &ability);
+        assert_eq!(validated.targets, batch);
+        assert!(!targeting::check_fizzle(
+            &original,
+            &flatten_specified_targets_in_chain(&validated)
+        ));
+
+        ability.chosen_target_slots =
+            crate::types::ability::ChosenTargetSlots::Recorded(vec![0, 1]);
+        assert!(validate_targets_in_chain(&state, &ability)
+            .targets
+            .is_empty());
+    }
+
     /// V10 — the MG1 sibling-negative. On the DEFERRED path
     /// (`Scry`/`Dig`/`Surveil`/`ChooseCard`/`SearchLibrary`/`RevealHand`/
     /// `Choose` heads) the producer does NOT push a snapshot: it routes through
@@ -21669,7 +22756,24 @@ mod tests {
         sub.description = Some("override description".to_string());
         sub.distribute = Some(crate::types::game_state::DistributionUnit::Damage);
 
+        let mut parent = parent;
+        parent.printed_clause = crate::types::display_only::DisplayOnly::new(Some(Box::new(
+            crate::types::ability::PrintedClause {
+                face_name: "Sentinel".into(),
+                producer: crate::types::ability::PrintedProducer::Spell(0),
+                depth: 0,
+                fragment: "private".into(),
+            },
+        )));
+        sub.sub_ability = Some(Box::new(parent.clone()));
         let swapped = apply_instead_swap(&parent, &sub);
+        assert!(swapped.printed_clause.is_none());
+        assert!(swapped
+            .sub_ability
+            .as_ref()
+            .unwrap()
+            .printed_clause
+            .is_none());
 
         // Effect-shape fields come from sub.
         assert!(
@@ -21779,6 +22883,126 @@ mod tests {
         );
     }
 
+    /// Issue #7850 / #10060 (CR 608.2c + CR 115.10a): an "instead" override
+    /// whose subject is the parent's referent through a qualified filter
+    /// ("return that card from your graveyard …") declares no target of its
+    /// own, so the swap keeps the parent's announced targets. An override that
+    /// declares its own (possibly empty, optional) target keeps adopting its
+    /// own list (CR 601.2c + CR 608.2b).
+    #[test]
+    fn apply_instead_swap_parent_referent_override_keeps_parent_targets() {
+        let card = ObjectId(42);
+        let parent = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        }]),
+                ),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![TargetRef::Object(card)],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        let mut referent_override = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(TypedFilter::default().properties(vec![
+                            FilterProp::InZone {
+                                zone: Zone::Graveyard,
+                            },
+                        ])),
+                    ],
+                },
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        referent_override.target_choice_timing = TargetChoiceTiming::Resolution;
+
+        let swapped = apply_instead_swap(&parent, &referent_override);
+        assert!(
+            matches!(
+                swapped.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            ),
+            "swap must adopt the override's effect"
+        );
+        assert_eq!(
+            swapped.targets,
+            vec![TargetRef::Object(card)],
+            "a parent-referent override must keep the parent's announced target"
+        );
+
+        // Hostile: an "up to one target creature that player controls"
+        // override declares its own optional target role (CR 601.2c). Its empty
+        // declared list is authoritative and must not be widened to the
+        // parent's target. The wording is synthetic. Divine Resilience ("instead
+        // any number of target creatures you control gain indestructible") is
+        // the nearest printed override that declares its own targets and can
+        // declare none; this fixture adds a parent reference ("that player")
+        // inside that declaration so the guard sees both at once.
+        let mut declared_override = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+                ),
+                cant_regenerate: false,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        declared_override.target_choice_timing = TargetChoiceTiming::Stack;
+        declared_override.multi_target = Some(MultiTargetSpec::fixed(0, 1));
+        assert!(
+            node_has_stack_target_declaration(&declared_override),
+            "reach guard: the declared override must carry a stack target declaration"
+        );
+
+        let swapped_declared = apply_instead_swap(&parent, &declared_override);
+        assert!(
+            swapped_declared.targets.is_empty(),
+            "an override with its own declared target adopts its own (empty) list"
+        );
+    }
+
     /// Issue #310: spell-cast and ability-activate paths now delegate to
     /// `build_resolved_from_def` so `player_scope` survives end-to-end. Pin
     /// that contract so accidental partial-clone regressions in casting
@@ -21826,6 +23050,7 @@ mod tests {
     #[test]
     fn build_resolved_from_def_preserves_unless_pay_modifier() {
         let modifier = UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
@@ -25067,6 +26292,55 @@ mod tests {
         );
     }
 
+    /// CR 115.1 + CR 607.2a: "choose target creature card exiled with ~" declares
+    /// a target over the linked cards in exile, unlike the untargeted
+    /// linked-exile readers above. The resolution-timed form declares none.
+    #[test]
+    fn build_target_slots_surfaces_targeted_linked_exile_choice() {
+        let mut state = GameState::new_two_player(42);
+        let mut create = |card: u64, name: &str, zone, core| {
+            let id = create_object(&mut state, CardId(card), PlayerId(1), name.into(), zone);
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types.push(core);
+            object.base_card_types = object.card_types.clone();
+            id
+        };
+        let source = create(1, "Source", Zone::Battlefield, CoreType::Artifact);
+        let linked = create(2, "Linked Creature", Zone::Exile, CoreType::Creature);
+        let linked_land = create(3, "Linked Land", Zone::Exile, CoreType::Land);
+        create(4, "Unlinked Creature", Zone::Exile, CoreType::Creature);
+        create(5, "Bystander", Zone::Battlefield, CoreType::Creature);
+        for exiled in [linked, linked_land] {
+            crate::game::exile_links::push_tracked_by_source(&mut state, exiled, source);
+        }
+        let choose = |exile_zone: Vec<FilterProp>, timing| {
+            let mut ability = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::And {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature().properties(exile_zone)),
+                            TargetFilter::ExiledBySource,
+                        ],
+                    },
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            );
+            ability.target_choice_timing = timing;
+            build_target_slots(&state, &ability).expect("target slots should build")
+        };
+
+        // Naming exile twice (written and by the link) still offers a card once.
+        let in_exile = vec![FilterProp::InZone { zone: Zone::Exile }];
+        for zones in [vec![], in_exile] {
+            let slots = choose(zones, TargetChoiceTiming::Stack);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(linked)]);
+        }
+        assert!(choose(vec![], TargetChoiceTiming::Resolution).is_empty());
+    }
+
     #[test]
     fn build_target_slots_skips_cast_from_hand_permission() {
         let state = GameState::new_two_player(42);
@@ -26917,6 +28191,73 @@ mod tests {
         );
     }
 
+    /// CR 102.3 + CR 108.3: a retarget's pool of the graveyard-card shape
+    /// (Diluvian Primordial, Sepulchral Primordial) offers the cards of every
+    /// opponent of the player it is read for, and the header follows a replaced
+    /// card to its owner (CR 108.4a).
+    #[test]
+    fn per_opponent_graveyard_fanout_retarget_reads_any_opponents_card() {
+        let primordial = crate::parser::parse_oracle_text(
+            "Flying\nWhen this creature enters, for each opponent, you may cast up to one target instant or sorcery card from that player's graveyard without paying its mana cost. If a spell cast this way would be put into a graveyard, exile it instead.",
+            "Diluvian Primordial",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let [enters] = primordial.triggers.as_slice() else {
+            panic!("expected one trigger: {primordial:#?}");
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let cards = [0, 1, 2].map(|player| {
+            let id = create_object(
+                &mut state,
+                CardId(u64::from(player) + 1),
+                PlayerId(player),
+                format!("P{player} sorcery"),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Sorcery);
+            id
+        });
+        let mut ability = build_resolved_from_def(
+            enters.execute.as_deref().expect("the trigger's body"),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        ability.targets = vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(cards[1])];
+
+        for (reader, expected) in [(0, [1, 2]), (1, [0, 2])] {
+            assert_eq!(
+                per_player_fanout_retarget_options(&state, &ability, PlayerId(reader), None),
+                expected.map(|owner: usize| TargetRef::Object(cards[owner])),
+                "the pool read for player {reader}"
+            );
+        }
+
+        ability.set_target_at(1, TargetRef::Object(cards[2]), None);
+        let changed = RetargetSlotAddress {
+            path: Vec::new(),
+            slot: 1,
+        };
+        assert!(reseat_changed_fanout_targets(
+            &state,
+            &mut ability,
+            std::iter::once(&changed),
+            PlayerId(0),
+            None,
+        ));
+        assert_eq!(
+            ability.targets,
+            [TargetRef::Player(PlayerId(2)), TargetRef::Object(cards[2])]
+        );
+    }
+
     #[test]
     fn per_opponent_gain_control_runtime_transfers_all_objects_and_preserves_tail() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -27291,8 +28632,8 @@ mod tests {
     }
 
     /// CR 608.2b + CR 115.1: resolution validation pairs each chosen object
-    /// with the player header that precedes it, not with a live re-enumeration
-    /// of opponents. An object controlled by a different opponent is dropped.
+    /// with the player header that precedes it. An object controlled by a
+    /// different opponent is dropped.
     #[test]
     fn per_opponent_fanout_validates_each_object_against_its_own_header() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -27420,7 +28761,7 @@ mod tests {
         ] {
             let ability = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
             assert_eq!(
-                per_player_fanout_retarget_options(&state, &ability),
+                per_player_fanout_retarget_options(&state, &ability, ability.controller, None),
                 vec![
                     TargetRef::Object(opp_one_creature),
                     TargetRef::Object(opp_two_creature),
@@ -27428,7 +28769,7 @@ mod tests {
                 "the pool is each opponent's own set, in APNAP order"
             );
             assert!(
-                !per_player_fanout_retarget_options(&state, &ability)
+                !per_player_fanout_retarget_options(&state, &ability, ability.controller, None)
                     .contains(&TargetRef::Object(controller_creature)),
                 "the caster's creature is never a legal new target for any fanout slot"
             );
@@ -27593,6 +28934,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// CR 115.7f + CR 115.3: a share moves with a change at its own node,
+    /// all at once, and ignores a change at another instruction's target.
+    #[test]
+    fn distribution_shares_follow_their_own_node() {
+        let object = |id| TargetRef::Object(ObjectId(id));
+        let at = |path: &[ChainStep], slot| RetargetSlotAddress {
+            path: path.to_vec(),
+            slot,
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                damage_source: None,
+                excess: None,
+            },
+            vec![object(1), object(2), object(3)],
+            ObjectId(900),
+            PlayerId(0),
+        );
+        ability.distribution = Some(vec![(object(2), 1), (object(1), 3), (object(3), 0)]);
+        ability = ability.sub_ability(ResolvedAbility::new(
+            Effect::SetTapState {
+                target: TargetFilter::Typed(TypedFilter::permanent()),
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            },
+            vec![object(3), object(4)],
+            ObjectId(900),
+            PlayerId(0),
+        ));
+
+        // Slots 0 and 1 swap; slot 2 is kept. The tap instruction's own target
+        // 3 changes to 5, which is no change to the damage's target 3.
+        move_distribution_shares(
+            &mut ability,
+            &[
+                (at(&[], 0), object(1), object(2)),
+                (at(&[], 1), object(2), object(1)),
+                (at(&[ChainStep::SubAbility], 0), object(3), object(5)),
+            ],
+        );
+        assert_eq!(
+            ability.distribution,
+            Some(vec![(object(1), 1), (object(2), 3), (object(3), 0)])
+        );
     }
 
     /// CR 601.2d building-block (AST-shape) test: a division is announced only
@@ -27910,6 +29299,7 @@ mod tests {
                 choice_optional: false,
                 reveal: true,
                 cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
             vec![],
             ObjectId(10),
@@ -31568,6 +32958,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(source_filter),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             dromoka,
@@ -35721,5 +37112,617 @@ mod tests {
         assert!(prefix.is_structurally_valid());
         prefix.answers[1].target = None;
         assert!(!prefix.is_structurally_valid());
+    }
+
+    // Predicate input-space rows for `give_control_recipient_unannounced` /
+    // `untargeted_legacy_give_control_recipient`: synthetic node shapes, no
+    // card claim.
+    fn give_control_node(recipient: TargetFilter, targets: Vec<TargetRef>) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GiveControl {
+                target: TargetFilter::Any,
+                recipient,
+            },
+            targets,
+            ObjectId(900),
+            P0,
+        )
+    }
+
+    fn typed_opponent() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+    }
+
+    #[test]
+    fn give_control_recipient_unannounced_input_space() {
+        let forest = TargetRef::Object(ObjectId(1));
+        // A current node holds the announced recipient at position 0.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![TargetRef::Player(P1), forest.clone()],
+        )));
+        // A current node whose recipient CR 608.2b pruned keeps the
+        // position-0 announcement.
+        let mut pruned = give_control_node(typed_opponent(), vec![forest.clone()]);
+        pruned.declared_player_target_slots = vec![DeclaredPlayerTargetSlot {
+            declared_position: 0,
+            stored_position: None,
+        }];
+        assert!(!give_control_recipient_unannounced(&pruned));
+        // Released layouts: only the permanent, or nothing yet.
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![forest.clone()],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            typed_opponent(),
+            vec![],
+        )));
+        assert!(give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Player,
+            vec![forest.clone()],
+        )));
+        // Resolution-timed nodes announce nothing on the stack.
+        let mut resolution = give_control_node(typed_opponent(), vec![forest.clone()]);
+        resolution.target_choice_timing = TargetChoiceTiming::Resolution;
+        assert!(!give_control_recipient_unannounced(&resolution));
+        // An untargeted recipient claims no slot.
+        assert!(!give_control_recipient_unannounced(&give_control_node(
+            TargetFilter::Opponent,
+            vec![forest],
+        )));
+    }
+
+    #[test]
+    fn untargeted_legacy_give_control_recipient_input_space() {
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(typed_opponent(), vec![])),
+            Some(TargetFilter::Opponent)
+        );
+        assert_eq!(
+            untargeted_legacy_give_control_recipient(&give_control_node(
+                TargetFilter::Player,
+                vec![]
+            )),
+            None
+        );
+    }
+
+    /// CR 115.7d + CR 115.7e + CR 608.2c: synthetic fixture combining two
+    /// player declarations with a land target that reads the second one. The
+    /// two declarations have a printed analogue in Cruel Entertainment
+    /// ("Choose target player and another target player"), and the land that
+    /// depends on a declared player has one in The Fall of Kroog ("Destroy
+    /// target land that player controls"); no printed card combines both.
+    /// A dependent filter reading the second group (`G2`) widens and
+    /// validates strictly against `G2`, not the first player target (`G1`).
+    #[test]
+    fn retarget_multi_group_declared_player_reads_its_own_group() {
+        use crate::game::effects::change_targets::derive_slot_pools;
+        use crate::game::engine::{validate_retarget_submission, RetargetProposal};
+        use crate::game::zones::create_object;
+        use crate::types::ability::{ChosenGroupId, ControllerRef};
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{RetargetScope, StackEntry, StackEntryKind};
+        use crate::types::identifiers::CardId;
+        use crate::types::zones::Zone;
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 7);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let make_land = |state: &mut GameState, owner: PlayerId, name: &str| {
+            let id = create_object(state, CardId(1), owner, name.to_string(), Zone::Battlefield);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Land);
+            obj.base_card_types = obj.card_types.clone();
+            id
+        };
+        let p1_land = make_land(&mut state, p1, "P1 Land");
+        let p2_land = make_land(&mut state, p2, "P2 Land");
+
+        let g1 = ChosenGroupId(ChosenGroupId::DECLARED_PLAYER_BASE);
+        let g2 = ChosenGroupId(ChosenGroupId::DECLARED_PLAYER_BASE + 1);
+        let spell_id = create_object(&mut state, CardId(99), p0, "Two Groups".into(), Zone::Stack);
+
+        let destroy = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::DeclaredPlayer { group: g2 }),
+                ),
+                cant_regenerate: false,
+            },
+            vec![TargetRef::Object(p2_land)],
+            spell_id,
+            p0,
+        );
+        let mut second_player = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                ),
+            },
+            vec![TargetRef::Player(p2)],
+            spell_id,
+            p0,
+        );
+        second_player.declares_chosen_group = Some(g2);
+        second_player.sub_ability = Some(Box::new(destroy));
+
+        let mut root = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                ),
+            },
+            vec![TargetRef::Player(p1)],
+            spell_id,
+            p0,
+        );
+        root.declares_chosen_group = Some(g1);
+        root.sub_ability = Some(Box::new(second_player));
+
+        let entry = StackEntry {
+            id: spell_id,
+            source_id: spell_id,
+            controller: p0,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(99),
+                ability: Some(Box::new(root.clone())),
+                casting_variant: Default::default(),
+                actual_mana_spent: 0,
+            },
+        };
+        state.stack.push_back(entry.clone());
+
+        let bindings = chain_retarget_slots(&root);
+        assert_eq!(bindings.len(), 3);
+        let slot_pools = derive_slot_pools(&state, &entry, &root, &bindings, None);
+        assert!(slot_pools[2].contains(&TargetRef::Object(p1_land)));
+        assert!(slot_pools[2].contains(&TargetRef::Object(p2_land)));
+
+        let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
+        let current_targets: Vec<_> = bindings.iter().map(|b| b.current.clone()).collect();
+        let legal_union: Vec<_> = slot_pools.iter().flatten().cloned().collect();
+        let propose = |picks: &[Option<TargetRef>]| {
+            validate_retarget_submission(
+                &state,
+                &entry,
+                &RetargetProposal {
+                    scope: &RetargetScope::All,
+                    current_targets: &current_targets,
+                    slots: &slots,
+                    slot_pools: &slot_pools,
+                    legal_new_targets: &legal_union,
+                    new_targets: picks,
+                },
+            )
+        };
+
+        // Changing G1 while keeping G2 = P2 leaves G2's land legal.
+        assert!(propose(&[Some(TargetRef::Player(p2)), None, None]).is_ok());
+        // Changing G2 to P1 while keeping P2's land makes the unchanged land illegal.
+        assert!(propose(&[None, Some(TargetRef::Player(p1)), None]).is_err());
+        // Changing G2 to P1 and the land to P1's land is legal.
+        assert!(propose(&[
+            None,
+            Some(TargetRef::Player(p1)),
+            Some(TargetRef::Object(p1_land)),
+        ])
+        .is_ok());
+    }
+
+    /// CR 115.7d + CR 115.7e: synthetic `AttachedTo { Player }` fixture for the
+    /// `ControllerRef::TargetPlayer` and `ControllerRef::TargetOpponent`
+    /// controller-alias shapes (nearest printed player-dependent multi-target
+    /// witnesses are The Fall of Kroog for `DeclaredPlayer` controller and
+    /// Memory's Journey for `DeclaredPlayer` `Owned` graveyard cards). Verifies
+    /// widening, unchanged-slot rejection, changed-dependent rejection on a
+    /// distinct object, supplied-pool membership enforcement, and outer-empty
+    /// compatibility fallback.
+    #[test]
+    fn retarget_target_player_and_target_opponent_controllers_and_pool_membership() {
+        use crate::game::effects::change_targets::derive_slot_pools;
+        use crate::game::engine::{validate_retarget_submission, RetargetProposal};
+        use crate::game::zones::create_object;
+        use crate::types::ability::ControllerRef;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{RetargetScope, StackEntry, StackEntryKind};
+        use crate::types::identifiers::CardId;
+        use crate::types::zones::Zone;
+
+        for ctrl in [ControllerRef::TargetPlayer, ControllerRef::TargetOpponent] {
+            let mut state = GameState::new(FormatConfig::standard(), 3, 11);
+            let p0 = PlayerId(0);
+            let p1 = PlayerId(1);
+            let p2 = PlayerId(2);
+            let make_aura = |state: &mut GameState, host: PlayerId, name: &str| {
+                let id = create_object(state, CardId(1), p0, name.to_string(), Zone::Battlefield);
+                let obj = state.objects.get_mut(&id).unwrap();
+                obj.card_types.core_types.push(CoreType::Enchantment);
+                obj.base_card_types = obj.card_types.clone();
+                obj.attached_to = Some(crate::game::game_object::AttachTarget::Player(host));
+                id
+            };
+            let p1_c1 = make_aura(&mut state, p1, "Curse 1 on P1");
+            let p1_c2 = make_aura(&mut state, p1, "Curse 2 on P1");
+            let p2_c = make_aura(&mut state, p2, "Curse on P2");
+
+            let spell_id = create_object(
+                &mut state,
+                CardId(88),
+                p0,
+                "Target Player Spell".into(),
+                Zone::Stack,
+            );
+            let destroy = ResolvedAbility::new(
+                Effect::Destroy {
+                    target: TargetFilter::Typed(
+                        TypedFilter::new(crate::types::ability::TypeFilter::Enchantment)
+                            .properties(vec![FilterProp::AttachedTo {
+                                to: crate::types::ability::AttachmentReferent::Player {
+                                    player: ctrl,
+                                },
+                            }]),
+                    ),
+                    cant_regenerate: false,
+                },
+                vec![TargetRef::Object(p1_c1)],
+                spell_id,
+                p0,
+            );
+            let mut root = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    ),
+                },
+                vec![TargetRef::Player(p1)],
+                spell_id,
+                p0,
+            );
+            root.sub_ability = Some(Box::new(destroy));
+
+            let entry = StackEntry {
+                id: spell_id,
+                source_id: spell_id,
+                controller: p0,
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(88),
+                    ability: Some(Box::new(root.clone())),
+                    casting_variant: Default::default(),
+                    actual_mana_spent: 0,
+                },
+            };
+            state.stack.push_back(entry.clone());
+
+            let bindings = chain_retarget_slots(&root);
+            let slot_pools = derive_slot_pools(&state, &entry, &root, &bindings, None);
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c1)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p1_c2)));
+            assert!(slot_pools[1].contains(&TargetRef::Object(p2_c)));
+
+            let slots: Vec<_> = bindings.iter().map(|b| b.address.clone()).collect();
+            let current_targets: Vec<_> = bindings.iter().map(|b| b.current.clone()).collect();
+            let legal_union: Vec<_> = slot_pools.iter().flatten().cloned().collect();
+            let check = |pools: &[Vec<TargetRef>], picks: &[Option<TargetRef>]| {
+                validate_retarget_submission(
+                    &state,
+                    &entry,
+                    &RetargetProposal {
+                        scope: &RetargetScope::All,
+                        current_targets: &current_targets,
+                        slots: &slots,
+                        slot_pools: pools,
+                        legal_new_targets: &legal_union,
+                        new_targets: picks,
+                    },
+                )
+            };
+
+            // Consistent coordinated change (P2 + P2's aura) succeeds.
+            assert!(check(
+                &slot_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
+            )
+            .is_ok());
+            // Keeping P1 and changing to P1's second aura succeeds.
+            assert!(check(&slot_pools, &[None, Some(TargetRef::Object(p1_c2))]).is_ok());
+
+            // Changing player while keeping P1's announced aura hits unchanged-target validation.
+            let keep_err = check(&slot_pools, &[Some(TargetRef::Player(p2)), None])
+                .expect_err("changing player while keeping P1's aura must fail");
+            assert!(
+                keep_err.to_string().contains("unchanged target illegal"),
+                "expected unchanged-target error, got: {keep_err}"
+            );
+
+            // Changing BOTH slots to mismatched targets using a DISTINCT eligible
+            // aura on P1 (`p1_c2 != p1_c1`) must reach `changed_dependent_targets_are_legal`.
+            let both_changed_err = check(
+                &slot_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("changing both slots to mismatched player and distinct aura must fail");
+            assert!(
+                both_changed_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {both_changed_err}"
+            );
+
+            // Keeping P1 while changing slot 1 to P2's aura also hits `changed_dependent_targets_are_legal`.
+            let keep_player_mismatch_err =
+                check(&slot_pools, &[None, Some(TargetRef::Object(p2_c))])
+                    .expect_err("keeping P1 while changing to P2's aura must fail");
+            assert!(
+                keep_player_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error, got: {keep_player_mismatch_err}"
+            );
+
+            // Supplied-pool membership check: candidates absent from the
+            // caller-supplied `slot_pools` are rejected at slot membership.
+            let narrowed_pools = vec![vec![TargetRef::Player(p1)], vec![TargetRef::Object(p1_c1)]];
+            let membership_err = check(
+                &narrowed_pools,
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))],
+            )
+            .expect_err("candidates outside supplied slot_pools must be rejected");
+            assert!(
+                membership_err
+                    .to_string()
+                    .contains("not legal for target slot"),
+                "expected slot membership error, got: {membership_err}"
+            );
+
+            // Outer-empty compatibility fallback (`slot_pools: &[]`) derives
+            // widened pools and enforces the same cross-slot legality rules.
+            assert!(check(
+                &[],
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p2_c))]
+            )
+            .is_ok());
+            let fallback_mismatch_err = check(
+                &[],
+                &[Some(TargetRef::Player(p2)), Some(TargetRef::Object(p1_c2))],
+            )
+            .expect_err("outer-empty fallback must still reject mismatched edited selection");
+            assert!(
+                fallback_mismatch_err
+                    .to_string()
+                    .contains("illegal for the edited selection"),
+                "expected changed-dependent error under fallback, got: {fallback_mismatch_err}"
+            );
+        }
+    }
+
+    /// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c + CR 608.2b + CR 608.2h + CR 115.7e:
+    /// `TargetSelectionConstraint::DistinctCardTypes` supports multi-type
+    /// bipartite matching, prefix pruning on saturation, CR 608.2h departed
+    /// graveyard card checks via recorded `IncarnationOnly` exit LKI, and
+    /// CR 115.7e retarget rejection when two mono-type cards collide.
+    #[test]
+    fn distinct_card_types_target_constraint_bipartite_pruning_departure_and_retarget() {
+        use crate::types::identifiers::CardId;
+
+        let mut state = GameState::new_two_player(71);
+        let add_gy = |state: &mut GameState, name: &str, types: &[CoreType]| -> ObjectId {
+            let cid = CardId(state.next_object_id);
+            let id = create_object(state, cid, P0, name.to_string(), Zone::Graveyard);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = types.to_vec();
+            obj.base_card_types.core_types = types.to_vec();
+            id
+        };
+        let bear = add_gy(&mut state, "Grizzly Bears", &[CoreType::Creature]);
+        let elf = add_gy(&mut state, "Llanowar Elves", &[CoreType::Creature]);
+        let golem = add_gy(
+            &mut state,
+            "Solemn Simulacrum",
+            &[CoreType::Artifact, CoreType::Creature],
+        );
+        let ring = add_gy(&mut state, "Sol Ring", &[CoreType::Artifact]);
+
+        let constraint = TargetSelectionConstraint::DistinctCardTypes {
+            categories: vec![CoreType::Artifact, CoreType::Creature],
+        };
+        assert!(constraint_can_prune_prefix(&constraint));
+
+        // Multi-type bipartite match: Creature + Artifact Creature succeeds.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[TargetRef::Object(bear), TargetRef::Object(golem)],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_ok());
+
+        // Two mono-Creatures fail.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[TargetRef::Object(bear), TargetRef::Object(elf)],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+
+        // Saturation: 3 cards (Creature, Artifact Creature, Artifact) cannot fit 2 types.
+        assert!(validate_target_constraints(
+            Some(&state),
+            &[
+                TargetRef::Object(bear),
+                TargetRef::Object(golem),
+                TargetRef::Object(ring),
+            ],
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+
+        // CR 608.2b + CR 608.2h + CR 400.7: Pin Creature + Artifact, then move
+        // Creature out of graveyard so `zones.rs` records `IncarnationOnly`
+        // exit LKI. Mutate the live object in exile to Artifact so the check
+        // passes ONLY if recorded exit LKI (`Creature`) is read.
+        let bear_pin = ObjectIncarnationRef::of(bear, state.objects[&bear].incarnation);
+        let ring_pin = ObjectIncarnationRef::of(ring, state.objects[&ring].incarnation);
+        crate::game::zones::move_to_zone(&mut state, bear, Zone::Exile, &mut Vec::new());
+        let lki = crate::game::filter::exit_lki_for_incarnation(&state, bear, bear_pin.incarnation)
+            .expect("departing graveyard card must record IncarnationOnly exit LKI");
+        assert_eq!(lki.card_types, vec![CoreType::Creature]);
+        let exiled_bear = state.objects.get_mut(&bear).unwrap();
+        exiled_bear.base_card_types.core_types = vec![CoreType::Artifact];
+        exiled_bear.card_types.core_types = vec![CoreType::Artifact];
+        let bear_ref = TargetRef::Object(bear);
+        let ring_ref = TargetRef::Object(ring);
+        let occurrences = vec![(&bear_ref, Some(bear_pin)), (&ring_ref, Some(ring_pin))];
+        assert!(validate_occurrence_constraints(
+            Some(&state),
+            &occurrences,
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_ok());
+
+        // CR 115.7e retarget check: replacing Sol Ring with Llanowar Elves
+        // alongside departed Grizzly Bears violates DistinctCardTypes because
+        // recorded exit LKI still sees Grizzly Bears as a Creature.
+        let elf_pin = ObjectIncarnationRef::of(elf, state.objects[&elf].incarnation);
+        let elf_ref = TargetRef::Object(elf);
+        let bad_retarget = vec![(&bear_ref, Some(bear_pin)), (&elf_ref, Some(elf_pin))];
+        assert!(validate_occurrence_constraints(
+            Some(&state),
+            &bad_retarget,
+            std::slice::from_ref(&constraint),
+            None,
+        )
+        .is_err());
+    }
+
+    /// CR 303.4a (R1-B1): Only a stack Aura spell carrying the empty
+    /// placeholder (`Effect::Unimplemented { name: "", description: None }`)
+    /// surfaces an `EffectKind::Attach` slot. A battlefield Aura with an
+    /// unimplemented triggered/activated ability (or a stack Aura with a
+    /// non-empty unimplemented gap) must produce 0 slots in both
+    /// `collect_target_slots_inner` and `collect_target_slot_specs`.
+    #[test]
+    fn battlefield_aura_unimplemented_ability_does_not_surface_attach_slot() {
+        use crate::types::identifiers::CardId;
+        use crate::types::keywords::Keyword;
+
+        let mut state = GameState::new_two_player(72);
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+
+        // Positive reach-guard: stack Aura spell with empty placeholder
+        // surfaces 1 Attach slot in both slot and spec collection.
+        let stack_aura = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Pacifism".to_string(),
+            Zone::Stack,
+        );
+        {
+            let obj = state.objects.get_mut(&stack_aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        }
+        let stack_placeholder = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: String::new(),
+                description: None,
+            },
+            Vec::new(),
+            stack_aura,
+            P0,
+        )
+        .kind(AbilityKind::Spell);
+        let slots = build_target_slots(&state, &stack_placeholder)
+            .expect("stack Aura placeholder must surface an Attach slot");
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].effect_kind, EffectKind::Attach);
+        assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(creature)]);
+        let specs = target_slot_specs(&state, &stack_placeholder);
+        assert_eq!(specs.len(), 1);
+
+        // Negative 1: stack Aura with a NON-empty unimplemented gap must not surface Attach.
+        let stack_non_empty = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "some_gap".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            stack_aura,
+            P0,
+        )
+        .kind(AbilityKind::Spell);
+        assert!(build_target_slots(&state, &stack_non_empty)
+            .expect("non-empty unimplemented gap builds cleanly")
+            .is_empty());
+        assert!(target_slot_specs(&state, &stack_non_empty).is_empty());
+
+        // Negative 2: battlefield Aura with unimplemented triggered (`Spell`)
+        // or `Activated` ability (even with empty name) must NOT surface Attach.
+        let bf_aura = create_object(
+            &mut state,
+            CardId(3),
+            P0,
+            "Battlefield Aura".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&bf_aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        }
+        for (kind, name) in [
+            (AbilityKind::Spell, ""),
+            (AbilityKind::Spell, "some_gap"),
+            (AbilityKind::Activated, "some_gap"),
+        ] {
+            let unimpl = ResolvedAbility::new(
+                Effect::Unimplemented {
+                    name: name.to_string(),
+                    description: None,
+                },
+                Vec::new(),
+                bf_aura,
+                P0,
+            )
+            .kind(kind);
+            let bf_slots = build_target_slots(&state, &unimpl)
+                .expect("battlefield Aura unimplemented ability builds cleanly");
+            assert!(
+                bf_slots.is_empty(),
+                "battlefield Aura {kind:?} ({name:?}) must not surface Attach slot, got {bf_slots:?}"
+            );
+            let bf_specs = target_slot_specs(&state, &unimpl);
+            assert!(
+                bf_specs.is_empty(),
+                "battlefield Aura {kind:?} ({name:?}) must not surface Attach spec, got {bf_specs:?}"
+            );
+        }
     }
 }

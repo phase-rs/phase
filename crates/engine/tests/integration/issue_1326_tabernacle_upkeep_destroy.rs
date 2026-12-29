@@ -415,6 +415,18 @@ fn authentic_v18_tabernacle_offer_does_not_report_again_on_either_answer() {
         .into_game_state();
     assert!(matches!(&saved.waiting_for,
         WaitingFor::UnlessPayment { player: P0, pending_effect, .. } if pending_effect.source_id == entry.source_id));
+    // CR 400.7: the v18 tap tally's bare-id key cannot prove an incarnation, so
+    // it loads under `LEGACY_INCARNATION`.
+    assert_eq!(
+        saved.object_tap_count_this_turn,
+        std::collections::HashMap::from([(
+            engine::types::identifiers::ObjectIncarnationRef::of(
+                engine::types::identifiers::ObjectId(3),
+                engine::types::identifiers::LEGACY_INCARNATION,
+            ),
+            1,
+        )])
+    );
     for pay in [false, true] {
         let mut runner = GameRunner::from_state(saved.clone());
         let result = runner.act(GameAction::PayUnlessCost { pay }).unwrap();

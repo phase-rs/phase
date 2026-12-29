@@ -3970,7 +3970,7 @@ fn armor_children_share_a_warm_index_and_restore_rebuilds_only_on_demand() {
             assert_eq!(zone(runner, host), Zone::Battlefield);
             assert_eq!(zone(runner, chosen), Zone::Exile);
             assert_eq!(zone(runner, unselected), Zone::Battlefield);
-            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == chosen && *source == wrath)).count(), 1);
+            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source), .. } if *object_id == chosen && *source == wrath)).count(), 1);
             assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, .. } if *object_id == chosen)).count(), 1);
             assert!(!branch_events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host)));
         }

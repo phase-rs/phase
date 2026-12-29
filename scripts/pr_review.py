@@ -4648,6 +4648,20 @@ def event_validation_error(
     return None
 
 
+def quality_payload_error(event: dict[str, Any]) -> str | None:
+    # `quality` is the object `import --quality` writes on quality_entry events, and every reader treats it as
+    # that object. A quality-label decision noted on a review event (a string or bool) has no reader and broke
+    # `compact`, so it is refused, even with --force. An explicit null stays harmless and is accepted.
+    quality = event.get("quality")
+    if quality is None:
+        return None
+    if event.get("event_type") != "quality_entry":
+        return "quality is reserved for quality_entry events; note a quality-label decision in summary"
+    if not isinstance(quality, dict):
+        return "quality must be an object"
+    return None
+
+
 def command_record(args: argparse.Namespace) -> int:
     event = read_event_arg(args.event_json)
     # Lower-case the outcome before normalization so the write-time value (and the
@@ -4656,7 +4670,7 @@ def command_record(args: argparse.Namespace) -> int:
         event["outcome"] = event["outcome"].lower()
     normalized = normalize_event(event)
     existing_events = all_events(args.state_dir)
-    error = event_validation_error(normalized, existing_events)
+    hard_error = quality_payload_error(normalized)
     # A retired inactivity-expiry name is refused even with --force, in the type, the outcome or the legacy
     # `action` the history reader also maps, whatever its case or `-`/`_`/space spelling. A field that is not a
     # string never names one, so a malformed field keeps its ordinary refusal instead of raising here.
@@ -4667,8 +4681,9 @@ def command_record(args: argparse.Namespace) -> int:
         and re.sub(r"[-_\s]+", "_", normalized[key].strip().lower()) in RETIRED_EXPIRY_EVENTS
     ]
     if retired:
-        error = f"{retired[0]} {normalized[retired[0]]!r} is a retired inactivity-expiry event, never recorded"
-    if error is not None and (retired or not args.force):
+        hard_error = f"{retired[0]} {normalized[retired[0]]!r} is a retired inactivity-expiry event, never recorded"
+    error = hard_error or event_validation_error(normalized, existing_events)
+    if error is not None and (hard_error is not None or not args.force):
         print(
             json_dumps(
                 {
@@ -4840,9 +4855,14 @@ def command_compact(args: argparse.Namespace) -> int:
             event_signals = effective_signals.get(
                 str(event.get("event_id") or ""), []
             )
-            for signal in list((event.get("quality") or {}).get("signals") or []) + list(
-                event_signals
-            ):
+            # As in build_analytics_model, `quality` carries signals only on quality_entry events. Older review
+            # events in the log hold a free-form quality-label note there (a string or bool).
+            quality_signals = (
+                (event.get("quality") or {}).get("signals") or []
+                if event.get("event_type") == "quality_entry"
+                else []
+            )
+            for signal in list(quality_signals) + list(event_signals):
                 canonical = canonical_signal(str(signal))
                 if canonical is None:
                     continue

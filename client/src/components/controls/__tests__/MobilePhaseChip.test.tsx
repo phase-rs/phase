@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
 import { MobilePhaseChip } from "../MobilePhaseChip.tsx";
 
 describe("MobilePhaseChip", () => {
@@ -25,6 +27,33 @@ describe("MobilePhaseChip", () => {
     ).toHaveTextContent("Main Phase 1");
   });
 
+  it.each([
+    ["the viewer's seat color when the viewer shares the active team's turn", { active: 1, side: [0, 1], color: 0 }],
+    // LOTR: The Two Towers Horde: the two commanders take the side's turns alternately.
+    ["the active player's seat color on another side's shared turn", { active: 3, side: [2, 3], color: 3 }],
+    ["a lone opponent's seat color on their turn", { active: 3, side: [3], color: 3 }],
+  ])("uses %s", (_name, { active, side, color }) => {
+    const { gameMode, gameState } = useGameStore.getState();
+    useGameStore.setState({
+      gameMode: "ai",
+      gameState: buildGameState({
+        seat_order: [0, 1, 2, 3],
+        active_player: active,
+        derived: { turn: { owner: { type: "Team", data: side } } },
+      }),
+    });
+
+    try {
+      render(<MobilePhaseChip />);
+
+      const dot = screen.getByRole("button", { name: /Current phase/ }).querySelector<HTMLElement>("span");
+      expect(dot?.style.backgroundColor).toBe(SEAT_COLORS[color]);
+    } finally {
+      cleanup();
+      useGameStore.setState({ gameMode, gameState });
+    }
+  });
+
   it("shows the short phase name when compact, in its text and its accessible name", () => {
     render(<MobilePhaseChip compact />);
 
@@ -33,6 +62,26 @@ describe("MobilePhaseChip", () => {
     const chip = screen.getByRole("button", { name: /Current phase: Main 1\./ });
     expect(chip).toHaveTextContent("Main 1");
     expect(chip).not.toHaveTextContent("Main Phase 1");
+  });
+
+  // The sheet is no engine prompt, so an answer under way elsewhere leaves it
+  // its Escape.
+  it("closes its sheet on Escape while an answer is in flight", () => {
+    const waitingFor = buildPriorityWaitingFor();
+    useGameStore.setState({ waitingFor });
+    render(<MobilePhaseChip />);
+    fireEvent.click(screen.getByRole("button", { name: /Current phase/ }));
+    act(() => useUiStore.setState({ answeredPrompt: waitingFor }));
+
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(screen.queryByRole("button", { name: /Cleanup step/ })).toBeNull();
+    } finally {
+      cleanup();
+      useGameStore.setState({ waitingFor: null });
+      useUiStore.setState({ answeredPrompt: null });
+    }
   });
 
   it("opens a sheet listing every turn step, including ones absent from the desktop strips", () => {

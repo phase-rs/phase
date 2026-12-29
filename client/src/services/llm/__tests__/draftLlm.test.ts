@@ -114,14 +114,17 @@ describe("LLM drafters", () => {
     expect(llmMocks.executeLlmRequest).not.toHaveBeenCalled();
   });
 
-  it("returns one reply per seat, tagged with the pack fingerprint it was built from", async () => {
+  it.each([8000, null])("returns each seat's fingerprinted reply with limit %s", async (maxOutputTokens) => {
+    const profile = { ...PROFILE, maxOutputTokens };
     leaseReturning([pickRequest(1, "fp-1"), pickRequest(2, "fp-2")]);
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: '{"choice":3}' });
 
-    await expect(collectLlmDraftResponses(PROFILE, () => true)).resolves.toEqual([
+    await expect(collectLlmDraftResponses(profile, () => true)).resolves.toEqual([
       { seat: 1, fingerprint: "fp-1", provider: "Anthropic", status: 200, body: '{"choice":3}' },
       { seat: 2, fingerprint: "fp-2", provider: "Anthropic", status: 200, body: '{"choice":3}' },
     ]);
+    const [endpointJson] = leases[0]!.buildLlmDraftPickRequests.mock.calls[0]!;
+    expect(JSON.parse(endpointJson as string)).toMatchObject({ provider: "Anthropic", maxOutputTokens });
   });
 
   /// The follow-up this split exists for: the singleton draft engine queue must
@@ -447,7 +450,8 @@ describe("LLM drafters", () => {
     });
   });
 
-  it("builds_fifo_requests_for_the_owner_under_one_lease", async () => {
+  it.each([8000, null])("builds FIFO requests for the owner with limit %s", async (maxOutputTokens) => {
+    const profile = { ...PROFILE, maxOutputTokens };
     const built = [{
       kind: "request",
       seat: 1,
@@ -460,7 +464,7 @@ describe("LLM drafters", () => {
     }];
     leaseReturning(built);
 
-    await expect(buildLocalFifoLlmRequests(7 as LocalFifoOwner, PROFILE)).resolves.toBe(built);
+    await expect(buildLocalFifoLlmRequests(7 as LocalFifoOwner, profile)).resolves.toBe(built);
 
     expect(leaseMocks.withDraftEngineOperation).toHaveBeenCalledOnce();
     expect(leases).toHaveLength(1);
@@ -469,7 +473,7 @@ describe("LLM drafters", () => {
     expect(lease.localFifoBuildLlmRequests).toHaveBeenCalledOnce();
     const [owner, endpointJson, setNames] = lease.localFifoBuildLlmRequests.mock.calls[0]!;
     expect(owner).toBe(7);
-    expect(JSON.parse(endpointJson as string)).toMatchObject({ provider: "Anthropic" });
+    expect(JSON.parse(endpointJson as string)).toMatchObject({ provider: "Anthropic", maxOutputTokens });
     expect(setNames).toEqual({ MRD: "Mirrodin" });
   });
 });

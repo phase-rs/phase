@@ -1,5 +1,5 @@
 // engine-citation-gate: symbol anchors only
-//! FIX-1 + FIX-2 + FIX-3 (CR 732.2a) acceptance — the Kilo, Apogee Mind + Freed from the Real +
+//! FIX-1 + FIX-2 + FIX-3 (CR 733.2a) acceptance — the Kilo, Apogee Mind + Freed from the Real +
 //! Relic of Legends + Pentad Prism proliferate loop, driven from the REAL 4-player playtest dump
 //! that failed to offer the ∞-charge shortcut.
 //!
@@ -219,7 +219,7 @@ pub(crate) fn drive_one_live_cycle(state: &mut GameState, ids: &LoopIds) {
 }
 
 /// FIX-3 primary + FIX-1 + FIX-2 composite acceptance: a LOADED PRE-fix save fires the ∞-charge
-/// CR 732.2a offer PROMPTLY. Reverting ANY of the three fixes flips this to no-offer:
+/// CR 733.2a offer PROMPTLY. Reverting ANY of the three fixes flips this to no-offer:
 /// - FIX-3 (`#[serde(skip)]`) — the 6 pinless steps survive load, `try_offer` re-drives the pinless
 ///   `seq[0]` and aborts at `PayCost{TapCreatures}` (see the matched `reinjected` test).
 /// - FIX-1 (E11 drive replay arms) — the drive aborts at the same `PayCost` beat with the pins
@@ -283,7 +283,7 @@ fn kilo_migrated_dump_fires_object_growth_offer() {
         "the window's first play is the Relic mana activation"
     );
 
-    // THE OFFER: the ∞-charge CR 732.2a shortcut surfaces for P0, carrying the reified schema.
+    // THE OFFER: the ∞-charge CR 733.2a shortcut surfaces for P0, carrying the reified schema.
     match &state.waiting_for {
         WaitingFor::LoopShortcut {
             proposer, schema, ..
@@ -341,12 +341,12 @@ fn kilo_migrated_dump_fires_object_growth_offer() {
                 schema.points
             );
         }
-        other => panic!("expected the CR 732.2a ∞-charge LoopShortcut offer for P0, got {other:?}"),
+        other => panic!("expected the CR 733.2a ∞-charge LoopShortcut offer for P0, got {other:?}"),
     }
 }
 
 /// Drive the APNAP accept at `n`: P0 (the proposer) declares `Fixed(n)`, then every prompted
-/// opponent accepts in turn order until the protocol closes at its CR 732.2a ending point — a
+/// opponent accepts in turn order until the protocol closes at its CR 733.2a ending point — a
 /// place where a player has priority. `template: None` skips declare-time pin validation.
 fn drive_all_accept_n(state: &mut GameState, n: u32) {
     use engine::analysis::decision_template::IterationCount;
@@ -382,12 +382,12 @@ fn offered_count_and_ceiling(
         WaitingFor::LoopShortcut { schema, .. } => {
             (schema.iteration_count.clone(), schema.deliverable_capacity)
         }
-        other => panic!("expected a CR 732.2a loop-shortcut offer, got {other:?}"),
+        other => panic!("expected a CR 733.2a loop-shortcut offer, got {other:?}"),
     }
 }
 
-/// CR 732.2c / CR 701.34a: the take of the accepted Kilo proliferate ∞-charge loop performs EXACTLY
-/// N more charge counters on Pentad Prism at the accept, and Pentad's charge row reads ∞ (CR 732.2a),
+/// CR 733.2c / CR 701.34a: the take of the accepted Kilo proliferate ∞-charge loop performs EXACTLY
+/// N more charge counters on Pentad Prism at the accept, and Pentad's charge row reads ∞ (CR 733.2a),
 /// driven end-to-end through the public `apply()` boundary from the real 4p dump.
 #[test]
 fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
@@ -405,7 +405,7 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     // (1) Reach-guard (gates everything downstream): the ∞-charge offer surfaced for P0.
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the CR 732.2a ∞-charge offer for P0, got {:?}",
+        "reach-guard: at the CR 733.2a ∞-charge offer for P0, got {:?}",
         state.waiting_for
     );
     // Baseline: the REAL charge count at the offer (grew 3→4 in the driven cycle).
@@ -453,7 +453,7 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
         "Pentad renders EXACTLY one ∞ row carrying the real count"
     );
 
-    // (4) CR 732.2a: the take closed at its ending point — a place where a player has priority.
+    // (4) CR 733.2a: the take closed at its ending point — a place where a player has priority.
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "after the take, priority is restored, got {:?}",
@@ -461,13 +461,13 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     );
 }
 
-/// CR 732.2a + CR 732.2c REGRESSION, driven from the ACTUAL REPORTED PLAYTEST CAPTURE (the dump the
+/// CR 733.2a + CR 733.2c REGRESSION, driven from the ACTUAL REPORTED PLAYTEST CAPTURE (the dump the
 /// "the offer says ∞ but the collapse only allows 1" report was filed from — a DIFFERENT game from
 /// the older fixture the rows above drive).
 ///
 /// The unbounded object-growth producer publishes the global safety limit as its ceiling but seeded
 /// its stated count with a bare 1. The frontend echoes that stated count verbatim (there is no
-/// declare-time picker), and CR 732.2c makes the accepted count binding — so a stated count below
+/// declare-time picker), and CR 733.2c makes the accepted count binding — so a stated count below
 /// the published ceiling silently picks the controller's number for them.
 ///
 /// The flipping conjunct is the stated count: it reads the ceiling off the SAME live offer rather
@@ -508,7 +508,7 @@ fn kilo_reported_capture_offer_states_the_full_ceiling_it_publishes() {
     // dead code and its failure mode unreadable.
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the CR 732.2a ∞-charge offer surfaced for the loop's controller, got {:?}",
+        "reach-guard: the CR 733.2a ∞-charge offer surfaced for the loop's controller, got {:?}",
         state.waiting_for
     );
 
@@ -530,7 +530,7 @@ fn kilo_reported_capture_offer_states_the_full_ceiling_it_publishes() {
         "the offer publishes a ceiling above 1, so a capped boundary is a real narrowing"
     );
 
-    // (4) THE FLIPPING ASSERTION. The modal echoes the stated count, and CR 732.2c binds it, so the
+    // (4) THE FLIPPING ASSERTION. The modal echoes the stated count, and CR 733.2c binds it, so the
     // offer must state the very ceiling it publishes. Pre-fix it states 1 against a ceiling of 1000.
     assert_eq!(
         stated,
@@ -544,14 +544,14 @@ fn kilo_reported_capture_offer_states_the_full_ceiling_it_publishes() {
     assert_eq!(
         charges(&state),
         offered + K,
-        "CR 732.2c: the take delivers the accepted count"
+        "CR 733.2c: the take delivers the accepted count"
     );
 }
 
-/// CR 732.2a + CR 732.2c: the offer has TWO live declare authorities, and they must state the same
+/// CR 733.2a + CR 733.2c: the offer has TWO live declare authorities, and they must state the same
 /// count. `LoopShortcutModal` echoes `schema.iteration_count` verbatim; the interaction wire echoes
 /// it through the published `suggested`, and `AcceptSuggested` turns that `suggested` into the
-/// declared `IterationCount`. If they disagree, a client on the wire binds a different CR 732.2c
+/// declared `IterationCount`. If they disagree, a client on the wire binds a different CR 733.2c
 /// count than the React client binds for the SAME offer.
 ///
 /// Driven from the REPORTED capture through the real producer — no hand-built schema anywhere, which
@@ -620,7 +620,7 @@ fn kilo_reported_capture_interaction_picker_suggests_the_full_ceiling() {
     assert_eq!(
         (*suggested, *max),
         (ceiling, ceiling),
-        "CR 732.2a: the picker suggests the very ceiling this offer publishes"
+        "CR 733.2a: the picker suggests the very ceiling this offer publishes"
     );
 
     // ASSERTION 2 — THE MUTATION GUARD (hop 4): `AcceptSuggested` declares that suggestion. It is
@@ -663,7 +663,7 @@ fn kilo_reported_capture_interaction_picker_suggests_the_full_ceiling() {
     assert_eq!(
         *declared,
         IterationCount::Fixed(ceiling),
-        "CR 732.2c: the wire declare binds the same count the React echo binds"
+        "CR 733.2c: the wire declare binds the same count the React echo binds"
     );
 }
 

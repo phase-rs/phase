@@ -904,6 +904,7 @@ fn spellbook_chain_board(
                 destination: Zone::Battlefield,
                 tapped: false,
                 selection,
+                book: None,
             },
             plus_one_on_last_created(),
         ],

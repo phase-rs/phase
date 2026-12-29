@@ -1,27 +1,34 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 
+import { ActionButton } from "../../components/board/ActionButton";
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
 import { dispatchAction, dispatchPassTurnInteraction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { useUiStore } from "../../stores/uiStore";
+import { createGameLoopController } from "../../game/controllers/gameLoopController";
+import { newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore";
 import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
   recommendedPassView,
 } from "../../test/factories/gameStateFactory";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import type { GameState, InteractionSubmission, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
 
 import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
+import { forgetPassPresses, usePassPress } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  const dispatchAction = vi.fn();
+  const dispatchAction = vi.fn(async (_action: unknown) => undefined);
   const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
@@ -99,6 +106,38 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   usePreferencesStore.setState({ priorityPassingMode: initialMode });
+});
+
+it("Space passes a window held by a card gesture until auto-pass resumes on release", () => {
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+  const state = seatState(0, {
+    phase: "PreCombatMain",
+    objects: buildObjectMap(buildGameObject({ id: 1 })),
+    derived: { pass_destination: { type: "Step", data: "BeginCombat" } },
+  } as Partial<GameState>);
+  mountSeat(0, state);
+  const { autoPassRecommended } = useGameStore.getState();
+  act(() => useGameStore.setState({ gameMode: "local", autoPassRecommended: true }));
+  render(<ActionButton />);
+  const controller = createGameLoopController({ mode: "local" });
+  const owner = newCardGestureHoldOwner();
+
+  try {
+    act(() => controller.start());
+    expect(usePassPress.getState().automatic).toBe(true);
+    act(() => useUiStore.getState().acquireCardGestureHold(owner));
+    fireEvent.keyDown(document.body, { key: " ", code: "Space" });
+    expect(sent()).toEqual([{ type: "PassPriority" }]);
+    expect(usePassPress.getState().automatic).toBe(false);
+    act(() => useUiStore.getState().releaseCardGestureHold(owner));
+    expect(usePassPress.getState().automatic).toBe(true);
+  } finally {
+    act(() => {
+      controller.dispose();
+      useUiStore.getState().releaseCardGestureHold(owner);
+      useGameStore.setState({ autoPassRecommended });
+    });
+  }
 });
 
 describe("Enter sends the shared Pass-turn request", () => {
@@ -292,5 +331,49 @@ describe("Enter for a teammate with no manual pass left", () => {
     pressEnterOnBoard();
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+  });
+});
+
+// The last step of the viewer's own turn: Space is the main button, Go to Next Turn, a one-time pass, as on main.
+// End turn beside it sends the turn pass.
+describe("Space in your own last step", () => {
+  const lastStep = (owner: number, derived: object = {}) => seatState(0, {
+    active_player: owner, phase: "End",
+    derived: { turn: { owner: { type: "Individual", data: owner } }, pass_destination: { type: "NextTurn" }, pass_turn_submission: PASS_TURN, ...derived },
+  } as Partial<GameState>);
+  const pressSpace = () => act(() => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  });
+  /** What Space sends, what the main button sends, and what End turn sends, each on the same state. */
+  async function presses(state: GameState) {
+    mountSeat(0, state);
+    const out = [];
+    const { container } = render(<ActionButton />);
+    for (const press of [
+      pressSpace,
+      () => fireEvent.click(container.querySelector(".corner-action-primary")!),
+      () => fireEvent.click(container.querySelector(".corner-action-turn")!),
+    ]) {
+      vi.mocked(dispatchAction).mockClear();
+      vi.mocked(dispatchPassTurnInteraction).mockClear();
+      // Each press is made later than a double press would be.
+      forgetPassPresses();
+      press();
+      await act(async () => undefined);
+      out.push({ sent: sent(), submitted: submitted() });
+    }
+    return out;
+  }
+  const plain = { sent: [{ type: "PassPriority" }], submitted: [] };
+
+  it.each(["Standard", "FullControl"] as const)("%s: Space and Go to Next Turn pass once, End turn sends the turn pass", async (mode) => {
+    usePreferencesStore.setState({ priorityPassingMode: mode });
+    const turnPass = { sent: [{ type: "SetAutoPass", data: { mode: BASE_MODE } }], submitted: [] };
+    expect(await presses(lastStep(0))).toEqual([plain, plain, turnPass]);
+  });
+
+  it("Fewer stops: Space and Go to Next Turn pass once, End turn sends the engine's own turn pass", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    expect(await presses(lastStep(0))).toEqual([plain, plain, { sent: [], submitted: [PASS_TURN] }]);
   });
 });

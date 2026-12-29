@@ -1,4 +1,4 @@
-//! CR 119.3 + CR 732.2a: `DerivedViews::life_magnitude` — the engine-owned life-readout magnitude.
+//! CR 119.3 + CR 733.2a: `DerivedViews::life_magnitude` — the engine-owned life-readout magnitude.
 //! A seat reads `Unbounded` while an accepted shortcut marks its life as rising, under any
 //! controller; a drained seat keeps its finite total.
 
@@ -7,8 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
 use engine::analysis::resource::{ResourceAxis, ResourceVector};
-use engine::game::derived_views::{derive_views, DisplayMagnitude, UnboundedResourceView};
+use engine::game::derived_views::{
+    derive_views, ClientGameStateRef, DisplayMagnitude, UnboundedResourceView,
+};
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::events::LifeProjection;
 use engine::types::format::FormatConfig;
@@ -16,6 +19,7 @@ use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, W
 use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 use crate::loop_shortcut::{
     declare_and_accept, drive_collect, gunzip_dump, restore_dump, setup_2p_blight_priest_drain,
@@ -141,7 +145,7 @@ fn own_life_growth_reads_unbounded_until_the_step_ends() {
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.phase, Phase::PreCombatMain);
-    // CR 732.2c: Soul Warden gains 1 per entering creature; each of the 3 taken repetitions casts
+    // CR 733.2c: Soul Warden gains 1 per entering creature; each of the 3 taken repetitions casts
     // one Gravecrawler.
     assert_eq!(life(state, P0), offer_life + 3);
     assert_eq!(
@@ -198,6 +202,50 @@ fn own_life_growth_reads_unbounded_until_the_step_ends() {
     );
 }
 
+#[test]
+fn unbounded_life_omits_totals_from_entry_payment() {
+    let db = shared_card_db().expect("card db");
+    let mut vents = None;
+    let (mut runner, _) = altar_offer_with(true, false, |scenario| {
+        vents = Some(scenario.add_real_card(P0, "Steam Vents", Zone::Hand, db));
+    });
+    let object_id = vents.expect("Steam Vents in hand");
+    declare_and_accept(&mut runner, IterationCount::Fixed(3));
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let card_id = runner.state().objects[&object_id].card_id;
+    runner
+        .act(GameAction::PlayLand { object_id, card_id })
+        .expect("play Steam Vents");
+
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0))).unwrap();
+    let derived = &wire["derived"];
+    assert_eq!(derived["life_magnitude"]["0"], "Unbounded");
+    let prompt = &derived["choice_presentation"];
+    assert_eq!(
+        prompt["question"],
+        serde_json::json!({"type":"PayLifeForEntry","amount":2,"entry":"Untapped"})
+    );
+    for (index, entry) in ["Untapped", "Tapped"].into_iter().enumerate() {
+        assert_eq!(
+            prompt["outcomes"][index]["label"],
+            serde_json::json!({"type":"PayLifeForEntry","amount":2,"entry":entry,"life":null})
+        );
+    }
+
+    let before = life(runner.state(), P0);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("pay 2 life");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(life(runner.state(), P0), before - 2);
+    let land = &runner.state().objects[&object_id];
+    assert_eq!(land.zone, Zone::Battlefield);
+    assert!(!land.tapped);
+}
+
 /// Soul Warden's controller ("you") gains on every Gravecrawler P0's loop recasts, so each
 /// Warden controller's life rises under P0's mark and reads ∞ until the step ends.
 fn warden_gains_read_unbounded(p0_warden: bool, gaining: &[PlayerId]) {
@@ -225,7 +273,7 @@ fn warden_gains_read_unbounded(p0_warden: bool, gaining: &[PlayerId]) {
     let marked = BTreeMap::from([(P0, axes.iter().copied().collect::<BTreeSet<_>>())]);
     assert_eq!(state.unbounded_resources, marked);
     assert_eq!(state.unbounded_rising, marked);
-    // CR 732.2c: each of the 3 taken repetitions casts one Gravecrawler.
+    // CR 733.2c: each of the 3 taken repetitions casts one Gravecrawler.
     for (seat, offer_life) in [P0, P1].into_iter().zip(offer_lives) {
         let gained = if gaining.contains(&seat) { 3 } else { 0 };
         assert_eq!(life(state, seat), offer_life + gained, "{seat:?}");
@@ -326,7 +374,7 @@ fn crowned_drains_read_only_the_gaining_seat_as_unbounded() {
     assert!(derive_views(state, None).life_magnitude.is_empty());
 }
 
-/// CR 732.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.
+/// CR 733.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.
 #[test]
 fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
     let state = GameState::new(FormatConfig::free_for_all(), 3, 7);
@@ -377,7 +425,7 @@ fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
     );
 }
 
-/// CR 119.3 + CR 732.2a: a seat reads ∞ iff some controller's mark records its life as rising.
+/// CR 119.3 + CR 733.2a: a seat reads ∞ iff some controller's mark records its life as rising.
 #[test]
 fn a_seat_reads_unbounded_iff_some_mark_records_its_life_rising() {
     let [l0, l1] = [P0, P1].map(ResourceAxis::Life);
@@ -562,7 +610,7 @@ fn blood_artist_loop_counts_the_signed_change_to_the_shared_pool() {
     }
 }
 
-/// CR 732.2a + CR 732.2c + CR 810.9a: actual accepted Warden marks fan out,
+/// CR 733.2a + CR 733.2c + CR 810.9a: actual accepted Warden marks fan out,
 /// survive checked restore, and clear when the step ends.
 #[test]
 fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_the_step_ends() {
@@ -581,7 +629,7 @@ fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_the_step_en
         WaitingFor::RespondToShortcut { .. }
     ));
     accept_every_responder(&mut runner);
-    // CR 732.2c + CR 810.9: the take performs the 3 repetitions, and each Gravecrawler's Soul
+    // CR 733.2c + CR 810.9: the take performs the 3 repetitions, and each Gravecrawler's Soul
     // Warden gain applies to the shared total.
     assert!(matches!(
         runner.state().waiting_for,

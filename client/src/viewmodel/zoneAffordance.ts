@@ -32,10 +32,10 @@ export const COMMAND_CAST_THEME = {
  * Tailwind requires complete literal class strings for JIT extraction, so each
  * field is a full class list rather than an interpolated color token.
  *
- * Consumed by `PlayerHand` for the in-fan castable graveyard/exile "wings" and
- * the trailing companion card. The companion reuses exile's violet family (its
- * historical Arena identity) and relies on the required "Companion" badge to
- * read distinct from an exile wing.
+ * Consumed by `PlayerHand` and `MobileHandDrawer` for the castable
+ * graveyard/exile cards and the companion. The companion reuses exile's violet
+ * family (its historical Arena identity), so a "Companion" label must tell it
+ * from an exile card: a badge in the fan, the section heading in the drawer.
  */
 export interface ZoneTheme {
   /** Border + fill for the collapsed shadow-stack layers. */

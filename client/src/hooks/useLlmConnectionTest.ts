@@ -24,7 +24,7 @@ export type LlmTestState =
  * moment a player is actually configuring a provider.
  */
 export function useLlmConnectionTest(
-  profile: LlmProfile,
+  profile: LlmProfile | null,
   setTest: (state: LlmTestState) => void,
 ): () => void {
   // One generation per probe. A result is published only if its generation is
@@ -46,17 +46,19 @@ export function useLlmConnectionTest(
     abandon();
     setTest({ status: "idle" });
   }, [
-    profile.provider,
-    profile.baseUrl,
-    profile.model,
-    profile.apiKey,
-    profile.decisionContext,
+    profile?.provider,
+    profile?.baseUrl,
+    profile?.model,
+    profile?.maxOutputTokens,
+    profile?.apiKey,
+    profile?.decisionContext,
     abandon,
     setTest,
   ]);
   useEffect(() => abandon, [abandon]);
 
   return useCallback(() => {
+    if (!profile) return;
     abandon();
     const ticket = generation.current;
     const controller = new AbortController();

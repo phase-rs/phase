@@ -42,7 +42,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CopiedFaceUp, CopyTokenSpec, CounterCause, EntryChoices, ProposedEvent, TokenAttackRequest,
-    TokenHostRequest, TokenSpec,
+    TokenBlockingChoice, TokenHostRequest, TokenSpec,
 };
 use crate::types::resolution::{ChildStackDepth, ResolutionFrame};
 use crate::types::resolved_commands::{
@@ -388,7 +388,7 @@ fn materialize_predefined_token_payload(
     materialized
 }
 
-fn materialize_catalog_token_payload(
+pub(crate) fn materialize_catalog_token_payload(
     preset: &crate::game::token_presets::TokenPreset,
 ) -> TokenAbilityMaterialization {
     let mut materialized = TokenAbilityMaterialization::none();
@@ -764,7 +764,7 @@ fn token_member_attrs(
     })
 }
 
-fn propose_token_member(
+pub(crate) fn propose_token_member(
     state: &GameState,
     ability: &ResolvedAbility,
     effect: &Effect,
@@ -1252,6 +1252,13 @@ fn build_token_spec(
                 Vec::new(),
             )
         };
+    // CR 111.4: a token whose effect specifies no name (endure's Spirit) is named after its
+    // subtypes. As for every token here, the name leaves out the word "Token".
+    let display_name = if display_name.is_empty() {
+        format_display_name(&subtypes)
+    } else {
+        display_name
+    };
 
     TokenSpec {
         characteristics: TokenCharacteristics {
@@ -1273,43 +1280,67 @@ fn build_token_spec(
         attack_request,
         blocking_attacker: blocking_attacker.map(|pin| pin.object_id),
         blocking_attacker_incarnation: blocking_attacker.map(|pin| pin.incarnation),
+        blocking_choice: Default::default(),
         sacrifice_at: ability.duration.clone(),
         source_id: ability.source_id,
         controller: ability.controller,
         attach_to,
+        copied_face: crate::game::token_presets::token_face(state, ability).cloned(),
     }
 }
 
-/// CR 702.6a + CR 111.4: Extract only unconditional intrinsic Equip activated
-/// abilities from token `static_abilities`. Equipment tokens such as
-/// Stoneforged Blade grant Equip via `GrantAbility(Attach SelfRef → creature)`.
-/// Conditional or non-equip `GrantAbility` statics remain layer-only.
-fn intrinsic_equip_abilities_from_token_statics(
-    static_abilities: &[crate::types::ability::StaticDefinition],
-) -> Vec<crate::types::ability::AbilityDefinition> {
-    use crate::types::ability::{ContinuousModification, Effect, TargetFilter};
-
-    static_abilities
-        .iter()
-        .filter(|static_def| {
-            static_def.condition.is_none()
-                && matches!(static_def.affected, None | Some(TargetFilter::SelfRef))
-        })
-        .flat_map(|static_def| {
-            static_def.modifications.iter().filter_map(|modification| {
-                let ContinuousModification::GrantAbility { definition } = modification else {
-                    return None;
-                };
-                match definition.effect.as_ref() {
-                    Effect::Attach {
-                        attachment: TargetFilter::SelfRef,
-                        ..
-                    } => Some(definition.as_ref().clone()),
-                    _ => None,
+/// CR 111.3 + CR 702.6a: Take the unconditional intrinsic Equip activated
+/// abilities out of a spec token's `static_abilities`. A token whose creating
+/// text gives it equip (Stoneforged Blade, Covert Sunglasses, Sturdy Shield)
+/// carries that equip as `GrantAbility(Attach SelfRef → creature)` on an
+/// unconditional `SelfRef` static. CR 111.3: the creating effect's text defines
+/// the token's characteristics, so the equip is one of the token's own
+/// abilities, installed once at creation.
+///
+/// Each selected `GrantAbility` is **removed** from its static and returned, in
+/// order. CR 113.2c: one printed ability is one instance; if the static kept
+/// the grant, layer 6 (CR 613.1f) would grant it again next to the installed
+/// copy, and the token would have two separately activatable equips. CR 707.2:
+/// the copiable values then carry the equip once, as an ability. A static left
+/// with no modifications is kept, inert, so a spec token always keeps its
+/// statics. Conditional or non-equip `GrantAbility` statics are not selected
+/// and stay layer-only; mirrors `materialize_catalog_token_payload`, which moves
+/// a catalog token's granted ability the same way.
+fn take_intrinsic_equip_abilities(
+    static_abilities: &mut [StaticDefinition],
+) -> Vec<AbilityDefinition> {
+    let mut taken = Vec::new();
+    for static_def in static_abilities.iter_mut().filter(|static_def| {
+        static_def.condition.is_none()
+            && matches!(static_def.affected, None | Some(TargetFilter::SelfRef))
+    }) {
+        for modification in std::mem::take(&mut static_def.modifications) {
+            match modification {
+                ContinuousModification::GrantAbility { definition }
+                    if is_intrinsic_equip_grant(&definition) =>
+                {
+                    taken.push(*definition);
                 }
-            })
-        })
-        .collect()
+                other => static_def.modifications.push(other),
+            }
+        }
+    }
+    taken
+}
+
+/// CR 702.6a + CR 111.3: whether `definition` is a self-attaching equip
+/// ability ("Attach this to target creature you control"), the shape
+/// `take_intrinsic_equip_abilities` moves out of a spec token's statics. Also
+/// read by `game::replay` to find objects whose old-format ability numbering
+/// differs, so the selection and that check cannot drift apart.
+pub(crate) fn is_intrinsic_equip_grant(definition: &AbilityDefinition) -> bool {
+    matches!(
+        definition.effect.as_ref(),
+        Effect::Attach {
+            attachment: TargetFilter::SelfRef,
+            ..
+        }
+    )
 }
 
 /// CR 111.3 + CR 702.5a: Extract the unconditional intrinsic `Enchant`
@@ -1937,8 +1968,7 @@ fn apply_create_token_batch(
         };
     };
 
-    if let Some(mut copy) = copy {
-        copy.blocking_attacker = spec.blocking_attacker_ref().or(copy.blocking_attacker);
+    if let Some(copy) = copy {
         // CR 608.2c + CR 614.6: a single-batch copy event delivered under its
         // CopyToken owner (the frame a replacement-choice answer left parked)
         // gets the compound event's custody: the owner is detached for the
@@ -1994,8 +2024,12 @@ fn apply_create_token_batch(
 
     for index in 0..final_count {
         let ch = &spec.characteristics;
-        let token_image_ref =
-            crate::game::token_presets::find_exact_token_ref(state, spec.source_id, ch);
+        let token_image_ref = crate::game::token_presets::find_exact_token_ref(
+            state,
+            spec.source_id,
+            spec.copied_face.as_ref(),
+            ch,
+        );
         let obj_id = zones::create_object(
             state,
             CardId(0),
@@ -2011,7 +2045,7 @@ fn apply_create_token_batch(
         let entry_timestamp = state.next_timestamp();
 
         // CR 614.1: the post-replacement tapped state, resolved once so the
-        // shared body installs the same value a CR 733 replay will.
+        // shared body installs the same value a CR 734 replay will.
         let resulting_tapped = enter_tapped.resolve(spec.tapped);
         let turn_number = state.turn_number;
         let created_reference = state.objects.get_mut(&obj_id).map(|obj| {
@@ -2027,7 +2061,7 @@ fn apply_create_token_batch(
         });
 
         // CR 303.4i: settle whether this entrant is created at all, BEFORE the
-        // CR 733 birth is journaled (the journal is append-only — a birth
+        // CR 734 birth is journaled (the journal is append-only — a birth
         // recorded here could not be retracted) and before anything the game can
         // observe is emitted. Same decide/act split as the copy seam in
         // `token_copy.rs` and the liminal seam in
@@ -2048,7 +2082,7 @@ fn apply_create_token_batch(
             continue;
         }
 
-        // CR 733: journal the settled creation, after the body borrow ends.
+        // CR 734: journal the settled creation, after the body borrow ends.
         // Counters, the attacking entry, and any later status change journal
         // through their OWN families, so this command covers the birth only.
         if let Some(object) = created_reference {
@@ -2114,10 +2148,27 @@ fn apply_create_token_batch(
                 }
             };
 
-        // CR 509.1h + CR 506.3e: Token enters blocking — not declared as a
-        // blocker. The attacker resolved once at propose time; every created
-        // token blocks it (the Mirror Match shared path).
-        place_token_blocking(state, obj_id, spec.blocking_attacker_ref(), events);
+        // CR 509.4 + CR 506.3e: a token whose blocking attacker is its
+        // controller's choice settles at entry (sole legal attacker forced,
+        // several prompt); a pinned token enters blocking its named attacker
+        // (or no attacker). CR 508.4: when the same entrant also owes an
+        // attack-destination choice, the attack prompt is asked first and the
+        // blocking choice is carried by the settled continuation, so the
+        // blocking prompt never overwrites the attack prompt.
+        let blocking_now =
+            !attack_choice && spec.blocking_choice == TokenBlockingChoice::ControllerChooses;
+        let blocking_choice =
+            blocking_now && choose_token_entry_blocking(state, obj_id, spec.controller, events);
+        // CR 508.4 + CR 509.4: if an entrant ever owes both choices, the
+        // attack destination is settled first and the blocking attacker after
+        // it. A token an appender adds to a Mirror Match event can owe both
+        // choices when its creating effect also names a defender to attack, so
+        // the order is fixed here rather than left to the loop.
+        let deferred_blocking =
+            attack_choice && spec.blocking_choice == TokenBlockingChoice::ControllerChooses;
+        if spec.blocking_choice == TokenBlockingChoice::Pinned {
+            place_token_blocking(state, obj_id, spec.blocking_attacker_ref(), events);
+        }
 
         // CR 122.6a: Place counters on the token as it enters the battlefield.
         let mut counters = spec
@@ -2125,6 +2176,7 @@ fn apply_create_token_batch(
             .iter()
             .filter(|(_, count)| *count > 0);
         if attack_choice
+            || blocking_choice
             || counters.by_ref().any(|(counter_type, count)| {
                 !super::counters::add_counter_with_replacement(
                     state,
@@ -2145,6 +2197,7 @@ fn apply_create_token_batch(
                     counter_type: counter_type.clone(),
                     count: *count,
                     cause: CounterCause::ReplacementOrPrevention,
+                    ability_tag: None,
                 })
                 .collect();
             let remaining_count = final_count.saturating_sub(index + 1);
@@ -2152,22 +2205,27 @@ fn apply_create_token_batch(
             resume_spec.attack_request = spec
                 .attack_request
                 .after_entrants(created_ids.len() - prefix_len + 1);
-            let post_actions = vec![
-                PendingCounterPostAction::FinalizeTokenEntry {
+            let mut post_actions = Vec::new();
+            if deferred_blocking {
+                post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
                     object_id: obj_id,
-                    name: spec.characteristics.display_name.clone(),
-                    attach_to: spec.attach_to.bound(),
-                    sacrifice_at: spec.sacrifice_at.clone(),
-                    source_id: spec.source_id,
                     controller: spec.controller,
-                },
-                PendingCounterPostAction::ContinueTokenCreation {
-                    owner,
-                    spec: resume_spec,
-                    enter_tapped,
-                    remaining_count,
-                },
-            ];
+                });
+            }
+            post_actions.push(PendingCounterPostAction::FinalizeTokenEntry {
+                object_id: obj_id,
+                name: spec.characteristics.display_name.clone(),
+                attach_to: spec.attach_to.bound(),
+                sacrifice_at: spec.sacrifice_at.clone(),
+                source_id: spec.source_id,
+                controller: spec.controller,
+            });
+            post_actions.push(PendingCounterPostAction::ContinueTokenCreation {
+                owner,
+                spec: resume_spec,
+                enter_tapped,
+                remaining_count,
+            });
             let completion = match pause_completion_event {
                 PendingEffectResolutionEvent::Emit => PendingEffectResolved::with_post_actions(
                     EffectKind::Token,
@@ -2519,7 +2577,7 @@ pub(crate) fn ensure_changeling_cda(object: &mut GameObject) {
 /// CR 111.1 + CR 113.3d: Installs an ordinary token's body onto `object`.
 ///
 /// Single authority for the ordinary-token body, shared by the resolve path and
-/// the CR 733 replay applier so the two cannot drift. Operates on a `&mut
+/// the CR 734 replay applier so the two cannot drift. Operates on a `&mut
 /// GameObject` rather than on `GameState`, so it serves both orderings: the
 /// resolve path inserts first and mutates in place, while replay builds a
 /// detached object and inserts it afterwards.
@@ -2607,21 +2665,22 @@ pub(crate) fn materialize_token_spec_body(
     // layers-reset (`base_*` → `*`) at the start of each layers pass
     // doesn't wipe them before layer 7 reads dynamic P/T grants.
     if !spec.static_abilities.is_empty() {
-        let static_abilities: Vec<_> = spec
+        let mut static_abilities: Vec<_> = spec
             .static_abilities
             .iter()
             .cloned()
             .map(normalized_token_static_definition)
             .collect();
+        // CR 111.3 + CR 113.2c + CR 702.6a: Only intrinsic Equip activated
+        // abilities (unconditional SelfRef `GrantAbility(Attach SelfRef → …)`)
+        // are moved out of the statics onto the token object, before the
+        // statics are installed, so layer 6 does not grant them a second
+        // time. Other grants stay in the static/layer path only.
+        let equip_abilities = take_intrinsic_equip_abilities(&mut static_abilities);
         Arc::make_mut(&mut object.base_static_definitions).extend(static_abilities.iter().cloned());
         for static_def in static_abilities {
             object.static_definitions.push(static_def);
         }
-        // CR 702.6a + CR 111.4: Only intrinsic Equip activated abilities
-        // (unconditional SelfRef `GrantAbility(Attach SelfRef → …)`)
-        // are copied onto the token object. Other grants stay in the
-        // static/layer path only.
-        let equip_abilities = intrinsic_equip_abilities_from_token_statics(&spec.static_abilities);
         if !equip_abilities.is_empty() {
             Arc::make_mut(&mut object.abilities).extend(equip_abilities.iter().cloned());
             Arc::make_mut(&mut object.base_abilities).extend(equip_abilities);
@@ -2651,7 +2710,7 @@ pub(crate) fn materialize_token_spec_body(
 ///
 /// Single authority for the copy-token body, shared by BOTH production copy
 /// seams (the liminal build in `token_copy::apply_copy_token_*` and the direct
-/// `create_object` path) and by the CR 733 replay applier, so no two of them can
+/// `create_object` path) and by the CR 734 replay applier, so no two of them can
 /// drift. Like `materialize_token_spec_body` it operates on a `&mut GameObject`
 /// rather than on `GameState`, which is what lets one implementation serve the
 /// liminal build-then-insert ordering and the direct insert-then-build ordering.
@@ -2709,7 +2768,7 @@ pub(crate) fn materialize_token_copy_body(
     // (CR 707.9a/b/d). The non-liminal seam folds its deferred stamps onto the
     // stored face itself, right after this call.
     if let Some(faces) = &copy.double_faced {
-        // CR 707.8a + CR 722.2b + CR 709.5b: the copied values' prepare spell or Room half is
+        // CR 707.8a + CR 723.2b + CR 709.5b: the copied values' prepare spell or Room half is
         // kept beside the other face, which takes `back_face`.
         object.double_faced_token_alternative =
             crate::game::printed_cards::stored_alternative_of_values(&values);
@@ -2722,19 +2781,22 @@ pub(crate) fn materialize_token_copy_body(
                 ResolvedCopyBodyModifications::NoExceptions
                 | ResolvedCopyBodyModifications::DeferredToUnjournaledSeam { .. } => (&[], &[]),
             };
-        object.back_face = Some(super::token_copy::fold_copy_exceptions_into_face(
+        let (hidden, perpetual_base) = super::token_copy::fold_copy_exceptions_into_face(
             &faces.hidden,
+            faces.hidden_perpetual_base_pt,
             &copy.additional_modifications,
             &copy.extra_keywords,
             stamped,
             all_creature_types,
-        ));
+        );
+        object.back_face = Some(hidden);
+        object.set_stored_perpetual_base(perpetual_base);
         match faces.up {
-            // CR 712.8d: the front face is up.
+            // CR 712.6c: the front face is up.
             CopiedFaceUp::Front => {}
-            // CR 712.8e: a transformed permanent's back face is up.
+            // CR 712.6d: a transformed permanent's back face is up.
             CopiedFaceUp::TransformedBack => object.transformed = true,
-            // CR 712.8f: a modal double-faced permanent's back face is up. CR 707.8a:
+            // CR 712.6e: a modal double-faced permanent's back face is up. CR 707.8a:
             // also when the copied values are a Room's; `room::live_face_door` then
             // reads the halves from the slot above, not from this orientation.
             CopiedFaceUp::ModalBack => object.modal_back_face = true,
@@ -2760,18 +2822,31 @@ pub(crate) fn materialize_token_copy_body(
 /// `token_copy::fold_copy_exceptions_into_face` to a double-faced copy's stored
 /// face (CR 707.8a), so the grant has one authority.
 pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Keyword]) {
-    for kw in keywords {
-        let already_live = object.keywords.contains(kw); // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
-        if !already_live {
-            object.keywords.push(kw.clone());
-        }
-        if !object.base_keywords.contains(kw) {
-            object.base_keywords.push(kw.clone());
+    for keyword in keywords {
+        add_copy_exception_keyword(object, keyword);
+    }
+}
+
+/// CR 707.9a: one keyword a copy exception adds, live and base, with what
+/// printing that keyword would bring: Changeling's characteristic-defining ability
+/// (CR 702.73a + CR 604.3a; Dominion Infiltration) and equip's activated ability
+/// (CR 702.6a). The single authority for stamping such a keyword onto a copy
+/// object. A keyword the copied values already had keeps the ability they had.
+pub(crate) fn add_copy_exception_keyword(object: &mut GameObject, keyword: &Keyword) {
+    // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
+    if !object.keywords.contains(keyword) {
+        object.keywords.push(keyword.clone());
+    }
+    if !object.base_keywords.contains(keyword) {
+        object.base_keywords.push(keyword.clone());
+        for abilities in [&mut object.abilities, &mut object.base_abilities] {
+            crate::database::synthesis::install_copy_exception_equip_ability(
+                keyword,
+                &object.mana_cost,
+                abilities,
+            );
         }
     }
-    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
-    // characteristic-defining ability (Dominion Infiltration's "a copy of that
-    // creature, except it has changeling").
     ensure_changeling_cda(object);
 }
 
@@ -3122,7 +3197,7 @@ pub(crate) fn continue_liminal_copy_token_batch_after_counter_pause(
 /// immediately above the CR 303.4f/g consult, and nothing more. In particular it
 /// does NOT roll back `state.next_object_id`: the id was drawn by
 /// `reserve_liminal_token_object` and is recorded as a high-water mark on every
-/// sibling token's CR 733 birth command (`resulting_next_object_id`), so
+/// sibling token's CR 734 birth command (`resulting_next_object_id`), so
 /// rewinding the allocator would make a later replay reuse a burnt id.
 pub(crate) fn uncreate_unentered_aura_token(
     state: &mut GameState,
@@ -3136,7 +3211,7 @@ pub(crate) fn uncreate_unentered_aura_token(
     // This is the un-entry of a token that CR 303.4g or CR 303.4i says was never
     // created, not a CR 400.7 zone change: there is no from-zone, no destination
     // zone, and nothing may observe it — the whole point is that no `ZoneChanged`,
-    // `TokenCreated`, or CR 733 birth record is produced for an entry the rules
+    // `TokenCreated`, or CR 734 birth record is produced for an entry the rules
     // deny. Routing it through `zone_pipeline` would manufacture exactly the
     // observable event this arm exists to suppress.
     // allow-raw-zone: undoes a CR 303.4g/CR 303.4i-denied token entry; not a CR 400.7 zone change, so no ZoneChanged may be emitted.
@@ -3276,7 +3351,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     // latch were made before it entered and rode the event; install them on
     // the projection before the birth command is built (mirrors the ZoneChange
     // delivery fold in `zone_pipeline.rs`).
-    // CR 733: capture the same answers for the birth command BEFORE the fold
+    // CR 734: capture the same answers for the birth command BEFORE the fold
     // moves `enter_with_choices`. Read from the event slot rather than back
     // off the projection, so the record does not depend on projection history.
     let recorded_entry_choices: Vec<ChosenAttribute> =
@@ -3286,7 +3361,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     }
     let owner = entry.object.projected().owner;
 
-    // CR 733: the settled copy-token birth journals at the single liminal insert
+    // CR 734: the settled copy-token birth journals at the single liminal insert
     // seam. `copy_resume` is `Some` for every production liminal entry of kind
     // Token (`token_copy.rs` is the only production constructor), so this covers
     // the whole liminal copy path. Counters, the attacking entry, and later
@@ -3431,7 +3506,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     // The entry is denied — there is no arm that lets the entrant stay on the
     // battlefield unattached for the CR 704.5m state-based action to sweep,
     // because the rule says this entry never happens. Rewound before anything
-    // observes it: no CR 733 birth record (`birth_command` is still unrecorded
+    // observes it: no CR 734 birth record (`birth_command` is still unrecorded
     // here), no `TokenCreated`, no battlefield `ZoneChanged`, and no
     // `last_created_token_ids` row.
     if matches!(
@@ -3506,9 +3581,31 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                             // CR 614.16: entering-with-counters placements are
                             // replacement-driven entry modifications.
                             cause: CounterCause::ReplacementOrPrevention,
+                            ability_tag: None,
                         })
                         .collect();
-                    let mut post_actions = vec![finalization];
+                    // CR 509.4: an Aura-host pause happens before the
+                    // blocking choice is consulted. On an `Emit` commit the
+                    // resumed tail asks the controller's blocking choice
+                    // before finalization; on `Suppress` the parked entry's
+                    // EmitCommittedCopyTokenEntry tail settles it after the
+                    // realized body.
+                    let mut post_actions = Vec::new();
+                    if entry_events == TokenEntryEventEmission::Emit
+                        && match entry.copy_resume.as_ref() {
+                            Some(copy) => copy.blocking_choice,
+                            None => entry
+                                .spec_resume
+                                .as_ref()
+                                .map_or(TokenBlockingChoice::Pinned, |spec| spec.blocking_choice),
+                        } == TokenBlockingChoice::ControllerChooses
+                    {
+                        post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                            object_id: entry_ref,
+                            controller: entry.controller,
+                        });
+                    }
+                    post_actions.push(finalization);
                     post_actions.extend(post_actions_after_finalize);
                     super::counters::stash_pending_counter_additions(
                 state,
@@ -3566,8 +3663,30 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     } else {
         false
     };
+    let blocking_choice = match entry.copy_resume.as_ref() {
+        Some(copy) => copy.blocking_choice,
+        None => entry
+            .spec_resume
+            .as_ref()
+            .map_or(TokenBlockingChoice::Pinned, |spec| spec.blocking_choice),
+    };
+    // CR 614.12a + CR 509.4: a `Suppress` liminal commit has not realized
+    // the copied body yet, so its blocking choice stays parked on the entry
+    // and is asked at the post-body preflush (finish_copy_target_choice_
+    // entry_after_counters / EmitCommittedCopyTokenEntry). An `Emit` commit
+    // can settle the choice now, except for an attack prompt that must be
+    // answered first (CR 508.4).
+    let blocking_now = entry_events == TokenEntryEventEmission::Emit
+        && !attack_paused
+        && blocking_choice == TokenBlockingChoice::ControllerChooses;
+    let blocking_paused =
+        blocking_now && choose_token_entry_blocking(state, entry_ref, entry.controller, events);
+    let deferred_blocking = entry_events == TokenEntryEventEmission::Emit
+        && attack_paused
+        && blocking_choice == TokenBlockingChoice::ControllerChooses;
     let mut counters = counters_to_apply.iter().filter(|(_, count)| *count > 0);
     if attack_paused
+        || blocking_paused
         || counters.by_ref().any(|(counter_type, count)| match mode {
             TokenEntryMode::Standard => !super::counters::add_counter_with_replacement(
                 state,
@@ -3599,9 +3718,17 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                 counter_type: counter_type.clone(),
                 count: *count,
                 cause: CounterCause::ReplacementOrPrevention,
+                ability_tag: None,
             })
             .collect();
-        let mut post_actions = vec![finalization];
+        let mut post_actions = Vec::new();
+        if deferred_blocking {
+            post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                object_id: entry_ref,
+                controller: entry.controller,
+            });
+        }
+        post_actions.push(finalization);
         post_actions.extend(post_actions_after_finalize);
         super::counters::stash_pending_counter_additions(
             state,
@@ -3645,6 +3772,13 @@ fn liminal_token_entry_finalization_action(
         enters_attacking: entry.enters_attacking,
         attack_destination: entry.attack_destination.clone(),
         blocking_attacker: entry.blocking_attacker,
+        blocking_choice: match entry.copy_resume.as_ref() {
+            Some(copy) => copy.blocking_choice,
+            None => entry
+                .spec_resume
+                .as_ref()
+                .map_or(TokenBlockingChoice::Pinned, |spec| spec.blocking_choice),
+        },
         attach_to: entry.attach_to,
         sacrifice_at: entry.sacrifice_at.clone(),
         created_ids: entry.created_ids.clone(),
@@ -3686,6 +3820,144 @@ pub(super) fn choose_token_entry_attack(state: &mut GameState, object_id: Object
     crate::game::combat::choose_entry_attack_target_or_enter(state, object_id, controller).is_some()
 }
 
+/// CR 509.4 + CR 506.3e: a token whose blocking attacker is its controller's
+/// choice settles at entry: no legal attacker enters unblocking, one is
+/// forced, several pause for the controller's board pick.
+pub(super) fn choose_token_entry_blocking(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    crate::game::combat::choose_entry_blocking_attacker_or_enter(
+        state, object_id, controller, events,
+    )
+    .is_some()
+}
+
+/// CR 509.4: whether this token already has a block edge (the valid answer
+/// handler or a forced sole attacker has run). Used to avoid asking twice or
+/// placing a duplicate edge when a deferred settle action resumes.
+pub(crate) fn token_is_already_blocking(state: &GameState, object_id: ObjectId) -> bool {
+    state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .blocker_to_attacker
+            .get(&object_id)
+            .is_some_and(|attackers| !attackers.is_empty())
+    })
+}
+
+/// CR 509.4 + CR 508.4: settle a deferred blocking choice after an attack
+/// prompt has been answered (or after a copy exceptions pause). Returns true
+/// when the blocking prompt is now open and the caller must re-park itself.
+pub(crate) fn settle_deferred_entry_blocking(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    if token_is_already_blocking(state, object_id) {
+        return false;
+    }
+    choose_token_entry_blocking(state, object_id, controller, events)
+}
+
+/// CR 614.12a + CR 509.4: settle a parked `PendingTokenBattlefieldEntry`'s
+/// controller choice at the explicit pausable preflush point after the copy
+/// body and mandatory entry choices have been realized. Returns true when the
+/// prompt was raised; once the answer placed the block (or zero/one live
+/// attackers settled) the parked choice is consumed so the synchronous flush
+/// never sees an unresolved choice.
+pub(crate) fn settle_pending_token_entry_blocking(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    let Some(choice) = state
+        .pending_token_battlefield_entry
+        .as_ref()
+        .filter(|pending| pending.object_id == object_id)
+        .map(|pending| pending.blocking_choice)
+    else {
+        return false;
+    };
+    if choice != TokenBlockingChoice::ControllerChooses {
+        return false;
+    }
+    if !token_is_already_blocking(state, object_id) {
+        if let Some(controller) = state
+            .objects
+            .get(&object_id)
+            .filter(|object| object.zone == Zone::Battlefield)
+            .map(|object| object.controller)
+        {
+            if choose_token_entry_blocking(state, object_id, controller, events) {
+                return true;
+            }
+        }
+    }
+    if let Some(pending) = state
+        .pending_token_battlefield_entry
+        .as_mut()
+        .filter(|pending| pending.object_id == object_id)
+    {
+        pending.blocking_choice = TokenBlockingChoice::Pinned;
+        pending.blocking_attacker = None;
+    }
+    false
+}
+
+/// CR 800.4a + CR 800.4b + CR 608.2c: when an unrecorded entrant ceased with
+/// its owner during an open blocking prompt, retire the parked continuation
+/// and every queued action for that object id instead of resuming it against
+/// a missing object. The remaining batch work for a departed creator is
+/// skipped by the CR 800.4b checks at the producer seams.
+pub(crate) fn retire_vanished_token_entry_continuation(state: &mut GameState, object_id: ObjectId) {
+    if state
+        .pending_token_battlefield_entry
+        .as_ref()
+        .is_some_and(|pending| pending.object_id == object_id)
+    {
+        state.pending_token_battlefield_entry = None;
+    }
+    // CR 608.2c + 800.4a: a withheld entrant must not remain in the anaphora
+    // ledger or the in-flight copy buffer that is assigned back onto it.
+    state.last_created_token_ids.retain(|id| *id != object_id);
+    if let Some(pending) = state.active_copy_token_mut() {
+        pending.created_ids.retain(|id| *id != object_id);
+    }
+    let Some(queue) = state.active_counter_additions_mut() else {
+        return;
+    };
+    queue.remaining.retain(|addition| {
+        !matches!(
+            addition,
+            PendingCounterAddition::Object { object_id: id, .. } if *id == object_id
+        )
+    });
+    if let Some(completion) = queue.completion.as_mut() {
+        completion.post_actions.retain(|action| {
+            !matches!(
+                action,
+                PendingCounterPostAction::FinalizeTokenEntry { object_id: id, .. }
+                    | PendingCounterPostAction::FinalizeCopyTokenEntry { object_id: id, .. }
+                    | PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        object_id: id,
+                        ..
+                    }
+                    | PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                        object_id: id,
+                        ..
+                    }
+                    | PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id: id }
+                    | PendingCounterPostAction::SettleEntryBlocking { object_id: id, .. }
+                    | PendingCounterPostAction::InjectPredefinedTokenAbilities { object_id: id }
+                    if *id == object_id
+            )
+        });
+    }
+}
+
 fn resolved_token_is_creature(state: &mut GameState, object_id: ObjectId) -> bool {
     crate::game::layers::mark_layers_entered(state, object_id);
     crate::game::layers::flush_layers(state);
@@ -3708,6 +3980,7 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
         enters_attacking,
         attack_destination,
         blocking_attacker,
+        blocking_choice,
         attach_to,
         sacrifice_at,
         created_ids,
@@ -3733,24 +4006,26 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
     // the `Suppress` route) — recording it here too double-counts.
     crate::game::restrictions::record_token_created(state, object_id);
 
-    if enters_attacking {
-        let enter_attacking = match ability_injection {
-            LiminalTokenAbilityInjection::ResolvedToken => enter_resolved_token_attacking,
-            LiminalTokenAbilityInjection::PredefinedToken => {
-                crate::game::combat::enter_attacking_at_destination
-            }
-        };
-        enter_attacking(state, object_id, source_id, controller, &attack_destination);
-    }
-    if let Some(host) = attach_to {
-        match host {
-            AttachTarget::Object(id) => {
-                super::attach::attach_to_with_events(state, object_id, id, events);
-            }
-            AttachTarget::Player(pid) => {
-                super::attach::attach_to_player_with_events(state, object_id, pid, events);
-            }
-        };
+    if state.objects.contains_key(&object_id) {
+        if enters_attacking {
+            let enter_attacking = match ability_injection {
+                LiminalTokenAbilityInjection::ResolvedToken => enter_resolved_token_attacking,
+                LiminalTokenAbilityInjection::PredefinedToken => {
+                    crate::game::combat::enter_attacking_at_destination
+                }
+            };
+            enter_attacking(state, object_id, source_id, controller, &attack_destination);
+        }
+        if let Some(host) = attach_to {
+            match host {
+                AttachTarget::Object(id) => {
+                    super::attach::attach_to_with_events(state, object_id, id, events);
+                }
+                AttachTarget::Player(pid) => {
+                    super::attach::attach_to_player_with_events(state, object_id, pid, events);
+                }
+            };
+        }
     }
 
     // CR 400.7 + CR 608.2i + CR 614.12a: the entry RECORD and the entry EVENTS are one indivisible
@@ -3762,7 +4037,9 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
     // state at the moment of the move" from a pre-copy 0/0 Shapeshifter.
     match entry_events {
         TokenEntryEventEmission::Emit => {
-            place_token_blocking(state, object_id, blocking_attacker, events);
+            if blocking_choice == TokenBlockingChoice::Pinned {
+                place_token_blocking(state, object_id, blocking_attacker, events);
+            }
             push_committed_token_entry_events(state, object_id, name, source_id, events);
         }
         TokenEntryEventEmission::Suppress => {
@@ -3793,10 +4070,16 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
                 name,
                 source_id,
                 blocking_attacker,
+                blocking_choice,
             }));
         }
     }
-    if matches!(sacrifice_at, Some(Duration::UntilEndOfCombat)) {
+    // CR 800.4a + CR 111.7: a token that ceased before its entry finalized
+    // (e.g. its owner left while a prompt was open) must not acquire a new
+    // delayed-sacrifice obligation.
+    if state.objects.contains_key(&object_id)
+        && matches!(sacrifice_at, Some(Duration::UntilEndOfCombat))
+    {
         let sacrifice_token = DelayedTrigger {
             condition: DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
@@ -4104,7 +4387,20 @@ pub(crate) fn flush_pending_token_battlefield_entry(
     else {
         return false;
     };
-    place_token_blocking(state, pending.object_id, pending.blocking_attacker, events);
+    match pending.blocking_choice {
+        TokenBlockingChoice::Pinned => {
+            place_token_blocking(state, pending.object_id, pending.blocking_attacker, events);
+        }
+        // CR 509.4: a synchronous flush cannot ask. An unresolved controller
+        // choice must have been settled at a pausable step; fail loudly in
+        // debug and enter without a block in release (CR 609.3).
+        TokenBlockingChoice::ControllerChooses => {
+            debug_assert!(
+                false,
+                "CR 509.4: unresolved blocking-attacker choice reached the synchronous token flush"
+            );
+        }
+    }
     push_committed_token_entry_events(
         state,
         pending.object_id,
@@ -4719,6 +5015,8 @@ pub(crate) fn copy_probe_spec_for(
         attach_to: TokenHostRequest::NotRequested,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
+        blocking_choice: Default::default(),
     }
 }
 
@@ -6366,7 +6664,12 @@ pub(crate) fn token_spec_copiable_values(state: &GameState, spec: &TokenSpec) ->
         ch.display_name.clone(),
         Zone::Battlefield,
     );
-    let image_ref = crate::game::token_presets::find_exact_token_ref(state, spec.source_id, ch);
+    let image_ref = crate::game::token_presets::find_exact_token_ref(
+        state,
+        spec.source_id,
+        spec.copied_face.as_ref(),
+        ch,
+    );
     materialize_token_spec_body(&mut object, spec, image_ref, state.turn_number, 0, false);
     inject_resolved_token_abilities_into(&mut object);
     crate::game::printed_cards::intrinsic_copiable_values(&object)
@@ -6971,6 +7274,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -6995,6 +7299,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -7227,6 +7532,7 @@ mod tests {
             &mut state,
             PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id,
                 name: "Record Probe".to_string(),
                 source_id,
@@ -7271,6 +7577,7 @@ mod tests {
             state.pending_token_battlefield_entry,
             Some(Box::new(PendingTokenBattlefieldEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id,
                 name: "Record Probe".to_string(),
                 source_id: ObjectId(1),
@@ -7479,6 +7786,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             object_id: ObjectId(7),
             name: "Record Probe".to_string(),
             source_id: ObjectId(1),
@@ -9044,6 +9352,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Gingerbrute".to_string(),
                 power: Some(1),
@@ -9065,6 +9374,7 @@ mod tests {
             source_id: ObjectId(3),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let mut object = GameObject::new(
             ObjectId(7),
@@ -9454,6 +9764,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Pest".to_string(),
                 power: Some(1),
@@ -9475,6 +9786,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9559,6 +9871,7 @@ mod tests {
             });
             let copy = CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(intrinsic_copiable_values(&state.objects[&voice])),
                 display: DisplayIdentity {
                     display_source: DisplaySource::Token,
@@ -9662,6 +9975,7 @@ mod tests {
         let creature_spec = |name: &str| TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: Some(1),
@@ -9683,6 +9997,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9747,6 +10062,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Treasure".to_string(),
                 power: None,
@@ -9768,6 +10084,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9822,6 +10139,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Royal".to_string(),
                 power: None,
@@ -9843,6 +10161,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9905,6 +10224,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 // The name the parser actually produces for "a Monster Role token".
                 display_name: "Monster Role".to_string(),
@@ -9927,6 +10247,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10109,6 +10430,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Monster Role".to_string(),
                 power: None,
@@ -10130,6 +10452,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10676,6 +10999,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Construct".to_string(),
                 power: Some(0),
@@ -10697,6 +11021,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -10794,6 +11119,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Stoneforged Blade".to_string(),
                 power: Some(0),
@@ -10815,6 +11141,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -10845,6 +11172,36 @@ mod tests {
                 .any(|a| matches!(*a.effect, Effect::Attach { .. })),
             "intrinsic equip must mirror onto base_abilities"
         );
+        // CR 113.2c + CR 613.1f: the equip is moved out of the static, not
+        // copied, so layer 6 does not grant it a second time. The emptied
+        // static is kept, inert.
+        let grants_ability = |statics: &[StaticDefinition]| {
+            statics.iter().any(|static_def| {
+                static_def
+                    .modifications
+                    .iter()
+                    .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))
+            })
+        };
+        assert_eq!(obj.base_static_definitions.len(), 1, "the static is kept");
+        assert!(
+            obj.base_static_definitions[0].modifications.is_empty(),
+            "the equip-only static is left with no modifications"
+        );
+        assert!(!grants_ability(obj.base_static_definitions.as_slice()));
+        assert!(!grants_ability(obj.static_definitions.as_slice()));
+
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        let obj = &state.objects[&id];
+        assert_eq!(
+            obj.abilities
+                .iter()
+                .filter(|a| matches!(*a.effect, Effect::Attach { .. }))
+                .count(),
+            1,
+            "CR 113.2c: the token's one printed equip is one instance after layers"
+        );
     }
 
     /// Builds a `CreateToken` event for a one-off Curse Aura token named for
@@ -10856,6 +11213,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Probe Curse".to_string(),
                 power: Some(0),
@@ -10877,6 +11235,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: host,
+            copied_face: None,
         };
         ProposedEvent::CreateToken {
             redirected_to: None,
@@ -11012,6 +11371,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Conditional Blade".to_string(),
                 power: Some(0),
@@ -11033,6 +11393,7 @@ mod tests {
             source_id: ObjectId(101),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11093,6 +11454,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Meteorite".to_string(),
                 power: Some(0),
@@ -11114,6 +11476,7 @@ mod tests {
             source_id: ObjectId(102),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11153,6 +11516,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Hero".to_string(),
                 power: Some(1),
@@ -11174,6 +11538,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11469,7 +11834,7 @@ mod tests {
                     entry.command,
                     Some(crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_))
                 )),
-            "CR 733: no birth is journaled for a token that isn't created"
+            "CR 734: no birth is journaled for a token that isn't created"
         );
         // CR 111.1: the anaphora slot names the tokens THIS effect created, so
         // it is republished as this batch's list (empty here) rather than left
@@ -11648,6 +12013,7 @@ mod tests {
                 created_ids: Vec::new(),
                 copy_resume: Some(Box::new(CopyTokenSpec {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     values: Box::new(values.clone()),
                     display: DisplayIdentity {
                         display_source: DisplaySource::Token,

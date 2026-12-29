@@ -728,17 +728,17 @@ pub(crate) fn phase_transition_requires_settlement(state: &GameState) -> bool {
         || !super::triggers::resolution_completion_can_settle(state)
 }
 
-/// CR 724.1d: End the current turn by skipping straight to the cleanup step.
+/// CR 725.1d: End the current turn by skipping straight to the cleanup step.
 /// Discards any extra phases/steps scheduled for this turn (they are skipped)
-/// and enters a fresh cleanup step — per CR 724.1d, even if the turn is ended
+/// and enters a fresh cleanup step — per CR 725.1d, even if the turn is ended
 /// during the cleanup step, a new cleanup step begins. Drives `Effect::EndTheTurn`
 /// (Time Stop, Sundial of the Infinite, Obeka, Glorious End, Discontinuity).
 pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    // CR 724.1d: "skip any phases or steps between this phase or step and the
+    // CR 725.1d: "skip any phases or steps between this phase or step and the
     // cleanup step" — drop scheduled extra phases for this (now-ending) turn,
     // together with its inserted-unit records.
     discard_scheduled_units(state);
-    // CR 724.1d + CR 511.3: if the turn ends during combat, all creatures are
+    // CR 725.1d + CR 511.3: if the turn ends during combat, all creatures are
     // removed from combat and the combat phase is over. Clear any active
     // additional-combat attacker restriction (Last Night Together / Bumi) --
     // the normal cleanup path via Phase::EndCombat or
@@ -746,7 +746,7 @@ pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // restriction here even when the turn ends outside combat.
     state.current_combat_attacker_restriction = None;
     state.current_combat_attacker_restriction_source = None;
-    // CR 724.1d + CR 511.2/511.3: if the turn ends during a combat phase, the
+    // CR 725.1d + CR 511.2/511.3: if the turn ends during a combat phase, the
     // combat phase is over even though it is skipped, not completed -- run the
     // same end-of-combat teardown the normal EndCombat transition uses, so
     // "until end of combat" effects, replacements, and game restrictions
@@ -761,7 +761,7 @@ pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
     enter_phase(state, Phase::Cleanup, events, None);
 }
 
-/// CR 506.4 + CR 511.3 + CR 724.1d + CR 724.2d: remove every object from combat,
+/// CR 506.4 + CR 511.3 + CR 725.1d + CR 725.2d: remove every object from combat,
 /// invalidating layers (CR 611.3a) only for a combat that differs from the
 /// untouched default BeginCombat installs.
 pub(crate) fn remove_all_from_combat(state: &mut GameState) {
@@ -844,20 +844,20 @@ fn expire_live_replacement_definitions(
     );
 }
 
-/// CR 724.2d: End the current combat phase by removing everything from combat,
+/// CR 725.2d: End the current combat phase by removing everything from combat,
 /// expiring "until end of combat" effects, and skipping straight to the
 /// postcombat main phase. Mirrors the end-of-combat teardown the `EndCombat`
 /// step performs (see the `Phase::EndCombat` arm of `advance_phase`), but skips
 /// the intervening end-of-combat step so its "at end of combat" triggers do not
-/// fire (CR 724.2e). Drives `Effect::EndCombatPhase` (Mandate of Peace).
+/// fire (CR 725.2e). Drives `Effect::EndCombatPhase` (Mandate of Peace).
 pub fn end_combat_phase_to_postcombat(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    // CR 724.2d / CR 511.3: Remove all creatures and planeswalkers from combat.
-    // CR 724.2d: Effects that last "until end of combat" expire through the
+    // CR 725.2d / CR 511.3: Remove all creatures and planeswalkers from combat.
+    // CR 725.2d: Effects that last "until end of combat" expire through the
     // same authority as the normal End Combat transition.
     complete_end_combat_teardown(state);
 
-    // CR 724.2d: Skip straight to the postcombat main phase, skipping any
-    // intervening steps (including the end-of-combat step — CR 724.2e). Any
+    // CR 725.2d: Skip straight to the postcombat main phase, skipping any
+    // intervening steps (including the end-of-combat step — CR 725.2e). Any
     // extra combat phases scheduled for this turn are also skipped, so drop
     // any inserted-unit records along with them.
     discard_scheduled_units(state);
@@ -907,7 +907,7 @@ pub(super) fn advance_after_empty_attackers(
     if !state.stack.is_empty() {
         priority::reset_priority(state);
         return WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         };
     }
     mark_empty_attackers_end_combat(state, events);
@@ -956,7 +956,7 @@ fn enter_phase(
     // time a drain is executing. A `Some` observed HERE is therefore necessarily a
     // record whose answer can never arrive, never a live batch — which is why this
     // clear cannot destroy work in progress. The two doors that can strand one
-    // both pass through here: CR 724.1d `end_turn_to_cleanup` and CR 724.2d
+    // both pass through here: CR 725.1d `end_turn_to_cleanup` and CR 725.2d
     // `end_combat_phase_to_postcombat`. Without this, the stale record is drained
     // by `resolve_combat_damage`'s guard on a LATER turn's combat-damage step,
     // re-emitting that batch's events and then writing `regular_damage_done` on
@@ -965,17 +965,17 @@ fn enter_phase(
     //
     // What authorises DISCARDING the batch's still-waiting CR 603.3b triggers
     // (neither CR 500.4 nor CR 510.2 addresses them):
-    //   * CR 724.1d `end_turn_to_cleanup` and CR 724.2d
-    //     `end_combat_phase_to_postcombat`: CR 724.1a and CR 724.2a each state
+    //   * CR 725.1d `end_turn_to_cleanup` and CR 725.2d
+    //     `end_combat_phase_to_postcombat`: CR 725.1a and CR 725.2a each state
     //     that abilities which triggered before the process began but have not
     //     yet been put onto the stack CEASE TO EXIST. `effects/end_the_turn.rs`
     //     and `effects/end_combat_phase.rs` already call
     //     `end_phase::clear_preexisting_unstacked_triggers` for exactly that, so
     //     abandoning the record on these two doors is CONSISTENT with the
-    //     engine's existing CR 724.1a implementation rather than in tension with
+    //     engine's existing CR 725.1a implementation rather than in tension with
     //     it.
     state.pending_combat_lifelink = None;
-    // CR 510.2 + CR 724.1a: abandoning the batch abandons its Phase C remnant
+    // CR 510.2 + CR 725.1a: abandoning the batch abandons its Phase C remnant
     // too — drop a combat-flagged post-loss stash with it (a non-combat stash
     // belongs to an unrelated resolution and survives). Unreachable with a
     // live prompt (prompts block phase movement), but stranding the stash
@@ -987,7 +987,7 @@ fn enter_phase(
     {
         state.pending_damage_post_loss = None;
     }
-    // CR 120.3d + CR 724.1a: same abandonment mirror for a combat-flagged
+    // CR 120.3d + CR 725.1a: same abandonment mirror for a combat-flagged
     // counter stash (a non-combat stash belongs to an unrelated resolution
     // and survives).
     if state
@@ -1733,15 +1733,15 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
         player.cards_drawn_this_step = 0;
     }
 
-    // CR 723.2 + CR 511.3 + CR 506.7d (by analogy): phase-scoped ("next combat
+    // CR 724.2 + CR 511.3 + CR 506.8d (by analogy): phase-scoped ("next combat
     // phase") player control (Secret of Bloodbending). RELEASE runs BEFORE
     // ACTIVATE so a back-to-back extra combat phase (CR 500.8) releases the FIRST
     // phase's control before we correctly decline to rebind it — "next combat
-    // phase" is the FIRST only (CR 506.7d applies to spell-casting timing; cited
+    // phase" is the FIRST only (CR 506.8d applies to spell-casting timing; cited
     // here by analogy for the control window). The bound combat phase is over on
     // entry to any phase that is NOT a later step of it: a fresh BeginCombat (new
     // combat phase) or any non-combat phase (CR 511.3 → PostCombatMain, or
-    // CR 724.1d → Cleanup on an ended turn).
+    // CR 725.1d → Cleanup on an ended turn).
     if next == Phase::BeginCombat || !next.is_combat() {
         let active_key =
             super::topology::normalize_shared_turn_recipient(state, state.active_player);
@@ -1753,8 +1753,8 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
             turn_control::release_control_at(state, idx);
         }
     }
-    // CR 723.2 + CR 507: ACTIVATE — the affected player's next combat phase
-    // begins. CR 723.1b + Scryfall ruling 2025-10-02: the phase window carries to
+    // CR 724.2 + CR 507: ACTIVATE — the affected player's next combat phase
+    // begins. CR 724.1b + Scryfall ruling 2025-10-02: the phase window carries to
     // the next combat phase the affected player actually takes (a skipped combat
     // never enters `finish_enter_phase(BeginCombat)`, so the entry persists).
     if next == Phase::BeginCombat {
@@ -1955,23 +1955,37 @@ pub(crate) fn select_next_turn_after_completion(
     }
 }
 
-/// CR 800.4i: Expires a departed player's last-turn attack record when the turn
-/// that player would have taken is skipped in seat order.
-fn expire_departed_last_turn_attack_records(
+/// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
+/// turn they would have taken would have begun. Their last-turn attack record
+/// and their transient continuous effects lasting until that turn, or until its
+/// end, expire then. Goad and detain marks, stored restrictions and
+/// replacements, delayed triggers and casting permissions are not covered.
+///
+/// CR 805.4: on shared team turns a departed member's turn is their team's, so
+/// these expire when that team's next turn begins: not as the walk leaves the
+/// team that just finished, and also when that team takes an extra turn.
+///
+/// `turn_order_from` is
+/// the seat turn order continues from (CR 500.7: after extra turns, the turn
+/// they were added after), not necessarily the player who took the last turn.
+fn expire_passed_departed_players_turn_durations(
     state: &mut GameState,
-    completed_player: PlayerId,
+    turn_order_from: PlayerId,
     next_active: PlayerId,
-    is_extra_turn: bool,
 ) {
-    if is_extra_turn || state.seat_order.is_empty() {
-        return;
-    }
-
+    let shared_team = |player| {
+        super::topology::side_takes_shared_turn(state, player)
+            .then(|| super::topology::team_id(state, player))
+    };
+    // The finishing team's members have had this turn, and the beginning
+    // team's wait for that turn to begin.
+    let waiting_teams = [shared_team(turn_order_from), shared_team(next_active)];
     let seat_order = &state.seat_order;
     let current_idx = seat_order
         .iter()
-        .position(|&player| player == completed_player)
+        .position(|&player| player == turn_order_from)
         .unwrap_or(0);
+    let mut expiring = Vec::new();
     for offset in 1..=seat_order.len() {
         let idx = super::players::turn_order_index(
             current_idx,
@@ -1980,13 +1994,39 @@ fn expire_departed_last_turn_attack_records(
             state.turn_direction,
         );
         let candidate = seat_order[idx];
-        if !super::players::is_alive(state, candidate) {
-            state.attacked_defenders_last_turn.remove(&candidate);
+        if !super::players::is_alive(state, candidate)
+            && !waiting_teams.contains(&Some(super::topology::team_id(state, candidate)))
+        {
+            expiring.push(candidate);
         }
         if candidate == next_active {
             break;
         }
     }
+    for departed in expiring {
+        expire_departed_player_turn_durations(state, departed);
+    }
+}
+
+/// CR 614.10a + CR 805.8: a skipped turn never begins, so this runs only once
+/// `next_active`'s turn has passed both skip checks.
+fn expire_beginning_team_departed_turn_durations(state: &mut GameState, next_active: PlayerId) {
+    // Departed members of the team whose turn is beginning. An individual side
+    // is `next_active` alone, who has left only when a queued extra turn of theirs comes up.
+    let mut expiring = super::topology::team_members_admitting(
+        state,
+        next_active,
+        super::topology::SeatAdmission::IncludingDeparted,
+    );
+    expiring.retain(|&player| !super::players::is_alive(state, player));
+    for departed in expiring {
+        expire_departed_player_turn_durations(state, departed);
+    }
+}
+
+fn expire_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
+    state.attacked_defenders_last_turn.remove(&departed);
+    super::layers::prune_departed_player_turn_durations(state, departed);
 }
 
 /// CR 101.4 + CR 103.1 + CR 500.1 + CR 500.7 + CR 805.4: Display-only turn
@@ -1998,11 +2038,13 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         return Vec::new();
     }
 
+    let current = super::topology::normalize_shared_turn_recipient(state, state.active_player);
+    if max_slots == 1 {
+        return vec![current];
+    }
+
     let mut scratch = state.clone();
-    let mut slots = vec![super::topology::normalize_shared_turn_recipient(
-        &scratch,
-        scratch.active_player,
-    )];
+    let mut slots = vec![current];
     let skip_budget: usize = scratch
         .turns_to_skip
         .iter()
@@ -2015,6 +2057,30 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         .saturating_add(16);
     let mut attempts = 0usize;
 
+    // CR 514.2 + CR 613.1b: the live turn ends before any later one begins, and
+    // "until end of turn" effects end with it, temporary control of a skip's
+    // source included. The preview runs no triggers or turn-based actions.
+    // CR 503.1 + CR 614.10a: an upkeep still ahead expires "until your next
+    // upkeep" effects, unless it is skipped.
+    if scratch.phase < Phase::Upkeep && !should_skip_step_now(&mut scratch, Phase::Upkeep) {
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
+    }
+    // CR 500.4 + CR 611.2a: an end step still ahead expires "until the next end
+    // step" effects. From the end step on, those still present last until a
+    // later one; one added to this turn (CR 500.9) is not seen here.
+    if scratch.phase < Phase::End {
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
+    }
+    super::layers::prune_end_of_turn_effects(&mut scratch);
+    // CR 500.7 + CR 611.2a: what is bound to a current extra turn ends with it.
+    if let Some(ended) = scratch.current_extra_turn.take() {
+        retire_granted_turn_transients(&mut scratch, ended);
+        retire_granted_turn_restrictions(&mut scratch, ended);
+    }
+    super::layers::flush_layers(&mut scratch);
+
     while slots.len() < max_slots && attempts < attempt_cap {
         attempts += 1;
 
@@ -2022,7 +2088,7 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         let completed_turn_key =
             super::topology::normalize_shared_turn_recipient(&scratch, completed_player);
         if scratch.turn_decision_controller.is_some() {
-            // CR 614.10a + CR 723.1: "next turn" control releases when that
+            // CR 614.10a + CR 724.1: "next turn" control releases when that
             // controlled turn is complete; any granted follow-up extra turn is
             // scheduled before the next turn is selected.
             if let Some(idx) = turn_control::active_scheduled_control_index(
@@ -2085,7 +2151,7 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
 
         slots.push(scratch.active_player);
 
-        // CR 723.1: activate a full-turn control only after a non-skipped turn
+        // CR 724.1: activate a full-turn control only after a non-skipped turn
         // actually begins. Newest matching scheduled control wins.
         let active_turn_key =
             super::topology::normalize_shared_turn_recipient(&scratch, scratch.active_player);
@@ -2096,6 +2162,20 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         );
         scratch.active_combat_phase_control = None;
         turn_control::recompute_active_player_control(&mut scratch);
+
+        // CR 611.2a + CR 503.1 + CR 514.2: durations that end at this projected
+        // turn's start, upkeep or cleanup end before the next turn is selected.
+        let active_player = scratch.active_player;
+        super::layers::prune_until_next_turn_effects(&mut scratch, active_player);
+        // The upkeep skip is judged on the settled board, and uses up a
+        // one-shot skip on the scratch state as live play does (CR 614.10a).
+        super::layers::flush_layers(&mut scratch);
+        if !should_skip_step_now(&mut scratch, Phase::Upkeep) {
+            super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
+        }
+        super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
+        super::layers::prune_end_of_turn_effects(&mut scratch);
+        super::layers::flush_layers(&mut scratch);
     }
 
     slots
@@ -2118,11 +2198,23 @@ pub fn start_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         state.resolving_stack_entry,
         state.resolution_stack,
     );
-    // CR 502.2 + CR 502.2a + CR 731.2: the next untap step checks the turn ending here. Record
+    // CR 502.2 + CR 502.2a + CR 732.2: the next untap step checks the turn ending here. Record
     // the most spells any one of its active players cast before a skipped turn (CR 500.11 +
     // CR 614.10) restarts the boundary below with another `active_player`.
     day_night::record_previous_turn(state);
+    let windows: Vec<(PlayerId, bool)> = state
+        .loop_keys_held
+        .keys()
+        .map(|&seat| (seat, state.records_loops_for(seat)))
+        .collect();
     begin_next_turn(state, events);
+    // CR 102.1 + CR 805.4a + CR 733.2a: a hold scoped to some players' turns opens or closes its
+    // window here with no message from its seat, so the window's evidence ends at the boundary.
+    for (seat, open) in windows {
+        if state.records_loops_for(seat) != open {
+            super::play_trace::key_edge(state, seat);
+        }
+    }
 }
 
 /// The turn boundary after [`start_next_turn`]'s check and day/night record. A skipped turn
@@ -2141,13 +2233,13 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let completed_turn_key =
         super::topology::normalize_shared_turn_recipient(state, completed_player);
     if state.turn_decision_controller.is_some() {
-        // CR 723.1: A full-turn (NextTurn) control ends at the boundary of the
+        // CR 724.1: A full-turn (NextTurn) control ends at the boundary of the
         // turn it governed — route every removal through the single release
-        // authority. CR 723.1b: a NextCombatPhase entry for this player is LEFT
+        // authority. CR 724.1b: a NextCombatPhase entry for this player is LEFT
         // IN PLACE (it binds to a combat phase, not a turn, and carries until the
         // player actually takes a combat phase). Match the active effect's
         // controller+timestamp identity so a future control for the same target
-        // remains scheduled (CR 723.1a).
+        // remains scheduled (CR 724.1a).
         if let Some(idx) = turn_control::active_scheduled_control_index(
             state,
             completed_turn_key,
@@ -2165,7 +2257,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         if grant_extra_turn_after {
             enqueue_extra_turn(state, completed_player, completed_turn_key, events);
         }
-        // CR 723.1 + CR 723.2: every active window on the completed turn is done.
+        // CR 724.1 + CR 724.2: every active window on the completed turn is done.
         // This also covers an effect that ended the turn during combat; an
         // inactive carried NextCombatPhase schedule remains untouched.
         state.active_full_turn_control = None;
@@ -2190,9 +2282,13 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // (not after the last extra-turn taker). `is_extra_turn` flows into the
     // replacement pipeline so condition-gated skip effects (e.g., Stranglehold)
     // can observe it.
+    // Read before the selection below takes the latched extra-turn anchor.
+    let turn_order_from = state.extra_turn_sequence_anchor.unwrap_or(completed_player);
     let (next_active, extra_turn) = select_next_turn_after_completion(state, completed_player);
     let is_extra_turn = extra_turn.is_some();
-    expire_departed_last_turn_attack_records(state, completed_player, next_active, is_extra_turn);
+    if !is_extra_turn {
+        expire_passed_departed_players_turn_durations(state, turn_order_from, next_active);
+    }
     state.active_player = next_active;
 
     // CR 614.10: Simple turn-skip counter (effect-based, e.g., Meditate, Eater of
@@ -2249,6 +2345,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // a granted extra turn is now the turn in progress. A legacy entry saved
     // without an id names no minted turn and binds nothing.
     state.current_extra_turn = extra_turn.filter(|id| *id != ExtraTurnId::default());
+    expire_beginning_team_departed_turn_durations(state, state.active_player);
 
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;
@@ -2268,9 +2365,9 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // No-op outside a Planechase game.
     crate::game::planechase::set_planar_controller(state, state.active_player, events);
 
-    // CR 723.1: activate a full-turn control when its target begins their turn.
+    // CR 724.1: activate a full-turn control when its target begins their turn.
     // A NextCombatPhase entry is NOT activated here — it binds at the target's
-    // next BeginCombat (CR 723.2), handled in `finish_enter_phase`.
+    // next BeginCombat (CR 724.2), handled in `finish_enter_phase`.
     let active_turn_key =
         super::topology::normalize_shared_turn_recipient(state, state.active_player);
     turn_control::activate_scheduled_control(state, active_turn_key, ControlWindow::NextTurn);
@@ -2349,7 +2446,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // turn transition cannot begin with a payment in flight (the stack is
     // empty, prompts are settled, and mana pools drained at step end per
     // CR 106.4). Truncating here bounds journal growth to one turn until the
-    // CR 733 settlement consumer defines the real retention window.
+    // CR 734 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
@@ -2473,7 +2570,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     super::effects::edit_extra_phase_resume(state, Vec::clear);
     // CR 500.8 + CR 603.7b: a "that combat" trigger names a phase added to the
     // turn that just ended. Whether that phase began or was discarded
-    // (CR 724.1d, CR 724.2d), it can no longer begin, so the trigger can never
+    // (CR 725.1d, CR 725.2d), it can no longer begin, so the trigger can never
     // fire; remove it with the turn's scheduled phases.
     let (expired, survivors): (Vec<_>, Vec<_>) = std::mem::take(&mut state.delayed_triggers)
         .into_iter()
@@ -2490,7 +2587,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
             super::lifecycle::DelayedTerminalDisposition::CleanupExpired,
         );
     }
-    // CR 511.3 / CR 724.1d: Defensive reset of any combat attacker restriction
+    // CR 511.3 / CR 725.1d: Defensive reset of any combat attacker restriction
     // that may not have been cleared via the normal EndCombat or EndTheTurn
     // path (e.g., edge cases in ruleset extensions). The authoritative clear is
     // in Phase::EndCombat and end_turn_to_cleanup; this is the belt-and-suspenders
@@ -2557,7 +2654,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 
     let active = state.active_player;
-    clear_summoning_sickness_controlled_by(state, active);
+    clear_summoning_sickness_controlled_by(state);
 
     // CR 102.1 + CR 500.1: resolve each auto-pass boundary against the turn now
     // beginning. EndOfCurrentTurn clears at every turn start (its turn has
@@ -2632,14 +2729,19 @@ fn reset_loyalty_activation_counts(state: &mut GameState) {
 /// CR 302.6: At the start of a player's turn, any permanent they have
 /// controlled continuously since before this moment has now been under
 /// their control "since that player's most recent turn began" — clear
-/// summoning sickness.
+/// summoning sickness. CR 805.4 + CR 805.4a: when this sweep runs on a shared
+/// team turn, it covers every living member of the active team.
 /// Objects the sweep does not change are not written, so they stay shared
 /// with clones of the state.
-fn clear_summoning_sickness_controlled_by(state: &mut GameState, active: PlayerId) {
+fn clear_summoning_sickness_controlled_by(state: &mut GameState) {
+    // CR 805.4 + CR 805.4a: whose turn it is comes from the single authority
+    // (`players::turn_players`) — every living member of the active team on a
+    // shared turn, only the active player otherwise.
+    let clear_for: Vec<PlayerId> = super::players::turn_players(state);
     state.objects.update_where(
-        |_, obj| obj.controller == active && obj.summoning_sick,
+        |_, obj| clear_for.contains(&obj.controller) && obj.summoning_sick,
         |_, obj| {
-            if obj.controller == active && obj.summoning_sick {
+            if clear_for.contains(&obj.controller) && obj.summoning_sick {
                 obj.summoning_sick = false;
             }
         },
@@ -2770,7 +2872,7 @@ pub fn execute_untap_with_choices(
 /// CR 117.3a + CR 502.4 + CR 503.1a: hold every ability that `events[event_start..]` triggered
 /// during a turn-based action performed as a step or phase begins — the untap step's actions
 /// (CR 502.1 + CR 502.2 + CR 502.3), the draw (CR 504.1 + CR 703.4d), the archenemy's scheme
-/// action (CR 703.4e + CR 904.9), a Saga's lore counters (CR 703.4f + CR 714.3c), rolling to visit (CR 703.4g),
+/// action (CR 703.4e + CR 904.9), a Saga's lore counters (CR 703.4f + CR 715.3c), rolling to visit (CR 703.4g),
 /// and the state-based check before a step's first batch (CR 704.3). CR 603.3:
 /// they go on the stack the next time a player would receive priority, together with that
 /// boundary's own triggers (`process_phase_triggers`). CR 603.2c: the occurrences are claimed,
@@ -2837,15 +2939,15 @@ pub(crate) fn perform_untap_step_turn_based_actions(
     // state-based action, against the designation phasing found.
     let reconcile_start = events.len();
     super::day_night::keep_faces_in_agreement(state, events);
-    // CR 603.10 + CR 701.27e: those transforms' triggers are checked against the objects
+    // CR 603.10 + CR 701.27f: those transforms' triggers are checked against the objects
     // immediately after them, before CR 502.2 below can turn a permanent back over (Brutal
     // Cathar's "transforms into Brutal Cathar" exists only on the face it turned to).
     // CR 502.4 + CR 503.1a: they wait for the upkeep in the deferred queue; CR 603.2c: the
     // claimed occurrences aren't collected again by this action's post-action scan.
     hold_turn_based_action_triggers(state, events, reconcile_start);
-    // CR 502.2 + CR 731.2: second, check the previous turn in every untap step,
-    // an added one included (`begins_turn == false`). CR 603.10 + CR 701.27e:
-    // collect its transform and CR 731.1a designation triggers before CR 502.3
+    // CR 502.2 + CR 732.2: second, check the previous turn in every untap step,
+    // an added one included (`begins_turn == false`). CR 603.10 + CR 701.27f:
+    // collect its transform and CR 732.1a designation triggers before CR 502.3
     // or the upkeep's SBA check can remove their source; CR 502.4 holds them.
     let transition_start = events.len();
     super::day_night::check_day_night_transition(state, events);
@@ -3509,12 +3611,10 @@ fn collect_draw_step_team_groups(state: &GameState) -> Vec<Vec<PlayerId>> {
         }
         let mut team_draws = Vec::new();
         for player in team_group {
-            let draw_count = super::functioning_abilities::game_active_statics(state)
-                .filter(|(obj, def)| {
-                    obj.controller == player
-                        && matches!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep)
-                })
-                .count();
+            let draw_count = draw_step_grants(
+                super::functioning_abilities::game_active_statics(state),
+                player,
+            );
             for _ in 0..draw_count {
                 team_draws.push(player);
             }
@@ -3525,6 +3625,25 @@ fn collect_draw_step_team_groups(state: &GameState) -> Vec<Vec<PlayerId>> {
     }
 
     groups
+}
+
+/// CR 504.1 + CR 113.6 + CR 114.4: the draws `statics` grant `player` in another player's draw
+/// step, one for each `DrawsDuringEachOtherPlayersDrawStep` it controls.
+pub(crate) fn draw_step_grants<'a>(
+    statics: impl Iterator<
+        Item = (
+            &'a crate::game::game_object::GameObject,
+            &'a crate::types::ability::StaticDefinition,
+        ),
+    >,
+    player: PlayerId,
+) -> usize {
+    statics
+        .filter(|(obj, def)| {
+            obj.controller == player
+                && matches!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep)
+        })
+        .count()
 }
 
 /// Distinct players in `group`, preserving first-seen order.
@@ -3870,7 +3989,7 @@ pub(crate) fn restore_legacy_cleanup_choices(state: &mut GameState) -> Result<()
     // be recovered, so refuse the save rather than invent it.
     if cleanup_discard_requirements(state).any(|(seat, _)| seat != player) {
         return Err(
-            "old save: a teammate's cleanup discard cannot be recovered from the saved board"
+            "RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered from the saved board"
                 .into(),
         );
     }
@@ -4606,20 +4725,14 @@ fn expire_end_of_turn_replacement_definitions(
     );
 }
 
-/// CR 702.171b: "Once a permanent has become saddled, it stays saddled until
-/// the end of the turn or it leaves the battlefield." Clear the designation
-/// at cleanup (CR 514).
-/// Objects that are not saddled are not written, so they stay shared with
-/// clones of the state.
+/// CR 702.171b + CR 514.2: both the designation and this turn's rider
+/// history expire at cleanup, even if only one was present.
 fn clear_saddled_designations(state: &mut GameState) {
     state.objects.update_where(
-        |_, obj| obj.is_saddled,
+        |_, obj| obj.is_saddled || !obj.saddled_by.is_empty(),
         |_, obj| {
-            if obj.is_saddled {
-                // CR 702.171b: the designation (and the saddling-creature record) ends at end of turn.
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         },
     );
 }
@@ -4652,6 +4765,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -4755,7 +4869,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -4768,6 +4882,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -5154,7 +5269,7 @@ enum StepSkip {
 /// CR 500.11 + CR 614.10: the skip, if any, that replaces the beginning of
 /// `step` for the active player. Only the untap, upkeep and draw steps are
 /// decided here. The begin-phase replacement pipeline (CR 614.1b) runs first;
-/// CR 508.8 and CR 724.1d / CR 724.2d skip past a step without entering it.
+/// CR 508.8 and CR 725.1d / CR 725.2d skip past a step without entering it.
 /// Pure: a pending one-shot skip is reported, not used up.
 fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
     step_skip_in_unit(state, step, in_added_unit(state))
@@ -5232,7 +5347,7 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// CR 505.4 + CR 715.3c: As the precombat main phase begins, the active player puts a lore
 /// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
 /// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
 /// under Humility) gets none. This is a turn-based action, not a triggered ability.
@@ -5243,8 +5358,8 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
-            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
-            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // CR 715.3c + CR 715.2d: "with one or more chapter abilities" — the same authority
+            // CR 715.4's sacrifice reads, on the layer state settled by the phase's entry flush
             // (hold_step_beginning_triggers).
             state
                 .objects
@@ -5274,6 +5389,7 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
                     counter_type: CounterType::Lore,
                     count: 1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 })
                 .collect();
             super::effects::counters::stash_pending_counter_additions(
@@ -5533,7 +5649,7 @@ fn process_phase_triggers(
 /// CR 500.6 + CR 117.5 + CR 603.3 + CR 603.3b: this step's beginning processing returned
 /// to a wait before [`process_phase_triggers`] put its first batch on the stack — a
 /// state-based choice at the step's check before placement (CR 704.3), a CR 616.1 replacement choice on the draw (CR 504.1) or
-/// on a Saga's lore counter (CR 714.3c) or on the roll to visit (CR 706.1), the contraption prompt, the Paradigm offer, or a
+/// on a Saga's lore counter (CR 715.3c) or on the roll to visit (CR 706.1), the contraption prompt, the Paradigm offer, or a
 /// Horde reveal or post-combat activation. That batch has already triggered and no player
 /// receives priority for the wait, so it is queued behind it, stamped the way the
 /// post-action pipeline stamps its own parked batch (`engine_priority::parked_batch_origin`):
@@ -5625,7 +5741,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
         // so a combat-damage batch parked on a CR 616.1 answer that died with the
         // active player still OWES its CR 603.3b triggers to every OTHER player.
         // No rule ends them: CR 800.4d drops only the departed seat's abilities,
-        // and unlike CR 724.1a / CR 724.2a (which DO make pre-process triggers
+        // and unlike CR 725.1a / CR 725.2a (which DO make pre-process triggers
         // cease to exist, and which `end_phase::clear_preexisting_unstacked_triggers`
         // already implements for the two end-the-turn/end-the-combat-phase doors)
         // nothing on this path erases them.
@@ -5639,7 +5755,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
         // gains drained here belong to living controllers.
         //
         // Placed HERE and not in `enter_phase` (the shared funnel for every
-        // abandonment door, which cannot tell this one from the CR 724.1a/724.2a
+        // abandonment door, which cannot tell this one from the CR 725.1a/725.2a
         // doors that must NOT discharge).
         if state.pending_combat_lifelink.is_some() {
             let event_start = events.len();
@@ -5818,7 +5934,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 // CR 500.6: the main phase's beginning triggers trigger now.
                 hold_step_beginning_triggers(state, events);
             }
-            // CR 714.3c: As the precombat main phase begins, add a lore counter
+            // CR 715.3c: As the precombat main phase begins, add a lore counter
             // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
@@ -5848,8 +5964,8 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     }
                     Some(StepEntryResume::AfterSchemeAction) => {}
                 }
-                // CR 703.4f + CR 714.3c: the lore counters come next; their chapter triggers
-                // (CR 714.2b) wait the same way. At a CR 616.1 pause the phase's own triggers
+                // CR 703.4f + CR 715.3c: the lore counters come next; their chapter triggers
+                // (CR 715.2b) wait the same way. At a CR 616.1 pause the phase's own triggers
                 // wait behind it with them (`park_step_entry_triggers`).
                 let lore_start = events.len();
                 let lore_done = add_lore_counters_to_sagas(state, events);
@@ -5858,7 +5974,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     park_step_entry_triggers(state, events);
                     return AutoAdvanceStep::waiting(state.waiting_for.clone());
                 }
-                // CR 703.4g + CR 717.4: rolling to visit is the next turn-based action. Its triggers (each visited
+                // CR 703.4g + CR 718.4: rolling to visit is the next turn-based action. Its triggers (each visited
                 // Attraction's visit ability, CR 702.159a; die-roll observers) wait for this phase's batch, after
                 // the state-based check (CR 117.5). At its CR 616.1 replacement choice (CR 706.1) the phase's
                 // triggers wait behind it (`park_step_entry_triggers`).
@@ -5942,9 +6058,25 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
             // CR 508.1: Active player declares attackers as a turn-based action.
             // Built from the single engine constraints authority (per-attacker
             // legal map + aggregate compat + display badges).
-            return AutoAdvanceStep::waiting(super::combat::build_declare_attackers_waiting_for(
-                state,
-            ));
+            // CR 805.10b: a new combat's declaration starts unstaged — shares
+            // never leak across combats. The clear runs ONLY on fresh step
+            // entry: this arm re-runs while the prompt is live (the loop
+            // re-enters every phase arm until it parks), and clearing there
+            // would wipe staged shares mid-declaration. On re-entry the
+            // prompt rebuilds for the next unstaged declarer from the ledger,
+            // exactly like the DeclareBlockers arm below.
+            if !matches!(
+                state.waiting_for,
+                crate::types::game_state::WaitingFor::DeclareAttackers { .. }
+            ) {
+                state.staged_attack_declarations.clear();
+                state.cached_attack_target_support = None;
+            }
+            let declarer = super::combat::next_attacking_player_to_declare_attackers(state)
+                .unwrap_or(state.active_player);
+            return AutoAdvanceStep::waiting(
+                super::combat::build_declare_attackers_waiting_for_cached(state, declarer),
+            );
         }
         Phase::DeclareBlockers => {
             // CR 509.1: Defending player declares blockers as a turn-based action.
@@ -8772,7 +8904,7 @@ card into your hand at the beginning of your next end step.";
     }
 
     /// T-U7c. CR 500.8 + CR 603.7b: a "that combat" trigger whose combat never
-    /// began (here discarded, as CR 724.1d discards it when the turn ends early)
+    /// began (here discarded, as CR 725.1d discards it when the turn ends early)
     /// is removed at the next turn start, and a sibling `AtNextPhase` trigger is
     /// kept.
     ///
@@ -15596,6 +15728,55 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
+    /// CR 500.4 + CR 611.2a: borrowed control of an opponent-scoped skip ends at
+    /// the end step still ahead, but not at one that has already begun. The
+    /// effect is installed directly. No printed card known to us lends control
+    /// for this duration; Niko, Light of Hope prints it for a copy effect:
+    /// "Shards you control become copies of it until the next end step."
+    #[test]
+    fn projected_turn_order_expires_until_next_end_step_control_before_the_end_step() {
+        use crate::types::ability::{
+            ContinuousModification, Duration, PlayerScope, ReplacementCondition, TargetFilter,
+        };
+
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 4, 42);
+        state.active_player = PlayerId(0);
+        enqueue_extra_turn(&mut state, PlayerId(0), PlayerId(0), &mut Vec::new());
+        let skip = ObjectId(100);
+        install_begin_turn_skip_permanent(
+            &mut state,
+            skip,
+            PlayerId(0),
+            Some(ReplacementCondition::OnlyExtraTurn),
+        );
+        scope_skip_to_opponents(&mut state, skip);
+        state.add_transient_continuous_effect(
+            skip,
+            PlayerId(2),
+            Duration::UntilNextStepOf {
+                step: Phase::End,
+                player: PlayerScope::AnyTurn,
+            },
+            TargetFilter::SpecificObject { id: skip },
+            vec![ContinuousModification::ChangeController],
+            None,
+        );
+        crate::game::layers::flush_layers(&mut state);
+        assert_eq!(state.objects[&skip].controller, PlayerId(2), "reach guard");
+
+        state.phase = Phase::PreCombatMain;
+        assert_eq!(
+            projected_turn_order(&state, 2),
+            vec![PlayerId(0), PlayerId(0)]
+        );
+
+        state.phase = Phase::End;
+        assert_eq!(
+            projected_turn_order(&state, 2),
+            vec![PlayerId(0), PlayerId(1)]
+        );
+    }
+
     #[test]
     fn projected_turn_order_controlled_turn_completion_enqueues_extra_turn() {
         let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 4, 42);
@@ -15730,7 +15911,7 @@ card into your hand at the beginning of your next end step.";
         assert!(state.scheduled_turn_controls.is_empty());
     }
 
-    // --- CR 723.2 phase-scoped (NextCombatPhase) player control ---
+    // --- CR 724.2 phase-scoped (NextCombatPhase) player control ---
 
     fn schedule_combat_phase_control(
         state: &mut GameState,
@@ -15855,7 +16036,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.2 + CR 506.1 + CR 511.3 (test 7.1 — the discriminating core): control
+    // CR 724.2 + CR 506.1 + CR 511.3 (test 7.1 — the discriminating core): control
     // under a NextCombatPhase entry is active EXACTLY within the target's combat
     // phase. Owner decides upkeep/draw/precombat-main and postcombat-main/end;
     // controller pilots the five combat steps. Revert-to-red: removing the
@@ -15967,7 +16148,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.1a + CR 723.2: independently applicable full-turn and combat-only
+    // CR 724.1a + CR 724.2: independently applicable full-turn and combat-only
     // effects coexist. During combat the newest applicable effect wins; after
     // combat, the still-applicable full-turn effect resumes.
     #[test]
@@ -15975,7 +16156,7 @@ card into your hand at the beginning of your next end step.";
         assert_full_turn_and_combat_controls_compose(10, 20, PlayerId(2));
     }
 
-    // CR 723.1a + CR 723.2: timestamp precedence applies only among effects
+    // CR 724.1a + CR 724.2: timestamp precedence applies only among effects
     // currently applicable, so an older combat-only effect never displaces a
     // newer full-turn effect even while both windows overlap.
     #[test]
@@ -15983,7 +16164,7 @@ card into your hand at the beginning of your next end step.";
         assert_full_turn_and_combat_controls_compose(20, 10, PlayerId(0));
     }
 
-    // CR 723.1a: once the newest effect takes control of the matching combat
+    // CR 724.1a: once the newest effect takes control of the matching combat
     // phase, older effects it overwrote do not survive to control later phases.
     #[test]
     fn newest_combat_control_discards_older_same_window_effects() {
@@ -16011,7 +16192,7 @@ card into your hand at the beginning of your next end step.";
         assert_eq!(turn_control::turn_decision_maker(&state), PlayerId(1));
     }
 
-    // CR 506.7d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
+    // CR 506.8d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
     // combat phases in one turn, control binds to the FIRST only. Revert-to-red:
     // removing the `next == Phase::BeginCombat` arm of the release condition leaves
     // the controller piloting combat phase 2.
@@ -16047,7 +16228,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.1b + Scryfall ruling 2025-10-02 (test 7.3 — carry): a skipped combat
+    // CR 724.1b + Scryfall ruling 2025-10-02 (test 7.3 — carry): a skipped combat
     // phase does NOT lapse the control; it carries to the combat phase the target
     // actually takes. A wholly-skipped combat never enters
     // `finish_enter_phase(BeginCombat)`, so activation never fires and the entry
@@ -16100,7 +16281,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.5 + CR 506.2 (test 7.5 — 3+ players): only the controlled active
+    // CR 724.5 + CR 506.2 (test 7.5 — 3+ players): only the controlled active
     // player's seat reroutes to the controller; every other seat decides for
     // itself. Revert-to-red: removing the ACTIVATE branch → O's seat routes to
     // itself (no controller bound), failing the first assertion.
@@ -16170,6 +16351,100 @@ card into your hand at the beginning of your next end step.";
         obj.replacement_definitions = vec![def].into();
         state.objects.insert(obj_id, obj);
         state.battlefield.push_back(obj_id);
+    }
+
+    /// The printed "an opponent" scope (Stranglehold) on the permanent above.
+    fn scope_skip_to_opponents(state: &mut GameState, obj_id: ObjectId) {
+        use crate::types::ability::ReplacementPlayerScope;
+
+        let obj = state.objects.get_mut(&obj_id).unwrap();
+        let mut def = obj
+            .replacement_definitions
+            .iter_all()
+            .next()
+            .cloned()
+            .expect("the skip permanent carries its definition");
+        def.valid_player = Some(ReplacementPlayerScope::Opponent);
+        obj.replacement_definitions = vec![def].into();
+    }
+
+    #[test]
+    fn opponent_scoped_extra_turn_skip_spares_the_controllers_team() {
+        // CR 102.3 + CR 805.8: in Two-Headed Giant, Stranglehold controlled by
+        // P1 skips the other team's extra turns, not its own team's.
+        use crate::types::ability::ReplacementCondition;
+        use crate::types::format::FormatConfig;
+
+        for (taker, skipped) in [(PlayerId(0), false), (PlayerId(2), true)] {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            state.turn_number = 1;
+            state.active_player = taker;
+            install_begin_turn_skip_permanent(
+                &mut state,
+                ObjectId(100),
+                PlayerId(1),
+                Some(ReplacementCondition::OnlyExtraTurn),
+            );
+            scope_skip_to_opponents(&mut state, ObjectId(100));
+            assert!(!super::super::players::is_opponent(
+                &state,
+                PlayerId(1),
+                PlayerId(0)
+            ));
+            assert!(super::super::players::is_opponent(
+                &state,
+                PlayerId(1),
+                PlayerId(2)
+            ));
+            let mut events = Vec::new();
+            enqueue_extra_turn(&mut state, taker, taker, &mut events);
+
+            start_next_turn(&mut state, &mut events);
+
+            assert_eq!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::ReplacementApplied { event_type, .. } if event_type == "BeginTurn"
+                )),
+                skipped,
+                "taker {taker:?}"
+            );
+            assert_eq!(state.current_extra_turn.is_none(), skipped);
+            assert!(
+                [PlayerId(0), PlayerId(1)].contains(&state.active_player),
+                "P0's team takes its own extra turn, or follows P2's skipped one"
+            );
+        }
+    }
+
+    #[test]
+    fn opponent_scoped_extra_turn_skip_follows_the_controller_not_the_owner() {
+        // CR 109.5: "an opponent" is relative to Stranglehold's controller (P1),
+        // not its owner (P0).
+        use crate::types::ability::ReplacementCondition;
+
+        for (taker, expected) in [
+            (PlayerId(0), [PlayerId(0), PlayerId(1), PlayerId(2)]),
+            (PlayerId(1), [PlayerId(1), PlayerId(1), PlayerId(2)]),
+        ] {
+            let mut state =
+                GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+            state.active_player = taker;
+            install_begin_turn_skip_permanent(
+                &mut state,
+                ObjectId(100),
+                PlayerId(0),
+                Some(ReplacementCondition::OnlyExtraTurn),
+            );
+            scope_skip_to_opponents(&mut state, ObjectId(100));
+            let obj = state.objects.get_mut(&ObjectId(100)).unwrap();
+            obj.controller = PlayerId(1);
+            obj.base_controller = Some(PlayerId(1));
+            assert_eq!((obj.owner, obj.controller), (PlayerId(0), PlayerId(1)));
+            enqueue_extra_turn(&mut state, taker, taker, &mut Vec::new());
+
+            assert_eq!(projected_turn_order(&state, 3), expected, "taker {taker:?}");
+        }
     }
 
     #[test]
@@ -17105,7 +17380,7 @@ mod object_sweep_sharing_tests {
         set_sick(&mut state, &ids, false);
         set_sick(&mut state, &[ids[1], ids[3]], true);
         assert_sweep_keeps_store_shared(state, |state| {
-            clear_summoning_sickness_controlled_by(state, P0)
+            clear_summoning_sickness_controlled_by(state)
         });
     }
 
@@ -17116,7 +17391,7 @@ mod object_sweep_sharing_tests {
         set_sick(&mut state, &ids, false);
         set_sick(&mut state, &[ids[2]], true);
         let (before, after) = run_sweep_targeting(state, ids[2], |state| {
-            clear_summoning_sickness_controlled_by(state, P0)
+            clear_summoning_sickness_controlled_by(state)
         });
         assert!(before.objects[&ids[2]].summoning_sick);
         assert!(!after.objects[&ids[2]].summoning_sick);
@@ -17130,20 +17405,58 @@ mod object_sweep_sharing_tests {
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[2]],
-            |state| clear_summoning_sickness_controlled_by(state, P0),
+            clear_summoning_sickness_controlled_by,
             |state| reference_clear_summoning_sickness(state, P0),
+        );
+    }
+
+    /// CR 302.6 + CR 805.4a: on a shared team turn the clear covers the whole
+    /// active team. A representative-only sweep leaves the other teammate's
+    /// flag set (the 2HG ally-sickness report).
+    #[test]
+    fn summoning_sickness_clear_covers_the_active_team_on_shared_turns() {
+        use crate::game::zones::create_object;
+        use crate::types::format::FormatConfig;
+        use crate::types::identifiers::CardId;
+
+        const FOE: PlayerId = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 7);
+        state.active_player = P0;
+        let ally = create_object(
+            &mut state,
+            CardId(1),
+            P1,
+            "Ally Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let foe = create_object(
+            &mut state,
+            CardId(2),
+            FOE,
+            "Foe Bear".to_string(),
+            Zone::Battlefield,
+        );
+        set_sick(&mut state, &[ally, foe], true);
+
+        clear_summoning_sickness_controlled_by(&mut state);
+
+        assert!(
+            !state.objects[&ally].summoning_sick,
+            "the teammate's creature clears on the team's turn"
+        );
+        assert!(
+            state.objects[&foe].summoning_sick,
+            "the opposing team's creature keeps its sickness"
         );
     }
 
     // ---- S10: clear_saddled_designations ----
 
-    /// BASE-shaped unguarded saddle clear.
+    /// CR 514.2: unguarded reference for clearing both turn-limited values.
     fn reference_clear_saddled_designations(state: &mut GameState) {
         for obj in state.objects.iter_mut().map(|(_, v)| v) {
-            if obj.is_saddled {
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         }
     }
 
@@ -17151,7 +17464,10 @@ mod object_sweep_sharing_tests {
     fn saddle(state: &mut GameState, mount: ObjectId, rider: ObjectId) {
         let obj = object_mut(state, mount);
         obj.is_saddled = true;
-        obj.saddled_by.push(rider);
+        obj.saddled_by
+            .push(crate::types::identifiers::ObjectIncarnationRef::of(
+                rider, 0,
+            ));
     }
 
     /// Sharing witness: nothing is saddled.
@@ -17177,7 +17493,9 @@ mod object_sweep_sharing_tests {
     fn saddle_clear_matches_unguarded_sweep() {
         let (mut state, ids) = battlefield_fixture();
         saddle(&mut state, ids[0], ids[2]);
-        saddle(&mut state, ids[1], ids[3]);
+        object_mut(&mut state, ids[1]).saddled_by.push(
+            crate::types::identifiers::ObjectIncarnationRef::of(ids[3], 0),
+        );
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[1]],
@@ -17301,18 +17619,21 @@ mod object_sweep_sharing_tests {
             (
                 "placed blocking, attacker removed",
                 |state, attacker, blocker| {
-                    // CR 506.3a: only a CREATURE enters as a blocking permanent, and the
-                    // sweep fixture's objects carry no printed types. Give the blocker one
-                    // (base and live, so layer reseeding keeps it) — this arm is about the
-                    // RECORDED block, and it must really record one.
+                    // CR 506.3a + CR 506.4: only creatures can be attacking or enter
+                    // blocking, and the sweep fixture's objects carry no printed types.
+                    // Give both the attacker and the blocker one (base and live, so
+                    // layer reseeding keeps them) — this arm is about the RECORDED
+                    // block, and it must really record one.
                     let fixture_types = crate::types::card_type::CardType {
                         supertypes: Vec::new(),
                         core_types: vec![crate::types::card_type::CoreType::Creature],
                         subtypes: Vec::new(),
                     };
-                    let object = state.objects.get_mut(&blocker).expect("fixture object");
-                    object.base_card_types = fixture_types.clone();
-                    object.card_types = fixture_types;
+                    for id in [attacker, blocker] {
+                        let object = state.objects.get_mut(&id).expect("fixture object");
+                        object.base_card_types = fixture_types.clone();
+                        object.card_types = fixture_types.clone();
+                    }
                     // `place_blocking` journals the entering block, so it takes the event
                     // buffer; a discarded buffer keeps this arm about combat bookkeeping.
                     assert!(combat::place_blocking(
@@ -17405,11 +17726,16 @@ mod object_sweep_sharing_tests {
         state.active_player = P0;
         state.turn_number = 1;
         saddle(&mut state, ids[0], ids[2]);
+        // CR 514.2 + CR 702.26d: rider history also expires without a designation.
+        object_mut(&mut state, ids[2]).saddled_by.push(
+            crate::types::identifiers::ObjectIncarnationRef::of(ids[0], 0),
+        );
         push_live(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         push_base(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         let mut events = Vec::new();
         let _ = execute_cleanup(&mut state, &mut events);
         assert!(!state.objects[&ids[0]].is_saddled);
+        assert!(state.objects[&ids[2]].saddled_by.is_empty());
         assert!(state.objects[&ids[1]].replacement_definitions.is_empty());
         assert!(state.objects[&ids[1]]
             .base_replacement_definitions

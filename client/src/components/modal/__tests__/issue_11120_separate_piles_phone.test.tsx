@@ -57,7 +57,7 @@ function partitionState(remainingSubjects = 0) {
     (_, index): [number, number[]] => [index + 2, []],
   );
   return tableState()
-    .separatePilesPartition({ player: 1, eligible: CREATURE_IDS, remaining_subjects, chooser: 0 })
+    .separatePilesPartition({ player: 1, eligible: CREATURE_IDS, remaining_subjects, chooser: { kind: "Seat", player: 0 } })
     .build();
 }
 

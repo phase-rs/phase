@@ -271,28 +271,17 @@ pub fn is_targeted_exchange_root(action: &GameAction) -> bool {
 /// name, then every caller of each wrapper, until each terminating site's gate
 /// has been read in source, quoting the ENCLOSING CONDITIONAL of every line.
 ///
-/// (c) CR 123.5 DEPENDENCY — recorded, not hypothetical. This note is
-/// ONE-DIRECTIONAL: it is discoverable from the guard's side only, and
-/// nothing in `game/zones.rs`, where such a fix would be made, points back
-/// to it. CR 123.5
-/// says stickers "are retained as that object moves to a public zone and
-/// continue to apply to the new object it becomes in that zone." The engine
-/// implements only half of that: the `zones::clear_stickers_for_hidden_destination`
-/// call in `zones::apply_zone_exit_cleanup` clears on a move to a
-/// hidden zone, and the `stickers::rebuild_public_zone_stickers` call in
-/// `zones::apply_zone_exit_cleanup` re-applies ONLY on a battlefield exit
-/// (`from == Zone::Battlefield` in `zones::apply_zone_exit_cleanup`). A card carrying a sticker in
-/// hand or library therefore keeps `obj.stickers` while `obj.abilities` never
-/// reflects it, so this predicate and the bind (`casting::combined_spell_ability_def`)
-/// read the same list and agree. IF THAT GAP IS EVER CLOSED — by un-gating
-/// the `stickers::rebuild_public_zone_stickers` call in `zones::apply_zone_exit_cleanup`,
-/// by widening the `from == Zone::Battlefield` guard in `zones::apply_zone_exit_cleanup`, or by adding an entry-side
-/// install (`zone_pipeline.rs` today contains zero occurrences of "sticker") —
-/// then an ability sticker's granted abilities are installed into `abilities`
-/// during the cast's own move to the stack, i.e. AFTER this predicate has read
-/// the object, from a payload (`obj.stickers`, Oracle TEXT) that no traversal
-/// arm can reach without re-running the parser. This predicate is then UNSOUND
-/// and needs a fall-open rail immediately below the `layers_dirty` one:
+/// (c) CR 123.5 INSTALL ROUTES — rail active. CR 123.5 says stickers "are
+/// retained as that object moves to a public zone and continue to apply to the
+/// new object it becomes in that zone." One install site runs during a cast:
+/// `layers::restore_remote_ability_recipient_on_zone_exit` calls
+/// `stickers::apply_ability_stickers` when a tracked origin-zone ability
+/// recipient moves to a public destination such as Stack.
+/// It can install an ability sticker's granted abilities into `abilities`
+/// after this predicate has read the object, i.e. during the cast's own move to
+/// the stack, from a payload (`obj.stickers`, Oracle TEXT) that no traversal
+/// arm can reach without re-running the parser. The fall-open rail immediately
+/// below the `layers_dirty` one closes this dependency:
 ///     if crate::game::stickers::object_has_sticker_kind(
 ///         source, crate::types::stickers::StickerKind::Ability) { return true; }
 /// `stickers::object_has_sticker_kind` (unconditionally `pub`) is
@@ -301,10 +290,9 @@ pub fn is_targeted_exchange_root(action: &GameAction) -> bool {
 /// match in `stickers::apply_ability_stickers` is the sole gate on the path to
 /// its `abilities` write.
 ///
-/// Deliberately stated WITHOUT a reachability qualifier: deciding which of those
-/// dispositions applies needs one function read, whereas deciding "is this
-/// reachable from the cast reducer" needs a call-chain trace, and that trace was
-/// got wrong in four consecutive reviews of this guard.
+/// Deliberately stated WITHOUT a reachability qualifier: deciding which route
+/// can reach the bind needs a call-chain trace, and that trace was got wrong in
+/// four consecutive reviews of this guard.
 ///
 /// To re-audit, sweep the CHANGE, not the tree — the tree census is 516 hits:
 ///   git diff <base>..HEAD -U0 -- crates/engine/src \
@@ -347,6 +335,16 @@ pub fn root_may_yield_adverse_exchange(state: &GameState, action: &GameAction) -
     if state.layers_dirty.is_dirty() {
         return true;
     }
+    // CR 123.5 + CR 123.7 + CR 613.1f: an ability sticker can be installed
+    // into live `abilities` during the cast's own move to Stack (zone-exit
+    // sticker reapplication), after this predicate has read
+    // `source.abilities`. Fall open.
+    if crate::game::stickers::object_has_sticker_kind(
+        source,
+        crate::types::stickers::StickerKind::Ability,
+    ) {
+        return true;
+    }
     // CR 602.2b: an activated ability's announcement binds a definition chosen by
     // `ability_index`, and `casting::activation_ability_definition`
     // resolves an index at or past `obj.abilities.len()` from four families that are
@@ -376,7 +374,7 @@ pub fn root_may_yield_adverse_exchange(state: &GameState, action: &GameAction) -
         .base_abilities
         .iter()
         .chain(source.abilities.iter())
-        // CR 712.11b / CR 715.3a / CR 720.3a: a cast-time face election replaces
+        // CR 712.8b / CR 716.3a / CR 721.3a: a cast-time face election replaces
         // `abilities` AND `base_abilities` with the alternative face's list
         // (`casting::swap_to_alternative_spell_face` ->
         // `printed_cards::apply_back_face_to_object`) while the reducer is still
@@ -1277,6 +1275,41 @@ mod tests {
         );
     }
 
+    /// H2b — CR 123.5: an ability sticker can be installed into `abilities`
+    /// during a cast's own move to Stack, after this guard reads the source, so a sticker-carrying cast root must fall open. The
+    /// same Clean-lattice fixture without a sticker still answers `false`.
+    #[test]
+    fn cast_source_carrying_an_ability_sticker_falls_open() {
+        use crate::types::stickers::{AppliedSticker, StickerLocator};
+        let (mut state, spell) = guard_fixture(vec![]);
+        assert!(
+            !guard_answer(&state, spell),
+            "non-vacuity: the empty fixture answers `false` while the lattice is Clean"
+        );
+        state
+            .objects
+            .get_mut(&spell)
+            .expect("fixture spell must exist")
+            .stickers
+            .push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Ancestral Hot Dog Minotaur".into(),
+                    index: 7,
+                },
+                ticket_cost: 3,
+                text: "Flying".into(),
+                timestamp: 0,
+            });
+        assert!(
+            !state.layers_dirty.is_dirty(),
+            "reach guard: the sticker rail, not the dirty-lattice rail, must answer"
+        );
+        assert!(
+            guard_answer(&state, spell),
+            "an ability sticker's cast-time install must make the guard fall open"
+        );
+    }
+
     /// H3 — hostile multi-authority: two ability trees on one object, in both
     /// push orders. Scanning only the first entry fails the benign-first case.
     #[test]
@@ -1508,6 +1541,7 @@ mod tests {
 
         let mut unless_pay = benign_def();
         unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });
@@ -1574,6 +1608,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(fight_def()),
@@ -1588,6 +1625,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(benign_def()),
@@ -1650,6 +1690,7 @@ mod tests {
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(Box::new(fight_def())),
                     lose_effect: None,
@@ -1664,6 +1705,7 @@ mod tests {
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(Box::new(fight_def())),
@@ -1792,6 +1834,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![grant_fight_static()],
                     triggers: vec![],
                 },
@@ -1805,6 +1848,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![],
                     triggers: vec![emblem_trigger],
                 },
@@ -1813,6 +1857,7 @@ mod tests {
 
         let mut trigger_unless_pay = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger_unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });
@@ -1821,6 +1866,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![],
                     triggers: vec![trigger_unless_pay],
                 },
@@ -1835,7 +1881,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_execute),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1851,7 +1897,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_maycost_cost),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1867,7 +1913,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_maycost_decline),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1882,7 +1928,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_optional),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -2044,7 +2090,7 @@ mod tests {
 
     /// H9 — hostile second-face authority. The front lists carry no shape; the
     /// back face does. Both live cast-time face-election routes install from
-    /// exactly this field (CR 712.11b / CR 715.3a / CR 720.3a), and Fuse reads it
+    /// exactly this field (CR 712.8b / CR 716.3a / CR 721.3a), and Fuse reads it
     /// without installing at all.
     #[test]
     fn alternative_face_only_shape_still_admits() {

@@ -41,7 +41,7 @@ export const Costs: Story = {
 };
 
 /**
- * An accepted counter-growth loop (CR 732.2a) makes the total unbounded. The
+ * An accepted counter-growth loop (CR 733.2a) makes the total unbounded. The
  * `kind === "total"` guard makes an `∞` *cost* structurally unrepresentable,
  * whatever a caller passes.
  */

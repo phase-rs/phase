@@ -24,8 +24,112 @@ pub fn resolve_and_apply_library_shuffle(
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
-/// CR 701.24b: Shuffle only the unselected subsequence, leaving excluded
-/// cards at their original indices until the instruction places them.
+/// Identifies the shuffle reserved by the delivering member's own move.
+pub(super) fn capture_delivery_shuffle(
+    state: &GameState,
+    object: ObjectId,
+    from: crate::types::zones::Zone,
+    player: PlayerId,
+) -> bool {
+    let Some(Some(capture)) = state.staged_library_shuffle_captures.as_slice().last() else {
+        return false;
+    };
+    let member = capture.source.member;
+    capture.source.player == player
+        && member.object_id == object
+        && state.objects.get(&object).is_some_and(|card| {
+            Some(card.incarnation)
+                == member
+                    .incarnation
+                    .checked_add(u64::from(from != crate::types::zones::Zone::Library))
+        })
+}
+
+/// Identifies a direct shuffle reserved by a staged member's replacement rider.
+pub(super) fn capture_rider_shuffle(
+    state: &GameState,
+    ability: &crate::types::ability::ResolvedAbility,
+    player: PlayerId,
+) -> bool {
+    use crate::types::ability::{Effect, TargetFilter};
+    use crate::types::game_state::DrainStatus;
+    use crate::types::resolution::ResolutionFrame;
+
+    let Effect::Shuffle { target } = &ability.effect else {
+        return false;
+    };
+    if ability.condition.is_some()
+        || !matches!(
+            target,
+            TargetFilter::Controller | TargetFilter::Owner | TargetFilter::SpecificPlayer { .. }
+        )
+    {
+        return false;
+    }
+
+    match state.staged_library_shuffle_captures.as_slice().last() {
+        Some(Some(capture)) => {
+            capture.source.player == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || capture.source.member.object_id == ability.source_id)
+                && capture.rider_applied == ability.replacement_applied
+                && capture.rider_dispatch.is_some_and(|dispatch| {
+                    state
+                        .active_post_replacement_drains()
+                        .and_then(|drains| drains.frame_id())
+                        == Some(dispatch.frame())
+                        && state.post_replacement_dispatch_is_resident_top(dispatch)
+                })
+        }
+        Some(None) => false,
+        None => {
+            let Some(ResolutionFrame::PostReplacement(drains)) = state.resolution_stack.last()
+            else {
+                return false;
+            };
+            if !drains
+                .resident()
+                .is_some_and(|drain| drain.status == DrainStatus::Paused)
+            {
+                return false;
+            }
+            // The resumed continuation has taken its frame off the stack.
+            // Its paused replacement drain is directly above the batch
+            // member that delivered it.
+            let Some(owner) = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child()
+            else {
+                return false;
+            };
+            let Some(staged) = &owner.staged else {
+                return false;
+            };
+            let Some(member) = staged.members.get(staged.cursor) else {
+                return false;
+            };
+            member.owner == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || member.identity.object_id == ability.source_id)
+                && owner
+                    .paused_current
+                    .as_ref()
+                    .is_some_and(|paused| paused.member == member.identity)
+                && staged.library_shuffle_obligation(member).is_some()
+                && member
+                    .approved_post_replacement
+                    .as_ref()
+                    .is_some_and(|drains| {
+                        drains
+                            .drains()
+                            .any(|drain| drain.applied == ability.replacement_applied)
+                    })
+        }
+    }
+}
+
+/// CR 701.24b + CR 701.24g: Shuffle the unselected subsequence and leave
+/// excluded cards at their current indices.
 pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     state: &mut GameState,
     player: PlayerId,

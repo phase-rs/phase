@@ -214,6 +214,18 @@ export async function evaluateDeckCompatibility(
   return promise;
 }
 
+/**
+ * The engine's enforcing deck/format gate (`evaluate_deck_format_gate`): the same
+ * `validate_deck_for_format` that game creation runs, so a verdict here agrees with launch.
+ * UI legality hints keep using `evaluateDeckCompatibility`.
+ */
+export async function evaluateDeckFormatGate(
+  deck: ParsedDeck,
+  options: Pick<EvaluateOptions, "selectedFormat" | "selectedMatchType" | "playerCount">,
+): Promise<CompatibilityCheck> {
+  return await getSharedAdapter().evaluateDeckFormatGate(buildRequest(deck, options)) as CompatibilityCheck;
+}
+
 async function evaluateDeckCompatibilityUncached(
   request: DeckCompatibilityRequest,
   options: EvaluateOptions,

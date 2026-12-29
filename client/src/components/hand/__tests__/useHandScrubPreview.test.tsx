@@ -172,6 +172,19 @@ afterEach(() => {
 });
 
 describe("useHandScrubPreview", () => {
+  it("skips a watched player's hidden card under the finger", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={() => {}} />);
+    screen.getByTestId("card-11").dataset.cardBack = "true";
+    liftHeldCard(40);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    // Its neighbour can still be held.
+    fireEvent.pointerUp(screen.getByTestId("hand"), { button: 0, clientX: 40, clientY: 10, isPrimary: true, pointerId: 8, pointerType: "touch" });
+    liftHeldCard(150, 9);
+    expect(useUiStore.getState().inspectedObjectId).toBe(12);
+  });
+
   it.each(["lost capture", "outside up", "outside cancel", "desktop viewport", "prompt change"])(
     "clears the held preview and its auto-pass hold on %s",
     (cause) => {
@@ -214,6 +227,19 @@ describe("useHandScrubPreview", () => {
       expect(onReleaseToCast).not.toHaveBeenCalled();
     },
   );
+
+  it("does not pick a leaving card that lies over its neighbour", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={() => {}} />);
+    // At 95px the second card's middle is the nearer one.
+    const release = liftHeldCard(95);
+    expect(useUiStore.getState().inspectedObjectId).toBe(12);
+    release();
+    screen.getByTestId("card-12").setAttribute("inert", "");
+    act(() => vi.advanceTimersByTime(1000));
+    liftHeldCard(95, 9);
+    expect(useUiStore.getState().inspectedObjectId).toBe(11);
+  });
 
   it("leaves a castable zone wing's pointer stream to its own drag gesture", () => {
     vi.useFakeTimers();
@@ -293,6 +319,78 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     expect(second).not.toHaveAttribute("data-hand-touch-active");
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("publishes the centred touch hold across a scrub and clears it on lift", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={vi.fn()} />);
+    const hand = screen.getByTestId("hand");
+    const first = screen.getByTestId("card-11");
+    const second = screen.getByTestId("card-12");
+    first.getBoundingClientRect = () => rect(0, 100);
+    second.getBoundingClientRect = () => rect(70, 170);
+
+    fireEvent.pointerDown(hand, {
+      button: 0,
+      clientX: 40,
+      clientY: 100,
+      isPrimary: true,
+      pointerId: 31,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(399));
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(11);
+
+    fireEvent.pointerMove(hand, {
+      clientX: 140,
+      clientY: 100,
+      isPrimary: true,
+      pointerId: 31,
+      pointerType: "touch",
+    });
+    expect(useUiStore.getState().touchHoldObjectId).toBe(12);
+
+    fireEvent.pointerUp(hand, {
+      button: 0,
+      clientX: 140,
+      clientY: 100,
+      isPrimary: true,
+      pointerId: 31,
+      pointerType: "touch",
+    });
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+  });
+
+  it("ends the centred hold when its active card leaves the DOM", async () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={vi.fn()} />);
+    const hand = screen.getByTestId("hand");
+    const first = screen.getByTestId("card-11");
+    first.getBoundingClientRect = () => rect(0, 100);
+
+    fireEvent.pointerDown(hand, {
+      button: 0,
+      clientX: 40,
+      clientY: 100,
+      isPrimary: true,
+      pointerId: 41,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(400));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(11);
+    expect(first).toHaveAttribute("data-hand-touch-active", "true");
+
+    // The held card is cast/filtered away while the finger is still down.
+    await act(async () => {
+      first.remove();
+      await Promise.resolve();
+    });
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
   });
 
   it("allows a deliberate tap after consuming a held preview's delayed click", () => {

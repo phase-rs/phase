@@ -5,6 +5,10 @@
     "bottom": "1番目のカードがこの束の一番上になり、最後のカードがオーナーのライブラリーの一番下になります。",
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
+  "animation": {
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
+  },
   "priorZoneChoices": {
     "heading": "これまでの選択",
     "declined": "選択しなかった",
@@ -41,6 +45,10 @@
     "confirm": "ショートカットを実行",
     "accept": "受け入れる",
     "shorten": "短縮",
+    "shortenExplain": "短縮すると、指定した場所が新しい終了地点になります。ショートカットがそこで終わった場合、提案とは異なるゲーム上の選択をしなければなりません。その選択を今決める必要はありません。",
+    "watchSubtitle": "{{proposer}}がループのショートカットを提案しました。{{responder}}が受け入れるか短縮するのを待っています。",
+    "shortenedBy": "{{player}}が短縮しました。",
+    "inFlight": "ゲームを更新しています…",
     "decline": "ショートカットを拒否",
     "withoutEnd": "終わりなく繰り返す。すべてのプレイヤーが受け入れた場合、ゲームは引き分けになる。",
     "fixedCount_one": "最大1回繰り返す。",
@@ -192,6 +200,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "エンジン解析",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "parse": "解析",
     "rulings": "裁定",
     "rulingCount_one": "裁定{{count}}件",
@@ -201,6 +210,8 @@
     "showMore": "{{count}}件をさらに表示",
     "showLess": "折りたたむ",
     "fromSource": "（{{source}}から）",
+    "fromCloak": "（偽装による）",
+    "fromDisguise": "（変装による）",
     "basePT": "（基本値{{power}}/{{toughness}}）",
     "damage": "ダメージ: {{amount}}",
     "activateCost": "起動 — {{cost}}",
@@ -256,12 +267,11 @@
     "resolveAll": "すべて解決",
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
-    "pass": "ターンをパス",
-    "stopPassing": "自動パス停止",
-    "passHint": "優先権をパス",
-    "spaceKey": "Space",
-    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
-    "autoPassing": "終了ステップまで自動パス中…",
+    "endTurn": "ターンを終了",
+    "passAll": "すべてパス",
+    "stopPassing": "パスを停止",
+    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
+    "passing": "パス中…",
     "resolvingStack": "スタック解決中…"
   },
   "cardReport": {
@@ -364,6 +374,34 @@
       "off": "常にオフ"
     }
   },
+  "markers": {
+    "keywords": "キーワード",
+    "statuses": "状態",
+    "keywordsOf": "{{name}}のキーワード",
+    "statusesOf": "{{name}}の状態",
+    "statusesWithAffected": "{{name}}の状態：{{statuses}}",
+    "statusWithAffected": "{{status}}（{{affected}}）",
+    "affectedMembers_few": "{{total}}枚中{{count}}枚",
+    "affectedMembers_many": "{{total}}枚中{{count}}枚",
+    "affectedMembers_one": "{{total}}枚中{{count}}枚",
+    "affectedMembers_other": "{{total}}枚中{{count}}枚",
+    "close": "閉じる",
+    "printed": "印刷された能力",
+    "granted": "付与された能力",
+    "goaded": "使嗾されている",
+    "goadedBy": "{{players}}に使嗾されている",
+    "playerAtSeat": "{{name}}（席 {{seat}}）",
+    "suspected": "容疑をかけられている",
+    "solved": "解明済みの事件",
+    "unsolved": "未解明の事件",
+    "phasedOut": "フェイズ・アウト",
+    "ringBearer": "指輪所持者",
+    "unblockable": "ブロックされない",
+    "paired": "組になっている",
+    "fanMember": "{{name}}（{{position}}枚目）",
+    "classLevels": "クラス・レベル",
+    "classLevel": "クラス・レベル{{level}}"
+  },
   "permanent": {
     "expandGroup": "{{name}}グループを展開",
     "collapseGroup": "{{name}}グループを折りたたむ",
@@ -413,6 +451,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "-1/-1",
+      "putCounters": "カウンター",
       "ringBearer": "指輪",
       "keep": "キープ"
     }
@@ -428,6 +467,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "枯死",
+      "putCounters": "カウンターを置く",
       "ringBearer": "選択",
       "keep": "キープ"
     },
@@ -438,6 +478,8 @@
       "protectedObject": "{{object}}を守るために支払う",
       "blightCounters_one": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを1個置く",
       "blightCounters_other": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを{{count}}個置く",
+      "putCounters_one": "あなたがコントロールするパーマネント1つの上に{{counter}}カウンターを1個置く",
+      "putCounters_other": "あなたがコントロールするパーマネント1つの上に{{counter}}カウンターを{{count}}個置く",
       "rangeCount_one": "{{action}}パーマネント{{min}}〜{{count}}個",
       "rangeCount_other": "{{action}}パーマネント{{min}}〜{{count}}個",
       "upToCount_one": "{{action}}パーマネント最大{{count}}個",
@@ -473,8 +515,8 @@
     "attackAll": "すべてに攻撃",
     "splitAttacks": "攻撃を分配",
     "confirmSplitAttacks": "攻撃分配を確定",
-    "attackWith_one": "<name>{{label}}</name>に{{count}}体で攻撃",
-    "attackWith_other": "<name>{{label}}</name>に{{count}}体で攻撃",
+    "attackWith_one": "<name/>に{{count}}体で攻撃",
+    "attackWith_other": "<name/>に{{count}}体で攻撃",
     "allTo": "すべて → <name>{{label}}</name>",
     "creatureFallback": "クリーチャー #{{id}}",
     "planeswalkerFallback": "プレインズウォーカー #{{id}}",
@@ -770,6 +812,9 @@
     "exileLower": "追放領域",
     "zoneTitle": "{{zone}}（{{count}}）",
     "noCardsIn": "{{zone}}にカードはありません",
+    "noFilterMatches": "条件に一致するカードはありません",
+    "organizeGraveyard": "墓地を整理",
+    "zoneTitleFiltered": "{{zone}}（{{count}}枚中{{shown}}枚）",
     "castFromZone": "{{zone}}から唱える: {{name}}",
     "activateFromZone": "{{zone}}から起動する: {{name}}",
     "viewCount": "{{count}}枚を表示",
@@ -912,6 +957,7 @@
     "assignRemainingTo_other": "残り{{count}}点のダメージを{{target}}に割り振る"
   },
   "cardTextReference": {
+    "disclosure": "公式訳",
     "title": "日本語カード本文（参考）",
     "hint": "印刷されたカード本文全体です。現在のOracleや、この能力の文面と異なる場合があります。",
     "originalAbility": "能力の原文"
@@ -925,6 +971,8 @@
     "collapsePanel": "スタックパネルを折りたたむ",
     "expandPanelWithCount": "スタックを表示（{{count}}件）、次: {{next}}",
     "allTargets": "すべての対象",
+    "allTargetsIllegal": "すべての対象が不適正",
+    "allTargetsIllegalAnnouncement": "{{name}}：すべての対象が不適正",
     "moreTargets_one": "他{{count}}件",
     "moreTargets_other": "他{{count}}件",
     "moreTargets_few": "他{{count}}件",
@@ -947,7 +995,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}}マナ",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}}色",
+    "paidColorsSpent_one": "{{count}}色",
+    "paidColorsSpent_few": "{{count}}色",
+    "paidColorsSpent_many": "{{count}}色",
+    "paidColorsSpent_other": "{{count}}色",
     "paidKicked": "キック済み",
     "paidKickedTimes": "キック{{count}}回",
     "paidAdditionalCost": "追加コスト",
@@ -982,6 +1033,8 @@
     "chooseCreatureTokenToPopulate": "居住でコピーするクリーチャー・トークンを選択",
     "chooseReturnAsAuraTarget": "エンチャントするパーマネントを選択",
     "chooseTokenHost": "トークンをつけるホストを選択",
+    "chooseBlockingAttacker": "{{name}}がブロックする攻撃クリーチャーを選択",
+    "chooseBlockingAttackerUnnamed": "ブロックする攻撃クリーチャーを選択",
     "chooseOneHighlighted": "強調表示された候補から1つを選択",
     "chooseUpToOneHighlighted": "強調表示された候補から最大1つを選択",
     "tapUntappedCreatures_one": "アンタップ状態のクリーチャー{{count}}体をタップ",
@@ -1322,6 +1375,8 @@
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
       "rematch": "再戦",
+      "saveLog": "ログを保存",
+      "saveReplay": "リプレイを保存",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
       "reviewBanner": "ゲーム終了：盤面を確認中",
@@ -1346,6 +1401,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "{{spellType}}呪文、または{{spellType}}の能力にのみ使用可能。",
       "onlyForTypeSpellsOrAbilitiesAny": "{{spellType}}呪文、または能力にのみ使用可能。",
       "onlyForActivation": "能力の起動にのみ使用可能。",
+      "onlyForActivationOfTypeSources": "{{spellType}}の発生源の能力の起動にのみ使用可能。",
+      "forMana": "{{mana}}：{{restrictions}}",
       "onlyForTaggedActivation": "{{tag}}能力の起動にのみ使用可能。",
       "onlyForXCosts": "Xを含むコストにのみ使用可能。",
       "onlyForSpellWithKeywordKind": "{{keyword}}を持つ呪文にのみ使用可能。",
@@ -1367,7 +1424,9 @@
         "commander": "あなたの統率者",
         "notOwnedByCaster": "あなたがオーナーでない呪文",
         "noAbilities": "能力を持たない呪文",
-        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文",
+        "noncreature": "クリーチャーでない呪文",
+        "kicked": "キッカーされた呪文"
       },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
@@ -1631,9 +1690,13 @@
       "subtitleUpTo_other": "最大{{count}}枚のカードを選択して{{destination}}",
       "subtitleManaValueUpTo_one": "マナ総量の合計が{{value}}以下になるよう最大{{count}}枚のカードを選択して{{destination}}",
       "subtitleManaValueUpTo_other": "マナ総量の合計が{{value}}以下になるよう最大{{count}}枚のカードを選択して{{destination}}",
+      "subtitleMatchUpTo_one": "記載された記述ごとに1枚ずつ、最大{{count}}枚のカードを選択",
+      "subtitleMatchUpTo_other": "記載された記述ごとに1枚ずつ、最大{{count}}枚のカードを選択",
       "destinationTop": "上に置く の あなたの ライブラリー",
       "destinationBattlefield": "の上へ 戦場",
       "destinationHand": "あなたの手札へ",
+      "titleGraveyardOrder": "墓地に置くカードの順番",
+      "hintGraveyardOrder": "カードを下から上の順に並べてください。",
       "titleSplit": "残りのカードを分ける",
       "subtitleSplit_one": "{{count}}枚をライブラリーの一番上に置く順に並べ、残りの{{remaining}}枚を一番下に置く",
       "subtitleSplit_other": "{{count}}枚をライブラリーの一番上に置く順に並べ、残りの{{remaining}}枚を一番下に置く",
@@ -1695,8 +1758,11 @@
     },
     "outsideGame": {
       "title": "サイドボードから選択",
+      "titleRevealed": "公開されたカードから選択",
       "subtitleExact": "{{count}}枚を選択",
-      "subtitleUpTo": "最大{{count}}枚を選択"
+      "subtitleUpTo": "最大{{count}}枚を選択",
+      "subtitleDifferentNames": "異なる名前のカードを{{count}}枚選択",
+      "subtitleUpToDifferentNames": "異なる名前のカードを最大{{count}}枚選択"
     },
     "chooseFromZone": {
       "title": "カードを選択",
@@ -1969,9 +2035,11 @@
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
+      "titleUnless": "条件付きの支払い — カード1枚を捨てる",
       "instructionWithReason": "{{reason}}：{{instruction}}",
       "reason": {
         "ward": "護法",
+        "unless": "条件付きの支払い",
         "connive": "謀議",
         "additionalCost": "追加コスト",
         "manaAbility": "マナ能力"
@@ -2060,8 +2128,8 @@
     },
     "revealUntilBottom": {
       "title": "残りを一番下に並べる",
-      "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
-      "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
+      "subtitle_one": "カード{{count}}枚をあなたのライブラリーの一番下に置く",
+      "subtitle_other": "カード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
       "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
     },
     "libraryArrangement": {
@@ -2250,6 +2318,7 @@
     "additionalCollectEvidence": "+ 証拠収集{{amount}}",
     "additionalDiscard": "+ カード1枚を捨てる",
     "additionalTapCreatures": "+ クリーチャーをタップ",
+    "additionalUntapCreatures": "+ クリーチャーをアンタップ",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2288,12 +2357,144 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "choose": "コストを選択",
+    "cast": {
+      "mana": "マナ・コストを使う",
+      "decline": "このコストを選ばない",
+      "base": "{{cost}}のコストを使う",
+      "waive": "マナ・コストを支払わずに唱える",
+      "other": "代替コストを使う",
+      "energy": "エネルギーを{{amount}}点支払う",
+      "evidence": "証拠収集{{amount}}を行う",
+      "life_one": "ライフを{{count}}点支払う",
+      "life_few": "ライフを{{count}}点支払う",
+      "life_many": "ライフを{{count}}点支払う",
+      "life_other": "ライフを{{count}}点支払う",
+      "color": {
+        "one": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        },
+        "two": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        }
+      },
+      "you": {
+        "title": "{{spell}}をどう唱えますか？",
+        "one": "あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "two": "あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する"
+      },
+      "player": {
+        "title": "{{player}}は{{spell}}をどう唱えますか？",
+        "one": "{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "two": "{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する"
+      }
+    },
+    "tapAnyNumberOfCreatures": "アンタップ状態のクリーチャーを望む数だけタップする",
+    "offspring": {
+      "question": "新生コスト{{cost}}を支払いますか？",
+      "pay": "新生コストを支払う",
+      "without": "新生なしで続ける"
+    },
+    "repeat": {
+      "squad": {
+        "question": "分隊コスト{{cost}}を支払いますか？",
+        "again": "分隊コスト{{cost}}をもう一度支払いますか？",
+        "once": "分隊コストを1回支払う",
+        "without": "分隊コストを支払わずに続ける"
+      },
+      "replicate": {
+        "question": "複製コスト{{cost}}を支払いますか？",
+        "again": "複製コスト{{cost}}をもう一度支払いますか？",
+        "once": "複製コストを1回支払う",
+        "without": "複製コストを支払わずに続ける"
+      },
+      "more": "もう1回支払う（合計{{total}}回）",
+      "stop": "{{declared}}回で止める"
+    },
+    "teamwork": {
+      "question": "チームワーク{{power}}を使う？",
+      "pay": "チームワーク{{power}}を使う",
+      "description": "あなたがコントロールしている望む数のクリーチャーを、パワーの合計が{{power}}以上になるようにタップする",
+      "without": "チームワークを使わずに続ける"
+    },
+    "conspire": {
+      "question": "共謀する？",
+      "pay": "共謀する",
+      "description": "あなたがコントロールしていてそれぞれこの呪文と共通の色を持つアンタップ状態のクリーチャー２体をタップする",
+      "without": "共謀せずに続ける"
+    },
+    "casualty": {
+      "question": "犠牲{{power}}を支払う？",
+      "pay": "犠牲{{power}}を支払う",
+      "description": "パワーが{{power}}以上であるクリーチャー1体を生け贄に捧げる",
+      "without": "犠牲なしで続ける"
+    },
+    "bargain": {
+      "question": "この呪文を協約する？",
+      "pay": "この呪文を協約する",
+      "description": "アーティファクト１つかエンチャント１つかトークン１つを生け贄に捧げる",
+      "without": "協約せずに続ける"
+    },
+    "buyback": {
+      "question": "バイバック・コスト{{cost}}を支払いますか？",
+      "pay": "バイバックを支払う",
+      "without": "バイバックなしで続ける"
+    },
+    "kicker": {
+      "question": "キッカー {{cost}} を支払いますか？",
+      "multi": "多重キッカー {{cost}} を支払いますか？",
+      "kick": "この呪文をキッカーする",
+      "damage_one": "解決時に{{count}}点のダメージを与える",
+      "damage_few": "解決時に{{count}}点のダメージを与える",
+      "damage_many": "解決時に{{count}}点のダメージを与える",
+      "damage_other": "解決時に{{count}}点のダメージを与える",
+      "without": "キッカーせずに続ける",
+      "choose": "{{cost}} のキッカーを選ぶ",
+      "skip": "このキッカーを見送る",
+      "too": "{{cost}} のキッカーも選ぶ",
+      "keep": "{{cost}} のキッカーのみ残す",
+      "once": "１回キッカーする",
+      "more_one": "もう１回キッカーする（合計{{count}}回）",
+      "more_few": "もう１回キッカーする（合計{{count}}回）",
+      "more_many": "もう１回キッカーする（合計{{count}}回）",
+      "more_other": "もう１回キッカーする（合計{{count}}回）",
+      "stop_one": "{{count}}回で止める",
+      "stop_few": "{{count}}回で止める",
+      "stop_many": "{{count}}回で止める",
+      "stop_other": "{{count}}回で止める"
+    },
     "replicate": {
       "title": "複製コストを支払いますか？",
       "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",
       "decline": "完了",
       "tapSubtype": "あなたがコントロールするアンタップ状態の{{subtype}}１体をタップする",
+      "untapSubtype": "あなたがコントロールするタップ状態の{{subtype}}１体をアンタップする",
       "tapCreature": "アンタップ状態のクリーチャー１体をタップする",
+      "untapCreature": "タップ状態のクリーチャー１体をアンタップする",
       "payEnergy": "エネルギーを{{amount}}点支払う"
     },
     "gift": {
@@ -2622,7 +2823,76 @@
   "choiceModal": {
     "holdForFullCard": "長押しでカード全体を表示"
   },
+  "entryPayment": {
+    "payToEnter": "{{amount}}点のライフを支払って{{name}}をアンタップ状態で出しますか？",
+    "payQuestion": "{{amount}}点のライフを支払いますか？",
+    "discardToEnter": "土地を１枚捨てて{{name}}を出しますか？",
+    "discardQuestion": "{{name}}のために土地を１枚捨てますか？",
+    "pay": "{{amount}}点のライフを支払う",
+    "decline": "支払わない",
+    "tapped": "{{action}}・タップ状態で出る",
+    "untapped": "{{action}}・アンタップ状態で出る",
+    "change": "ライフ：{{before}} → {{after}}",
+    "unchanged": "ライフは{{before}}のまま",
+    "discard": "土地を１枚捨てる",
+    "graveyard": "{{name}}を墓地に置く",
+    "keep": "土地を捨てない"
+  },
   "choicePrompt": {
+    "payDrawQuestion_one": "{{cost}}を支払ってカードを１枚引きますか？",
+    "payDrawQuestion_few": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawQuestion_many": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawQuestion_other": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
+    "payDrawPlayerQuestion_one": "{{player}}に{{cost}}を支払ってカードを１枚引いてもらいますか？",
+    "payDrawPlayerQuestion_few": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDrawPlayerQuestion_many": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDrawPlayerQuestion_other": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらいますか？",
+    "payDraw_one": "{{cost}}を支払ってカードを１枚引く",
+    "payDraw_few": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDraw_many": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDraw_other": "{{cost}}を支払ってカードを{{count}}枚引く",
+    "payDrawPlayer_one": "{{player}}に{{cost}}を支払ってカードを１枚引いてもらう",
+    "payDrawPlayer_few": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payDrawPlayer_many": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payDrawPlayer_other": "{{player}}に{{cost}}を支払ってカードを{{count}}枚引いてもらう",
+    "payGainQuestion_one": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_few": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_many": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainQuestion_other": "{{cost}}を支払って{{count}}点のライフを得ますか？",
+    "payGainPlayerQuestion_one": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_few": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_many": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGainPlayerQuestion_other": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらいますか？",
+    "payGain_one": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_few": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_many": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGain_other": "{{cost}}を支払って{{count}}点のライフを得る",
+    "payGainPlayer_one": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_few": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_many": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payGainPlayer_other": "{{player}}に{{cost}}を支払って{{count}}点のライフを得てもらう",
+    "payUntapQuestion": "{{cost}}を支払って{{source}}をアンタップしますか？",
+    "payUntapPlayerQuestion": "{{player}}に{{cost}}を支払って{{source}}をアンタップしてもらいますか？",
+    "payUntap": "{{cost}}を支払って{{source}}をアンタップする",
+    "payUntapPlayer": "{{player}}に{{cost}}を支払って{{source}}をアンタップしてもらう",
+    "payTransformQuestion": "{{cost}}を支払って{{source}}を変身させますか？",
+    "payTransformPlayerQuestion": "{{player}}に{{cost}}を支払って{{source}}を変身させてもらいますか？",
+    "payTransform": "{{cost}}を支払って{{source}}を変身させる",
+    "payTransformPlayer": "{{player}}に{{cost}}を支払って{{source}}を変身させてもらう",
+    "createTreasure_one": "宝物・トークン１つを生成する",
+    "createTreasure_few": "宝物・トークン{{count}}個を生成する",
+    "createTreasure_many": "宝物・トークン{{count}}個を生成する",
+    "createTreasure_other": "宝物・トークン{{count}}個を生成する",
+    "letCreateTreasure_one": "{{player}}に宝物・トークン１つを生成させる",
+    "letCreateTreasure_few": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "letCreateTreasure_many": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "letCreateTreasure_other": "{{player}}に宝物・トークン{{count}}個を生成させる",
+    "payQuestion": "{{cost}}を支払いますか？",
+    "payPlayerQuestion": "{{player}}に{{cost}}を支払わせますか？",
+    "pay": "{{cost}}を支払う",
+    "dontPay": "支払わない",
+    "payPlayer": "{{player}}に{{cost}}を支払わせる",
+    "declinePlayer": "{{player}}に断らせる",
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",
       "lookAtTop_few": "上から{{count}}枚を見る",
@@ -2803,14 +3073,24 @@
     "title": "対象を変更",
     "scopeSingle": "呪文の新しい対象を1つ選択",
     "scopeMulti": "呪文の新しい対象を選択",
+    "scopeNamed": "{{target}}に変更する対象を1つ選択",
     "subtitle": "{{scope}}。現在：{{current}}",
     "confirm": "確認",
     "badgeNewTarget": "新しい対象",
+    "badgeReplaced": "{{target}}に変更",
+    "positionLabel": "対象{{index}}",
     "slotLabel": "対象{{index}}：{{current}} → {{chosen}}",
     "unselected": "変更なし",
     "keep": "維持"
   },
   "separatePiles": {
+    "faceDown": "裏向き",
+    "faceUp": "表向き",
+    "chooseFaceDown": "裏向きの束を選ぶ",
+    "chooseFaceUp": "表向きの束を選ぶ",
+    "partitionLibrarySubtitle": "カードを2つの束に分ける。{{chooser}}が一方を選ぶ。",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "対戦相手１人",
     "chooserName": "プレイヤー{{number}}",
     "partitionTitle": "2つの束に分ける",
     "partitionSubtitle": "あなたのクリーチャーを2つの束に分ける。{{chooser}}が1つを選ぶ。",
@@ -2874,11 +3154,26 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toNextTurn": "次のターン"
+    "toNextTurn": "次のターンへ",
+    "goTo": {
+      "Untap": "アンタップへ",
+      "Upkeep": "アップキープへ",
+      "Draw": "ドローへ",
+      "PreCombatMain": "メイン1へ",
+      "BeginCombat": "戦闘へ",
+      "DeclareAttackers": "攻撃指定へ",
+      "DeclareBlockers": "ブロック指定へ",
+      "CombatDamage": "ダメージへ",
+      "EndCombat": "戦闘終了へ",
+      "PostCombatMain": "メイン2へ",
+      "End": "終了ステップへ",
+      "Cleanup": "クリンナップへ"
+    }
   },
   "outsideGame": {
     "fromExile": "追放領域から",
     "fromCompanion": "相棒から",
+    "fromBasicLandSupply": "基本土地の供給から",
     "fromSideboard": "サイドボードから",
     "fromBoosterPack": "{{setCode}}ブースターパックから",
     "fromCubeBoosterPack": "キューブ・ブースターパックから"
@@ -2932,7 +3227,11 @@
   "coinFlip": {
     "keep": {
       "title": "クラークの親指",
-      "subtitle": "コインを2枚投げて1枚を無視する — 残す結果を選択",
+      "subtitle_one": "コインを1枚残し、残りを無視してください。",
+      "subtitle_few": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "subtitle_many": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "subtitle_other": "{{count}}回分のコイントスの結果がすべて出ています。それぞれ1枚を残し、残りを無視してください。",
+      "flipLabel": "{{number}}回目",
       "heads": "表",
       "tails": "裏"
     },
@@ -2965,7 +3264,15 @@
     "none": "なし",
     "noScheme": "計略なし",
     "deckCount": "デッキに{{count}}枚",
-    "heroCount": "英雄{{count}}人"
+    "heroCount": "英雄{{count}}人",
+    "openScheme": "{{name}}を表示",
+    "viewSchemes": "計略を見る（{{count}}）",
+    "dialogEyebrow": "アーチエネミー",
+    "dialogTitle": "計略",
+    "activeSchemes": "現在の計略",
+    "history": "記録された計略（新しい順）",
+    "noHistory": "記録された計略はありません。",
+    "turnLabel": "ターン{{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",
@@ -2989,8 +3296,8 @@
     "chooseAttackers": "攻撃クリーチャー選択",
     "yourPriority": "あなたの優先権",
     "yourPriorityReason": "あなたの優先権 — {{reason}}",
-    "waitingFor": "<player>{{player}}</player>を待機中",
-    "waitingForReason": "<player>{{player}}</player>を待機中 — {{reason}}",
+    "waitingFor": "<player/>を待機中",
+    "waitingForReason": "<player/>を待機中 — {{reason}}",
     "reason": {
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
@@ -3284,8 +3591,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "マナ{{total}}点",
     "detailsTitle": "バーの詳細",
-    "moreAria": "バーの詳細を表示"
+    "moreAria": "バーの詳細を表示",
+    "phaseGroupBeginning": "開始",
+    "phaseGroupCombat": "戦闘",
+    "phaseGroupEnding": "終了",
+    "phaseGroupSteps": "ステップ"
   },
   "stateDisplay": {
     "turn": {

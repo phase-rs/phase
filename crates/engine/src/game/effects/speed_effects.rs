@@ -179,12 +179,12 @@ pub(crate) fn players_for_filter(
             })
             .map(|player| player.id)
             .collect(),
-        PlayerFilter::TriggeringPlayer => state
-            .current_trigger_event
-            .as_ref()
-            .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-            .into_iter()
-            .collect(),
+        // CR 603.2c + CR 608.2c: every player the triggering event names.
+        PlayerFilter::TriggeringPlayer => crate::game::targeting::triggering_event_players(
+            state,
+            state.current_trigger_event.as_ref(),
+            &state.current_trigger_events,
+        ),
         // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's controller.
         // Delegates to the single scope authority (`matches_player_scope`).
         PlayerFilter::TriggeringSourceController => state
@@ -537,6 +537,37 @@ mod tests {
     use crate::types::game_state::ZoneChangeRecord;
     use crate::types::identifiers::ObjectId;
     use crate::types::zones::Zone;
+
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` names every player of
+    /// the triggering event batch.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn triggering_player_filter_names_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+        state.current_trigger_event = Some(occurrence(1));
+        state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+        let filter = PlayerFilter::TriggeringPlayer;
+        let ability = ResolvedAbility::new(
+            Effect::StartYourEngines {
+                player_scope: filter.clone(),
+            },
+            Vec::<TargetRef>::new(),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        assert_eq!(
+            players_for_filter(&state, &filter, &ability),
+            [PlayerId(1), PlayerId(2)]
+        );
+    }
 
     #[test]
     fn declared_players_filter_round_trips() {
@@ -906,6 +937,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -989,6 +1021,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -1033,6 +1066,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(2),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(2),

@@ -3,12 +3,10 @@ import type {
   ContinuousModification,
   EffectRef,
   GameObject,
-  Keyword,
   ObjectAttribution,
   ObjectId,
   TransientContinuousEffect,
 } from "../adapter/types";
-import { getKeywordName } from "./keywordProps";
 
 /**
  * Resolves an `EffectRef` to the granted `ContinuousModification` plus the
@@ -92,9 +90,7 @@ export function resolveEffectRef(
  * the player). Returns dereferenced `ResolvedAttribution` records the
  * caller can filter/group by `modification.type`.
  *
- * All per-surface builders (`buildGrantedKeywordSources`, `buildPTSources`,
- * etc.) compose on top of this so layer/sublayer plumbing lives in exactly
- * one place.
+ * Both P/T display surfaces use the same layer and source lookup.
  */
 export function resolveLayerAttributions(
   attribution: ObjectAttribution | undefined,
@@ -112,39 +108,6 @@ export function resolveLayerAttributions(
     out.push(resolved);
   }
   return out;
-}
-
-/**
- * Builds a `keyword_name → source_name` map for one object by dereferencing
- * every `EffectRef` in its `Layer::Ability` bucket that grants a keyword.
- *
- * Self-grants (source === objectId) are filtered out via
- * `resolveLayerAttributions`.
- *
- * Returns an empty map when the object has no attribution entries. Pass
- * `attribution` as `undefined` for the legacy-state case.
- */
-export function buildGrantedKeywordSources(
-  attribution: ObjectAttribution | undefined,
-  objectId: ObjectId,
-  deref: AttributionDeref,
-): Map<string, string> {
-  const result = new Map<string, string>();
-  for (const r of resolveLayerAttributions(
-    attribution,
-    "Ability",
-    objectId,
-    deref,
-  )) {
-    const mod = r.modification;
-    if (mod.type !== "AddKeyword") continue;
-    const keyword = (mod as { type: "AddKeyword"; keyword: Keyword }).keyword;
-    const name = getKeywordName(keyword);
-    if (!result.has(name)) {
-      result.set(name, r.sourceName);
-    }
-  }
-  return result;
 }
 
 /**

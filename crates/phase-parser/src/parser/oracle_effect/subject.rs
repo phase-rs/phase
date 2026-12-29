@@ -9,21 +9,26 @@ use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::animation::{
-    animation_modifications_with_replacement, has_in_addition_to_other_colors,
-    has_in_addition_to_other_types, parse_animation_spec, split_in_addition_tail,
+    animation_modifications_with_replacement, core_type_from_animation_word,
+    has_in_addition_to_other_colors, has_in_addition_to_other_types, parse_animation_spec,
+    split_in_addition_tail,
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
-use super::{rebind_object_scope_amount, resolve_it_pronoun, ParseContext, SourceRefRebind};
+use super::{
+    positive_parent_quality, rebind_object_scope_amount, resolve_it_pronoun, ParseContext,
+    SourceRefRebind,
+};
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::DeclaredSlotRegistry;
+use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, StaticCondition,
-    StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -36,12 +41,12 @@ use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::condition as nom_condition;
 use super::super::oracle_nom::defender_exception;
 use super::super::oracle_nom::duration::parse_duration;
-use super::super::oracle_nom::error::OracleResult;
+use super::super::oracle_nom::error::{oracle_err, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_event_context_ref, parse_object_exclusion_list,
-    parse_supertype_word, ObjectExclusion,
+    parse_supertype_word, parse_type_filter_word, ObjectExclusion,
 };
 use super::super::oracle_quantity;
 use super::super::oracle_static::{
@@ -49,13 +54,15 @@ use super::super::oracle_static::{
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
     parse_continuous_modifications, parse_continuous_subject_filter,
-    parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
-    parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    parse_recipient_qualified_grants, parse_replacement_type_with_quoted_ability,
+    parse_static_line, parse_static_line_multi, parse_targeting_bypass_tail,
+    peel_compound_all_quantified_conjuncts, recipient_qualified_definitions,
+    source_cant_be_blocked_by_population,
 };
 use super::super::oracle_target::{
-    bare_pronoun_names_ability_source, parse_block_filter_phrase, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
+    bare_pronoun_names_ability_source, exclude_parent_target_from_others,
+    parse_block_filter_phrase, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
 };
 use super::super::oracle_util::{
     merge_or_filters, parse_number, TextPair, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
@@ -258,7 +265,7 @@ pub(super) fn try_parse_subject_predicate_ast(
         return None;
     }
 
-    // CR 723.1 / CR 723.2: "you control [target] during [possessive] next turn /
+    // CR 724.1 / CR 724.2: "you control [target] during [possessive] next turn /
     // next combat phase" (Mindslaver / Secret of Bloodbending) is a
     // `ControlNextTurn` imperative, not a subject-predicate grant. The imperative
     // path owns the window axis; without this deferral the subject grammar
@@ -337,11 +344,12 @@ pub(super) fn try_parse_subject_predicate_ast(
     // CR 701.15a: "it's goaded [duration]" / "it is goaded [duration]" — copula +
     // past-participle state assignment. The contraction "it's" fuses subject +
     // copula and cannot be split by `find_predicate_start`, so intercept the
-    // pattern early and lower it to `Effect::Goad` with the pronoun-resolved
-    // target; the plural "they're goaded <duration>" lowers to the `Goaded`
-    // graft over the anaphor's population. Covers Jon Irenicus, Vislor
-    // Turlough, Dack Fayden, Helping Hand, and any future card that sets the
-    // goaded state via copula rather than the imperative "goad it".
+    // pattern early. With a stated duration, "it" naming the chain's object
+    // (Jon Irenicus) and the plural "they" (Dack Fayden, Helping Hand) lower to
+    // the `Goaded` graft over the anaphor; any other "it" lowers to
+    // `Effect::Goad` with the pronoun-resolved target (Vislor Turlough). Covers
+    // any future card that sets the goaded state via copula rather than the
+    // imperative "goad it".
     if let Some(clause) = try_parse_copula_goaded_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
@@ -358,11 +366,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         ));
     }
 
-    // CR 611.2 + CR 201.2a: "target <T> and all other <T>s with the same name as
-    // that <T> get -N/-M" (Bile Blight, Echoing Decay/Courage). Must run before
-    // the generic continuous clause, which resolves only the first conjunct and
-    // drops the same-name mass debuff (issue #4727).
-    if let Some(clause) = try_parse_target_and_same_name_pump_clause(text, ctx) {
+    // CR 608.2c: keep both subjects of a shared P/T change before the generic
+    // continuous clause takes only the first conjunct (issue #4727).
+    if let Some(clause) = try_parse_target_and_relative_pump_clause(text, ctx) {
         return Some(clause);
     }
 
@@ -483,7 +489,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         // permanent; see `SubjectPhraseAst::affected`. This is the arm that
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
-        let mut application = parse_subject_application(&subject_text, ctx);
+        let mut application =
+            parse_attachment_host_possessor_sacrifice(&subject_text, &stripped, ctx)
+                .or_else(|| parse_subject_application(&subject_text, ctx));
         // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
         // "target opponent may have <you | ~> …" both make this clause optional
         // for the announced target opponent (CR 608.2d). The subject text alone
@@ -516,6 +524,52 @@ pub(super) fn try_parse_subject_predicate_ast(
     }
 
     None
+}
+
+/// CR 303.4b + CR 301.5f: "enchanted/equipped <type>'s controller sacrifices
+/// it". The host is the attached permanent, which is no target (CR 115.10a);
+/// its controller acts on it. Every other predicate declines.
+fn parse_attachment_host_possessor_sacrifice(
+    subject: &str,
+    predicate: &str,
+    ctx: &ParseContext,
+) -> Option<SubjectApplication> {
+    let predicate_lower = predicate.to_lowercase();
+    all_consuming((
+        alt((tag::<_, _, OracleError<'_>>("sacrifices"), tag("sacrifice"))),
+        tag(" "),
+        nom_primitives::parse_object_recipient_pronoun,
+        opt(tag(".")),
+    ))
+    .parse(predicate_lower.as_str())
+    .ok()?;
+    // The noun is split off first: `parse_target` reads "enchanted permanent's
+    // controller" whole, as a player.
+    let lower = subject.to_lowercase();
+    let (_, noun) = all_consuming(alt((
+        terminated(
+            take_until::<_, _, OracleError<'_>>("'s controller"),
+            tag("'s controller"),
+        ),
+        terminated(
+            take_until("\u{2019}s controller"),
+            tag("\u{2019}s controller"),
+        ),
+    )))
+    .parse(lower.as_str())
+    .ok()?;
+    let (host, remainder) =
+        parse_target_with_ctx(subject.get(..noun.len())?, &mut ctx.clone_throwaway());
+    (remainder.trim().is_empty() && host.contains_source_attachment_host()).then_some(
+        SubjectApplication {
+            affected: TargetFilter::ParentTargetController,
+            target: Some(host),
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        },
+    )
 }
 
 fn subject_predicate_ast_from_clause<F>(
@@ -794,8 +848,9 @@ fn try_parse_contracted_subject_additive_type_clause(
     // CR 205.1a: an explicit gendered contracted copula is a type-setting
     // instruction, not an additive animation shorthand. Preserve supertypes
     // such as Legendary, but replace the core card-type set ("She's a land" ->
-    // Land, not Creature Land). The context-sensitive `it's` branch keeps the
-    // established antecedent-bound animation semantics (Sauron, Dino Devotee).
+    // Land, not Creature Land). A written card type is already set by the
+    // animation builder; this loop also covers an inferred Creature, which the
+    // context-sensitive `it's` branch leaves additive (Sauron, Dino Devotee).
     // Explicit "in addition" returned above for every pronoun.
     if matches!(
         pronoun,
@@ -1238,6 +1293,23 @@ fn try_parse_subject_become_clause(
     } else {
         parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject)?
     };
+    // CR 608.2c: "becomes a Construct ... and creatures you control gain trample" names a
+    // second subject; only the first conjunct animates.
+    if let Some(split) = split_new_subject_conjunct(&predicate, ctx) {
+        let compound =
+            build_become_clause(application.clone(), &split.head, ctx).and_then(|head| {
+                attach_new_subject_conjunct(
+                    head,
+                    &application,
+                    split,
+                    ctx,
+                    clause_names_deferred_parser(text),
+                )
+            });
+        if compound.is_some() {
+            return compound;
+        }
+    }
     build_become_clause(application, &predicate, ctx)
 }
 
@@ -1924,12 +1996,17 @@ fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
 }
 
 /// CR 508.1d + CR 508.1h: "[creatures] can't attack [you] unless [player] pays
-/// {N} [for each of those creatures]" as a one-shot effect (Summon: Yojimbo
-/// chapters II/III). The static-side `parse_combat_tax_static` authority
-/// already lowers the UnlessPay payload; wrap it in `GrantStaticAbility` on
-/// `SelfRef` so `register_transient_effect` installs the tax on the resolving
-/// source for the effect's duration (mirrors quoted-static grant routing in
-/// `oracle_static/grammar.rs`).
+/// {N} [for each of those creatures]" as a resolving effect (Forbidding Spirit,
+/// Summon: Yojimbo, War Tax). The static-side `parse_combat_tax_static`
+/// authority lowers the UnlessPay payload; the controller of the resolving
+/// ability holds it. The surrounding "until your next turn" / "this turn"
+/// clause supplies the duration.
+///
+/// CR 611.2a: the effect lasts as long as the ability states. CR 611.2c, second
+/// sentence: it modifies the rules of the game, not the characteristics of
+/// objects, so it also applies to creatures that appear later. CR 113.7a: it
+/// exists independently of its source. CR 109.5: "you" stays the ability's
+/// controller.
 fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> {
     let static_def = parse_static_line(text)?;
     if !matches!(
@@ -1938,32 +2015,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     ) {
         return None;
     }
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
-                ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                },
-            ])],
-            duration: None,
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: None,
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(super::player_held_static_grant(static_def, None))
 }
 
 /// CR 509.1b + CR 611.2c: "<source> and up to N other target creature(s) can't
@@ -2148,18 +2200,11 @@ pub(super) fn try_parse_source_and_target_phase_out(
     Some(clause)
 }
 
-/// CR 611.2 + CR 201.2a + CR 115.1: "target &lt;T&gt; and all other &lt;T&gt;s with the same
-/// name as that &lt;T&gt; get -N/-M [until end of turn]" (Bile Blight, Echoing Decay,
-/// Echoing Courage's +2/+2). A compound subject sharing one pump predicate: the
-/// announced creature is a single `Pump` and the same-name others are a mass
-/// `PumpAll`. CR 611.2a — each object receives the continuous P/T change exactly
-/// once, so the `PumpAll` must EXCLUDE the announced target (which the primary
-/// `Pump` already covers); the `Not{ParentTarget}` conjunct is concretized
-/// against the inherited target at resolution (`pump::resolve_all`), mirroring
-/// Maelstrom Pulse's `Destroy`+`DestroyAll`. Runs before the generic continuous
-/// clause, which resolves only the first conjunct and silently drops the mass
-/// debuff (issue #4727).
-fn try_parse_target_and_same_name_pump_clause(
+/// CR 115.1a + CR 115.10a + CR 608.2c: only the first conjunct declares a
+/// target. Apply the same P/T change to the other creatures sharing its name
+/// (Bile Blight, Echoing Decay, Echoing Courage) or a color (Wojek Siren).
+/// The mass filter must exclude the creature already covered by `Pump`.
+fn try_parse_target_and_relative_pump_clause(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<ClauseAst> {
@@ -2182,7 +2227,7 @@ fn try_parse_target_and_same_name_pump_clause(
     let (power, toughness, duration) =
         super::lower::parse_pump_clause_with_context(predicate, ctx)?;
 
-    // The subject must be a two-part conjunction "&lt;target&gt; and &lt;same-name mass&gt;".
+    // Split the announced target from the population described relative to it.
     let subject_lower = subject.to_lowercase();
     let subject_pair = TextPair::new(subject, &subject_lower);
     let (primary_tp, secondary_tp) = subject_pair.split_around(" and ")?;
@@ -2194,33 +2239,71 @@ fn try_parse_target_and_same_name_pump_clause(
         ctx,
         AnaphorConsumer::AffectedObject,
     )?;
-    primary.target.as_ref()?;
+    let target = primary.target.as_ref()?;
 
-    // Secondary conjunct must be the same-name mass ("all other creatures with
-    // the same name as that creature") — a class filter, not a target slot. The
-    // `SameNameAsParentTarget` gate is the load-bearing discriminator: a plain
-    // "target creature and each creature you control get +1/+1" secondary lacks
-    // it and returns `None`, leaving the generic path untouched.
-    let (secondary_filter, rest) = parse_target_with_ctx(
-        secondary_tp.original.trim(),
-        &mut ctx.clone_player_antecedents(),
-    );
-    if !rest.trim().is_empty() || !filter_carries_same_name_as_parent_target(&secondary_filter) {
+    // CR 608.2c: "it" names the first conjunct only within this descriptor.
+    let (mut secondary_filter, rest, syntax) = ctx
+        .clone_player_antecedents()
+        .with_object_pronoun_ref(TargetFilter::ParentTarget, |ctx| {
+            parse_target_with_syntax(secondary_tp.original.trim(), ctx)
+        });
+    if !rest.trim().is_empty() {
         return None;
     }
 
-    // Primary: single-target Pump on the announced creature.
-    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
-
-    // Mass: PumpAll over the same-name others, EXCLUDING the announced target.
-    let mass_target = TargetFilter::And {
-        filters: vec![
-            secondary_filter,
-            TargetFilter::Not {
-                filter: Box::new(TargetFilter::ParentTarget),
-            },
-        ],
+    let mass_target = if filter_carries_same_name_as_parent_target(&secondary_filter) {
+        // CR 201.2a + CR 608.2c: keep the same-name predicate and exclude the target.
+        TargetFilter::And {
+            filters: vec![
+                secondary_filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::ParentTarget),
+                },
+            ],
+        }
+    } else {
+        // CR 115.1a + CR 115.10a: one required creature target, followed by
+        // "each other creature", never another declared target.
+        parse_declared_target_prefix
+            .parse(primary_tp.lower.trim())
+            .ok()?;
+        let TargetFilter::Typed(head) = target else {
+            return None;
+        };
+        if primary.is_optional
+            || primary.inherits_parent
+            || primary.multi_target.is_some()
+            || !head.type_filters.contains(&TypeFilter::Creature)
+            || syntax != TargetSyntax::Descriptor
+        {
+            return None;
+        }
+        let (_, TypeFilter::Creature) = preceded(tag("each other "), parse_type_filter_word)
+            .parse(secondary_tp.lower.trim())
+            .ok()?
+        else {
+            return None;
+        };
+        let TargetFilter::Typed(typed) = &secondary_filter else {
+            return None;
+        };
+        // CR 109.2 + CR 608.2c: use the population's own creature constraints;
+        // both "other" and the positive color comparison refer to the target.
+        if !typed.type_filters.contains(&TypeFilter::Creature)
+            || !typed.properties.contains(&FilterProp::Another)
+            || !typed
+                .properties
+                .iter()
+                .filter_map(positive_parent_quality)
+                .any(|quality| quality == &SharedQuality::Color)
+        {
+            return None;
+        }
+        exclude_parent_target_from_others(&mut secondary_filter);
+        secondary_filter
     };
+
+    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
     let mass_clause = ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
@@ -3342,15 +3425,10 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 /// self-reference currency check the `SelfRef` arm of that same function
 /// applies. Pinning a possessive subject whose runtime referent degrades to
 /// that rung therefore converts a CR 400.7-correct no-op into an action on a
-/// source that left and returned under the same storage id. Measured: Reality
-/// Acid's "enchanted permanent's controller sacrifices it" reaches
-/// `ParentTargetController` through `parse_target`'s verbatim attached-host
-/// recognizer and the generic `subject_filter_application`, which stamp no
-/// discriminant, and its leaves-the-battlefield trigger pins nothing — so
-/// pinning it made an Aura blinked back in response get sacrificed, where the
-/// printed `SelfRef` subject had correctly found nothing. It is left on that
-/// guarded referent (an unchanged, pre-existing misparse) rather than moved
-/// onto an unguarded one. Basalt Golem is unaffected either way: its DELAYED
+/// source that left and returned under the same storage id. An attachment-host
+/// possessor ("enchanted permanent's controller sacrifices it") carries the host
+/// filter as its `target` instead of the discriminant; the host is bound and
+/// pinned at resolution, so it is admitted. Basalt Golem's DELAYED
 /// ability snapshots the blocker into `ability.targets`, so its referent is
 /// pin-checked against `ResolvedAbility::target_incarnations` — for a
 /// single-object pin the early return at `effects/sacrifice.rs`'s
@@ -3392,7 +3470,7 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 ///   predicate reads one variant instead of enumerating the rest.
 /// * Three routes print a possessor, or none, while stamping no discriminant,
 ///   and are excluded with it: the generic `subject_filter_application` route a
-///   `parse_target`-recognized possessor takes (Reality Acid, above), the
+///   `parse_target`-recognized possessor takes, the
 ///   "`<noun>'s controller or that player`" disjunct (Acorn Catapult), and the
 ///   attacking-player anaphor, which prints no possessor and reaches
 ///   `ParentTargetController` whenever no nearer player scope is live. The one
@@ -3431,6 +3509,15 @@ pub(super) fn subject_possessive_object_antecedent(
     }
     if subject.multi_target.is_some() {
         return None;
+    }
+    // CR 303.4b: a host possessor names the attached permanent itself.
+    if subject.affected == Some(TargetFilter::ParentTargetController)
+        && subject
+            .target
+            .as_ref()
+            .is_some_and(TargetFilter::contains_source_attachment_host)
+    {
+        return Some(TargetFilter::ParentTarget);
     }
     if !matches!(subject.player_anaphor, Some(PlayerAnaphor::ItsController)) {
         return None;
@@ -3812,6 +3899,23 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
+        // CR 115.1 (#8057/F2, mirroring the #8581 multi-arm guard below):
+        // "target player/opponent other than ..." (Crown of Doom: "Target
+        // player other than this artifact's owner") cannot be expressed — no
+        // player-scoped counterpart to `FilterProp::Another` exists — so fail
+        // closed (return None) instead of reporting a bare player filter as
+        // fully supported. The possessive "'s controller/owner" suffix above
+        // is the only supported trailing shape in this arm; it is checked
+        // first and unchanged. Lowercase tag mirrors #8581 (Oracle prints
+        // "other than" lowercase); object filters are untouched (pre-existing,
+        // out of scope).
+        if super::target_filter_can_target_player(&filter)
+            && (multispace0, tag::<_, _, OracleError<'_>>("other than "))
+                .parse(rest)
+                .is_ok()
+        {
+            return None;
+        }
         return subject_filter_application(filter, true);
     }
     if tag::<_, _, OracleError<'_>>("up to ")
@@ -4041,7 +4145,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -4837,6 +4952,9 @@ fn parse_subject_application_for(
             // keeps the created-object stamp.
             && !ctx.token_created_in_chain
         {
+            if ctx.seeded_outcome_target {
+                ctx.bound_outcome_target = true;
+            }
             return Some(SubjectApplication {
                 affected: TargetFilter::ParentTarget,
                 target: None,
@@ -5678,8 +5796,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,
@@ -5785,7 +5903,7 @@ pub(super) fn static_affected_for_application(application: &SubjectApplication) 
     }
 }
 
-/// CR 115.10a + CR 722.3a + CR 722.3b: the `(target, scope)` of "<subject>
+/// CR 115.10a + CR 723.3a + CR 723.3b: the `(target, scope)` of "<subject>
 /// becomes (un)prepared", read from the shape of the already-parsed subject.
 ///
 /// Like `BecomeSaddled`, the effect's `target` IS the selection slot, and a
@@ -5830,12 +5948,31 @@ pub(super) fn prepared_designation_subject(
         None => {}
     }
     let affected = &application.affected;
-    let scope = if !affected.is_context_ref() && affected.names_enumerable_population() {
+    (affected.clone(), population_scope(affected))
+}
+
+/// CR 115.10a: the scope an untargeted noun phrase earns. `All` only for a
+/// filter that names an enumerable population; a context reference or an
+/// attachment host ("enchanted creature", CR 303.4b) names one object.
+pub(super) fn population_scope(filter: &TargetFilter) -> EffectScope {
+    if !filter.is_context_ref()
+        && filter.names_enumerable_population()
+        && !filter.contains_source_attachment_host()
+    {
         EffectScope::All
     } else {
         EffectScope::Single
-    };
-    (affected.clone(), scope)
+    }
+}
+
+/// CR 115.10a: a leading "each" / "all" quantifier. "each of ..." distributes
+/// over objects named elsewhere, so it is not a population.
+pub(super) fn population_quantifier(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        not(tag::<_, _, OracleError<'_>>("each of ")),
+        alt((tag("each "), tag("all "))),
+    )
+    .parse(input)
 }
 
 /// CR 707.2 + CR 115.1 + CR 611.2c: map a parsed "<subject> become[s] a copy /
@@ -5923,6 +6060,19 @@ fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
 }
 
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
+}
+
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {
     if remainder.is_empty() {
         return filter;
@@ -6005,6 +6155,170 @@ pub(super) fn is_single_object_ref(filter: &TargetFilter) -> bool {
             | TargetFilter::AttachedTo
             | TargetFilter::ParentTarget
     )
+}
+
+/// A compound continuous predicate cut at its second subject by
+/// [`split_new_subject_conjunct`].
+#[derive(Debug, Clone, PartialEq)]
+struct NewSubjectSplit {
+    /// The first conjunct's predicate ("get +2/+1").
+    head: String,
+    /// The second conjunct's subject ("creatures you control").
+    tail_application: SubjectApplication,
+    /// The second conjunct's predicate without its trailing duration ("gain haste").
+    tail_predicate: String,
+    /// The duration printed after the second conjunct.
+    tail_duration: Option<Duration>,
+}
+
+/// CR 608.2c: whether a clause is led by a subject that refers back to an object already
+/// named. "He" and "she" are matched here because the shared readers do not take them.
+fn starts_with_subject_anaphor(lower: &str) -> bool {
+    super::starts_with_plural_subject_anaphor(lower)
+        || super::starts_with_singular_subject_anaphor(lower)
+        || alt((tag::<_, _, OracleError<'_>>("he "), tag("she ")))
+            .parse(lower.trim_start())
+            .is_ok()
+}
+
+/// CR 608.2c: find where a one-shot continuous predicate turns to a second subject
+/// ("get +2/+1 and creatures you control gain haste"), so that each predicate is applied
+/// to the subject it was printed with. `predicate` starts at its deconjugated verb.
+///
+/// Fail-closed: `None` leaves the caller on its single-subject path. The tail must be a
+/// `get`/`gain` predicate over a plain untargeted population or the ability's source. A
+/// back-reference ("and it gains haste") is not a second subject, and a head that prints
+/// its own duration is left to the caller's other splits.
+fn split_new_subject_conjunct(predicate: &str, ctx: &ParseContext) -> Option<NewSubjectSplit> {
+    let masked = nom_primitives::mask_double_quoted_spans_preserving_len(predicate);
+    let masked_lower = masked.to_lowercase();
+    // A "where X is" clause that both conjuncts could share is not distributed.
+    let (_, where_x) = super::strip_trailing_where_x(TextPair::new(&masked, &masked_lower));
+    if where_x.is_some() {
+        return None;
+    }
+    // ASCII folding keeps byte offsets valid in `predicate`.
+    let scan_text = masked.to_ascii_lowercase();
+    nom_primitives::scan_preceded(&scan_text, |input| {
+        let (rest, _) = tag("and ").parse(input)?;
+        let head_end = scan_text.len() - input.len();
+        let tail_start = scan_text.len() - rest.len();
+        // CR 707.9a: an "except" body is part of the copy effect, so a conjunct after it
+        // stays with that effect.
+        if nom_primitives::scan_contains(&scan_text[..head_end], "except ") {
+            return Err(oracle_err(input));
+        }
+        new_subject_split_at(&predicate[..head_end], &predicate[tail_start..], ctx)
+            .map(|split| (rest, split))
+            .ok_or_else(|| oracle_err(input))
+    })
+    .map(|(_, split, _)| split)
+}
+
+/// Whether the text before and after one "and" is a continuous predicate followed by a
+/// second subject with its own; see [`split_new_subject_conjunct`].
+fn new_subject_split_at(head: &str, tail: &str, ctx: &ParseContext) -> Option<NewSubjectSplit> {
+    let head = head.trim().trim_end_matches(',').trim_end();
+    if super::strip_trailing_duration(head).1.is_some() {
+        return None;
+    }
+    let head_lower = head.to_lowercase();
+    let is_become = tag::<_, _, OracleError<'_>>("become ")
+        .parse(head_lower.as_str())
+        .is_ok();
+    if !is_become && parse_continuous_modifications(head).is_empty() {
+        return None;
+    }
+
+    let verb_start = find_predicate_start(tail).filter(|start| *start > 0)?;
+    let tail_predicate = deconjugate_verb(&tail[verb_start..]);
+    let tail_lower = tail_predicate.to_lowercase();
+    alt((tag::<_, _, OracleError<'_>>("get "), tag("gain ")))
+        .parse(tail_lower.as_str())
+        .ok()?;
+    if starts_with_subject_anaphor(&tail.to_lowercase()) {
+        return None;
+    }
+    let subject = tail[..verb_start].trim();
+    let tail_application =
+        parse_subject_application_for(subject, &mut ctx.clone(), AnaphorConsumer::AffectedObject)?;
+    if tail_application.target.is_some()
+        || tail_application.multi_target.is_some()
+        || tail_application.inherits_parent
+        || tail_application.is_optional
+    {
+        return None;
+    }
+    match &tail_application.affected {
+        TargetFilter::SelfRef => {}
+        TargetFilter::Typed(typed) if *typed != TypedFilter::default() => {}
+        _ => return None,
+    }
+
+    let (tail_predicate, tail_duration) = super::strip_trailing_duration(&tail_predicate);
+    if parse_continuous_modifications(tail_predicate).is_empty() {
+        return None;
+    }
+    Some(NewSubjectSplit {
+        head: head.to_string(),
+        tail_application,
+        tail_predicate: tail_predicate.to_string(),
+        tail_duration,
+    })
+}
+
+/// CR 608.2c: chain the second conjunct of a [`NewSubjectSplit`] after its already-built
+/// first conjunct, as the next instruction of the same ability. The link keeps the default
+/// `ContinuationStep`, so a condition or payment on the first conjunct governs both.
+///
+/// CR 611.2c: each conjunct's affected set is determined when its own effect begins.
+fn attach_new_subject_conjunct(
+    mut head: ParsedEffectClause,
+    head_application: &SubjectApplication,
+    split: NewSubjectSplit,
+    ctx: &ParseContext,
+    names_deferred: bool,
+) -> Option<ParsedEffectClause> {
+    if head.sub_ability.is_some() {
+        return None;
+    }
+    let NewSubjectSplit {
+        head: head_text,
+        mut tail_application,
+        tail_predicate,
+        tail_duration,
+    } = split;
+    // CR 608.2c + CR 115.10a: after a targeted first conjunct, "other creatures you
+    // control" means other than that target, and is not itself a target.
+    if head_application.target.is_some() || head_application.inherits_parent {
+        exclude_parent_target_from_others(&mut tail_application.affected);
+    }
+    // CR 611.2a: the sentence states one duration, before or after both conjuncts. The tail
+    // is stamped directly because the chain walk of `with_clause_chain_duration` leaves
+    // `Pump`/`PumpAll` links alone (`duration_governs`).
+    let duration = tail_duration.or_else(|| ctx.stated_clause_duration.clone());
+    let tail_ctx = ParseContext {
+        stated_clause_duration: duration.clone(),
+        ..ctx.clone()
+    };
+    // CR 613.4c + CR 613.1f: the tail is its own power/toughness or ability-adding effect.
+    let mut tail =
+        build_continuous_clause(tail_application, &tail_predicate, &tail_ctx, names_deferred)?;
+    if let Some(duration) = duration.clone() {
+        tail = with_clause_duration(tail, duration);
+    }
+    let (tail_def, history) = super::ability_definition_from_clause(AbilityKind::Spell, tail);
+    super::carry_nested_clause_history(
+        &mut head.history,
+        history,
+        crate::parser::oracle_ir::history_provenance::InstructionStep::SubAbility,
+    );
+    head.head_text = Some(head_text);
+    head.sub_ability = Some(Box::new(tail_def));
+    Some(match duration {
+        Some(duration) => with_clause_duration(head, duration),
+        None => head,
+    })
 }
 
 /// Split compound predicates like "get +1/+1 until end of turn and you gain 1 life"
@@ -6190,6 +6504,28 @@ fn clause_names_deferred_parser(clause: &str) -> bool {
     let masked = nom_primitives::mask_double_quoted_spans_preserving_len(clause);
     nom_primitives::scan_contains(&masked, "perpetual")
         || nom_primitives::scan_contains(&masked, "emblem")
+}
+
+/// CR 611.2a: true when a resolving clause sets characteristics: it removes all abilities,
+/// replaces card types, sets base power or toughness, or grants every creature type. With no
+/// stated duration such an effect lasts until the end of the game.
+///
+/// Keyword and rule-restriction grants are left out on purpose. Some of those clauses still
+/// reach here with a printed window the parser dropped (Lockjaw, Slobbering Teleporter:
+/// "can't be blocked this turn"), and the resolver's end-of-turn fallback is what ends them.
+fn modifications_set_characteristics(modifications: &[ContinuousModification]) -> bool {
+    modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::RemoveAllAbilities
+                | ContinuousModification::SetCardTypes { .. }
+                | ContinuousModification::AddAllCreatureTypes
+                | ContinuousModification::SetPower { .. }
+                | ContinuousModification::SetToughness { .. }
+                | ContinuousModification::SetPowerDynamic { .. }
+                | ContinuousModification::SetToughnessDynamic { .. }
+        )
+    })
 }
 
 /// CR 611.2a precedence for keyword/protection-choice grants: an inline
@@ -6577,9 +6913,121 @@ fn build_pt_choice_clause(
     })
 }
 
-/// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
-/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
+/// CR 205.1a + CR 612.1: True when the predicate states a type-set EXCLUSION
+/// (`"… instead of a <card type>"`) that `parse_continuous_modifications` does
+/// not perform.
+///
+/// CR 205.1a: "Some effects set an object's card type. In most such cases, the
+/// new card type(s) replaces any existing card types." The continuous-modification
+/// grammar emits `SetCardTypes` over only the types it RECOGNIZED in the
+/// predicate, so an explicitly excluded type survives the animation. Flanking
+/// Licid — "becomes a creature enchantment that reads \"Enchanted creature gains
+/// flanking\" INSTEAD OF A CREATURE" — lowered to
+/// `SetCardTypes{[Creature, Enchantment]}`, keeping the very type the clause
+/// excludes. Its `that reads "…"` half is a CR 612.1 text-changing effect — "some
+/// continuous effects change an object's text … such an effect is a
+/// text-changing effect" — and the engine has no `ContinuousModification` for
+/// one at all, so that half is unmodelled too. (CR 612.1 only DEFINES the
+/// category; it is cited here for the classification, not for any claim about
+/// what the replacement does.)
+///
+/// Consumed by exactly one caller: `build_continuous_clause` strips
+/// `RemoveSourceAbility` from such a clause.
+///
+/// Keyed on the grammatical exclusion — the `instead of a[n]` qualifier plus a
+/// `CoreType` word recognized by the shared animation type vocabulary — never on
+/// any card's sentence. One corpus card reaches it today (Flanking Licid).
+///
+/// # Death condition
+///
+/// This helper and the strip it feeds must be DELETED with the gap they
+/// proxy. `flanking_licid_type_exclusion_gap_tripwire`
+/// (`oracle_effect/tests.rs`) asserts the GAP itself — that the lowering still
+/// keeps the excluded type — so it FAILS the moment the
+/// `becomes <type> … instead of a <type>` lowering lands. That failure is the
+/// signal to remove both, and is why this guard cannot outlive its gap
+/// silently.
+fn predicate_states_unmodeled_type_exclusion(predicate: &str) -> bool {
+    let lower = predicate.to_ascii_lowercase();
+    nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
+        value(
+            (),
+            preceded(
+                (tag("instead of a"), opt(tag("n")), tag(" ")),
+                verify(
+                    alt((take_till1(|c: char| !c.is_ascii_alphabetic()), rest)),
+                    |word: &str| core_type_from_animation_word(word).is_some(),
+                ),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
+}
+
+/// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
+/// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
+/// filter.
+///
+/// CR 608.2h + CR 611.2c: each recipient's qualities are read once, as the ability
+/// resolves, and the set of objects each definition affects is fixed then.
+///
+/// Declines a chosen target or a pronoun subject: those name one object, where the
+/// quality is a condition on the ability rather than a population filter.
+fn build_recipient_qualified_grant_clause(
+    application: &SubjectApplication,
+    predicate: &str,
+) -> Option<ParsedEffectClause> {
+    if application.target.is_some()
+        || application.inherits_parent
+        || !matches!(application.affected, TargetFilter::Typed(_))
+    {
+        return None;
+    }
+    let lower = predicate.to_lowercase();
+    let (_, grants) = all_consuming(preceded(
+        alt((
+            tag::<_, _, OracleError<'_>>("get "),
+            tag("have "),
+            tag("gain "),
+        )),
+        terminated(parse_recipient_qualified_grants, opt(tag("."))),
+    ))
+    .parse(lower.trim())
+    .ok()?;
+    Some(ParsedEffectClause {
+        history: Vec::new(),
+        damage_source_subject: None,
+        head_text: None,
+        optional_targeting: false,
+        unlowered_guard: None,
+        linked_exile_return: None,
+        effect: Effect::GenericEffect {
+            static_abilities: recipient_qualified_definitions(
+                &application.affected,
+                grants,
+                predicate,
+            ),
+            duration: None,
+            target: None,
+            end_cost: None,
+        },
+        duration: None,
+        sub_ability: None,
+        distribute: None,
+        multi_target: None,
+        condition: None,
+        optional: false,
+        unless_pay: None,
+        entry_onset: ContinuousEffectOnset::WhenFollowed,
+    })
+}
+
+/// Continuous-clause builder. Unstated durations default to Permanent for
+/// Suspend grants, "loses this ability" on the source itself (CR 113.10),
+/// in-addition-to-types grants, Licid attachable subtypes, clauses that set
+/// characteristics (`modifications_set_characteristics`), and grants made up of
+/// quoted triggers and quoted statics another object gains (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6604,6 +7052,10 @@ fn build_continuous_clause(
         return None;
     }
 
+    if let Some(clause) = build_recipient_qualified_grant_clause(&application, &normalized) {
+        return Some(clause);
+    }
+
     // Try the full predicate first (simple pump with no compound).
     if let Some((power, toughness, duration)) =
         super::lower::parse_pump_clause_with_context(&normalized, ctx)
@@ -6626,6 +7078,19 @@ fn build_continuous_clause(
             unless_pay: None,
             entry_onset: ContinuousEffectOnset::WhenFollowed,
         });
+    }
+
+    // CR 608.2c: "get +2/+1 and creatures you control gain haste" names a second subject;
+    // each conjunct is built on its own.
+    if let Some(split) = split_new_subject_conjunct(&normalized, ctx) {
+        let compound =
+            build_continuous_clause(application.clone(), &split.head, ctx, names_deferred)
+                .and_then(|head| {
+                    attach_new_subject_conjunct(head, &application, split, ctx, names_deferred)
+                });
+        if compound.is_some() {
+            return compound;
+        }
     }
 
     // Compound: "get +1/+1 until end of turn and you gain 1 life"
@@ -6694,7 +7159,11 @@ fn build_continuous_clause(
         });
     }
 
-    let modifications = parse_continuous_modifications(predicate_text);
+    let mut modifications = parse_continuous_modifications(predicate_text);
+    // A clause whose CR 205.1a type exclusion is not modelled gets no ability removal.
+    if predicate_states_unmodeled_type_exclusion(predicate_text) {
+        modifications.retain(|m| !matches!(m, ContinuousModification::RemoveSourceAbility { .. }));
+    }
     if modifications.is_empty() {
         return None;
     }
@@ -6716,6 +7185,38 @@ fn build_continuous_clause(
             keyword: crate::types::keywords::Keyword::Suspend { .. },
         }]
     ) {
+        Some(Duration::Permanent)
+    } else {
+        duration
+    };
+
+    // CR 113.10 + CR 611.2a: "<object> loses this ability" states no duration,
+    // and a continuous effect with no stated duration lasts until the end of
+    // the game. Left at `None` it would flip to `UntilEndOfTurn` in
+    // `effect.rs::resolve` and the removed ability would come back at cleanup —
+    // Great Fang Chroniclers' activated ability would be reusable next turn,
+    // and a Licid would regain the ability it is printed to lose while still an
+    // Aura. Only fires when NO duration was parsed, so an explicit turn-scoped
+    // loss would keep its stated duration. Mirrors the Suspend precedent above
+    // and the `build_become_clause` (CR 611.2a) default-permanent rule rather
+    // than flipping the global `effect.rs` fallback.
+    //
+    // Gated on the affected set being the SOURCE ITSELF, exactly like the
+    // animate-then-attach rule below: `RemoveSourceAbility`'s index is the
+    // source's printed slot (CR 602.1), so `layers.rs` refuses to apply it to
+    // any other object. A clause that names some other affected set
+    // ("enchanted creature loses this ability") therefore removes nothing, and
+    // promoting the rest of its grant to `Permanent` on the strength of a
+    // removal that never happens would be wrong. No corpus card has that shape.
+    let duration = if duration.is_none()
+        && matches!(
+            static_affected_for_application(&application),
+            TargetFilter::SelfRef
+        )
+        && modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+    {
         Some(Duration::Permanent)
     } else {
         duration
@@ -6771,20 +7272,35 @@ fn build_continuous_clause(
     // CR 611.2a: a pure quoted-trigger grant stating no duration ("it gains
     // 'When this creature enters, ...'" — Bloodrage Alpha's boon body) lasts
     // until end of game. Mirrors the GrantReplacement promotion's mixed-def
-    // line in `effect.rs`: any non-trigger modification keeps the parsed
+    // line in `effect.rs`: any other modification keeps the parsed
     // duration. The `stated_clause_duration` guard keeps single-clause leading
     // durations load-bearing — they still overwrite via `with_clause_duration`,
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
     // and the flag preserves the emblem/perpetual-fallback shapes
     // byte-identically until their follow-up lands.
+    //
+    // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
+    // whole, under the same guards: its conjuncts share one sentence and one
+    // (absent) duration.
+    //
+    // CR 611.2a covers a quoted static another object gains too (Jon Irenicus). "It has ..."
+    // on a created token is the token's own text (CR 111.3), so only "gain" qualifies.
+    // A self-grant keeps its unset duration: the Saga pass reads it
+    // (`oracle_saga.rs::promote_duration_free_grants`).
+    let is_gained_by_another = !matches!(affected, TargetFilter::SelfRef)
+        && tag::<_, _, OracleError<'_>>("gain ")
+            .parse(normalized.as_str())
+            .is_ok();
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
-        && !modifications.is_empty()
-        && modifications
-            .iter()
-            .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))
-    {
+        && (modifications_set_characteristics(&modifications)
+            || (!modifications.is_empty()
+                && modifications.iter().all(|m| {
+                    matches!(m, ContinuousModification::GrantTrigger { .. })
+                        || (is_gained_by_another
+                            && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
+                }))) {
         Some(Duration::Permanent)
     } else {
         duration
@@ -7088,7 +7604,7 @@ fn try_parse_become_basic_land_type_modifications(
     })
 }
 
-/// CR 725.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
+/// CR 726.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
 /// monarch" onto [`Effect::BecomeMonarch`]'s `target` axis.
 ///
 /// - a TARGETED PLAYER subject keeps its own parsed filter (CR 115.1) — that is
@@ -7100,7 +7616,7 @@ fn try_parse_become_basic_land_type_modifications(
 ///   already-shipping "you become the monarch" card, so a stricter
 ///   `affected == Controller` test would regress them for no gain. `Controller`
 ///   is a context ref, so it surfaces no target slot.
-/// - a targeted NON-player subject has no reading at all under CR 725.3 (only a
+/// - a targeted NON-player subject has no reading at all under CR 726.3 (only a
 ///   player can hold the designation), so it declines and the caller emits an
 ///   honest gap
 fn monarch_subject_target(application: &SubjectApplication) -> Option<TargetFilter> {
@@ -7117,7 +7633,7 @@ fn build_become_clause(
 ) -> Option<ParsedEffectClause> {
     let normalized = deconjugate_verb(predicate);
     let (predicate, stated_duration) = super::strip_trailing_duration(&normalized);
-    // CR 725.1: "become the monarch" sets the monarch designation, not an animation.
+    // CR 726.1: "become the monarch" sets the monarch designation, not an animation.
     let predicate_lower = predicate.to_lowercase();
     let (become_rest, _) = tag::<_, _, OracleError<'_>>("become ")
         .parse(predicate_lower.as_str())
@@ -7125,7 +7641,7 @@ fn build_become_clause(
     let consumed = predicate_lower.len() - become_rest.len();
     let become_text = predicate[consumed..].trim();
     if become_text.eq_ignore_ascii_case("the monarch") {
-        // CR 725.1 + CR 109.5: the designation's SUBJECT is the parsed subject
+        // CR 726.1 + CR 109.5: the designation's SUBJECT is the parsed subject
         // phrase, not the ability's controller. Dropping it made every
         // "target opponent becomes the monarch" card (M'Baku, Jabari Chieftain;
         // Garland, Royal Kidnapper; Jared Carthalion, True Heir) crown its own
@@ -7152,7 +7668,7 @@ fn build_become_clause(
         return Some(clause);
     }
 
-    // CR 731.1: "it becomes night" / "it becomes day" — set game day/night designation.
+    // CR 732.1: "it becomes night" / "it becomes day" — set game day/night designation.
     // Must intercept before parse_animation_spec which produces AddSubtype("Night"/"Day").
     if let Some(clause) = try_parse_set_day_night(become_text) {
         return Some(clause);
@@ -7303,7 +7819,7 @@ fn build_become_clause(
         });
     }
 
-    // CR 722.3a + CR 722.3b: Prepare — "becomes prepared" / "becomes
+    // CR 723.3a + CR 723.3b: Prepare — "becomes prepared" / "becomes
     // unprepared" gives or removes the prepared designation. Must
     // intercept before parse_animation_spec which would try to classify
     // "prepared" / "unprepared" as a subtype. `all_consuming` enforces that
@@ -7324,7 +7840,7 @@ fn build_become_clause(
     )))
     .parse(become_lower.as_str())
     {
-        // CR 722.3a + CR 722.3b: Resolve the prepare/unprepare target and its
+        // CR 723.3a + CR 723.3b: Resolve the prepare/unprepare target and its
         // scope from the subject (`prepared_designation_subject`). Like
         // `BecomeSaddled` below, a declared target keeps its typed filter as
         // the selection slot; an anaphor, self reference, or untargeted
@@ -7900,7 +8416,7 @@ fn try_parse_set_life_total(
     })
 }
 
-/// CR 731.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
+/// CR 732.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
 /// Accepts a trailing "as ~ enters" timing qualifier and ignores it.
 fn try_parse_set_day_night(become_text: &str) -> Option<ParsedEffectClause> {
     let lower = become_text.to_lowercase();
@@ -8589,10 +9105,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8621,7 +9146,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -8636,16 +9160,8 @@ fn build_restriction_clause(
     // out as per-player TCEs.  Controller-scoped subjects ("you") already
     // produce `TargetFilter::Controller`, which the resolver routes to
     // `SpecificPlayer { id: controller }` without further intervention.
-    let all_modes_are_player_scoped = !modes.is_empty()
-        && modes.iter().all(|m| {
-            matches!(
-                m,
-                StaticMode::CantGainLife
-                    | StaticMode::CantLoseLife
-                    | StaticMode::CantLoseTheGame
-                    | StaticMode::CantWinTheGame
-            ) || matches!(m, StaticMode::Other(name) if name == "CantPlayLand")
-        });
+    let all_modes_are_player_scoped =
+        !modes.is_empty() && modes.iter().all(StaticMode::is_player_restriction);
     let affected = if all_modes_are_player_scoped {
         match &affected {
             TargetFilter::Typed(t) if t.type_filters.is_empty() && t.controller.is_none() => {
@@ -8659,8 +9175,14 @@ fn build_restriction_clause(
     let static_abilities = modes
         .into_iter()
         .map(|mode| {
+            // CR 509.1b + CR 611.2c: a population that can't block the source is
+            // carried by the source, so later creatures are covered.
+            let (mode, affected) = match source_cant_be_blocked_by_population(&mode, &affected) {
+                Some(dual) => (dual, TargetFilter::SelfRef),
+                None => (mode, affected.clone()),
+            };
             let mut def = StaticDefinition::new(mode.clone())
-                .affected(affected.clone())
+                .affected(affected)
                 .description(predicate.to_string());
             // CR 613.2 layer 6 + CR 509.1b (issue #327): Combat/untap restriction
             // modes granted to a target need AddStaticMode so the layer system
@@ -8712,7 +9234,7 @@ fn build_defender_attack_continuous_compound(
     application: &SubjectApplication,
     predicate_text: &str,
 ) -> Option<Vec<StaticDefinition>> {
-    // CR 702.3b + CR 510.1c + CR 611.2c: A resolved ability can grant one
+    // CR 702.3b + CR 510.1a + CR 101.1 + CR 611.2c: A resolved ability can grant one
     // targeted creature multiple continuous pieces at once: characteristics
     // (haste), a defender attack rule exception, and toughness-based damage
     // assignment. Split only the grammar that contains the defender exception so
@@ -8923,12 +9445,12 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
     alt((
         // CR 508.1d: attack restriction.
         value(vec![StaticMode::CantAttack], tag("attack")),
-        // CR 509.1a: "block this creature" / "block ~" / "block it" —
-        // source-referential variant used by activated abilities; the mode
-        // applies to the subject (the would-be blocker), so the object is
-        // not encoded. Must precede the bare "block" atom.
+        // CR 509.1b: "block this creature" / "block ~" / "block it" restricts
+        // the subject against one attacker, the source. `SelfRef` is the source
+        // of the ability; `snapshot_transient_modifications` pins it at
+        // resolution. Must precede the bare "block" atom.
         value(
-            vec![StaticMode::CantBlock],
+            vec![cant_block_object_mode(TargetFilter::SelfRef)],
             (
                 tag("block "),
                 alt((tag("this creature"), tag("~"), tag("it"))),
@@ -8993,10 +9515,10 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
 /// CR 509.1b: the "can't block <object>" predicate — negation, then the object
 /// read by the single block-object authority. Self-object forms ("block
 /// ~/this creature/it") are owned by [`parse_restriction_list_atom`], which
-/// runs first; the object authority leaves self-object rejection to its
-/// callers and currently returns `Err` for each of these forms, which
-/// `parse_restriction_modes_cant_block_object_declines` pins. A trailing
-/// rider is left for the caller's all_consuming.
+/// runs first and lowers them to `Not(SelfRef)`; the object authority leaves
+/// self-object rejection to its callers and currently returns `Err` for each of
+/// these forms, which `parse_restriction_modes_cant_block_object_declines` pins.
+/// A trailing rider is left for the caller's all_consuming.
 fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
     preceded(
         alt((tag("can't block "), tag("cannot block "))),
@@ -9330,6 +9852,21 @@ fn goaded_designation_installer(affected: TargetFilter) -> StaticDefinition {
         .description("goaded".to_string())
 }
 
+/// CR 701.15a + CR 611.2a: a goad with a stated duration lasts that long, not until the
+/// goader's next turn, so it is installed as the designation instead of `Effect::Goad`.
+fn goaded_for_stated_duration(
+    affected: TargetFilter,
+    duration: Duration,
+) -> (Effect, Option<Duration>) {
+    let effect = Effect::GenericEffect {
+        static_abilities: vec![goaded_designation_installer(affected)],
+        duration: Some(duration.clone()),
+        target: None,
+        end_cost: None,
+    };
+    (effect, Some(duration))
+}
+
 /// The negation that opens a restriction predicate ("can't" / "cannot").
 fn restriction_negation(input: &str) -> OracleResult<'_, &str> {
     alt((tag("can't "), tag("cannot "))).parse(input)
@@ -9364,7 +9901,9 @@ fn parse_restriction_predicate_list(input: &str) -> OracleResult<'_, Vec<&str>> 
 /// state-setting clauses. The contraction "it's" fuses the subject pronoun with
 /// the copula "is", so `find_predicate_start` cannot split subject from predicate.
 /// This helper catches the pattern early and lowers it to `Effect::Goad` with the
-/// pronoun-resolved target and an optional trailing duration.
+/// pronoun-resolved target and an optional trailing duration. When "it" is the
+/// chain's object (`ParentTarget`) and a duration is stated, it lowers to the
+/// `Goaded` graft for that duration instead.
 ///
 /// The plural copula ("they're goaded <duration>" / "they are goaded
 /// <duration>") is the same state assignment over every member of the anaphor's
@@ -9432,18 +9971,26 @@ fn try_parse_copula_goaded_clause(
         }
         Some(d)
     };
+    // The clause shell usually peels the stated duration into the context first.
+    let stated_duration = inline_duration
+        .clone()
+        .or_else(|| ctx.stated_clause_duration.clone());
     let (effect, duration) = match number {
-        AnaphorNumber::Singular => (
-            Effect::Goad {
-                target: resolve_it_pronoun(ctx),
-            },
-            inline_duration,
-        ),
+        AnaphorNumber::Singular => {
+            let target = resolve_it_pronoun(ctx);
+            match stated_duration {
+                // CR 608.2c: like the plural arm, only the chain's object anaphor.
+                Some(duration) if matches!(target, TargetFilter::ParentTarget) => {
+                    goaded_for_stated_duration(target, duration)
+                }
+                Some(_) | None => (Effect::Goad { target }, inline_duration),
+            }
+        }
         AnaphorNumber::Plural => {
             // CR 701.15a: a plural copula with no stated duration has no printed
             // card; decline (honest red) rather than guess the default-duration
             // lowering.
-            let duration = inline_duration.or_else(|| ctx.stated_clause_duration.clone())?;
+            let duration = stated_duration?;
             let application =
                 parse_subject_application_for("they", ctx, AnaphorConsumer::AffectedObject)?;
             let affected = static_affected_for_application(&application);
@@ -9457,15 +10004,7 @@ fn try_parse_copula_goaded_clause(
             // population, goaded by the ability's controller, for the stated
             // duration (CR 101.1: the card's duration overrides the CR 701.15a
             // default).
-            (
-                Effect::GenericEffect {
-                    static_abilities: vec![goaded_designation_installer(affected)],
-                    duration: Some(duration.clone()),
-                    target: None,
-                    end_cost: None,
-                },
-                Some(duration),
-            )
+            goaded_for_stated_duration(affected, duration)
         }
     };
     Some(ParsedEffectClause {
@@ -9877,16 +10416,19 @@ pub(super) fn try_parse_each_source_deals_damage(
     // Delegate the predicate to the shared damage parser so the amount and the
     // recipient anaphora (`ParentTarget`, `TriggeringSource`, `Any`) resolve
     // identically to the `DealDamage` the misparse produced — no re-implementation.
-    let (mut amount, target, damage_source) =
-        match super::lower::try_parse_damage(&predicate_lower, predicate, ctx)? {
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source,
-                ..
-            } => (amount, target, damage_source),
-            _ => return None,
-        };
+    let previous_binding = ctx.damage_recipient_binding;
+    ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
+    let parsed_damage = super::lower::try_parse_damage(&predicate_lower, predicate, ctx);
+    ctx.damage_recipient_binding = previous_binding;
+    let (mut amount, target, damage_source) = match parsed_damage? {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => (amount, target, damage_source),
+        _ => return None,
+    };
     // CR 120.1 + CR 120.3: "itself" under a group subject names each source
     // ("each creature deals damage to itself equal to its power" — Solar Blaze,
     // Wave of Reckoning, The Akroan War chapter III). The shared damage parser
@@ -10371,7 +10913,7 @@ pub(crate) const PREDICATE_VERBS: &[&str] = &[
     "search",
     "shuffle",
     "surveil",
-    // CR 726.1: "take the initiative" / CR 500.7: "take an extra turn" — the
+    // CR 727.1: "take the initiative" / CR 500.7: "take an extra turn" — the
     // subject layer must recognize "take" so subject-prefixed forms ("you take
     // the initiative", "they take an extra turn") split correctly; the bare
     // imperative is already handled by first-word dispatch in imperative.rs.
@@ -10996,7 +11538,7 @@ mod tests {
         Effect, PtStat, PtValueScope, QuantityRef, TypeFilter,
     };
     use crate::types::ability::{AttackerBlockStatus, ThisWayCause};
-    use crate::types::card_type::{CoreType, Supertype};
+    use crate::types::card_type::{CoreType, SubtypeSet, Supertype};
     use crate::types::identifiers::TrackedSetId;
     use crate::types::statics::BlockExceptionKind;
 
@@ -11021,23 +11563,12 @@ mod tests {
     /// a referent that carries a currency guard. It enforces that by requiring
     /// `PlayerAnaphor::ItsController`, which is a PROXY: the real property is
     /// "this possessor's runtime referent is pinned, not the unguarded
-    /// source-fallback rung of `targeting::resolved_targets`". The proxy holds
-    /// today because the one printed possessor whose referent is unpinned —
-    /// Reality Acid's attached-host "enchanted permanent's controller", whose
-    /// leaves-the-battlefield trigger pins nothing — reaches
-    /// `ParentTargetController` through `oracle_target`'s verbatim
-    /// `"enchanted permanent's controller"` match and the generic
-    /// `subject_filter_application`, neither of which stamps the discriminant.
+    /// source-fallback rung of `targeting::resolved_targets`".
     ///
-    /// That coupling is the hazard this test exists to catch. CLAUDE.md
-    /// prohibits that verbatim match, so a later round is LIKELY to replace it
-    /// with a composable parse; if the replacement routes through the
-    /// `[the|that] <noun>'s controller` subject arm, which DOES stamp
-    /// `ItsController`, Reality Acid becomes pinnable and its sacrifice silently
-    /// reacquires the CR 400.7 violation this predicate was written to remove —
-    /// an Aura destroyed, blinked back in response, and then sacrificed as a new
-    /// object. If this row goes red, the predicate needs the real property
-    /// (a pinned referent), not a wider proxy.
+    /// An attachment host is admitted separately, because it is carried as the
+    /// subject's `target` and pinned at resolution (Reality Acid). The bare
+    /// attached-host route (Strangling Grasp) carries no host and stamps no
+    /// discriminant, so it must stay unpinnable.
     ///
     /// Asserted over PARSED phrases, not hand-built fixtures, because the
     /// coupling lives in which arm claims each phrase.
@@ -11051,7 +11582,7 @@ mod tests {
             ("their controller", true),
             ("that creature's controller", true),
             ("the permanent's controller", true),
-            // Reality Acid: prints a possessor, but its referent is UNPINNED.
+            // Prints a possessor, but this route carries no host to pin.
             ("enchanted permanent's controller", false),
             // Bare player anaphors: print no possessor at all.
             ("that player", false),
@@ -11089,6 +11620,17 @@ mod tests {
                 assert_eq!(antecedent, Some(TargetFilter::ParentTarget));
             }
         }
+        // With the host carried as the subject's object, the possessor is pinnable.
+        let host = parse_attachment_host_possessor_sacrifice(
+            "enchanted permanent's controller",
+            "sacrifice it",
+            &ParseContext::default(),
+        )
+        .expect("an attachment-host possessor");
+        assert_eq!(
+            subject_possessive_object_antecedent(&subject_phrase_ast(Some(host))),
+            Some(TargetFilter::ParentTarget)
+        );
     }
 
     /// CR 608.2c + CR 608.2k: the possessor of a PRINTED-possessive
@@ -11097,7 +11639,7 @@ mod tests {
     /// none; a multi-target subject names no single object; and a subject that
     /// resolves to the same actor filter WITHOUT printing the possessive
     /// anaphor is refused, which is what keeps the pin off referents that carry
-    /// no CR 400.7 currency guard (Reality Acid's attached-host route).
+    /// no CR 400.7 currency guard (the bare attached-host route, Strangling Grasp).
     #[test]
     fn a_parent_target_possessive_subject_names_its_possessor() {
         for actor in [
@@ -11158,11 +11700,8 @@ mod tests {
         // CR 400.7: a subject that reaches the actor filter without printing
         // the possessive anaphor is refused. `parse_target`'s attached-host
         // recognizer and the "`<noun>'s controller or that player`" disjunct
-        // both land here, and Reality Acid is the measured reason: its
-        // leaves-the-battlefield trigger pins no target, so a `ParentTarget`
-        // pin would degrade to the unguarded source-fallback rung of
-        // `targeting::resolved_targets` and sacrifice an Aura blinked back in
-        // response, where its printed `SelfRef` subject correctly finds nothing.
+        // both land here without a host, so a `ParentTarget` pin could degrade
+        // to the unguarded source-fallback rung of `targeting::resolved_targets`.
         assert_eq!(
             subject_possessive_object_antecedent(&SubjectPhraseAst {
                 player_anaphor: None,
@@ -11747,8 +12286,10 @@ mod tests {
     // recipient shape, fed the full clause text via `parse_effect`.
     #[test]
     fn each_source_deals_damage_parent_target_recipient() {
-        // Missy branch[0] / Case of the Gateway Express: "that <recipient>" bound to
-        // a parent target → Shared(ParentTarget).
+        // Missy branch[0]: in a standalone clause with no chain registry, "that
+        // <recipient>" falls back to the parent target → Shared(ParentTarget).
+        // A full card whose earlier clause declares a matching slot binds that
+        // slot instead (e.g. Case of the Gateway Express's chosen creature).
         let effect = super::super::parse_effect(
             "each artifact creature you control deals 1 damage to that opponent",
         );
@@ -12217,12 +12758,14 @@ mod tests {
         );
     }
 
-    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause. The source
-    // filter carries the Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with
-    // controller You, the own-power amount is Ref(Power{BatchSource}), and the
-    // "that creature" recipient (the Werewolf that transformed and caused the
-    // trigger) resolves to TriggeringSource. Distinct source-filter shape from
-    // Bartz's "other Bird" and the composed-amount tests.
+    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause parsed as a
+    // standalone fragment (empty chain registry). The source filter carries the
+    // Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with controller You,
+    // the own-power amount is Ref(Power{BatchSource}), and without an earlier
+    // declared slot the "that creature" recipient falls back to TriggeringSource.
+    // On the full card, "Choose target creature you don't control" declares slot
+    // 0, which the each-source recipient binds instead. Distinct source-filter
+    // shape from Bartz's "other Bird" and the composed-amount tests.
     #[test]
     fn moonlight_hunt_union_subtype_own_power_is_each_source_deals_damage() {
         let effect = super::super::parse_effect(
@@ -12264,7 +12807,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::TriggeringSource),
-            "Moonlight Hunt 'that creature' recipient is TriggeringSource"
+            "standalone Moonlight Hunt fragment falls back to TriggeringSource"
         );
     }
 
@@ -12807,7 +13350,7 @@ mod tests {
         }
     }
 
-    /// CR 726.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
+    /// CR 727.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
     /// "you" subject must split off so the predicate "take the initiative"
     /// reaches the imperative dispatcher — this requires "take" in
     /// PREDICATE_VERBS. Without it, the whole clause falls to Unimplemented.
@@ -13177,17 +13720,77 @@ mod tests {
         else {
             panic!("expected GenericEffect combat tax grant");
         };
-        assert_eq!(target, Some(TargetFilter::SelfRef));
+        assert_eq!(target, None);
         assert_eq!(static_abilities.len(), 1);
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
         let mods = &static_abilities[0].modifications;
         let ContinuousModification::GrantStaticAbility { definition } = &mods[0] else {
-            panic!("combat tax effect must grant static onto source");
+            panic!("combat tax effect must grant a static ability to the player");
         };
         assert!(matches!(definition.mode, StaticMode::CantAttack));
         assert!(matches!(
             definition.condition,
             Some(StaticCondition::UnlessPay { .. })
         ));
+    }
+
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
     }
 
     #[test]
@@ -14562,23 +15165,15 @@ mod tests {
     /// decline comes from the asserted cause, not a dead arm.
     #[test]
     fn parse_restriction_modes_cant_block_object_declines() {
-        let has_block_restriction = |modes: &Option<Vec<StaticMode>>| {
-            modes.as_ref().is_some_and(|modes| {
-                modes
-                    .iter()
-                    .any(|mode| matches!(mode, StaticMode::BlockRestriction { .. }))
-            })
-        };
-
         // (a) Self-object. "can't block this creature" is printed (Screeching
         // Griffin, Kozilek's Pathfinder: "Target creature can't block this
         // creature this turn."). "can't block it" is printed too (Battering
         // Wurm: "Creatures with power less than this creature's power can't
         // block it."). "can't block ~" is not printed anywhere (nearest printed
         // card: Screeching Griffin); kept because `parse_restriction_list_atom`
-        // already owns these forms, and this pins that the new arm does not
-        // take them. Their existing `CantBlock`
-        // lowering is NOT asserted correct here.
+        // already owns these forms, and this pins that the object arm does not
+        // take them. CR 509.1b: the atom restricts the subject against the
+        // source alone, never against every attacker.
         assert!(
             parse_cant_block_object_predicate("can't block detectives").is_ok(),
             "reach guard: the combinator is live"
@@ -14592,11 +15187,17 @@ mod tests {
                 parse_cant_block_object_predicate(self_object).is_err(),
                 "{self_object:?}: a self-object is not a block object"
             );
-            assert!(
-                !has_block_restriction(&parse_restriction_modes(self_object)),
-                "{self_object:?}: the new arm must not reach a self-object"
+            assert_eq!(
+                parse_restriction_modes(self_object),
+                cant_block(TargetFilter::SelfRef),
+                "{self_object:?}: only the source is excluded"
             );
         }
+        // Control: with no object the prohibition is still unqualified.
+        assert_eq!(
+            parse_restriction_modes("can't block"),
+            Some(vec![StaticMode::CantBlock])
+        );
 
         // (b) Rider, Heat Wave's verbatim rider lowercased ("Nonblue creatures
         // can't block creatures you control unless their controller pays 1 life
@@ -14628,6 +15229,107 @@ mod tests {
             cant_block(TargetFilter::Typed(TypedFilter::creature().with_type(
                 TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string())))
             )))
+        );
+    }
+
+    /// The one `GenericEffect` of a creature's only activated ability.
+    fn activated_restriction(
+        oracle: &str,
+        name: &str,
+    ) -> (StaticDefinition, Option<TargetFilter>, Option<Duration>) {
+        let parsed =
+            crate::parser::oracle::parse_oracle_text(oracle, name, &[], &["Creature".into()], &[]);
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+        };
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = ability.effect.as_ref()
+        else {
+            panic!(
+                "{name}: expected a granted static, got {:?}",
+                ability.effect
+            );
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("{name}: expected one static, got {static_abilities:?}");
+        };
+        (definition.clone(), target.clone(), duration.clone())
+    }
+
+    /// CR 509.1b (SHAPE): Spin Engine's target carries a restriction against the
+    /// source alone.
+    #[test]
+    fn targeted_cant_block_this_creature_restricts_the_target_against_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "{R}: Target creature can't block this creature this turn.",
+            "Spin Engine",
+        );
+        let mode = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, Some(TargetFilter::Typed(TypedFilter::creature())));
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b + CR 611.2c (SHAPE): Sabertooth Alley Cat's population is read
+    /// from the source, so nothing is chosen or enumerated at resolution.
+    #[test]
+    fn population_cant_block_this_creature_is_carried_by_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+            "Sabertooth Alley Cat",
+        );
+        let mode = StaticMode::CantBeBlockedBy {
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Defender,
+                },
+            ])),
+        };
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, None);
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b: only a population restricted against the source has the
+    /// attacker-side reading.
+    #[test]
+    fn source_cant_be_blocked_by_population_needs_a_population_and_the_source() {
+        let population = TargetFilter::Typed(TypedFilter::creature());
+        let against_source = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &population),
+            Some(StaticMode::CantBeBlockedBy {
+                filter: population.clone()
+            })
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &TargetFilter::ParentTarget),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(
+                &cant_block_object_mode(detective_filter()),
+                &population
+            ),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&StaticMode::CantBlock, &population),
+            None
         );
     }
 
@@ -15356,7 +16058,8 @@ mod tests {
 
     #[test]
     fn copula_goaded_permanent_duration() {
-        // Jon Irenicus: "it's goaded for the rest of the game"
+        // "It" is the source here (no chain object in context), so the clause
+        // keeps `Effect::Goad` and carries the stated duration.
         let mut ctx = ParseContext::default();
         let clause =
             try_parse_copula_goaded_clause("it's goaded for the rest of the game", &mut ctx)
@@ -15427,9 +16130,9 @@ mod tests {
         assert!(try_parse_copula_goaded_clause("it's goaded and draws a card", &mut ctx).is_none());
     }
 
-    /// The `Goaded` graft over the anaphor's population with `duration`, the
-    /// shape the plural copula lowers to.
-    fn assert_plural_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
+    /// The `Goaded` graft over the chain's object anaphor with `duration`: the
+    /// shape of the plural copula, and of the singular one with a stated duration.
+    fn assert_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
         match &clause.effect {
             Effect::GenericEffect {
                 static_abilities,
@@ -15466,7 +16169,7 @@ mod tests {
             let mut ctx = ParseContext::default();
             let clause = try_parse_copula_goaded_clause(text, &mut ctx)
                 .unwrap_or_else(|| panic!("{text} should parse"));
-            assert_plural_goad_graft(&clause, Duration::Permanent);
+            assert_goad_graft(&clause, Duration::Permanent);
         }
     }
 
@@ -15480,7 +16183,23 @@ mod tests {
         };
         let clause =
             try_parse_copula_goaded_clause("they're goaded", &mut ctx).expect("should parse");
-        assert_plural_goad_graft(&clause, Duration::Permanent);
+        assert_goad_graft(&clause, Duration::Permanent);
+    }
+
+    /// CR 611.2a: "it" naming the chain's object is goaded for the stated duration, not until
+    /// the goader's next turn (Jon Irenicus). `parse_effect_clause` runs the clause shell, which
+    /// peels the duration first, as on the card.
+    #[test]
+    fn copula_goaded_singular_keeps_the_stated_duration_of_the_chain_object() {
+        let mut ctx = ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            ..Default::default()
+        };
+        let clause = crate::parser::oracle_effect::parse_effect_clause(
+            "It's goaded for the rest of the game",
+            &mut ctx,
+        );
+        assert_goad_graft(&clause, Duration::Permanent);
     }
 
     /// A3.1-u: CR 701.15a — a plural copula with no stated duration, a
@@ -15671,9 +16390,9 @@ mod tests {
         }
     }
 
-    /// The singular copula without a restriction tail keeps its lowering
-    /// (asserted unchanged, not asserted correct at runtime: the resolver
-    /// ignores the stated duration, a pre-existing defect).
+    /// The singular copula without a restriction tail keeps its lowering when
+    /// "it" is the source (asserted unchanged, not asserted correct at runtime:
+    /// the resolver ignores the stated duration, a pre-existing defect).
     #[test]
     fn copula_goaded_singular_without_a_restriction_tail_keeps_its_lowering() {
         let mut ctx = ParseContext::default();
@@ -15690,6 +16409,161 @@ mod tests {
                 .expect("parses");
         assert!(matches!(clause.effect, Effect::Goad { .. }));
         assert_eq!(clause.duration, Some(Duration::Permanent));
+    }
+
+    /// CR 608.2c + CR 611.2a: every rider of Jon Irenicus's first ability acts on the creature
+    /// given away. The goad's stated duration and the quoted ability's unstated one both last
+    /// until the end of the game.
+    #[test]
+    fn jon_irenicus_riders_act_on_the_creature_given_away() {
+        use crate::types::ability::EffectKind;
+
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
+        );
+        let chain = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .map(chain_nodes)
+            .expect("the end-step trigger has a chain");
+        let (gift, riders) = chain.split_first().expect("the chain has a head");
+        assert!(
+            matches!(
+                &*gift.effect,
+                Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                }
+            ),
+            "{gift:#?}"
+        );
+
+        // Kind, the object acted on, and the duration the resolver reads.
+        let riders: Vec<_> = riders
+            .iter()
+            .map(|node| {
+                let (object, duration) = match &*node.effect {
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration,
+                        ..
+                    } => (static_abilities[0].affected.as_ref(), duration.as_ref()),
+                    effect => (effect.target_filter(), None),
+                };
+                (
+                    EffectKind::from(&*node.effect),
+                    object,
+                    node.duration.as_ref().or(duration),
+                )
+            })
+            .collect();
+        let given_away = Some(&TargetFilter::ParentTarget);
+        assert_eq!(
+            riders,
+            vec![
+                (EffectKind::PutCounter, given_away, None),
+                (EffectKind::Tap, given_away, None),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+            ]
+        );
+    }
+
+    /// CR 611.2a: a quoted static ability another object gains lasts as long as the card states,
+    /// and until the end of the game when it states nothing.
+    #[test]
+    fn gained_quoted_static_lasts_as_long_as_the_card_states() {
+        // The duration the resolver reads for each grant of a quoted static in the card's parse.
+        let durations =
+            |oracle: &str, name: &str, keywords: &[&str], types: &[&str], subtypes: &[&str]| {
+                let strings =
+                    |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                let parsed = crate::parser::oracle::parse_oracle_text(
+                    oracle,
+                    name,
+                    &strings(keywords),
+                    &strings(types),
+                    &strings(subtypes),
+                );
+                parsed
+                    .abilities
+                    .iter()
+                    .chain(
+                        parsed
+                            .triggers
+                            .iter()
+                            .filter_map(|trigger| trigger.execute.as_deref()),
+                    )
+                    .flat_map(chain_nodes)
+                    .filter_map(|node| match &*node.effect {
+                        Effect::GenericEffect {
+                            static_abilities,
+                            duration,
+                            ..
+                        } if static_abilities
+                            .iter()
+                            .flat_map(|def| &def.modifications)
+                            .any(|m| {
+                                matches!(m, ContinuousModification::GrantStaticAbility { .. })
+                            }) =>
+                        {
+                            Some(node.duration.clone().or(duration.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        let stilt_man = durations(
+            "Reach\nWhenever one or more Villains you control deal combat damage to a player, gain control of target noncreature, nonland permanent that player controls until the end of your next turn. It gains \"This permanent can't be sacrificed\" until the end of your next turn.",
+            "Stilt-Man, Towering Terror",
+            &["Reach"],
+            &["Legendary", "Creature"],
+            &["Human", "Rogue", "Villain"],
+        );
+        assert_eq!(
+            stilt_man,
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: crate::types::ability::PlayerScope::Controller,
+            })]
+        );
+
+        let the_book = durations(
+            "At the beginning of your end step, if you gained 3 or more life this turn, create a 3/3 white Angel creature token with flying.\n{W}{W}{W}, {T}, Exile The Book of Exalted Deeds: Put an enlightened counter on target Angel. It gains \"You can't lose the game and your opponents can't win the game.\" Activate only as a sorcery.",
+            "The Book of Exalted Deeds",
+            &[],
+            &["Legendary", "Artifact"],
+            &["Book"],
+        );
+        let carnage = durations(
+            "Trample\nWhen Carnage enters, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains \"This creature attacks each combat if able\" and \"When this creature deals combat damage to a player, sacrifice it.\"\nMayhem {B}{R}",
+            "Carnage, Crimson Chaos",
+            &["Mayhem", "Trample"],
+            &["Legendary", "Creature"],
+            &["Symbiote", "Villain"],
+        );
+        let until_the_game_ends = vec![Some(Duration::Permanent)];
+        assert_eq!(
+            [("The Book", the_book), ("Carnage", carnage)],
+            [
+                ("The Book", until_the_game_ends.clone()),
+                ("Carnage", until_the_game_ends),
+            ]
+        );
     }
 
     // CR 509.1h: "Target unblocked attacking creature becomes blocked." parses to
@@ -15876,8 +16750,10 @@ mod tests {
     /// must produce an honest `Effect::Unimplemented`, NEVER a filter that
     /// matches every permanent.
     ///
-    /// Fixture is By Elspeth's Command mode 2, VERBATIM. `"It perpetually"` is
-    /// the real stranded-adverb shape: `find_predicate_start` splits at the verb
+    /// Fixture is the second sentence of By Elspeth's Command mode 2, parsed
+    /// without the preceding "Choose a Soldier card in your hand." that binds "it"
+    /// on the card, so here it has no antecedent. `"It perpetually"` is the real
+    /// stranded-adverb shape: `find_predicate_start` splits at the verb
     /// `gets`, leaving the Alchemy permanence marker on the subject side, which
     /// no subject arm binds. Before the fix this clause emitted a static with
     /// `affected: TargetFilter::Any` — the grant landed on every permanent.
@@ -16223,6 +17099,627 @@ mod tests {
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );
+    }
+
+    // --- Two-subject compound predicates ---
+
+    fn creature_filter(
+        controller: Option<ControllerRef>,
+        properties: Vec<FilterProp>,
+    ) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller,
+            properties,
+        })
+    }
+
+    fn untargeted(affected: TargetFilter) -> SubjectApplication {
+        SubjectApplication {
+            affected,
+            target: None,
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        }
+    }
+
+    fn pump(power: i32, toughness: i32, target: TargetFilter) -> Effect {
+        Effect::Pump {
+            power: PtValue::Fixed(power),
+            toughness: PtValue::Fixed(toughness),
+            target,
+        }
+    }
+
+    fn pump_all(power: i32, toughness: i32, target: TargetFilter) -> Effect {
+        Effect::PumpAll {
+            power: PtValue::Fixed(power),
+            toughness: PtValue::Fixed(toughness),
+            target,
+        }
+    }
+
+    /// An untargeted until-end-of-turn grant of `modifications` to `affected`.
+    fn grant(
+        affected: TargetFilter,
+        modifications: Vec<ContinuousModification>,
+        description: &str,
+    ) -> Effect {
+        Effect::GenericEffect {
+            static_abilities: vec![StaticDefinition::continuous()
+                .affected(affected)
+                .modifications(modifications)
+                .description(description.to_string())],
+            duration: Some(Duration::UntilEndOfTurn),
+            target: None,
+            end_cost: None,
+        }
+    }
+
+    fn add_keyword(keyword: Keyword) -> ContinuousModification {
+        ContinuousModification::AddKeyword { keyword }
+    }
+
+    /// Parse a printed face and return its one trigger body, or its last activated or spell
+    /// ability when it has no trigger.
+    fn printed_body(
+        name: &str,
+        types: &[&str],
+        subtypes: &[&str],
+        oracle: &str,
+    ) -> AbilityDefinition {
+        let owned = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            name,
+            &[],
+            &owned(types),
+            &owned(subtypes),
+        );
+        match parsed.triggers.as_slice() {
+            [] => parsed
+                .abilities
+                .last()
+                .cloned()
+                .unwrap_or_else(|| panic!("{name}: no ability")),
+            [trigger] => trigger
+                .execute
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| panic!("{name}: no trigger body")),
+            triggers => panic!("{name}: {} triggers", triggers.len()),
+        }
+    }
+
+    /// The effect and duration of `def` and of each `sub_ability` below it.
+    fn chain(def: &AbilityDefinition) -> Vec<(&Effect, Option<&Duration>)> {
+        std::iter::successors(Some(def), |node| node.sub_ability.as_deref())
+            .map(|node| (node.effect.as_ref(), node.duration.as_ref()))
+            .collect()
+    }
+
+    /// The head and tail nodes of a two-subject compound, with the tail's chain position
+    /// checked: it is the last node, and a continuation of the head (CR 608.2c).
+    fn assert_two_subjects(
+        name: &str,
+        head: &AbilityDefinition,
+        head_effect: Effect,
+        tail_effect: Effect,
+    ) {
+        let eot = Some(&Duration::UntilEndOfTurn);
+        assert_eq!(
+            chain(head),
+            vec![(&head_effect, eot), (&tail_effect, eot)],
+            "{name}"
+        );
+        assert_eq!(
+            head.sub_ability.as_deref().map(|tail| tail.sub_link),
+            Some(crate::types::ability::SubAbilityLink::ContinuationStep),
+            "{name}"
+        );
+    }
+
+    /// CR 608.2c + CR 611.2a: each printed predicate lands on its own subject, and the one
+    /// printed duration on both. Runtime rows: `tests/integration/two_subject_compound_effects.rs`.
+    #[test]
+    fn compound_predicate_with_a_second_subject_splits_on_printed_cards() {
+        use crate::types::mana::ManaColor;
+
+        let yours = || creature_filter(Some(ControllerRef::You), vec![]);
+
+        let moku = printed_body(
+            "Moku, Meandering Drummer",
+            &["Creature"],
+            &["Human", "Bard", "Ally"],
+            "Whenever you cast a noncreature spell, you may pay {1}. If you do, Moku gets +2/+1 and creatures you control gain haste until end of turn.",
+        );
+        assert!(
+            matches!(&*moku.effect, Effect::PayCost { .. }),
+            "{:?}",
+            moku.effect
+        );
+        assert_two_subjects(
+            "Moku",
+            moku.sub_ability.as_deref().expect("the \"If you do\" node"),
+            pump(2, 1, TargetFilter::SelfRef),
+            grant(yours(), vec![add_keyword(Keyword::Haste)], "gain haste"),
+        );
+
+        assert_two_subjects(
+            "Wargling",
+            &printed_body(
+                "Wargling",
+                &["Creature"],
+                &["Wolf"],
+                "Ferocious — Whenever this creature attacks while you control a creature with power 4 or greater, until end of turn, this creature gets +1/+0 and creatures you control gain trample.",
+            ),
+            pump(1, 0, TargetFilter::SelfRef),
+            grant(yours(), vec![add_keyword(Keyword::Trample)], "gain trample"),
+        );
+
+        // "Other" excludes the target, not the spell (CR 608.2c).
+        assert_two_subjects(
+            "Sigil Blessing",
+            &printed_body(
+                "Sigil Blessing",
+                &["Instant"],
+                &[],
+                "Until end of turn, target creature you control gets +3/+3 and other creatures you control get +1/+1.",
+            ),
+            pump(3, 3, yours()),
+            pump_all(
+                1,
+                1,
+                creature_filter(
+                    Some(ControllerRef::You),
+                    vec![FilterProp::DistinctFrom {
+                        reference: Box::new(TargetFilter::ParentTarget),
+                    }],
+                ),
+            ),
+        );
+
+        assert_two_subjects(
+            "Zealous Persecution",
+            &printed_body(
+                "Zealous Persecution",
+                &["Instant"],
+                &[],
+                "Until end of turn, creatures you control get +1/+1 and creatures your opponents control get -1/-1.",
+            ),
+            pump_all(1, 1, yours()),
+            pump_all(
+                -1,
+                -1,
+                creature_filter(Some(ControllerRef::Opponent), vec![]),
+            ),
+        );
+
+        let attacking = |color| {
+            creature_filter(
+                None,
+                vec![
+                    FilterProp::Attacking {
+                        defender: None,
+                        scope: crate::types::ability::AttackDefenderMatch::DefendingSide,
+                    },
+                    FilterProp::HasColor { color },
+                ],
+            )
+        };
+        assert_two_subjects(
+            "Agrus Kos",
+            &printed_body(
+                "Agrus Kos, Wojek Veteran",
+                &["Creature"],
+                &["Human", "Soldier"],
+                "Whenever Agrus Kos attacks, attacking red creatures get +2/+0 and attacking white creatures get +0/+2 until end of turn.",
+            ),
+            pump_all(2, 0, attacking(ManaColor::Red)),
+            pump_all(0, 2, attacking(ManaColor::White)),
+        );
+
+        assert_two_subjects(
+            "Optimus Prime",
+            &printed_body(
+                "Optimus Prime, Inspiring Leader",
+                &["Artifact", "Creature"],
+                &["Autobot"],
+                "{1}: Turn target permanent you control to its other face.\n{1}: Until end of turn, Optimus Prime, Inspiring Leader becomes a Construct with base power and toughness 6/6 and creatures you control gain trample.",
+            ),
+            grant(
+                TargetFilter::SelfRef,
+                vec![
+                    ContinuousModification::SetPower { value: 6 },
+                    ContinuousModification::SetToughness { value: 6 },
+                    ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    },
+                    ContinuousModification::RemoveAllSubtypes {
+                        set: SubtypeSet::Creature,
+                    },
+                    ContinuousModification::AddSubtype {
+                        subtype: "Construct".to_string(),
+                    },
+                ],
+                "become a Construct with base power and toughness 6/6",
+            ),
+            grant(yours(), vec![add_keyword(Keyword::Trample)], "gain trample"),
+        );
+    }
+
+    /// CR 707.9a + CR 608.2c: compounds whose second conjunct is a copy effect's "except" body,
+    /// a back-reference, a shared subject, or a clause the earlier splits already own keep one
+    /// reading each. The positive control is
+    /// `compound_predicate_with_a_second_subject_splits_on_printed_cards`.
+    ///
+    /// These rows pin the final reading, not one guard: the "except" cards continue with
+    /// "has", which the tail-verb check declines on its own.
+    #[test]
+    fn compound_predicate_without_a_new_plain_subject_is_not_resplit() {
+        let copy_modifications = |name: &str, def: &AbilityDefinition| {
+            assert!(def.sub_ability.is_none(), "{name}: {def:?}");
+            let Effect::BecomeCopy {
+                additional_modifications,
+                ..
+            } = &*def.effect
+            else {
+                panic!("{name}: expected BecomeCopy, got {:?}", def.effect);
+            };
+            additional_modifications.clone()
+        };
+
+        let lazav = printed_body(
+            "Lazav, Dimir Mastermind",
+            &["Creature"],
+            &["Shapeshifter"],
+            "Hexproof\nWhenever a creature card is put into an opponent's graveyard from anywhere, you may have Lazav become a copy of that card, except its name is Lazav, Dimir Mastermind, it's legendary in addition to its other types, and it has hexproof and this ability.",
+        );
+        assert_eq!(
+            copy_modifications("Lazav", &lazav),
+            vec![
+                ContinuousModification::SetName {
+                    name: "Lazav, Dimir Mastermind".to_string(),
+                },
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary,
+                },
+                add_keyword(Keyword::Hexproof),
+                ContinuousModification::RetainPrintedTriggerFromSource {
+                    source_trigger_index: 0,
+                },
+            ]
+        );
+
+        let absorbing_man = printed_body(
+            "Absorbing Man",
+            &["Creature"],
+            &["Human", "Villain"],
+            "Vigilance\nAt the beginning of your first main phase, until your next turn, Absorbing Man becomes a copy of up to one target artifact, non-Aura enchantment, or land, except his name is Absorbing Man, he's a legendary 4/4 Human Villain creature in addition to his other types, and he has vigilance.",
+        );
+        assert_eq!(
+            copy_modifications("Absorbing Man", &absorbing_man),
+            vec![
+                ContinuousModification::SetName {
+                    name: "Absorbing Man".to_string(),
+                },
+                ContinuousModification::SetPower { value: 4 },
+                ContinuousModification::SetToughness { value: 4 },
+                ContinuousModification::AddSupertype {
+                    supertype: Supertype::Legendary,
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Human".to_string(),
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Villain".to_string(),
+                },
+                ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                },
+                add_keyword(Keyword::Vigilance),
+            ]
+        );
+
+        let loose = crate::parser::oracle::parse_oracle_text(
+            "Enchant land\nWhen this Aura enters, draw a card, then draft a card from Loose in the Park's spellbook and exile it.\n{3}: Until end of turn, enchanted land becomes a copy of the exiled card, except it's a land in addition to its other types and it has haste.",
+            "Loose in the Park",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let [loose] = loose.abilities.as_slice() else {
+            panic!("Loose in the Park: {:?}", loose.abilities);
+        };
+        assert_eq!(
+            copy_modifications("Loose in the Park", loose),
+            vec![
+                ContinuousModification::AddType {
+                    core_type: CoreType::Land,
+                },
+                add_keyword(Keyword::Haste),
+            ]
+        );
+
+        // "it gains crew 2" names the permanent that became a Vehicle.
+        let rex = printed_body(
+            "Captain Rex Nebula",
+            &["Creature"],
+            &["Human", "Pilot", "Employee"],
+            "At the beginning of combat on your turn, choose target nonland permanent you control. Until end of turn, it becomes a Vehicle artifact with base power and toughness each equal to its mana value, and it gains crew 2 and \"Crash Land — Whenever this Vehicle deals damage, roll a six-sided die. If the result is equal to this Vehicle's mana value, sacrifice this Vehicle, then it deals that much damage to any target.\"",
+        );
+        assert!(
+            matches!(&*rex.effect, Effect::TargetOnly { .. }),
+            "{:?}",
+            rex.effect
+        );
+        let vehicle = rex.sub_ability.as_deref().expect("the becomes sentence");
+        assert!(vehicle.sub_ability.is_none(), "{vehicle:?}");
+        let Effect::GenericEffect {
+            static_abilities,
+            target: Some(TargetFilter::ParentTarget),
+            ..
+        } = &*vehicle.effect
+        else {
+            panic!("expected one grant on the target, got {:?}", vehicle.effect);
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("expected one static, got {static_abilities:?}");
+        };
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert!(
+            matches!(
+                definition.modifications.as_slice(),
+                [
+                    ContinuousModification::SetCardTypes { .. },
+                    ContinuousModification::RemoveAllSubtypes { .. },
+                    ContinuousModification::AddSubtype { subtype },
+                    ContinuousModification::GrantAbility { .. },
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Crew { power: 2, .. },
+                    },
+                ] if subtype == "Vehicle"
+            ),
+            "{:?}",
+            definition.modifications
+        );
+
+        // One subject, two predicates: still one grant.
+        let overrun = printed_body(
+            "Overrun",
+            &["Sorcery"],
+            &[],
+            "Creatures you control get +3/+3 and gain trample until end of turn. (Each of those creatures can deal excess combat damage to the player or planeswalker it's attacking.)",
+        );
+        let eot = Some(&Duration::UntilEndOfTurn);
+        assert_eq!(
+            chain(&overrun),
+            vec![(
+                &grant(
+                    creature_filter(Some(ControllerRef::You), vec![]),
+                    vec![
+                        ContinuousModification::AddPower { value: 3 },
+                        ContinuousModification::AddToughness { value: 3 },
+                        add_keyword(Keyword::Trample),
+                    ],
+                    "get +3/+3 and gain trample",
+                ),
+                eot
+            )]
+        );
+
+        // The head prints its own duration: the earlier split owns these.
+        let drana = printed_body(
+            "Drana, Kalastria Bloodchief",
+            &["Creature"],
+            &["Vampire", "Shaman"],
+            "Flying\n{X}{B}{B}: Target creature gets -0/-X until end of turn and Drana gets +X/+0 until end of turn.",
+        );
+        assert_eq!(
+            chain(&drana),
+            vec![
+                (
+                    &Effect::Pump {
+                        power: PtValue::Fixed(0),
+                        toughness: PtValue::Variable("-X".to_string()),
+                        target: creature_filter(None, vec![]),
+                    },
+                    eot
+                ),
+                (
+                    &Effect::Pump {
+                        power: PtValue::Variable("X".to_string()),
+                        toughness: PtValue::Fixed(0),
+                        target: TargetFilter::SelfRef,
+                    },
+                    eot
+                ),
+            ]
+        );
+        let overseer = printed_body(
+            "Stronghold Overseer",
+            &["Creature"],
+            &["Demon"],
+            "Flying\nShadow (This creature can block or be blocked by only creatures with shadow.)\n{B}{B}: Creatures with shadow get +1/+0 until end of turn and creatures without shadow get -1/-0 until end of turn.",
+        );
+        assert_eq!(
+            chain(&overseer),
+            vec![
+                (
+                    &pump_all(
+                        1,
+                        0,
+                        creature_filter(
+                            None,
+                            vec![FilterProp::WithKeyword {
+                                value: Keyword::Shadow,
+                            }],
+                        ),
+                    ),
+                    eot
+                ),
+                (
+                    &pump_all(
+                        -1,
+                        0,
+                        creature_filter(
+                            None,
+                            vec![FilterProp::WithoutKeyword {
+                                value: Keyword::Shadow,
+                            }],
+                        ),
+                    ),
+                    None
+                ),
+            ]
+        );
+        let vanguard = printed_body(
+            "Leonin Vanguard",
+            &["Creature"],
+            &["Cat", "Soldier"],
+            "At the beginning of combat on your turn, if you control three or more creatures, this creature gets +1/+1 until end of turn and you gain 1 life.",
+        );
+        assert_eq!(
+            chain(&vanguard),
+            vec![
+                (&pump(1, 1, TargetFilter::SelfRef), eot),
+                (
+                    &Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                    None
+                ),
+            ]
+        );
+    }
+
+    /// The reader's decision alone, on predicate fragments: no accepted shape is lowered here.
+    /// Each declined fragment's label names the respect it tests; some are declined by more than
+    /// one guard, so a row pins the outcome and not necessarily that guard. Apart from Zealous
+    /// Persecution's predicate, the fragments are not printed text. The two tests above read
+    /// printed cards.
+    /// Nearest printed cards: Moku, Meandering Drummer (untargeted second subject), Optimus Prime,
+    /// Inspiring Leader ("becomes" head), Drana, Kalastria Bloodchief (`~` tail, head duration),
+    /// Captain Rex Nebula (pronoun), Leonin Vanguard (player subject), Rookie Mistake (targeted
+    /// tail), Absorbing Man ("except" body), Monoist Circuit-Feeder (shared "where X"),
+    /// Angelic Field Marshal ("have" tail, printed only as a static ability, so a one-shot "have"
+    /// tail keeps its single-subject reading). No printed card was found for the damage-head or
+    /// quoted-ability fragments.
+    #[test]
+    fn split_new_subject_conjunct_decisions() {
+        let ctx = ParseContext::default();
+        let yours = || creature_filter(Some(ControllerRef::You), vec![]);
+        let split = |head: &str, affected: TargetFilter, tail: &str, duration: Option<Duration>| {
+            Some(NewSubjectSplit {
+                head: head.to_string(),
+                tail_application: untargeted(affected),
+                tail_predicate: tail.to_string(),
+                tail_duration: duration,
+            })
+        };
+
+        for (predicate, expected) in [
+            (
+                "get +1/+1 and creatures your opponents control get -1/-1",
+                split(
+                    "get +1/+1",
+                    creature_filter(Some(ControllerRef::Opponent), vec![]),
+                    "get -1/-1",
+                    None,
+                ),
+            ),
+            (
+                "get +2/+2 and ~ gets +1/+0",
+                split("get +2/+2", TargetFilter::SelfRef, "get +1/+0", None),
+            ),
+            // The first "and" joins two predicates of one subject; the second names a new one.
+            (
+                "get +2/+2 and gain trample and creatures you control gain haste",
+                split("get +2/+2 and gain trample", yours(), "gain haste", None),
+            ),
+            (
+                "get +1/+1, and creatures you control gain haste until end of turn",
+                split(
+                    "get +1/+1",
+                    yours(),
+                    "gain haste",
+                    Some(Duration::UntilEndOfTurn),
+                ),
+            ),
+            (
+                "become a copy of that creature and creatures you control gain haste",
+                split(
+                    "become a copy of that creature",
+                    yours(),
+                    "gain haste",
+                    None,
+                ),
+            ),
+            (
+                "get +X/+X and creatures you control gain haste",
+                split("get +X/+X", yours(), "gain haste", None),
+            ),
+            (
+                "gain \"Whenever this creature attacks, draw a card.\" and creatures you control gain haste",
+                split(
+                    "gain \"Whenever this creature attacks, draw a card.\"",
+                    yours(),
+                    "gain haste",
+                    None,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                split_new_subject_conjunct(predicate, &ctx),
+                expected,
+                "{predicate}"
+            );
+        }
+
+        for (respect, predicate) in [
+            ("pronoun", "get +1/+1 and it gains haste"),
+            ("pronoun with adverb", "get +1/+1 and it also gains haste"),
+            ("pronoun", "get +1/+1 and they gain haste"),
+            ("pronoun", "get +1/+1 and he gets +1/+0"),
+            ("pronoun", "get +1/+1 and she gets +1/+0"),
+            ("demonstrative", "get +1/+1 and that creature gains haste"),
+            ("demonstrative", "get +1/+1 and those creatures gain haste"),
+            ("player subject", "get +1/+1 and you gain 1 life"),
+            (
+                "targeted tail",
+                "get +1/+1 and another target creature gets -2/-0",
+            ),
+            ("tail verb", "get +1/+1 and creatures you control have haste"),
+            (
+                "except body",
+                "become a copy of that creature, except it's 4/4 and creatures you control gain haste",
+            ),
+            (
+                "head duration",
+                "get +1/+1 until end of turn and creatures you control gain haste",
+            ),
+            (
+                "head predicate",
+                "deal 2 damage to that creature and creatures you control gain haste",
+            ),
+            (
+                "shared binding",
+                "get +X/+X and creatures you control gain haste, where X is the number of creatures you control",
+            ),
+            (
+                "quoted ability",
+                "get +1/+1 and gain \"Whenever this creature attacks, it gets +1/+1 and creatures you control gain haste.\"",
+            ),
+        ] {
+            assert_eq!(
+                split_new_subject_conjunct(predicate, &ctx),
+                None,
+                "{respect}: {predicate}"
+            );
+        }
     }
 }
 
@@ -16633,12 +18130,33 @@ mod entry_onset_tests {
     /// CR 701.15b: goaded is a designation, not a characteristic.
     #[test]
     fn goaded_copula_stays_when_followed() {
-        let found = onsets(
-            "Put two +1/+1 counters on target creature. It's goaded for the rest of the game.",
-            AbilityKind::Spell,
-            |e| matches!(e, Effect::Goad { .. }),
+        use crate::parser::oracle::parse_oracle_text;
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let jon = parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
         );
-        assert_eq!(found, vec![WhenFollowed]);
+        let execute = jon
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the end-step trigger's execute chain");
+        // Reach guard: only the goaded copula installs the designation on the creature given
+        // away (`ParentTarget`).
+        let found = become_nodes(execute, &TargetFilter::ParentTarget, |m| {
+            matches!(
+                m,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded
+                }
+            )
+        });
+        assert_eq!(found.len(), 1, "goaded node: {execute:#?}");
+        assert_eq!(found[0].entry_onset, WhenFollowed);
     }
 
     /// CR 608.2c: the damage compound splitter rebuilds the "and" conjunct as a chained

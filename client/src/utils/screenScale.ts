@@ -4,6 +4,14 @@ export function screenScale(): number {
   return Math.max(1, Math.min(window.innerWidth / 1920, window.innerHeight / 1080));
 }
 
+/** The scale an element's badges and peeks paint at: the number behind CSS's `var(--deco-scale, var(--screen-scale))`. */
+export function decorationScale(element: Element): number {
+  const style = getComputedStyle(element);
+  return Number.parseFloat(style.getPropertyValue("--deco-scale"))
+    || Number.parseFloat(style.getPropertyValue("--screen-scale"))
+    || 1;
+}
+
 /** A background tab may resume without receiving intermediate resize events. */
 export function observeViewportSize(measure: () => void): () => void {
   const resume = () => {

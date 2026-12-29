@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act } from "react";
 
 import type { GameAction, GameState } from "../../adapter/types";
+import { dispatchAction } from "../dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
@@ -137,7 +138,7 @@ describe("legal actions → card highlighting pipeline", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     expect(useGameStore.getState().legalActions).toEqual(initialActions);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
     expect(useGameStore.getState().legalActions).toEqual(postDispatchActions);
   });
 

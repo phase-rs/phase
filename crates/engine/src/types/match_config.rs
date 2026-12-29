@@ -21,14 +21,14 @@ pub enum MatchPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MatchConfig {
     pub match_type: MatchType,
-    /// CR 732.2a: combo (infinite-loop) detector opt-in for this match. Chosen at
+    /// CR 733.2a: combo (infinite-loop) detector opt-in for this match. Chosen at
     /// match creation, immutable during play, whole-table by construction. Projected
     /// onto `GameState::loop_detection` by [`GameState::set_match_config`]. Default
     /// `Off` = exact pre-detector behavior (opt-in invariant, issue #4603).
     ///
     /// Available at every player count (infinite loops are a multiplayer/Commander
     /// staple); unlike `match_type` (Bo3 is inherently 2-player), this carries through
-    /// for 3- and 4-player tables. CR 732.5 (no player can be forced to break a loop)
+    /// for 3- and 4-player tables. CR 733.5 (no player can be forced to break a loop)
     /// is player-count-agnostic.
     ///
     /// `skip_serializing_if` keeps existing serialized `MatchConfig` bytes unchanged
@@ -44,7 +44,8 @@ pub struct MatchScore {
     pub draws: u8,
 }
 
-/// Server-authorized causes for ending an unfinished best-of-three match.
+/// Server-authorized causes for ending a two-seat match outside the game: a
+/// forfeit of an unfinished best-of-three, or an organized event's settlement.
 ///
 /// This is deliberately separate from [`crate::types::actions::GameAction::Concede`]:
 /// that public action is a current-game concession under CR 104.3a, whereas a
@@ -54,9 +55,15 @@ pub enum MatchForfeitCause {
     MatchConcede,
     HostKick,
     DisconnectedForfeit,
+    /// The organized event settled the match outside the game, for example
+    /// because a player dropped before its result was recorded. Applied by
+    /// [`crate::game::match_flow::apply_trusted_match_settlement`].
+    EventSettlement,
 }
 
-/// Immutable result of a trusted match-level forfeit.
+/// Result of a trusted match-level forfeit or event settlement. A forfeit's
+/// result is final; an event settlement replaces it, or clears it when the
+/// event names no winner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchForfeitResult {
     pub winner: PlayerId,
@@ -81,7 +88,7 @@ pub struct BetweenGamesPrompt {
 mod tests {
     use super::*;
 
-    /// CR 732.2a opt-in byte-stability: a default `MatchConfig` (detector Off) serializes
+    /// CR 733.2a opt-in byte-stability: a default `MatchConfig` (detector Off) serializes
     /// WITHOUT a `loop_detection` key, so existing serialized configs are byte-unchanged;
     /// a pre-feature config (only `match_type`) deserializes with the detector Off; and an
     /// opted-in config round-trips. This is the #4603 opt-in invariant at the wire layer.
@@ -117,7 +124,7 @@ mod tests {
         assert_eq!(round.loop_detection, LoopDetectionMode::Interactive);
     }
 
-    /// CR 732.2a: a legacy `On` loads as `Interactive` and re-serializes as `Interactive`.
+    /// CR 733.2a: a legacy `On` loads as `Interactive` and re-serializes as `Interactive`.
     #[test]
     fn a_legacy_on_loop_detection_loads_as_interactive() {
         let decode = |mode: &str| {

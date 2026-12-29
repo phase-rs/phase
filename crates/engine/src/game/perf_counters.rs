@@ -7,6 +7,62 @@ thread_local! {
     static PT_PUBLICATION_SCANS: Cell<u64> = const { Cell::new(0) };
     static PASS_TURN_RESPONSE_PROBES: Cell<u64> = const { Cell::new(0) };
     static PASS_AUTHORIZATION_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
+    static UNTAP_WITNESS_ROOT_SCOPE_ENTRIES: Cell<u64> = const { Cell::new(0) };
+    static UNTAP_WITNESS_SCOPE_WORK_REQUESTED: Cell<u64> = const { Cell::new(0) };
+    static UNTAP_WITNESS_SCOPE_WORK_SPENT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// CR 601.2g: count a top-level shared untap-witness budget/memo scope entry.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_untap_witness_root_scope_entry() {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(|count| count.set(count.get() + 1));
+}
+
+/// CR 601.2g: top-level untap-witness scopes entered on this thread.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_root_scope_entries() -> u64 {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_untap_witness_root_scope_entries() {
+    UNTAP_WITNESS_ROOT_SCOPE_ENTRIES.with(|count| count.set(0));
+}
+
+/// CR 601.2g: count witness work attempted against the shared scope budget,
+/// including charges rejected for exceeding the remaining allowance.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_untap_witness_scope_work_requested(work: usize) {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED
+        .with(|count| count.set(count.get().saturating_add(work as u64)));
+}
+
+/// CR 601.2g: witness work requested of shared scopes on this thread.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_scope_work_requested() -> u64 {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_untap_witness_scope_work_requested() {
+    UNTAP_WITNESS_SCOPE_WORK_REQUESTED.with(|count| count.set(0));
+}
+
+/// CR 601.2g: count witness work actually charged to the shared scope budget.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_untap_witness_scope_work(work: usize) {
+    UNTAP_WITNESS_SCOPE_WORK_SPENT.with(|count| count.set(count.get().saturating_add(work as u64)));
+}
+
+/// CR 601.2g: witness work charged to shared scopes on this thread.
+#[cfg(feature = "test-support")]
+pub fn untap_witness_scope_work_spent() -> u64 {
+    UNTAP_WITNESS_SCOPE_WORK_SPENT.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_untap_witness_scope_work_spent() {
+    UNTAP_WITNESS_SCOPE_WORK_SPENT.with(|count| count.set(0));
 }
 
 #[cfg(feature = "test-support")]
@@ -54,6 +110,29 @@ pub fn reset_landwalk_defender_resolutions() {
     LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(0));
 }
 
+// Standalone for the same reason as the landwalk counter: kept out of the
+// `PerfCounterSnapshot` baseline.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static GROWN_MEMBER_READ_CHECKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per (surface, member) pair `grown_objects_read_by_another` tests.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_grown_member_read_check() {
+    GROWN_MEMBER_READ_CHECKS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn grown_member_read_checks() -> u64 {
+    GROWN_MEMBER_READ_CHECKS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_grown_member_read_checks() {
+    GROWN_MEMBER_READ_CHECKS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
@@ -67,6 +146,21 @@ pub(crate) fn record_blocker_requirement_search_node() {
 #[cfg(feature = "test-support")]
 pub fn blocker_requirement_search_nodes() -> u64 {
     BLOCKER_REQUIREMENT_SEARCH_NODES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BLOCK_COMPLETION_MEMO_HITS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_completion_memo_hit() {
+    BLOCK_COMPLETION_MEMO_HITS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn block_completion_memo_hits() -> u64 {
+    BLOCK_COMPLETION_MEMO_HITS.with(Cell::get)
 }
 
 #[cfg(feature = "test-support")]
@@ -199,13 +293,11 @@ pub struct PerfCounterSnapshot {
     pub legend_rule_mode_gate_scans: u64,
     pub sba_battlefield_snapshot_builds: u64,
     pub sba_empty_battlefield_short_circuits: u64,
-    /// CR 805.10d (R3-F6): blocker-attacker subset choices materialized
-    /// by `BlockDeclarationConstraints::build`, summed over blockers. A
-    /// multi-blocker facing N attackers contributes 2^N; the teammate
-    /// lookahead must probe before building so a singleton completion
-    /// never pays it.
+    /// CR 509.1a: sets of attackers generated for a blocker, one at a time, by
+    /// the searches that try whole declarations. A blocker that can block any
+    /// number of N attackers has 2^N, so a search must stop well before them all.
     pub block_declaration_subset_choices_built: u64,
-    /// CR 805.10d (R3-F6): teammate-lookahead subset-universe builds.
+    /// CR 805.10d (R3-F6): constraint builds by the teammate lookahead.
     /// Unlike the cumulative counter above, this fires only at the
     /// lookahead's own build site, so a probe-hit regression pins to
     /// zero exactly instead of hiding inside ambient team-maximum
@@ -215,11 +307,27 @@ pub struct PerfCounterSnapshot {
     /// the shared budget without exhibiting a completion. Lets tests
     /// observe exhaustion distinctly from a completed miss (both deny
     /// the deferral; only the latter claims no completion exists).
-    /// F2: also fires on pre-build materialization-bound trips — the
-    /// fail-closed completion-fallback deny AND the team-maximum
-    /// guard/budget trips that fail open downstream — so every
-    /// unexplored-space verdict is counted, not just spent budgets.
+    /// Also fires when a requirement search (CR 509.1c) spends its step
+    /// budget and when a team-maximum fresh or after search runs out of
+    /// solver steps; both fail open, so every unexplored-space verdict is
+    /// counted.
     pub block_completion_search_exhaustions: u64,
+    /// CR 509.1c + CR 805.10d: a team-maximum check accepted a declaration it
+    /// could not prove keeps the team's maximum: the fresh search ran out of
+    /// solver steps, or the after-search ran out short of the fresh lower
+    /// bound. A legal block is never refused on unproven value, so each such
+    /// acceptance is counted instead of silent.
+    pub block_team_maximum_unproven: u64,
+    /// CR 509.1c + CR 805.10d: a shared-team block declaration refused by the
+    /// production validator was accepted because it exactly matched the
+    /// engine's recomputed last-resort offer and passed the hard-rules
+    /// validator. This is the one acceptance not proven to preserve the team
+    /// requirement maximum.
+    pub block_last_resort_offer_accepted: u64,
+    /// CR 733.2a: plays and answers the play trace recorded at an outermost action boundary.
+    pub play_trace_actions_recorded: u64,
+    /// CR 733.2a: replays the confirmer drove to decide a named span.
+    pub period_confirm_replays: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -669,14 +777,14 @@ impl PlayTraceCounters {
     }
 }
 
-/// Test-only counters for the CR 733.1 cast-undo record
+/// Test-only counters for the CR 734.1 cast-undo record
 /// (`engine_casting::record_spell_cast_undo`): the changed-member values it
 /// builds and what they serialize. Kept out of [`PerfCounterSnapshot`], whose
 /// serialized field set powers the AI performance baseline.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CastUndoRecordCounters {
-    /// CR 733.1: changed-member cast-undo values built by `record_spell_cast_undo` (two per recorded step).
+    /// CR 734.1: changed-member cast-undo values built by `record_spell_cast_undo` (two per recorded step).
     pub values: u64,
     /// Game objects serialized into those values.
     pub objects: u64,
@@ -886,6 +994,10 @@ thread_local! {
         block_declaration_subset_choices_built: 0,
         block_lookahead_constraint_builds: 0,
         block_completion_search_exhaustions: 0,
+        block_team_maximum_unproven: 0,
+        block_last_resort_offer_accepted: 0,
+        play_trace_actions_recorded: 0,
+        period_confirm_replays: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -987,6 +1099,14 @@ thread_local! {
             applied: 0,
             settled: 0,
             recorded: 0,
+            slice_commands: 0,
+            reappended: 0,
+            folded: 0,
+            margins_read: 0,
+            crossings_read: 0,
+            pairs_tested: 0,
+            ledger_compares: 0,
+            balance_lookups: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1146,6 +1266,22 @@ pub(crate) fn record_block_lookahead_constraint_build() {
 #[cfg(feature = "test-support")]
 pub(crate) fn record_block_completion_search_exhaustion() {
     with_mut(|s| s.block_completion_search_exhaustions += 1);
+}
+
+/// CR 509.1c + CR 805.10d: one declaration was accepted without proof that it
+/// keeps the team's requirement maximum. See the `block_team_maximum_unproven`
+/// snapshot field.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_team_maximum_unproven() {
+    with_mut(|s| s.block_team_maximum_unproven += 1);
+}
+
+/// CR 509.1c + CR 805.10d: one declaration was accepted as the engine's own
+/// recomputed last-resort offer. See the `block_last_resort_offer_accepted`
+/// snapshot field.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_last_resort_offer_accepted() {
+    with_mut(|s| s.block_last_resort_offer_accepted += 1);
 }
 
 #[cfg(feature = "test-support")]
@@ -1540,6 +1676,14 @@ pub fn record_attackable_player_sweep() {
 
 pub fn snapshot() -> PerfCounterSnapshot {
     COUNTERS.with(|c| c.get())
+}
+
+pub(crate) fn record_play_trace_action() {
+    with_mut(|s| s.play_trace_actions_recorded += 1);
+}
+
+pub(crate) fn record_period_confirm_replay() {
+    with_mut(|s| s.period_confirm_replays += 1);
 }
 
 #[cfg(feature = "test-support")]
@@ -2084,6 +2228,22 @@ pub struct PeriodBatchCounters {
     pub settled: u64,
     /// Settle points a slice application recorded without settling.
     pub recorded: u64,
+    /// Commands a slice application applied, and summed commands a fold applied.
+    pub slice_commands: u64,
+    /// Kept entries a fold re-appended, the fold check's included.
+    pub reappended: u64,
+    /// Repetitions a take's commit folded.
+    pub folded: u64,
+    /// Watch margins a certification's sampler read, each start included.
+    pub margins_read: u64,
+    /// Watches a breakpoint read asked for their crossing.
+    pub crossings_read: u64,
+    /// Offset pairs those crossings were tested over, one count per pair a read iterates.
+    pub pairs_tested: u64,
+    /// Counter-added ledger entries an insertion compared its record with.
+    pub ledger_compares: u64,
+    /// Growth balances a certification's accumulation or lookup examined; a keyed access counts one.
+    pub balance_lookups: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2095,6 +2255,14 @@ impl PeriodBatchCounters {
             applied: self.applied - earlier.applied,
             settled: self.settled - earlier.settled,
             recorded: self.recorded - earlier.recorded,
+            slice_commands: self.slice_commands - earlier.slice_commands,
+            reappended: self.reappended - earlier.reappended,
+            folded: self.folded - earlier.folded,
+            margins_read: self.margins_read - earlier.margins_read,
+            crossings_read: self.crossings_read - earlier.crossings_read,
+            pairs_tested: self.pairs_tested - earlier.pairs_tested,
+            ledger_compares: self.ledger_compares - earlier.ledger_compares,
+            balance_lookups: self.balance_lookups - earlier.balance_lookups,
         }
     }
 }
@@ -2136,6 +2304,12 @@ pub fn reset() {
     reset_prior_target_binding_counters();
     #[cfg(feature = "test-support")]
     reset_declared_life_charge_counters();
+    #[cfg(feature = "test-support")]
+    reset_untap_witness_root_scope_entries();
+    #[cfg(feature = "test-support")]
+    reset_untap_witness_scope_work_requested();
+    #[cfg(feature = "test-support")]
+    reset_untap_witness_scope_work_spent();
     #[cfg(feature = "test-support")]
     SELECTION_COMBINATION_COUNTERS
         .with(|counters| counters.set(SelectionCombinationCounters::default()));
@@ -2277,7 +2451,7 @@ fn with_cast_undo_record(f: impl FnOnce(&mut CastUndoRecordCounters)) {
     });
 }
 
-/// CR 733.1: one changed-member cast-undo value holding `objects` game objects,
+/// CR 734.1: one changed-member cast-undo value holding `objects` game objects,
 /// `deck_pool_entries` deck pools and `journal_entries` journal entries.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize, journal_entries: usize) {
@@ -2289,13 +2463,13 @@ pub fn record_cast_undo_value(objects: usize, deck_pool_entries: usize, journal_
     });
 }
 
-/// CR 733.1: one recorded step also computed over the complete states.
+/// CR 734.1: one recorded step also computed over the complete states.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_reference_check() {
     with_cast_undo_record(|c| c.reference_checks += 1);
 }
 
-/// CR 733.1: one reference-checked step that folded a cast-start boundary.
+/// CR 734.1: one reference-checked step that folded a cast-start boundary.
 #[cfg(feature = "test-support")]
 pub fn record_cast_undo_cast_start_reference_check() {
     with_cast_undo_record(|c| c.cast_start_reference_checks += 1);
@@ -2313,7 +2487,7 @@ pub fn record_cast_start_bytes(bytes: usize) {
     with_cast_undo_record(|c| c.cast_start_bytes += bytes as u64);
 }
 
-/// CR 733.1: one cast-start boundary also built from the complete states.
+/// CR 734.1: one cast-start boundary also built from the complete states.
 #[cfg(feature = "test-support")]
 pub fn record_cast_start_boundary_check() {
     with_cast_undo_record(|c| c.cast_start_boundary_checks += 1);

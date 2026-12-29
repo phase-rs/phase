@@ -12,11 +12,11 @@
 //! per-win inside the `FlipCoins { flips: UntilLoss }` win_effect.
 //!
 //! The same per-win quantifier also trails a win clause: Crazed Firecat's
-//! "Put a +1/+1 counter on this creature for each flip you won." runs its
-//! one-counter placement once per win inside the same `FlipCoins { flips: UntilLoss }` loop.
+//! "Put a +1/+1 counter on this creature for each flip you won." puts one counter per win
+//! from the same `FlipCoins { flips: UntilLoss }` run, all at once.
 //!
 //! CR references (verified against docs/MagicCompRules.txt):
-//!   - CR 705.2: the flip-until-lose win effect runs once per win.
+//!   - CR 705.2 + CR 608.2c: the flip-until-lose win effect counts the won flips.
 //!   - CR 707.2: a token that's a copy copies the entering creature's copiable
 //!     values (name / P-T / subtypes).
 //!   - CR 603.7c: the delayed exile affects only the created tokens.
@@ -24,12 +24,15 @@
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, GameRng, WaitingFor};
 use engine::types::keywords::KeywordKind;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::{only_coin_set, shared_card_db};
 
 const CRAZED_FIRECAT: &str = "When this creature enters, flip a coin until you lose a flip. Put a +1/+1 counter on this creature for each flip you won.";
 const MIRROR_MARCH: &str = "Whenever a nontoken creature you control enters, flip a coin until you lose a flip. For each flip you won, create a token that's a copy of that creature. Those tokens gain haste. Exile them at the beginning of the next end step.";
@@ -220,6 +223,34 @@ fn crazed_firecat_immediate_loss_puts_no_counters() {
     assert_eq!(crazed_firecat_counters_after_etb(1), 0);
 }
 
+/// CR 608.2c + CR 614.1a: "Put a +1/+1 counter on this creature for each flip you won" puts
+/// both counters at once, so Hardened Scales ("If one or more +1/+1 counters would be put on
+/// a creature you control, that many plus one +1/+1 counters are put on it instead.") adds
+/// one, not one per flip.
+#[test]
+fn hardened_scales_adds_one_counter_to_a_whole_crazed_firecat_run() {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db);
+    // {5}{R}{R}
+    for _ in 0..7 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let firecat = scenario.add_real_card(P0, "Crazed Firecat", Zone::Hand, db);
+    let mut runner = scenario.build();
+    // Seed 2 flips win, win, lose.
+    runner.state_mut().rng = GameRng::seed_from_u64(2);
+    runner.cast(firecat).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&firecat]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
+}
+
 /// CR 608.2c + CR 603.2: Mirror March finishes flipping before creating its
 /// copies, so only the original Scoundrel can trigger on this run's wins.
 #[test]
@@ -305,14 +336,10 @@ fn mirror_march_copying_a_flip_doubler_doubles_each_flip_only_once() {
     let mut kept_losses = 0;
     for _ in 0..60 {
         match result.waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
+                let results = only_coin_set(&sets);
                 prompts += 1;
                 assert_eq!(player, P0, "the entering creature's controller flips");
-                assert_eq!(keep_count, 1, "ignore one of the two results");
                 assert_eq!(
                     results.len(),
                     2,

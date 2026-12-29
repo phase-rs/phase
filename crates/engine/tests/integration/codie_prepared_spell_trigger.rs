@@ -4,7 +4,7 @@
 //! Cast-pipeline tests for the `prepared spell` trigger qualifier
 //! (`FilterProp::PrepareSpell`). The runtime authority is the
 //! `prepared_copy_source` marker on the spell cast from a prepared permanent's
-//! linked exile copy (CR 722.3c), inherited by copies of that spell (CR 722.3d),
+//! linked exile copy (CR 723.3c), inherited by copies of that spell (CR 723.3d),
 //! and absent from Paradigm / cast-a-copy-of-a-card copies (CR 707.12).
 //!
 //! Codie is built from its verbatim Oracle text so these tests read the parser
@@ -201,7 +201,7 @@ fn begin_prepared_cast(runner: &mut GameRunner, source: ObjectId) -> ObjectId {
 }
 
 /// Start the prepared cast of an already-prepared `source`'s targeted prepare
-/// spell (CR 722.3c) and return the stack object id once the cast pauses for
+/// spell (CR 723.3c) and return the stack object id once the cast pauses for
 /// its target.
 fn start_prepared_cast(runner: &mut GameRunner, source: ObjectId) -> ObjectId {
     runner
@@ -368,7 +368,7 @@ fn prepare_history_filters() -> [TargetFilter; 4] {
     ]
 }
 
-/// CR 722.3d: the readings of a spell cast as a prepare spell.
+/// CR 723.3d: the readings of a spell cast as a prepare spell.
 const PREPARED_READINGS: [bool; 4] = [true, false, false, true];
 /// The readings of a spell not cast as a prepare spell (and not modal).
 const ORDINARY_READINGS: [bool; 4] = [false, true, true, false];
@@ -438,7 +438,7 @@ fn assert_priority(runner: &GameRunner, player: PlayerId) {
     }
 }
 
-/// CR 722.3c: casting the prepared copy moves the linked exile copy to the
+/// CR 723.3c: casting the prepared copy moves the linked exile copy to the
 /// stack and unprepares the permanent; the cast spell keeps the
 /// `prepared_copy_source` marker naming the permanent.
 #[test]
@@ -463,11 +463,11 @@ fn codie_prepared_spell_marker_survives_cast() {
         Some(emeritus),
         "the spell cast from the linked exile copy keeps its prepare marker on the stack"
     );
-    // CR 722.3c: the permanent becomes unprepared as the spell becomes cast.
+    // CR 723.3c: the permanent becomes unprepared as the spell becomes cast.
     assert!(runner.state().objects[&emeritus].prepared.is_none());
 }
 
-/// CR 722.3d + CR 707.10: a copy of a spell cast as a prepare spell inherits
+/// CR 723.3d + CR 707.10: a copy of a spell cast as a prepare spell inherits
 /// the marker, and therefore is itself a prepared spell.
 #[test]
 fn codie_prepared_spell_copy_inherits_marker() {
@@ -509,7 +509,7 @@ fn codie_prepared_spell_copy_inherits_marker() {
     assert_eq!(copy.zone, Zone::Stack);
     assert!(
         copy.prepared_copy_source.is_some(),
-        "CR 722.3d: a copy of a prepare spell is a prepare spell"
+        "CR 723.3d: a copy of a prepare spell is a prepare spell"
     );
     assert_eq!(
         runner.state().objects[&spell_id].prepared_copy_source,
@@ -523,7 +523,7 @@ fn codie_prepared_spell_copy_inherits_marker() {
             &prepare_spell_filter(),
             &FilterContext::from_source(runner.state(), codie),
         ),
-        "CR 722.3d: the copy matches the prepared-spell filter"
+        "CR 723.3d: the copy matches the prepared-spell filter"
     );
 }
 
@@ -636,6 +636,7 @@ fn codie_prepared_spell_cast_copy_of_card_clears_marker() {
             target: TargetFilter::None,
             cost: ManaCost::zero(),
             count: None,
+            constraint: None,
         },
         vec![TargetRef::Object(source)],
         ObjectId(99),
@@ -675,7 +676,7 @@ fn codie_prepared_spell_cast_copy_of_card_clears_marker() {
     assert_eq!(prepare_readings(&state, record), ORDINARY_READINGS);
 }
 
-/// CR 601.2i + CR 722.3d + CR 707.10c: casting a prepared Swords to Plowshares
+/// CR 601.2i + CR 723.3d + CR 707.10c: casting a prepared Swords to Plowshares
 /// puts exactly one Codie trigger on the stack; it copies the spell, the copy is
 /// retargeted, and both resolve. The copy (a prepare spell itself) is not cast
 /// (CR 707.10), so it never re-triggers Codie.
@@ -822,7 +823,7 @@ fn codie_prepared_spell_ignores_ordinary_cast_from_hand() {
     );
 }
 
-/// Negative (CR 722.2a): a preparation card cast from hand as its creature face
+/// Negative (CR 723.2a): a preparation card cast from hand as its creature face
 /// "has a prepare spell" but is not a spell cast as a prepare spell.
 #[test]
 fn codie_prepared_spell_ignores_preparation_card_cast_from_hand() {
@@ -1163,7 +1164,7 @@ fn codie_prepared_spell_trigger_copies_countered_original() {
     assert_eq!(copy.zone, Zone::Stack);
     assert!(
         copy.prepared_copy_source.is_some(),
-        "CR 722.3d: a copy of a prepare spell, made from the departed record, is a prepare spell"
+        "CR 723.3d: a copy of a prepare spell, made from the departed record, is a prepare spell"
     );
 }
 
@@ -1290,7 +1291,7 @@ fn build_mass_fixture(db: &CardDatabase) -> MassFixture {
     }
 }
 
-/// CR 722.3c: every object in any zone linked to `source` as its prepare copy.
+/// CR 723.3c: every object in any zone linked to `source` as its prepare copy.
 fn linked_copies(state: &GameState, source: ObjectId) -> Vec<ObjectId> {
     state
         .objects
@@ -1300,7 +1301,7 @@ fn linked_copies(state: &GameState, source: ObjectId) -> Vec<ObjectId> {
         .collect()
 }
 
-/// The single object linked to `source`, asserted to be its exact CR 722.3c
+/// The single object linked to `source`, asserted to be its exact CR 723.3c
 /// copy: a non-token copy waiting in exile, owned and controlled by
 /// `controller`, with the prepare face's name and face up (CR 406.3).
 fn exact_linked_copy(
@@ -1313,7 +1314,7 @@ fn exact_linked_copy(
     assert_eq!(
         linked.len(),
         1,
-        "CR 722.3c: {source:?} must have exactly one linked copy, found {linked:?}"
+        "CR 723.3c: {source:?} must have exactly one linked copy, found {linked:?}"
     );
     let copy = &state.objects[&linked[0]];
     assert_eq!(copy.zone, Zone::Exile);
@@ -1333,7 +1334,7 @@ fn has_cast_prepared_copy(state: &GameState, source: ObjectId) -> bool {
         .any(|action| matches!(action, GameAction::CastPreparedCopy { source: s } if *s == source))
 }
 
-/// CR 115.10a + CR 722.3a: "{W}{U}{B}{R}{G}, {T}: Each creature you control
+/// CR 115.10a + CR 723.3a: "{W}{U}{B}{R}{G}, {T}: Each creature you control
 /// becomes prepared." names no target, so activation announces none; on
 /// resolution each creature its controller controls that has a prepare spell
 /// and is not already prepared becomes prepared. Codie (no prepare spell), a
@@ -1410,7 +1411,7 @@ fn codie_activation_prepares_each_eligible_creature_without_targeting() {
 
     assert!(runner.state().objects[&emeritus_p0].prepared.is_some());
     assert!(runner.state().objects[&konstrari_p0].prepared.is_some());
-    // CR 722.3a: already prepared, so it can't gain the designation again (no
+    // CR 723.3a: already prepared, so it can't gain the designation again (no
     // second `BecamePrepared` above).
     assert!(runner.state().objects[&glasswright_p0].prepared.is_some());
     for id in [emeritus_p1, faceless_p0, codie] {
@@ -1421,7 +1422,7 @@ fn codie_activation_prepares_each_eligible_creature_without_targeting() {
         );
     }
 
-    // CR 722.3c + CR 704.5e: each copy the activation created survived the
+    // CR 723.3c + CR 704.5e: each copy the activation created survived the
     // state-based actions checked before priority returned. No castability is
     // asserted here: the pool is empty, so neither prepare spell is affordable.
     let copies_after_activation = |state: &GameState| {
@@ -1457,8 +1458,8 @@ fn codie_activation_prepares_each_eligible_creature_without_targeting() {
 }
 
 /// The full Codie flow, no Debug action: the activation prepares Emeritus of
-/// Truce, its prepared Swords to Plowshares is cast (CR 722.3c), Codie's
-/// trigger copies it (CR 722.3d + CR 707.10), the copy is retargeted
+/// Truce, its prepared Swords to Plowshares is cast (CR 723.3c), Codie's
+/// trigger copies it (CR 723.3d + CR 707.10), the copy is retargeted
 /// (CR 707.10c), and both resolve.
 #[test]
 fn codie_activation_then_prepared_cast_copies_and_retargets() {
@@ -1490,7 +1491,7 @@ fn codie_activation_then_prepared_cast_copies_and_retargets() {
     assert_eq!(pool.len(), 1);
     assert_eq!(pool[0].color, ManaType::White);
 
-    // CR 722.3c: the copy made at the activation is waiting in exile before
+    // CR 723.3c: the copy made at the activation is waiting in exile before
     // any cast, and it is castable for the {W} left in the pool.
     let persisted = exact_linked_copy(runner.state(), emeritus, P0, "Swords to Plowshares");
     assert!(has_cast_prepared_copy(runner.state(), emeritus));
@@ -1498,7 +1499,7 @@ fn codie_activation_then_prepared_cast_copies_and_retargets() {
     let spell_id = start_prepared_cast(&mut runner, emeritus);
     assert_eq!(
         spell_id, persisted,
-        "CR 722.3c: the copy created when Emeritus became prepared is the object cast"
+        "CR 723.3c: the copy created when Emeritus became prepared is the object cast"
     );
     drive_cast_to_stack(&mut runner, Some(x));
     assert_priority(&runner, P0);
@@ -1519,12 +1520,12 @@ fn codie_activation_then_prepared_cast_copies_and_retargets() {
         assert_eq!(
             triggers_from(state, codie),
             1,
-            "CR 601.2i + CR 722.3d: casting the prepared spell triggers Codie"
+            "CR 601.2i + CR 723.3d: casting the prepared spell triggers Codie"
         );
         assert!(state.players[0].mana_pool.is_empty());
         assert!(
             state.objects[&emeritus].prepared.is_none(),
-            "CR 722.3c + CR 601.2i: the permanent is unprepared as the spell becomes cast"
+            "CR 723.3c + CR 601.2i: the permanent is unprepared as the spell becomes cast"
         );
         assert!(
             !state
@@ -1549,7 +1550,7 @@ fn codie_activation_then_prepared_cast_copies_and_retargets() {
     );
 }
 
-/// CR 601.2 + CR 733.1 + CR 722.3c: backing out of the prepared cast at its target
+/// CR 601.2 + CR 734.1 + CR 723.3c: backing out of the prepared cast at its target
 /// prompt restores the designation and leaves the same copy waiting in exile,
 /// through the state-based actions, for a later cast.
 #[test]
@@ -1583,7 +1584,7 @@ fn codie_activation_then_cancelled_prepared_cast_keeps_the_same_copy() {
     assert!(state.stack.is_empty());
     assert!(
         state.objects[&emeritus].prepared.is_some(),
-        "CR 601.2 + CR 733.1: the cancelled cast restores the prepared designation"
+        "CR 601.2 + CR 734.1: the cancelled cast restores the prepared designation"
     );
     assert_eq!(
         exact_linked_copy(state, emeritus, P0, "Swords to Plowshares"),
@@ -1771,7 +1772,7 @@ fn cast_and_resolve_shock(runner: &mut GameRunner, shock: ObjectId, target: Obje
     assert!(runner.state().stack.is_empty());
 }
 
-/// CR 722.3d + CR 601.2i: each prepared cast records the prepare-spell
+/// CR 723.3d + CR 601.2i: each prepared cast records the prepare-spell
 /// designation on the cast-history ledger and an ordinary cast records none, so
 /// the positive, `TargetFilter::Not`, `FilterProp::Not` and `AnyOf` history
 /// queries are exact per record and per quantity. Two prepared casts from two
@@ -1819,7 +1820,7 @@ fn prepare_spell_designation_is_recorded_on_the_cast_ledger() {
             .map(|record| record.prepared_copy_source)
             .collect::<Vec<_>>(),
         [Some(emeritus), None, Some(glasswright)],
-        "CR 722.3d: each prepared cast names its own permanent; the ordinary cast names none"
+        "CR 723.3d: each prepared cast names its own permanent; the ordinary cast names none"
     );
     assert_eq!(
         records
@@ -1858,7 +1859,7 @@ fn prepare_spell_designation_is_recorded_on_the_cast_ledger() {
     );
 }
 
-/// CR 707.10 + CR 722.3d: Codie's copy of a prepared spell is a prepare spell
+/// CR 707.10 + CR 723.3d: Codie's copy of a prepared spell is a prepare spell
 /// but is not cast, so the ledger holds exactly one prepare record for the one
 /// prepared cast.
 #[test]
@@ -2065,7 +2066,7 @@ fn build_watcher_fixture(
 }
 
 /// Parse reach guard: the watcher carries a SpellCast trigger scoped to an
-/// opponent caster and narrowed to prepared spells (CR 722.3d).
+/// opponent caster and narrowed to prepared spells (CR 723.3d).
 fn assert_watches_opponent_prepared_spells(state: &GameState, watcher: ObjectId) {
     let opponent_caster = Some(TargetFilter::Typed(
         TypedFilter::default().controller(ControllerRef::Opponent),
@@ -2099,7 +2100,7 @@ fn life(state: &GameState, player: PlayerId) -> i32 {
         .life
 }
 
-/// Positive (CR 722.3d + CR 603.2): an opponent's prepared cast triggers the
+/// Positive (CR 723.3d + CR 603.2): an opponent's prepared cast triggers the
 /// watcher exactly once, and the trigger resolves for the watcher's controller.
 #[test]
 fn opponent_prepared_spell_watcher_fires_on_opponent_prepared_cast() {
@@ -2224,7 +2225,7 @@ fn opponent_prepared_spell_watcher_ignores_own_prepared_cast() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 108.2 + CR 109.1 + CR 722.3c: the retained prepare copy is a copy of a
+// CR 108.2 + CR 109.1 + CR 723.3c: the retained prepare copy is a copy of a
 // card, not a card. It remains in exile while its permanent stays prepared
 // (the CR 704.5e exception), and every query for CARDS in exile must not see
 // it, while object-level exile enumeration (casting it, the CR 800.4a sweep)
@@ -2336,7 +2337,7 @@ fn activate_codie_preparing_emeritus(board: &mut DrakeBoard) -> ObjectId {
 
 /// The maintainer's discriminating regression. Crackling Drake's power is "the
 /// total number of instant and sorcery cards you own in exile and in your
-/// graveyard". Codie's activation prepares Emeritus of Truce, whose CR 722.3c
+/// graveyard". Codie's activation prepares Emeritus of Truce, whose CR 723.3c
 /// Swords to Plowshares copy (an Instant owned by P0) remains in exile. That
 /// copy is a copy of a card, not a card (CR 108.2 + CR 109.1), so the Drake
 /// still counts only Lightning Bolt in exile and Shock in the graveyard.
@@ -2389,7 +2390,7 @@ fn exile_card_population_crackling_drake_ignores_the_retained_prepare_copy() {
     );
 
     // Idempotence: further state-based action checks keep the copy (the
-    // CR 722.3c retention is preserved) and the reading.
+    // CR 723.3c retention is preserved) and the reading.
     for _ in 0..2 {
         engine::game::sba::check_state_based_actions(board.runner.state_mut(), &mut Vec::new());
         assert_eq!(
@@ -2519,7 +2520,7 @@ fn exile_card_population_unfiltered_all_scope_count() {
 }
 
 /// The object-level contract the maintainer asked to keep: the retained copy
-/// is still an object in exile that can be cast through its CR 722.3c
+/// is still an object in exile that can be cast through its CR 723.3c
 /// permission after every card-population change.
 #[test]
 fn exile_card_population_object_level_cast_is_preserved() {
@@ -2531,14 +2532,14 @@ fn exile_card_population_object_level_cast_is_preserved() {
         .add(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
     assert!(
         has_cast_prepared_copy(board.runner.state(), board.emeritus),
-        "CR 722.3c: the prepared Swords copy stays castable from exile"
+        "CR 723.3c: the prepared Swords copy stays castable from exile"
     );
 }
 
 /// CR 800.4a consumer-contract regression (not revert-discriminating: the copy
 /// would also cease once its permanent left). The leave-the-game sweep reads
 /// every object a departing player owns: P0's real card stays in exile owned
-/// by P0, P0's prepared permanent leaves the battlefield, the CR 722.3c
+/// by P0, P0's prepared permanent leaves the battlefield, the CR 723.3c
 /// retention lapses, and the copy ceases to exist (CR 704.5e).
 #[test]
 fn exile_card_population_leave_the_game_sweep_still_reaches_objects() {
@@ -2577,11 +2578,11 @@ fn exile_card_population_leave_the_game_sweep_still_reaches_objects() {
 }
 
 // ---------------------------------------------------------------------------
-// The prepare spell is a copiable value (CR 722.2b). Croaking Counterpart
+// The prepare spell is a copiable value (CR 723.2b). Croaking Counterpart
 // ("Create a token that's a copy of target non-Frog creature, except it's a
 // 1/1 green Frog.") copying a preparation creature makes a token with the same
-// prepare spell, so Codie's activation prepares the token and its CR 722.3c
-// copy has only the prepare spell's characteristics (the CR 722.3c example).
+// prepare spell, so Codie's activation prepares the token and its CR 723.3c
+// copy has only the prepare spell's characteristics (the CR 723.3c example).
 // ---------------------------------------------------------------------------
 
 /// A real card on the battlefield and the prepare face it must hydrate.
@@ -2742,9 +2743,9 @@ struct PreparedCounterpart {
 
 /// Counterpart copies a P0 preparation creature, then Codie's activation
 /// prepares the token AND the uncopied source (the paired control). Each has
-/// exactly one linked CR 722.3c copy in exile, which has only the prepare
+/// exactly one linked CR 723.3c copy in exile, which has only the prepare
 /// spell's characteristics: a one-pip `cost` instant of colour `color`, never
-/// the token's 1/1 green Frog exceptions (the CR 722.3c example).
+/// the token's 1/1 green Frog exceptions (the CR 723.3c example).
 fn counterpart_token_prepared_by_codie(
     source_name: &'static str,
     prepare_face: &'static str,
@@ -2764,11 +2765,11 @@ fn counterpart_token_prepared_by_codie(
     let token = cast_counterpart(&mut board, source, etb_players);
     {
         let state = board.runner.state();
-        // CR 722.2b: the token's copiable values include the prepare spell.
+        // CR 723.2b: the token's copiable values include the prepare spell.
         let back = state.objects[&token]
             .back_face
             .as_ref()
-            .expect("CR 722.2b: the token copy has the source's prepare spell");
+            .expect("CR 723.2b: the token copy has the source's prepare spell");
         assert_eq!(back.name, prepare_face);
         assert_eq!(
             back.layout_kind,
@@ -2812,7 +2813,7 @@ fn counterpart_token_prepared_by_codie(
         "one retained copy per prepared permanent and nothing else in exile"
     );
 
-    // CR 722.3c: the token's copy has only the prepare spell's characteristics.
+    // CR 723.3c: the token's copy has only the prepare spell's characteristics.
     let copy = &state.objects[&token_copy];
     assert_eq!(copy.card_types.core_types, vec![CoreType::Instant]);
     assert!(copy.card_types.subtypes.is_empty(), "not a Frog");
@@ -2850,7 +2851,7 @@ fn counterpart_token_prepared_by_codie(
     );
     assert_eq!(token_obj.card_types.subtypes, vec!["Frog"]);
 
-    // CR 722.3c + CR 704.5e: the copies survive further state-based actions.
+    // CR 723.3c + CR 704.5e: the copies survive further state-based actions.
     engine::game::sba::check_state_based_actions(board.runner.state_mut(), &mut Vec::new());
     assert_eq!(
         exact_linked_copy(board.runner.state(), token, P0, prepare_face),
@@ -2867,8 +2868,8 @@ fn counterpart_token_prepared_by_codie(
 
 /// The maintainer's board: Croaking Counterpart copies Encouraging Aviator,
 /// Codie prepares the Frog token, the token's linked copy is a blue instant
-/// named Jump (the CR 722.3c example), it is cast, Codie copies it
-/// (CR 722.3d), and both resolve. The uncopied Aviator is the paired control.
+/// named Jump (the CR 723.3c example), it is cast, Codie copies it
+/// (CR 723.3d), and both resolve. The uncopied Aviator is the paired control.
 #[test]
 fn copiable_prepare_face_counterpart_token_of_aviator_is_prepared_by_codie() {
     let PreparedCounterpart {
@@ -2902,7 +2903,7 @@ fn copiable_prepare_face_counterpart_token_of_aviator_is_prepared_by_codie() {
     assert!(has_cast_prepared_copy(board.runner.state(), token));
     assert!(has_cast_prepared_copy(board.runner.state(), aviator));
 
-    // CR 722.3c + CR 601.2i: cast the token's copy; it is the object cast and
+    // CR 723.3c + CR 601.2i: cast the token's copy; it is the object cast and
     // the token is unprepared as the spell becomes cast.
     let spell = start_prepared_cast(&mut board.runner, token);
     assert_eq!(spell, token_copy);
@@ -2916,7 +2917,7 @@ fn copiable_prepare_face_counterpart_token_of_aviator_is_prepared_by_codie() {
         assert_eq!(
             triggers_from(state, codie),
             1,
-            "CR 722.3d: casting the token's prepared spell triggers Codie"
+            "CR 723.3d: casting the token's prepared spell triggers Codie"
         );
         // The control is untouched: still prepared with its own copy.
         assert!(state.objects[&aviator].prepared.is_some());
@@ -2961,11 +2962,11 @@ fn copiable_prepare_face_counterpart_token_of_emeritus_is_prepared_by_codie() {
     add_p0_mana(&mut board.runner, &[ManaType::White]);
     assert!(
         has_cast_prepared_copy(board.runner.state(), token),
-        "CR 722.3c: the token's Swords copy is castable for {{W}}"
+        "CR 723.3c: the token's Swords copy is castable for {{W}}"
     );
 }
 
-/// A token copy of a creature without a prepare spell has none (CR 722.3a:
+/// A token copy of a creature without a prepare spell has none (CR 723.3a:
 /// it can't become prepared). Paired positive on the same board: the same
 /// activation prepares an uncopied Encouraging Aviator.
 #[test]
@@ -3003,7 +3004,7 @@ fn copiable_prepare_face_non_prepare_token_stays_unprepared() {
 /// CR 707.2 + CR 110.5: the prepared designation is not a copiable value.
 /// Counterpart copying an already-prepared Aviator makes an unprepared token
 /// with no linked copy, while the Aviator keeps its single copy; the token
-/// can still become prepared because it has the prepare spell (CR 722.3a).
+/// can still become prepared because it has the prepare spell (CR 723.3a).
 #[test]
 fn copiable_prepare_face_designation_is_not_copied() {
     let mut board = build_counterpart_board(
@@ -3042,7 +3043,7 @@ fn copiable_prepare_face_designation_is_not_copied() {
             _ => None,
         })
         .collect();
-    // CR 722.3a: the already-prepared Aviator can't gain the designation again.
+    // CR 723.3a: the already-prepared Aviator can't gain the designation again.
     assert_eq!(prepared, vec![token]);
     let state = board.runner.state();
     let token_copy = exact_linked_copy(state, token, P0, "Jump");
@@ -3096,7 +3097,7 @@ fn copiable_prepare_face_survives_serialization_and_rehydration() {
     let before = board.runner.state().objects[&token]
         .back_face
         .clone()
-        .expect("CR 722.2b: the token has the prepare spell before saving");
+        .expect("CR 723.2b: the token has the prepare spell before saving");
 
     let json = serde_json::to_string(board.runner.state()).expect("state serializes");
     let mut restored: GameState = serde_json::from_str(&json).expect("state deserializes");
@@ -3110,11 +3111,11 @@ fn copiable_prepare_face_survives_serialization_and_rehydration() {
 }
 
 // ---------------------------------------------------------------------------
-// A prepare spell is not another face. CR 701.27c: only permanents represented
-// by double-faced tokens or cards can transform; CR 701.27d: transforming into
+// A prepare spell is not another face. CR 701.27d: only permanents represented
+// by double-faced tokens or cards can transform; CR 701.27e: transforming into
 // an instant or sorcery face does nothing. The Counterpart token copy of
 // Encouraging Aviator carries Jump (an instant) as a copiable value
-// (CR 722.2b) but is a single-faced token, and the printed Aviator is a
+// (CR 723.2b) but is a single-faced token, and the printed Aviator is a
 // single-faced preparation card, so neither transforms. Delver of Secrets, a
 // real transforming double-faced card on the same board, is the positive
 // control through the same entry points.
@@ -3169,7 +3170,7 @@ fn transform_board() -> TransformBoard {
     let back = board.runner.state().objects[&token]
         .back_face
         .as_ref()
-        .expect("CR 722.2b: the token copy has the prepare spell");
+        .expect("CR 723.2b: the token copy has the prepare spell");
     assert_eq!(back.name, "Jump");
     assert_eq!(back.card_types.core_types, vec![CoreType::Instant]);
     TransformBoard {
@@ -3204,7 +3205,7 @@ fn face(state: &GameState, id: ObjectId) -> Face {
     )
 }
 
-/// CR 701.27c + CR 701.27d through `GameAction::Transform` at P0's priority:
+/// CR 701.27d + CR 701.27e through `GameAction::Transform` at P0's priority:
 /// the reducer rejects the action for the token and the printed Aviator, and
 /// neither changes; the same action transforms the Delver control.
 #[test]
@@ -3225,7 +3226,7 @@ fn copiable_prepare_face_token_cannot_transform_by_action() {
     for id in [token, aviator] {
         assert!(
             runner.act(GameAction::Transform { object_id: id }).is_err(),
-            "CR 701.27c + CR 701.27d: a prepare spell is not a face to transform into"
+            "CR 701.27d + CR 701.27e: a prepare spell is not a face to transform into"
         );
     }
     assert_eq!(face(runner.state(), token), token_before);
@@ -3241,7 +3242,7 @@ fn copiable_prepare_face_token_cannot_transform_by_action() {
     assert_eq!(face(runner.state(), token), token_before);
 }
 
-/// CR 701.27c + CR 701.27d through the transform effect resolver: a targeted
+/// CR 701.27d + CR 701.27e through the transform effect resolver: a targeted
 /// "transform target creature" at the token or the printed Aviator does
 /// nothing (and is not an error), while the same instruction transforms the
 /// Delver control; a mass transform leaves both prepare-spell holders alone.
@@ -3305,10 +3306,10 @@ fn copiable_prepare_face_token_ignores_transform_effect() {
     assert_eq!(face(runner.state(), aviator), aviator_before);
 }
 
-/// CR 722.2b + CR 707.2 + CR 613.1a: the prepare spell is a copiable value, so a
+/// CR 723.2b + CR 707.2 + CR 613.1a: the prepare spell is a copiable value, so a
 /// permanent that is a Layer-1 copy (a Clone) of Encouraging Aviator has it and
-/// Codie's activation prepares it (CR 722.3a), with a linked copy named Jump
-/// (CR 722.3c). Paired controls on the same board: the uncopied Aviator is
+/// Codie's activation prepares it (CR 723.3a), with a linked copy named Jump
+/// (CR 723.3c). Paired controls on the same board: the uncopied Aviator is
 /// prepared too, and an Aviator that is itself a copy of a creature with no
 /// prepare spell has none and stays unprepared.
 #[test]
@@ -3377,7 +3378,7 @@ fn layer1_copy_of_a_preparation_creature_is_prepared_by_codie() {
     );
     assert!(
         state.objects[&clone].prepared.is_some(),
-        "CR 722.2b: the Clone's copied prepare spell makes it eligible"
+        "CR 723.2b: the Clone's copied prepare spell makes it eligible"
     );
     exact_linked_copy(state, clone, P0, "Jump");
     assert!(
@@ -3387,7 +3388,7 @@ fn layer1_copy_of_a_preparation_creature_is_prepared_by_codie() {
     exact_linked_copy(state, copy_of_clone, P0, "Jump");
     assert!(
         state.objects[&aviator_copying_plain].prepared.is_none(),
-        "CR 722.2b: a copy of a creature with no prepare spell has none"
+        "CR 723.2b: a copy of a creature with no prepare spell has none"
     );
     assert!(linked_copies(state, aviator_copying_plain).is_empty());
 }

@@ -54,7 +54,7 @@ pub(crate) fn is_one_time_boon_grant_line(lower: &str) -> bool {
 }
 
 /// CR 603.1: `When`/`Whenever`/`At` are the printed templating for triggered
-/// abilities. CR 701.27e adds one more head that is a triggered ability without
+/// abilities. CR 701.27f adds one more head that is a triggered ability without
 /// using those words — `As ⟨this permanent⟩ transforms into ⟨name⟩, …` — and
 /// `parse_as_transforms_into_keyword` is narrow enough (it peeks the whole
 /// event head) that no CR 614.1c `As … enters …` replacement, `As long as …`
@@ -556,6 +556,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",
@@ -604,7 +609,7 @@ const STATIC_PREFIX_PATTERNS: &[&str] = &[
     "enchanted ",
     "equipped ",
     "you control enchanted ",
-    // CR 613.1b + CR 725.5: Fealty to the Realm — "The monarch controls
+    // CR 613.1b + CR 726.5: Fealty to the Realm — "The monarch controls
     // enchanted creature." Routes the designation-anchored control static to
     // `parse_static_line` (sibling of the Control Magic prefix above).
     "the monarch controls enchanted ",
@@ -673,6 +678,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::is_can_block_while_tapped_static(lower) {
+        return true;
+    }
+
     if super::oracle_static::is_unspent_mana_loss_causes_life_loss_static(lower) {
         return true;
     }
@@ -687,11 +696,22 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::is_global_damage_result_static(lower) {
+        return true;
+    }
+
     // CR 509.1c: A printed permanent forced-block ("lure") static, "All creatures
     // able to block <self/enchanted creature> do so" (Ochran Assassin, Breaker of
     // Armies, Lure), routes to the static parser — NOT the one-shot spell form
     // "… target creature this turn do so", which stays an effect.
     if super::oracle_static::is_forced_block_static_candidate(lower) {
+        return true;
+    }
+
+    // CR 611.3a + CR 613.1d: "<permanents you control> and <type> cards you own
+    // that aren't on the battlefield are <subtype>s in addition to their other
+    // types" (Dune Chanter) is a continuous type change, not a spell effect.
+    if super::oracle_static::is_compound_owned_card_type_static(lower) {
         return true;
     }
 

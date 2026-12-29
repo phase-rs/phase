@@ -1,4 +1,4 @@
-//! Runtime tests for Meld (CR 701.42 / CR 712.4). Declared from `game/mod.rs`
+//! Runtime tests for Meld (CR 701.42 / CR 713.1). Declared from `game/mod.rs`
 //! so the resolver (`game/meld.rs`) stays implementation-only.
 //!
 //! These drive the real resolve pipeline (`perform_meld` against a
@@ -112,7 +112,7 @@ fn both_halves() -> (crate::types::game_state::GameState, ObjectId, ObjectId) {
     (sc.state, source, partner)
 }
 
-/// CR 701.42a / CR 712.4a: melding exiles both halves and puts a SINGLE melded
+/// CR 701.42a / CR 713.1a: melding exiles both halves and puts a SINGLE melded
 /// permanent onto the battlefield presenting the RESULT card's characteristics.
 #[test]
 fn meld_exiles_both_produces_single_permanent() {
@@ -136,7 +136,7 @@ fn meld_exiles_both_produces_single_permanent() {
         "the partner half is absorbed into the melded permanent"
     );
 
-    // CR 701.42a / CR 730.2: the partner is absorbed — it is NOT an independent
+    // CR 701.42a / CR 731.2: the partner is absorbed — it is NOT an independent
     // object in the exile list, yet its `zone` reads Battlefield (a component in
     // no zone list, mirroring merge_object_onto). On the pre-fix code the partner
     // was stranded in the exile list with zone == Exile, so all three of these
@@ -156,18 +156,18 @@ fn meld_exiles_both_produces_single_permanent() {
         "the absorbed partner is a component, not an independent battlefield object"
     );
 
-    // CR 712.4b: the melded permanent presents the RESULT card's characteristics
+    // CR 713.1b: the melded permanent presents the RESULT card's characteristics
     // (Brisela 9/10) through the installed layer-1 copy effect.
     assert_eq!(survivor.name, RESULT_NAME);
     assert_eq!(survivor.power(Reader::Outside), Some(9));
     assert_eq!(survivor.toughness(Reader::Outside), Some(10));
 
-    // CR 712.4b / CR 712.21: the survivor's BASE identity is NOT corrupted — it
+    // CR 713.1b / CR 713.8: the survivor's BASE identity is NOT corrupted — it
     // is still its own front face (Gisela), so it returns correctly on leave.
     assert_eq!(survivor.base_name, "Gisela, the Broken Blade");
 }
 
-/// CR 712.21 / CR 712.4b: when the melded permanent leaves the battlefield, the
+/// CR 713.8 / CR 713.1b: when the melded permanent leaves the battlefield, the
 /// two cards return as their OWN FRONT FACES, each to its owner's graveyard.
 #[test]
 fn leave_split_returns_front_faces() {
@@ -189,7 +189,7 @@ fn leave_split_returns_front_faces() {
         .get(&source)
         .expect("survivor object persists");
     assert_eq!(survivor.zone, Zone::Graveyard);
-    // CR 712.4b: returns as its own front face, NOT as Brisela.
+    // CR 713.1b: returns as its own front face, NOT as Brisela.
     assert_eq!(survivor.name, "Gisela, the Broken Blade");
     assert!(
         survivor.merged_components.is_empty(),
@@ -200,13 +200,13 @@ fn leave_split_returns_front_faces() {
         "meld discriminator cleared on exit"
     );
 
-    // CR 712.21: the partner card returns as its own front face, to its owner.
+    // CR 713.8: the partner card returns as its own front face, to its owner.
     let partner_obj = state.objects.get(&partner).expect("partner card returns");
     assert_eq!(partner_obj.zone, Zone::Graveyard);
     assert_eq!(partner_obj.name, "Bruna, the Fading Light");
     assert_eq!(partner_obj.owner, P0);
 
-    // CR 701.42a / CR 730.2: the partner is single-listed in the graveyard and is
+    // CR 701.42a / CR 731.2: the partner is single-listed in the graveyard and is
     // NOT double-listed in exile. On the pre-fix code the partner was stranded in
     // the exile list at meld time, so after the leave-split it remained in exile
     // AND was added to the graveyard — these two assertions catch that corruption.
@@ -276,7 +276,7 @@ fn intervening_if_gates_both_ways() {
     );
 }
 
-/// CR 712.4c: a melded permanent cannot be transformed — the instruction is a
+/// CR 713.1c: a melded permanent cannot be transformed — the instruction is a
 /// silent no-op, and the permanent keeps presenting the result + its merge state.
 #[test]
 fn meld_permanent_cannot_transform() {
@@ -289,7 +289,7 @@ fn meld_permanent_cannot_transform() {
     )
     .unwrap();
 
-    // Attempt to transform the melded permanent — silent no-op (CR 712.4c).
+    // Attempt to transform the melded permanent — silent no-op (CR 713.1c).
     let mut t_events = Vec::new();
     crate::game::transform::transform_permanent(&mut state, source, &mut t_events).unwrap();
 
@@ -303,7 +303,7 @@ fn meld_permanent_cannot_transform() {
 }
 
 /// CR 603.6a / CR 701.42a: melding emits a battlefield-entry `ZoneChanged` event
-/// for the survivor (unlike Mutate, which suppresses ETB per CR 730.2b), so ETB
+/// for the survivor (unlike Mutate, which suppresses ETB per CR 731.2b), so ETB
 /// triggers can match the entering melded permanent.
 #[test]
 fn etb_fires_on_meld() {
@@ -339,7 +339,7 @@ fn etb_fires_on_meld() {
 // consult (CR 614.1c / CR 614.12a).
 // ---------------------------------------------------------------------------
 
-/// CR 701.42a / CR 712.4a (production-shaped): real Gisela + Bruna loaded from
+/// CR 701.42a / CR 713.1a (production-shaped): real Gisela + Bruna loaded from
 /// the card database meld into a SINGLE Brisela permanent. Drives the real
 /// resolver against real parsed card faces (`add_real_card`), seeding the result
 /// face the same way production does. SKIPped if `card-data.json` is absent.
@@ -387,7 +387,7 @@ fn meld_production_shaped_real_cards_single_permanent() {
         Zone::Battlefield,
         "the absorbed partner's zone is Battlefield"
     );
-    // CR 712.4b: presents the result identity; base identity (Gisela front face)
+    // CR 713.1b: presents the result identity; base identity (Gisela front face)
     // is intact for the leave-split.
     assert_eq!(survivor.name, RESULT_NAME);
     assert_eq!(survivor.base_name, "Gisela, the Broken Blade");
@@ -487,7 +487,9 @@ fn meld_renamed_non_meld_partner_is_noop() {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: String::new(),
+            public_source_name: Default::default(),
             bound_actor: None,
         });
     crate::game::layers::flush_layers(&mut state);

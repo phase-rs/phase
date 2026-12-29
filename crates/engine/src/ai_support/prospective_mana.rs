@@ -893,11 +893,13 @@ fn prospect_fetch_then_cast(
 ///
 /// The result is intentionally a draft rather than a continuation: callers
 /// may use its action and score to rank the current public decision, but they
-/// cannot resume the simulated route or reset its private budget.
+/// cannot resume the simulated route or reset its private budget. A bound cast
+/// `admit` refuses on the post-fetch state ends no route.
 pub fn certify_fetch_then_cast(
     state: &GameState,
     fetch: &CandidateAction,
     casts: &[ObjectIdentityBinding],
+    mut admit: impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
     mut score_terminal: impl FnMut(&GameState, &ObjectIdentityBinding) -> f64,
 ) -> Option<(CertifiedFetchPrompt, f64)> {
     let mut decision = ProspectiveManaDecision::default();
@@ -952,9 +954,13 @@ pub fn certify_fetch_then_cast(
             else {
                 continue;
             };
-            let Some(terminal) =
-                cast_bound_card_terminal(&mut clone, continuation.owner, cast, &mut branch_budget)
-            else {
+            let Some(terminal) = cast_bound_card_terminal(
+                &mut clone,
+                continuation.owner,
+                cast,
+                &mut branch_budget,
+                &mut admit,
+            ) else {
                 continue;
             };
             let score = score_terminal(&terminal, &cast);
@@ -1176,6 +1182,7 @@ fn cast_bound_card_terminal(
     owner: PlayerId,
     cast: ObjectIdentityBinding,
     budget: &mut ProspectiveBudget,
+    admit: &mut impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
 ) -> Option<GameState> {
     if budget.strategic_actions_remaining == 0 || !binding_matches(state, cast) {
         return None;
@@ -1184,6 +1191,7 @@ fn cast_bound_card_terminal(
         matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == cast.reference.object_id)
             && candidate.metadata.tactical_class == TacticalClass::Spell
     })?;
+    let candidate = admit(state, vec![candidate]).pop()?;
     let frozen = FrozenCandidate::capture(state, &candidate)?;
     budget.strategic_actions_remaining -= 1;
     let events = frozen.apply(state).ok()?;

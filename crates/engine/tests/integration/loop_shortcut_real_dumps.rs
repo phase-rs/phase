@@ -1,4 +1,4 @@
-//! CR 732.2a: the Niv-Mizzet turn-44, Magda turn-21, Sprout Swarm turn-20 and Altar of the Brood
+//! CR 733.2a: the Niv-Mizzet turn-44, Magda turn-21, Sprout Swarm turn-20 and Altar of the Brood
 //! mill boards, restored from their dumps, mint a loop shortcut at a P0 priority frame through
 //! `apply()`, and the take delivers it.
 //!
@@ -22,6 +22,7 @@ use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::events::GameEvent;
+use engine::types::game_record::{DamageCount, TopCard};
 use engine::types::game_state::{AutoPassRequest, GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -32,6 +33,7 @@ use engine::types::zones::Zone;
 use crate::committed_dump_walk::restore_committed;
 use crate::fantastic_four_bounded_loop::MAX_SHORTCUT_CYCLES_MIRROR;
 use crate::loop_shortcut_drain_boards::{committed_document, drive_one_beat};
+use crate::mandatory_loop_draws::damage_rows;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -138,7 +140,7 @@ fn magda_beat(state: &mut GameState) {
     apply(state, actor, chosen).expect("the beat applies");
 }
 
-/// CR 732.2a + CR 732.2b: the proposer declares `count` and every other player accepts.
+/// CR 733.2a + CR 733.2b: the proposer declares `count` and every other player accepts.
 fn take(state: &mut GameState, proposer: PlayerId, count: u32) {
     apply(
         state,
@@ -174,7 +176,7 @@ fn treasures(state: &GameState, controller: PlayerId) -> usize {
         .count()
 }
 
-/// CR 732.2a + CR 104.2a: Niv-Mizzet, Parun and the Firemind each ping on every draw, so P0 is
+/// CR 733.2a + CR 104.2a: Niv-Mizzet, Parun and the Firemind each ping on every draw, so P0 is
 /// offered the loop at the count that takes every opponent's life, and wins.
 #[test]
 fn niv_board_offers_p0_the_derived_count_and_the_take_wins() {
@@ -207,7 +209,7 @@ fn niv_board_offers_p0_the_derived_count_and_the_take_wins() {
     );
 }
 
-/// CR 732.2a + CR 604.2: a static that reads history ("This spell costs {2} less to cast as long
+/// CR 733.2a + CR 604.2: a static that reads history ("This spell costs {2} less to cast as long
 /// as you've drawn two or more cards this turn.") is read whether or not anything activates it,
 /// so the board with Gwaihir the Windlord in P0's hand is refused.
 #[test]
@@ -230,7 +232,7 @@ fn niv_board_with_a_history_reading_static_is_refused() {
     assert!(!niv_offer(&mut state), "offered: {:?}", state.waiting_for);
 }
 
-/// CR 732.2a: Magda's loop grows Treasures and loyalty with nothing falling, so it is offered
+/// CR 733.2a: Magda's loop grows Treasures and loyalty with nothing falling, so it is offered
 /// unbounded; the proposer's declared count is the number of repetitions taken, each making
 /// four Treasures (two Magda triggers, each doubled by Xorn).
 #[test]
@@ -277,6 +279,9 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
         record.cycles.len(),
         record.applied
     );
+    // CR 733.1b: a fold skips token creation, so the fold check refuses this Treasure-making take.
+    assert!(large.reappended > 0, "the fold check ran: {large:?}");
+    assert_eq!(large.folded, 0, "{large:?}");
 
     let counted = engine::game::perf_counters::period_batch_counters();
     let (batched, batched_events, _) = recorded_take(&offer, 6);
@@ -294,7 +299,7 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
     assert_eq!(batched_events, performed_events);
 }
 
-/// CR 732.1b: a Magda take applies repetitions it does not perform, and each one it applies keeps
+/// CR 733.1b: a Magda take applies repetitions it does not perform, and each one it applies keeps
 /// only the journal read after it, so what the take holds beyond what it keeps does not grow with
 /// the count.
 #[test]
@@ -328,7 +333,7 @@ fn a_magda_take_holds_no_more_unkept_journal_at_50_repetitions_than_at_25() {
     );
 }
 
-/// CR 732.1b: each repetition a Magda take applies keeps at most one settlement node, and the
+/// CR 733.1b: each repetition a Magda take applies keeps at most one settlement node, and the
 /// journal the take leaves loads.
 #[test]
 fn a_magda_take_keeps_at_most_one_journal_node_a_repetition() {
@@ -358,7 +363,7 @@ fn a_magda_take_keeps_at_most_one_journal_node_a_repetition() {
     );
 }
 
-/// CR 732.2a + CR 732.2b: from `offer`, the proposer declares `count` and every other player
+/// CR 733.2a + CR 733.2b: from `offer`, the proposer declares `count` and every other player
 /// accepts; the board, every event the declaration and the answers emitted, and the take's record.
 fn recorded_take(
     offer: &GameState,
@@ -399,9 +404,10 @@ fn recorded_take(
     (state, events, record)
 }
 
-/// CR 732.1b + CR 732.2c: Niv's take of the offered 40 applies its certified stretches and reaches
+/// CR 733.1b + CR 733.2c: Niv's take of the offered 40 applies its certified stretches and reaches
 /// the board, the record and the winner its repetitions performed one by one reach; each
-/// opponent's departure is in a performed repetition, which records it.
+/// opponent's departure is in a performed repetition, which records it. Both count the same damage,
+/// every hit once.
 #[test]
 fn niv_take_batched_reaches_the_performed_take() {
     let mut offer = niv();
@@ -421,7 +427,7 @@ fn niv_take_batched_reaches_the_performed_take() {
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
     assert_eq!(batched_events, performed_events);
     assert!(batched_take.applied > 0, "{batched_take:?}");
-    // CR 732.1b: an applied stretch's commands are retired as its performed repetitions' are.
+    // CR 733.1b: an applied stretch's commands are retired as its performed repetitions' are.
     let start = offer.resolved_rules_journal.entries().len();
     for (label, state) in [("batched", &batched), ("performed", &performed)] {
         let journal = &state.resolved_rules_journal;
@@ -480,6 +486,62 @@ fn niv_take_batched_reaches_the_performed_take() {
         .collect();
     lost.sort_unstable();
     assert_eq!(lost, [P1, PlayerId(2), PlayerId(3)]);
+
+    // The dump has no count, so it starts at the restore; `damage_dealt_this_turn` holds every hit.
+    let restored = niv();
+    assert!(restored.damage_tally.is_none());
+    assert_eq!(performed.turn_number, restored.turn_number, "reach");
+    let mut expected: Vec<(PlayerId, &str, u32)> = Vec::new();
+    for hit in performed
+        .damage_dealt_this_turn
+        .iter()
+        .skip(restored.damage_dealt_this_turn.len())
+        .filter(|hit| matches!(hit.target, TargetRef::Player(player) if player != hit.source_controller))
+    {
+        let known = expected
+            .iter_mut()
+            .find(|(player, card, _)| (*player, *card) == (hit.source_controller, &hit.source_name));
+        match known {
+            Some((_, _, damage)) => *damage += hit.amount,
+            None => expected.push((hit.source_controller, &hit.source_name, hit.amount)),
+        }
+    }
+    let by_p0: u32 = expected
+        .iter()
+        .filter(|(player, ..)| *player == P0)
+        .map(|(_, _, damage)| damage)
+        .sum();
+    assert!(
+        by_p0 >= 40,
+        "reach: a hit for each repetition: {expected:?}"
+    );
+    assert_eq!(damage_rows(&performed), expected);
+    assert_eq!(damage_rows(&batched), expected);
+
+    let best_of = |player: PlayerId| {
+        expected
+            .iter()
+            .filter(|(of, ..)| *of == player)
+            .copied()
+            .reduce(|best, row| if row.2 > best.2 { row } else { best })
+    };
+    let top: Vec<(PlayerId, &str, u32)> =
+        [P0, P1, P2, P3].into_iter().filter_map(best_of).collect();
+    let record = batched.game_record.get().as_ref().expect("the game ended");
+    let game = record.finished.last().expect("the game ended");
+    let shown = |card: &TopCard| (card.player, card.card.name.clone(), card.damage);
+    assert_eq!(
+        game.top_cards.iter().map(shown).collect::<Vec<_>>(),
+        top.iter()
+            .map(|(player, card, damage)| (*player, card.to_string(), *damage))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(game.headline_card.as_ref(), game.top_cards.first());
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Partial,
+        "the dump is older than the count"
+    );
 }
 
 /// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at
@@ -577,7 +639,7 @@ fn declared_reach(
     }
 }
 
-/// CR 732.2a + CR 800.4a: a declared performance from Niv's offer reaches, on the published pins,
+/// CR 733.2a + CR 800.4a: a declared performance from Niv's offer reaches, on the published pins,
 /// on every ping pinned at P2, and on pings pinned at P2 for six repetitions and at P3 after, what
 /// its repetitions performed one by one reach, and applies its certified stretches (the published
 /// declaration's while the offer is made); each pin
@@ -766,7 +828,7 @@ fn niv_captures() -> (
     (offer, captures)
 }
 
-/// CR 732.2a: each Niv repetition (a draw, Niv's 1 damage to P1, Curiosity's stored Accept, the
+/// CR 733.2a: each Niv repetition (a draw, Niv's 1 damage to P1, Curiosity's stored Accept, the
 /// next draw) re-applied from its start reaches its end, but for the allocator-minted fields.
 #[test]
 fn niv_repetition_slice_reapplies_to_its_end_state() {
@@ -809,7 +871,7 @@ fn niv_repetition_slice_reapplies_to_its_end_state() {
     ));
 }
 
-/// CR 732.2a: each Magda repetition (Dwarves tapped, a Treasure per tap plus Xorn's extra)
+/// CR 733.2a: each Magda repetition (Dwarves tapped, a Treasure per tap plus Xorn's extra)
 /// re-applied from its start reaches its end, but for the allocator-minted fields.
 #[test]
 fn magda_repetition_slice_reapplies_to_its_end_state() {
@@ -1024,7 +1086,7 @@ fn identity(state: &GameState) -> GameState {
     state.clone()
 }
 
-/// CR 732.2a + CR 121.1: Niv's measured delta, applied from the third repetition's start,
+/// CR 733.2a + CR 121.1: Niv's measured delta, applied from the third repetition's start,
 /// reaches the next two performed repetitions, each drawing the card then on top of P0's library.
 #[test]
 fn niv_repetition_delta_reaches_the_performed_repetitions() {
@@ -1113,7 +1175,7 @@ fn magda_frames(count: u32) -> Vec<GameState> {
     repetition_frames(&captured_take(&mut state, count))
 }
 
-/// CR 732.2a + CR 111.1: Magda's measured delta, applied three times from the third
+/// CR 733.2a + CR 111.1: Magda's measured delta, applied three times from the third
 /// repetition's start, reaches the fifth repetition's end with three repetitions' Treasures.
 /// CR 613.1: its only counter recipient is Tezzeret, Cruel Captain ("Whenever an artifact you
 /// control enters, put a loyalty counter on Tezzeret."), which no dynamic quantity applies to, so
@@ -1207,7 +1269,7 @@ fn a_treasure(state: &GameState) -> ObjectId {
         .expect("a Treasure")
 }
 
-/// CR 732.2a: a write no journal entry records leaves the measured repetitions unreproduced, so
+/// CR 733.2a: a write no journal entry records leaves the measured repetitions unreproduced, so
 /// nothing is certified.
 #[test]
 fn a_write_outside_the_journal_yields_no_delta() {
@@ -1239,7 +1301,7 @@ fn edit_first(
     })
 }
 
-/// CR 732.2a: condition 1 refuses a minted id off its stride, an amount no leaf predicts and a
+/// CR 733.2a: condition 1 refuses a minted id off its stride, an amount no leaf predicts and a
 /// removed entry; a count reading absorbs its measured difference, so an edited one passes
 /// condition 1 and its applier's precondition refuses the application instead.
 #[test]
@@ -1564,7 +1626,7 @@ fn a_mill_past_the_end_of_a_library_is_a_breakpoint() {
     assert_eq!(first_breakpoint(&delta, &cut, 100), Some(3));
 }
 
-/// CR 732.2a: Niv's first take repetition's slice, with one recorded removal's
+/// CR 733.2a: Niv's first take repetition's slice, with one recorded removal's
 /// `announced_usage_key` changed. The `Rerecorded` check's comparison and the journal-prefix check
 /// refuse the pair, as its rendering does; through `apply_slice`, the removal's applier refuses
 /// it first, so a pair differing only in a field a looser impl skips never reaches `Rerecorded`.
@@ -1669,7 +1731,7 @@ fn sprout_swarm_in_hand(state: &GameState, owner: PlayerId) -> Option<ObjectId> 
         .map(|object| object.id)
 }
 
-/// CR 117.1a + CR 117.3b + CR 732.2a: in P2's upkeep P0 casts Sprout Swarm with buyback,
+/// CR 117.1a + CR 117.3b + CR 733.2a: in P2's upkeep P0 casts Sprout Swarm with buyback,
 /// convoking a Saproling for {G} (Witherbloom's affinity takes the generic to {0}); after it
 /// resolves P2 and P3 pass, and P0 is offered the loop with six Saprolings.
 fn sprout_upkeep_offer() -> GameState {
@@ -1719,7 +1781,7 @@ fn sprout_upkeep_offer() -> GameState {
     state
 }
 
-/// CR 732.2c + CR 117.3b + CR 702.27a: a take of `count` from the offer makes `count` more
+/// CR 733.2c + CR 117.3b + CR 702.27a: a take of `count` from the offer makes `count` more
 /// Saprolings, returns Sprout Swarm to P0's hand each time, and ends where the active player,
 /// P2, has priority in P2's upkeep; the state there.
 fn assert_sprout_upkeep_take(count: u32) -> GameState {
@@ -1733,7 +1795,7 @@ fn assert_sprout_upkeep_take(count: u32) -> GameState {
         },
     )
     .expect("the declaration is accepted");
-    // CR 732.2b: responders go in turn order after the proposer, not after the active player.
+    // CR 733.2b: responders go in turn order after the proposer, not after the active player.
     for seat in [P1, P2, P3] {
         assert!(
             matches!(state.waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == seat),
@@ -1774,7 +1836,7 @@ fn sprout_swarm_in_another_players_upkeep_takes_the_offered_count() {
     assert_sprout_upkeep_take(MAX_SHORTCUT_CYCLES_MIRROR);
 }
 
-/// CR 732.2a + CR 500.5: the take of five shows P0's loop — its Tokens badge and its tapped
+/// CR 733.2a + CR 500.5: the take of five shows P0's loop — its Tokens badge and its tapped
 /// Saprolings as the pile — until P2's upkeep ends, and then every ∞ display on the dump is gone,
 /// the mark the save carried included.
 #[test]
@@ -1832,7 +1894,7 @@ fn cast_sprout(state: GameState) -> GameState {
         .clone()
 }
 
-/// CR 732.2a: P0 casts Sprout Swarm until the loop is offered.
+/// CR 733.2a: P0 casts Sprout Swarm until the loop is offered.
 fn mill_offer(mut state: GameState) -> GameState {
     for _ in 0..8 {
         state = cast_sprout(state);
@@ -1882,7 +1944,7 @@ fn p3_life(state: &GameState) -> i32 {
     state.players[3].life
 }
 
-/// CR 701.17a + CR 701.17b + CR 704.5a + CR 732.2a: each Sprout Swarm makes one Saproling, whose
+/// CR 701.17a + CR 701.17b + CR 704.5a + CR 733.2a: each Sprout Swarm makes one Saproling, whose
 /// entry makes Altar mill P3 a card, so P0 is offered 1000 repetitions growing its tokens and
 /// shrinking P3's library. Taken, the 1000 Saprolings mill P3's 77 cards and no more; Throne
 /// makes P3 lose a life for each of P0's 1003 tapped creatures at P0's end step, so P0 wins with
@@ -1929,7 +1991,7 @@ fn mill_dump_take_batches_and_p0_wins_at_its_end_step() {
     assert_eq!(p3_life(&state), -993);
 }
 
-/// CR 732.2c: the take of 1000 on the mill dump reaches an empty stack within 3 s of the accept
+/// CR 733.2c: the take of 1000 on the mill dump reaches an empty stack within 3 s of the accept
 /// in `server-release`, with 1003 Saprolings on P0's board. Regenerate with `cargo test --profile
 /// server-release -p phase-engine --features test-support --test integration -- --ignored --exact
 /// loop_shortcut_real_dumps::mill_dump_take_of_1000_empties_the_stack_in_release_budget
@@ -1952,7 +2014,7 @@ fn mill_dump_take_of_1000_empties_the_stack_in_release_budget() {
     );
 }
 
-/// CR 732.5: after the take, P0's pass on the empty stack of the 1003-Saproling board names no
+/// CR 733.5: after the take, P0's pass on the empty stack of the 1003-Saproling board names no
 /// mandatory span, so it asks no out verdict.
 #[test]
 fn mill_dump_pass_on_an_empty_stack_asks_no_out() {
@@ -1975,7 +2037,7 @@ fn mill_dump_pass_on_an_empty_stack_asks_no_out() {
     );
 }
 
-/// CR 733.1: each cast's undo is recorded from the journal entries the cast appends, and equals
+/// CR 734.1: each cast's undo is recorded from the journal entries the cast appends, and equals
 /// the record over the complete states.
 #[test]
 fn a_cast_records_its_undo_from_the_journal_items_it_appends() {
@@ -1996,7 +2058,7 @@ fn a_cast_records_its_undo_from_the_journal_items_it_appends() {
     );
 }
 
-/// CR 733.1: on the 1003-Saproling board, P0's next Sprout Swarm records its undo from the
+/// CR 734.1: on the 1003-Saproling board, P0's next Sprout Swarm records its undo from the
 /// objects the cast changes (the spell and its convoked Saproling), not from the objects the
 /// display derivation reads, and equals the record over the complete states.
 #[test]
@@ -2087,7 +2149,7 @@ fn exarch_copies(state: &GameState) -> usize {
         .count()
 }
 
-/// CR 603.3b + CR 701.17b + CR 732.2a: Kiki-Jiki, Mirror Breaker ("{T}: Create a token that's a
+/// CR 603.3b + CR 701.17b + CR 733.2a: Kiki-Jiki, Mirror Breaker ("{T}: Create a token that's a
 /// copy of target nonlegendary creature you control, except it has haste. Sacrifice it at the
 /// beginning of the next end step.") and Deceiver Exarch ("When this creature enters, choose one —
 /// • Untap target permanent you control. …") beside the mill dump's Altar of the Brood: each
@@ -2125,7 +2187,7 @@ fn a_kiki_jiki_exarch_loop_beside_altar_of_the_brood_is_offered_and_taken() {
     );
 }
 
-/// CR 603.3b + CR 732.1b: each repetition orders its new Exarch's and Altar's simultaneous
+/// CR 603.3b + CR 733.1b: each repetition orders its new Exarch's and Altar's simultaneous
 /// triggers, so the run's order memory grows one a repetition; a take of 120 applied in closed
 /// form reaches the state performing every repetition reaches.
 #[test]
@@ -2279,7 +2341,7 @@ fn stalker_counters_at_game_end(state: &mut GameState, stalker: ObjectId) -> u32
     panic!("the game did not end: {:?}", state.waiting_for);
 }
 
-/// CR 700.11 + CR 701.17a + CR 732.1b: beside the Kiki-Jiki loop, Mesmeric Orb mills P0 a card
+/// CR 700.11 + CR 701.17a + CR 733.1b: beside the Kiki-Jiki loop, Mesmeric Orb mills P0 a card
 /// on each untap of Kiki-Jiki, and a take of 10 mills Woodland Cemetery, a permanent card
 /// (CR 110.4), so P0 has descended whether the repetition milling it is applied or performed,
 /// and Stalactite Stalker's intervening "if" (CR 603.4) gives it a counter at P0's end step.
@@ -2363,7 +2425,7 @@ struct TakenRunBoard {
     pre_take_copy: ObjectId,
 }
 
-/// CR 603.7a + CR 732.2c: takes `count` repetitions of the Kiki-Jiki loop on the window board and
+/// CR 603.7a + CR 733.2c: takes `count` repetitions of the Kiki-Jiki loop on the window board and
 /// passes to P0's end step, where every copy's delayed sacrifice triggers.
 fn kiki_run_at_end_step(extra: &[&str], count: u32) -> TakenRunBoard {
     let mut state = window_kiki_offer(extra);
@@ -2595,7 +2657,7 @@ fn drain_casting_boomerang_at_the_30th(
     (cast_at, deceiver_exarch_in_hand(state), waits)
 }
 
-/// CR 732.2c + CR 117.4 + CR 117.1a: P0's take of 60 Kiki-Jiki, Mirror Breaker repetitions ("{T}:
+/// CR 733.2c + CR 117.4 + CR 117.1a: P0's take of 60 Kiki-Jiki, Mirror Breaker repetitions ("{T}:
 /// Create a token that's a copy of target nonlegendary creature you control, except it has haste.
 /// Sacrifice it at the beginning of the next end step.") ends at the priority the last Deceiver
 /// Exarch untap leaves, so each end-step sacrifice resolves only after all four seats pass. P1

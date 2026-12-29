@@ -764,7 +764,7 @@ fn fear_my_authority_is_supported() {
         };
         assert_eq!(
             unless.payer,
-            crate::types::ability::TargetFilter::Controller,
+            crate::types::ability::TargetFilter::OriginalController,
             "you-rider payer must be the controller, got {:?}",
             unless.payer
         );
@@ -966,6 +966,7 @@ fn bow_to_my_command_end_step_enforces_total_power_eight() {
     let AbilityCost::TapCreatures {
         requirement,
         filter,
+        ..
     } = cost
     else {
         panic!("Bow: cost must be TapCreatures, got {cost:?}");

@@ -670,6 +670,31 @@ describe("draftProtocol", () => {
       })).toThrow("Invalid deck submission: submissionId");
     });
 
+    it("accepts a Tournament room loop detection and refuses an unknown one", () => {
+      const binding = {
+        podId: "pod", matchId: "match", round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+      };
+      const room = {
+        route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+        hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+        match: binding, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+      };
+      const launch = (loopDetection: { type: string }) => ({
+        type: "HumanGuest", matchId: "match", round: 1, matchRoomCode: "ABCDE", matchHostPeerId: "ABCDE",
+        localSeat: 1, opponentSeat: 0, opponentName: "Host", binding,
+        matchConfig: { match_type: "Bo1", loop_detection: loopDetection },
+        localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
+        roomAdmission: { binding: room, credential: crypto.randomUUID() },
+      });
+      expect(() => validateDraftMessage({
+        type: "draft_match_start", launch: launch({ type: "Tournament" }),
+      })).not.toThrow();
+      expect(() => validateDraftMessage({
+        type: "draft_match_start", launch: launch({ type: "Unknown" }),
+      })).toThrow("Invalid room loop detection");
+    });
+
     it("rejects a reserved launch without its match binding during wire validation", () => {
       const binding = {
         podId: "pod", matchId: "match", round: 1, sessionKey: crypto.randomUUID(),
@@ -2029,4 +2054,366 @@ it("bounds exact intent and admits only a well-formed owner projection", () => {
     type: "draft_deck_submit_ack", submissionId: intent.submissionId, view: validDraftView,
     acceptedDeckOwner: { ...acceptedDeckOwner, sideboardCopyIds: undefined },
   })).toThrow("Missing accepted draft deck sideboard");
+});
+
+describe("normalizeDraftPlayerView lobby banner field validation", () => {
+  const wrapWelcome = (viewOverrides: Record<string, unknown>) =>
+    validateDraftMessage({
+      type: "draft_welcome",
+      draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+      draftToken: "tok-1",
+      seatIndex: 1,
+      draftCode: "ABC123",
+      workspaceState: null,
+      view: {
+        ...validDraftView,
+        ...viewOverrides,
+      },
+    });
+
+  it("accepts valid kind, pod_policy, pick_clock, tournament_format, post_draft_play, pack_count, and pack_set_codes", () => {
+    const msg = wrapWelcome({
+      kind: "Sealed",
+      pod_policy: "Casual",
+      pick_clock: "Inapplicable",
+      tournament_format: "SingleElimination",
+      post_draft_play: "TournamentPairings",
+      pack_count: 6,
+      pack_set_codes: ["TDM", "TDM", "TDM", "TDM", "TDM", "TDM"],
+    });
+    expect(msg.type).toBe("draft_welcome");
+    if (msg.type === "draft_welcome") {
+      expect(msg.view.kind).toBe("Sealed");
+      expect(msg.view.pod_policy).toBe("Casual");
+      expect(msg.view.pick_clock).toBe("Inapplicable");
+      expect(msg.view.tournament_format).toBe("SingleElimination");
+      expect(msg.view.post_draft_play).toBe("TournamentPairings");
+      expect(msg.view.pack_count).toBe(6);
+      expect(msg.view.pack_set_codes).toEqual(["TDM", "TDM", "TDM", "TDM", "TDM", "TDM"]);
+    }
+
+    const legacyMsg = wrapWelcome({
+      kind: "Traditional",
+      pod_policy: "Competitive",
+      tournament_format: "Swiss",
+      pack_count: 3,
+      pack_set_codes: ["", "", ""],
+    });
+    expect(legacyMsg.type).toBe("draft_welcome");
+    if (legacyMsg.type === "draft_welcome") {
+      expect(legacyMsg.view.pick_clock).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["unknown kind", { kind: "toString" }, /kind must be a known draft kind/],
+    ["non-string kind", { kind: 42 }, /kind must be a known draft kind/],
+    ["unknown pod_policy", { pod_policy: "Relaxed" }, /pod_policy must be Competitive or Casual/],
+    ["unknown pick_clock", { pick_clock: "Fast" }, /pick_clock must be Timed, Untimed, or Inapplicable/],
+    ["unknown tournament_format", { tournament_format: "RoundRobin" }, /tournament_format must be Swiss or SingleElimination/],
+    ["unknown post_draft_play", { post_draft_play: "Forever" }, /post_draft_play must be a known post-draft play mode/],
+    ["negative pack_count", { pack_count: -1 }, /pack_count must be a u8 count/],
+    ["fractional pack_count", { pack_count: 3.5 }, /pack_count must be a u8 count/],
+    ["out-of-range pack_count", { pack_count: 256 }, /pack_count must be a u8 count/],
+    ["non-array pack_set_codes", { pack_set_codes: "TDM" }, /pack_set_codes must be a string array/],
+    ["non-string pack_set_codes entry", { pack_set_codes: ["TDM", 123] }, /pack_set_codes must be a string array/],
+  ])("rejects %s on a peer view", (_label, overrides, pattern) => {
+    expect(() => wrapWelcome(overrides)).toThrow(pattern);
+  });
+});
+
+it("validates draft_log visibility, pack groups, seat bounds, and capacity on DraftPlayerView", () => {
+  const seatView = {
+    ...validDraftView,
+    seats: [
+      {
+        seat_index: 0,
+        display_name: "Alice",
+        is_bot: false,
+        connected: true,
+        has_submitted_deck: false,
+        pick_status: "Picked",
+        active_pack_count: 0,
+        drafted_card_count: 1,
+        face_up_draft_cards: [],
+      },
+    ],
+    draft_log: {
+      visibility: "OwnSeatUntilComplete" as const,
+      seats: [
+        {
+          seat_index: 0,
+          packs: [
+            {
+              pack_number: 0,
+              picks: [
+                {
+                  pack_number: 0,
+                  pick_number: 0,
+                  pack_cards: [
+                    { instance_id: "c1", picked: true },
+                    { instance_id: "c2", picked: false },
+                  ],
+                  picked_instance_ids: ["c1"],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      cards: {
+        c1: {
+          instance_id: "c1",
+          name: "Lightning Bolt",
+          set_code: "TST",
+          collector_number: "1",
+          rarity: "common",
+          printing: {
+            set_code: "TST",
+            collector_number: "1",
+            finish: { intent: "foil" },
+            resolved_finish: { foil: "standard" },
+            automatic_art_catalog_version: 2,
+          },
+          colors: ["R"],
+          cmc: 1,
+          type_line: "Instant",
+        },
+        c2: {
+          instance_id: "c2",
+          name: "Cogwork Librarian",
+          set_code: "CNS",
+          collector_number: "58",
+          rarity: "common",
+          colors: [],
+          cmc: 4,
+          type_line: "Artifact Creature — Construct",
+          // Cogwork Librarian carries the Draft additional-pick ability the
+          // engine parser recognizes (unlike Grizzly Bears, which has no
+          // Oracle text and cannot emit this draft effect).
+          draft_effect: "additional_pick" as const,
+        },
+      },
+    },
+  };
+  const decoded = validateDraftMessage({ type: "draft_state_update", view: seatView });
+  if (decoded.type !== "draft_state_update") throw new Error("expected draft_state_update");
+  expect(decoded.view.draft_log?.visibility).toBe("OwnSeatUntilComplete");
+  expect(decoded.view.draft_log?.seats).toHaveLength(1);
+  expect(decoded.view.draft_log?.seats[0]?.packs[0]?.picks[0]?.pack_cards[0]?.picked).toBe(true);
+  expect(decoded.view.draft_log?.cards.c1?.name).toBe("Lightning Bolt");
+  expect(decoded.view.draft_log?.cards.c1?.set_code).toBe("TST");
+  expect(decoded.view.draft_log?.cards.c1?.collector_number).toBe("1");
+  expect(decoded.view.draft_log?.cards.c1?.printing).toEqual({
+    set_code: "TST",
+    collector_number: "1",
+    finish: { intent: "foil" },
+    resolved_finish: { foil: "standard" },
+    automatic_art_catalog_version: 2,
+  });
+  expect(decoded.view.draft_log?.cards.c2?.draft_effect).toBe("additional_pick");
+
+  // Unknown visibility is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        visibility: "Everyone",
+      },
+    },
+  })).toThrow("draft_log.visibility");
+
+  // Non-boolean picked annotation is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          {
+            seat_index: 0,
+            packs: [
+              {
+                pack_number: 0,
+                picks: [
+                  {
+                    pack_number: 0,
+                    pick_number: 0,
+                    pack_cards: [{ instance_id: "c1", picked: "yes" }],
+                    picked_instance_ids: ["c1"],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })).toThrow("picked must be a boolean");
+
+  // Out-of-range seat index is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [{ seat_index: 3, packs: [] }],
+      },
+    },
+  })).toThrow("draft_log.seats[0]");
+
+  // Duplicate seat index is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      seats: [...seatView.seats, { ...seatView.seats[0], seat_index: 1 }],
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          { seat_index: 0, packs: [] },
+          { seat_index: 0, packs: [] },
+        ],
+      },
+    },
+  })).toThrow("duplicate draft_log.seats[1].seat_index");
+
+  // Card map key mismatch is rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        cards: {
+          c1: { ...seatView.draft_log.cards.c1, instance_id: "different-id" },
+        },
+      },
+    },
+  })).toThrow("must match its map key");
+
+  // Malformed printing and display metadata in catalog entries are rejected at the wire boundary.
+  const malformedCatalogCards: Array<[string, Record<string, unknown>, string]> = [
+    ["non-string set_code", { ...seatView.draft_log.cards.c1, set_code: 123 }, "set_code"],
+    ["object set_code", { ...seatView.draft_log.cards.c1, set_code: { code: "TST" } }, "set_code"],
+    ["non-string collector_number", { ...seatView.draft_log.cards.c1, collector_number: 42 }, "collector_number"],
+    ["non-string type_line", { ...seatView.draft_log.cards.c1, type_line: { text: "Instant" } }, "type_line"],
+    ["non-string rarity", { ...seatView.draft_log.cards.c1, rarity: true }, "rarity"],
+    ["non-array colors", { ...seatView.draft_log.cards.c1, colors: "R" }, "colors"],
+    ["non-string color entry", { ...seatView.draft_log.cards.c1, colors: [1] }, "colors[0]"],
+    ["out-of-range cmc", { ...seatView.draft_log.cards.c1, cmc: 256 }, "cmc"],
+    ["null printing", { ...seatView.draft_log.cards.c1, printing: null }, "printing"],
+    [
+      "non-string printing.set_code",
+      { ...seatView.draft_log.cards.c1, printing: { set_code: 99, collector_number: "1" } },
+      "printing.set_code",
+    ],
+    [
+      "non-string printing.collector_number",
+      { ...seatView.draft_log.cards.c1, printing: { set_code: "TST", collector_number: false } },
+      "printing.collector_number",
+    ],
+    [
+      "zero printing.automatic_art_catalog_version",
+      {
+        ...seatView.draft_log.cards.c1,
+        printing: { set_code: "TST", collector_number: "1", automatic_art_catalog_version: 0 },
+      },
+      "automatic_art_catalog_version",
+    ],
+    [
+      "non-JSON printing.finish",
+      {
+        ...seatView.draft_log.cards.c1,
+        printing: { set_code: "TST", collector_number: "1", finish: Number.NaN },
+      },
+      "printing.finish",
+    ],
+    [
+      "unknown printing.resolved_finish",
+      {
+        ...seatView.draft_log.cards.c1,
+        printing: { set_code: "TST", collector_number: "1", resolved_finish: { foil: "hologram" } },
+      },
+      "resolved_finish",
+    ],
+    [
+      "unknown draft_effect",
+      { ...seatView.draft_log.cards.c1, draft_effect: "draw_seven" },
+      "draft_effect",
+    ],
+  ];
+  for (const [label, badCard, expectedError] of malformedCatalogCards) {
+    expect(
+      () => validateDraftMessage({
+        type: "draft_state_update",
+        view: {
+          ...seatView,
+          draft_log: {
+            ...seatView.draft_log,
+            cards: { c1: badCard },
+          },
+        },
+      }),
+      `expected rejection for ${label}`,
+    ).toThrow(expectedError);
+  }
+
+  // A JSON-parsed __proto__ catalog key is stored as an own property without mutating the map's prototype.
+  const protoCards = JSON.parse(
+    `{"__proto__":${JSON.stringify({ ...seatView.draft_log.cards.c1, instance_id: "__proto__" })}}`,
+  ) as Record<string, unknown>;
+  const protoDecoded = validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        cards: protoCards,
+      },
+    },
+  });
+  if (protoDecoded.type !== "draft_state_update") throw new Error("expected draft_state_update");
+  expect(Object.getPrototypeOf(protoDecoded.view.draft_log?.cards)).toBe(Object.prototype);
+  expect(Object.hasOwn(protoDecoded.view.draft_log?.cards ?? {}, "__proto__")).toBe(true);
+
+  // Over-capacity per-seat picks across pack groups are rejected.
+  expect(() => validateDraftMessage({
+    type: "draft_state_update",
+    view: {
+      ...seatView,
+      draft_log: {
+        ...seatView.draft_log,
+        seats: [
+          {
+            seat_index: 0,
+            packs: [
+              {
+                pack_number: 0,
+                picks: Array.from({ length: 130 }, (_, i) => ({
+                  pack_number: 0,
+                  pick_number: i % 15,
+                  pack_cards: [{ instance_id: "c1", picked: true }],
+                  picked_instance_ids: ["c1"],
+                })),
+              },
+              {
+                pack_number: 1,
+                picks: Array.from({ length: 127 }, (_, i) => ({
+                  pack_number: 1,
+                  pick_number: i % 15,
+                  pack_cards: [{ instance_id: "c1", picked: true }],
+                  picked_instance_ids: ["c1"],
+                })),
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })).toThrow("draft_log.seats[0].packs");
 });

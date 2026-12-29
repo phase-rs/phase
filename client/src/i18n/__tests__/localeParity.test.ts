@@ -92,6 +92,20 @@ const isKnownGap = (ns: string, key: string) =>
   KNOWN_PLACEHOLDER_GAPS.some((g) => g.ns === ns && g.key === key);
 
 const WORKSPACE_SHELL_KEYS = [
+  "workspace.sort.thenOrderBy",
+  "workspace.sort.swap",
+  "workspace.sort.name",
+  "workspace.sort.none",
+  "workspace.filters.label",
+  "workspace.filters.search",
+  "workspace.filters.colors",
+  "workspace.filters.types",
+  "workspace.filters.rarities",
+  "workspace.filters.min",
+  "workspace.filters.max",
+  "workspace.filters.sevenPlus",
+  "workspace.filters.showing",
+  "workspace.filters.reset",
   "workspace.shell.label",
   "workspace.shell.title",
   "workspace.shell.show",
@@ -170,7 +184,14 @@ const WORKSPACE_SHELL_KEYS = [
  */
 const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "game.json", stem: "distributeAmong.assignRemainingTo" },
+  { ns: "game.json", stem: "coinFlip.keep.subtitle" },
   { ns: "game.json", stem: "stack.moreTargets" },
+  { ns: "game.json", stem: "stack.paidColorsSpent" },
+  { ns: "game.json", stem: "optionalCost.cast.life" },
+  { ns: "game.json", stem: "optionalCost.cast.you.oneLife" },
+  { ns: "game.json", stem: "optionalCost.cast.you.twoLife" },
+  { ns: "game.json", stem: "optionalCost.cast.player.oneLife" },
+  { ns: "game.json", stem: "optionalCost.cast.player.twoLife" },
   { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
   { ns: "draft.json", stem: "intro.quantity.packsOpened" },
   { ns: "draft.json", stem: "intro.quantity.cardsContained" },
@@ -188,6 +209,7 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "draft.json", stem: "limitedDeck.spellCount" },
   { ns: "draft.json", stem: "limitedDeck.landCount" },
   { ns: "draft.json", stem: "seat.activePackCount" },
+  { ns: "draft.json", stem: "draftLog.packCardsCount" },
   { ns: "tournament.json", stem: "list.entrants" },
   { ns: "multiplayer.json", stem: "p2pHordeNoAiRun" },
 ] as const;
@@ -268,6 +290,42 @@ describe("locale parity", () => {
       expect(result.res).toBe(`+${count} więcej`);
       expect(result.usedLng).toBe("pl");
     }
+  });
+
+  it("resolves_stack_paid_colors_without_english_fallback_in_every_locale", async () => {
+    const expected: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["en", ["1 color", "2 colors", "3 colors", "4 colors", "5 colors"]],
+      ["de", ["1 Farbe", "2 Farben", "3 Farben", "4 Farben", "5 Farben"]],
+      ["es", ["1 color", "2 colores", "3 colores", "4 colores", "5 colores"]],
+      ["fr", ["1 couleur", "2 couleurs", "3 couleurs", "4 couleurs", "5 couleurs"]],
+      ["it", ["1 colore", "2 colori", "3 colori", "4 colori", "5 colori"]],
+      ["pt", ["1 cor", "2 cores", "3 cores", "4 cores", "5 cores"]],
+      ["pl", ["1 kolor", "2 kolory", "3 kolory", "4 kolory", "5 kolorów"]],
+      ["ja", ["1色", "2色", "3色", "4色", "5色"]],
+      ["zh", ["1种颜色", "2种颜色", "3种颜色", "4种颜色", "5种颜色"]],
+    ];
+    for (const [lng, texts] of expected) {
+      const resources = JSON.parse(readFileSync(join(LOCALES_DIR, lng, "game.json"), "utf8"));
+      const instance = createInstance();
+      await instance.init({ lng, fallbackLng: false, resources: { [lng]: { game: resources } } });
+      expect(
+        [1, 2, 3, 4, 5].map((count) => instance.t("stack.paidColorsSpent", { ns: "game", count })),
+        lng,
+      ).toEqual(texts);
+    }
+  });
+
+  it("inflects Polish casting payments without fallback", async () => {
+    const resources = JSON.parse(readFileSync(join(LOCALES_DIR, "pl", "game.json"), "utf8"));
+    const instance = createInstance();
+    await instance.init({ lng: "pl", fallbackLng: false, resources: { pl: { game: resources } } });
+    expect([1, 4, 12, 22].map(count => instance.t("optionalCost.cast.life", { ns: "game", count }))).toEqual([
+      "Zapłać 1 punkt życia", "Zapłać 4 punkty życia", "Zapłać 12 punktów życia", "Zapłać 22 punkty życia",
+    ]);
+    expect(instance.t("optionalCost.cast.you.twoLife", { ns: "game", count: 5, color: "niebieskie" }))
+      .toBe("Zapłać 5 punktów życia i wygnaj dwie niebieskie karty ze swojej ręki");
+    expect(instance.t("optionalCost.cast.player.oneLife", { ns: "game", count: 2, color: "niebieską", player: "Jordan" }))
+      .toBe("Zapłać 2 punkty życia i wygnaj niebieską kartę z ręki gracza Jordan");
   });
 
   it("resolves_polish_one_few_many_and_other_without_fallback", async () => {
@@ -353,6 +411,14 @@ describe("locale parity", () => {
         expect(target[key], `${locale}:${key}`).not.toBe(target["takebackDialog.declinedToast"]);
       }
     }
+  });
+
+  it.each([SOURCE, ...locales])("%s keeps the game name slots", (locale) => {
+    const game = load(locale, "game.json");
+    expect(game["status.waitingFor"]).toContain("<player/>");
+    expect(game["status.waitingForReason"]).toContain("<player/>");
+    expect(game["attackTargetPicker.attackWith_one"]).toContain("<name/>");
+    expect(game["attackTargetPicker.attackWith_other"]).toContain("<name/>");
   });
 
   describe.each(locales)("%s", (locale) => {

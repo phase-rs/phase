@@ -1,4 +1,4 @@
-//! CR 707.2 + CR 732.2a: a loop whose token copies each carry the trigger that made them is
+//! CR 707.2 + CR 733.2a: a loop whose token copies each carry the trigger that made them is
 //! offered, and its take applies the repetitions between its measured and last ones.
 //!
 //! Board G: Scute Swarm, Retreat to Coralhelm, Budoka Gardener and Forests under P0, Azorius
@@ -279,14 +279,14 @@ fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
     certificate.per_cycle.as_ref()
 }
 
-/// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it
+/// CR 707.2 + CR 733.2a: a period whose copies multiply states no fixed repetition, so it
 /// publishes no signature and no preview.
 fn assert_multiplying_states_nothing(state: &GameState) {
     assert_eq!(offered_signature(state), None);
     assert!(p0_shortcut(state).1.is_empty());
 }
 
-/// CR 111.1 + CR 732.2a: one Insect token a repetition, every repetition.
+/// CR 111.1 + CR 733.2a: one Insect token a repetition, every repetition.
 fn assert_one_token_every_repetition(state: &GameState) {
     let signature = offered_signature(state).expect("the unbounded road publishes its signature");
     assert_eq!(signature.scope, SignatureScope::Unbounded);
@@ -297,7 +297,7 @@ fn assert_one_token_every_repetition(state: &GameState) {
     assert!(signature.period.growth.is_zero(), "{signature:?}");
 }
 
-/// CR 400.2 + CR 732.2a: the offer states the cards whose abilities make up one repetition, in
+/// CR 400.2 + CR 733.2a: the offer states the cards whose abilities make up one repetition, in
 /// order, but not Azorius Chancery, whose return leaves it in its owner's hand, a hidden zone; and
 /// `entries` as one repetition's net change.
 fn assert_period_states(
@@ -451,7 +451,7 @@ fn the_take_of_a_self_multiplying_loop_performs_every_repetition() {
             ),
             (3, 3, 3, 0)
         );
-        // CR 732.2c: the take performs the record's choices; the player submitted no new order.
+        // CR 733.2c: the take performs the record's choices; the player submitted no new order.
         assert_eq!(taken.decision_templates, offer.decision_templates);
     }
 }
@@ -505,7 +505,7 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
         (named(board.state(), SCUTE), board.state().players[0].life),
         (2, 19)
     );
-    // CR 732.2a: the statement's net change is the first repetition, whose objects it names: the
+    // CR 733.2a: the statement's net change is the first repetition, whose objects it names: the
     // two Scutes each make a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}.
     // No multiple of it is a count's consequence, so no published count states a magnitude.
     assert_eq!(
@@ -1266,7 +1266,7 @@ fn shortened_to_eleven(
     )
 }
 
-/// CR 732.2b + CR 732.2c: in `server-release`, P1 holding Relic of Progenitus ("{T}: Target player
+/// CR 733.2b + CR 733.2c: in `server-release`, P1 holding Relic of Progenitus ("{T}: Target player
 /// exiles a card from their graveyard.") shortens board G's declared 12 to 11. The performance that
 /// decides place 11 measures repetitions 1 and 2, applies 3 to 10 and performs 11, and the take is
 /// that performance: 2·2¹¹ = 4096 Scutes, P1 holding priority on an empty stack, within 26 s
@@ -1295,7 +1295,7 @@ fn a_shorten_of_board_g_at_eleven_in_release_budget() {
     assert!(secs <= 26.0, "the Shorten at 11 took {secs:.3} s");
 }
 
-/// CR 117.1 + CR 732.2b: in `server-release`, P1 holds nothing at board G's offer, so its Shorten
+/// CR 117.1 + CR 733.2b: in `server-release`, P1 holds nothing at board G's offer, so its Shorten
 /// at 11 names no different choice; the performance measures repetitions 1 and 2 and counts the
 /// rest, within 1 s of the Shorten, and the board keeps its 2 Scutes. Performing every
 /// repetition decides the same. Regenerate with `cargo test --profile server-release -p
@@ -1339,7 +1339,7 @@ fn a_tripling_take_applies_its_middle_repetitions() {
     );
 }
 
-/// CR 732.2a: a declaration that pins Retreat to Coralhelm's target may lead with the aim latched
+/// CR 733.2a: a declaration that pins Retreat to Coralhelm's target may lead with the aim latched
 /// before it, so its first repetition is performed by itself. The next two are measured, the middle
 /// ones applied and the last performed: 2·2⁶ = 128 Scutes.
 #[test]
@@ -1397,7 +1397,7 @@ fn a_doubling_take_beside_a_counting_static_reaches_the_performed_state() {
     assert_taken(board.state(), taken, 5, 2, [[2, 2], [2, 32]]);
 }
 
-/// CR 613.1 + CR 732.2c: no settle inside the applied repetitions or the tallied run is read, so
+/// CR 613.1 + CR 733.2c: no settle inside the applied repetitions or the tallied run is read, so
 /// those points are recorded: a larger count settles no more and records more.
 #[test]
 fn a_multiplying_take_settles_no_more_for_a_larger_count() {
@@ -1568,4 +1568,182 @@ fn a_performed_doubling_take_drains_its_last_run() {
         (512, 2 * (2usize.pow(8) - 1), (8, 8, 8, 0))
     );
     assert_eq!(created, vec![2, 256]);
+}
+
+/// CR 733.2a + CR 401.2: board G beside Carnival of Souls ("Whenever a creature enters, you lose 1
+/// life and add {B}.") and Liliana the Repentant ("Whenever another creature or planeswalker you
+/// control enters, mill two cards."), P1's Syr Konrad, the Grim ("Whenever another creature dies,
+/// or a creature card is put into a graveyard from anywhere other than the battlefield, ...,
+/// Syr Konrad deals 1 damage to each opponent.") opposite, P0 at 100 over 80 Swamps. The counted
+/// offer states its first repetition and charges the hidden cards milled: repetition k makes 2^k
+/// Scutes, Carnival takes 2^k and Liliana mills 2^(k+1), so a take of 4 leaves P0 at 69 with 32
+/// Scutes. Six Grizzly Bears four cards down mill in repetition 2, whose charge grows with the
+/// mill, and Konrad's 6 is delivered within it: P0 63.
+#[test]
+fn a_counted_take_whose_charge_grows_with_its_mill_delivers_the_hidden_damage() {
+    for (bears, life) in [(0, 69), (6, 63)] {
+        let (mut board, placed) = milling_board(80, bears);
+        assert_eq!(board.repetition(Order::Printed), Stop::Offer, "{bears}");
+        let library = &mut board.runner.state_mut().players[0].library;
+        for (depth, id) in placed.iter().enumerate() {
+            let at = library.index_of(id).expect("in the library");
+            library.remove(at);
+            library.insert(4 + depth, *id);
+        }
+        let signature = offered_signature(board.state()).expect("the offer's period");
+        assert_eq!(
+            (
+                offered_count(board.state()),
+                signature.scope,
+                signature.period.delta.life.clone(),
+                signature.period.hidden_charge,
+                named(board.state(), SCUTE),
+            ),
+            (
+                Some(IterationCount::Fixed(4)),
+                SignatureScope::OneRepetition,
+                std::collections::BTreeMap::from([(P0, -6)]),
+                4,
+                2,
+            ),
+            "{bears}"
+        );
+        reset_take_cost();
+        let mut taken = board.state().clone();
+        take_recorded(&mut taken, 4);
+        assert_eq!(
+            (
+                take_cost_records().last().map(|record| record.delivered),
+                taken.players[0].life,
+                named(&taken, SCUTE),
+            ),
+            (Some(4), life, 32),
+            "{bears}"
+        );
+    }
+}
+
+/// Board G beside Carnival of Souls and Liliana the Repentant with P1's Syr Konrad, the Grim, P0 at
+/// 100 over `swamps` Swamps and `bears` Grizzly Bears, P1 over 10 Swamps.
+fn milling_board(swamps: usize, bears: usize) -> (Board, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [
+        SCUTE,
+        "Retreat to Coralhelm",
+        "Carnival of Souls",
+        "Liliana the Repentant",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let chancery = scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db);
+    scenario.add_real_card(P1, "Syr Konrad, the Grim", Zone::Battlefield, db);
+    for _ in 0..swamps {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    let placed: Vec<ObjectId> = (0..bears)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db))
+        .collect();
+    for _ in 0..10 {
+        scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    }
+    scenario.with_life(P0, 100);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let board = Board {
+        runner,
+        gardener,
+        chancery,
+    };
+    (board, placed)
+}
+
+/// CR 121.4 + CR 504.1 + CR 704.5b: a counted offer whose mill doubles each repetition is declared
+/// at the most repetitions after which the proposer keeps the card its next draw step takes, read
+/// from the counting replay's performance.
+#[test]
+fn a_counted_growing_mill_declares_the_count_that_keeps_its_next_draw() {
+    let (mut board, _) = milling_board(50, 0);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let state = board.state().clone();
+    let signature = offered_signature(&state).expect("the offer's period");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-4));
+    assert_eq!(offered_count(&state), Some(IterationCount::Fixed(4)));
+    assert_eq!(state.library_of(P0).len(), 48);
+    assert_eq!(
+        (state.phase, state.active_player),
+        (Phase::PreCombatMain, P0)
+    );
+    let template = match &state.waiting_for {
+        WaitingFor::LoopShortcut {
+            schema,
+            declaration,
+            ..
+        } => schema.suggestion(declaration.as_ref()).cloned(),
+        _ => unreachable!("offered_signature read the offer"),
+    };
+    let take = |count: u32| {
+        let mut taken = state.clone();
+        apply(
+            &mut taken,
+            P0,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: template.clone(),
+            },
+        )
+        .expect("the declaration is dispatched");
+        while let WaitingFor::RespondToShortcut { player, .. } = taken.waiting_for.clone() {
+            apply(
+                &mut taken,
+                player,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            )
+            .expect("each opponent accepts");
+        }
+        assert!(!taken.players[0].is_eliminated, "{count}");
+        taken.library_of(P0).len()
+    };
+    assert_eq!(take(4), 0);
+
+    let declares = |state: &GameState| -> Vec<IterationCount> {
+        engine::ai_support::legal_actions(state)
+            .into_iter()
+            .filter_map(|action| match action {
+                GameAction::DeclareShortcut { count, .. } => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(declares(&state), vec![IterationCount::Fixed(3)]);
+    assert_eq!(take(3), 20);
+
+    let restored = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+        serde_json::to_value(&state).expect("the offer state serializes"),
+    )
+    .expect("the offer state deserializes")
+    .into_game_state()
+    .expect("the offer state restores");
+    let restored_actions = engine::ai_support::legal_actions(&restored);
+    assert!(
+        matches!(
+            restored_actions.as_slice(),
+            [
+                GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(3),
+                    ..
+                },
+                GameAction::DeclineShortcut
+            ]
+        ),
+        "{restored_actions:?}"
+    );
 }

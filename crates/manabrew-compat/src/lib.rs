@@ -849,13 +849,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.back-face-land-mode-unproducible",
         area: "actions",
-        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.12). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
+        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.9). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
         suggested_protocol_extension: "Clarify whether backFaceLand is meant to be decided at advertisement time; if so, the engine would need to resolve the face before offering the play.",
     },
     UnsupportedCapability {
         code: "local.mdfc-face-choice-unsupported",
         area: "prompts",
-        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.12's front/back choice has no counterpart in the nineteen PromptInput families.",
+        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.9's front/back choice has no counterpart in the nineteen PromptInput families.",
         suggested_protocol_extension: "Add a modal-face choice prompt carrying the two candidate faces.",
     },
     UnsupportedCapability {
@@ -1083,13 +1083,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.coin-flip-unsupported",
         area: "prompts",
-        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). Choosing which flips to keep is a bounded subset selection over abstract items — ChooseFromSelection's shape — but its options carry only a label, so the flips would be distinguished by prose alone. That is the general prompt-discriminator problem noted under upstream.display-sequencing-missing rather than a coin-specific gap.",
-        suggested_protocol_extension: "None needed upstream — ChooseFromSelection fits. Adapter work.",
+        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). One prompt holds one set of coins per flip of the instruction, and the player keeps exactly one coin of each. With a single flip that is ChooseFromSelection's shape. With several it is one choice per set, which a single min_total/max_total bound over a flat option list cannot express: it would advertise two coins of one flip as legal, which the engine rejects. Its options also carry only a label, so the flips would be distinguished by prose alone — the general prompt-discriminator problem noted under upstream.display-sequencing-missing.",
+        suggested_protocol_extension: "None for a single flip — ChooseFromSelection fits. For several, option groups with a per-group bound on ChooseFromSelectionInput.",
     },
     UnsupportedCapability {
         code: "local.die-roll-unsupported",
         area: "prompts",
-        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: CoinFlipProjection::selectable_indices is None for CR 705.1 flips and Some(set) for CR 706.6 rolls. Coin flips need no such field and are genuinely just unwritten adapter work; die rolls are not.",
+        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: DieIgnoreProjection::selectable_indices lists the rolls the player may pick, while every coin of a CR 705.1 flip is a legal keep.",
         suggested_protocol_extension: "Give SelectionOption an optional `selectable: bool` (or ChooseFromSelectionInput an optional legal-index set), so a prompt can offer an option for display while marking it unpickable. That is the minimum needed here, and it generalizes: any prompt whose legal picks are a computed subset of what the player must SEE to understand the choice needs it — the roller has to see every roll to grasp why only the tied ones may be ignored. The label-only discriminator half remains adapter work under upstream.display-sequencing-missing.",
     },
     UnsupportedCapability {
@@ -1125,13 +1125,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.cast-choice-unsupported",
         area: "prompts",
-        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.12), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
+        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.9), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
         suggested_protocol_extension: "None needed upstream — ChooseFromSelection covers all five; a namespaced prompt `kind` discriminator (see the crate docs' one upstream ask) would let a programmatic client tell them apart without parsing prose.",
     },
     UnsupportedCapability {
         code: "local.retarget-unsupported",
         area: "prompts",
-        reason: "CR 707.10c / CR 722.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
+        reason: "CR 707.10c / CR 723.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
         suggested_protocol_extension: "None needed upstream — adapter work.",
     },
     UnsupportedCapability {
@@ -1221,7 +1221,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.autopass-settings-unsupported",
         area: "responses",
-        reason: "Deliberate and permanent, not a coverage gap. SetAutoPass, CancelAutoPass, SetPhaseStops, SetPriorityPassingMode, SetPriorityYield, SetMayTriggerAutoChoice, and SetTriggerOrderTemplate are client PREFERENCES that happen to travel as GameActions in Phase; none of them changes game state or answers a rules decision. Advertising them as protocol actions would invite a client to treat UI configuration as a play. The related protocol-side intents (pass.until, pass.exhaustStack) have their own entries.",
+        reason: "Deliberate and permanent, not a coverage gap. SetAutoPass, CancelAutoPass, SetPhaseStops, SetPriorityPassingMode, SetPriorityYield, SetMayTriggerAutoChoice, SetTriggerOrderTemplate, and SetLoopRecordingKey are client PREFERENCES that happen to travel as GameActions in Phase; none of them changes game state or answers a rules decision. Advertising them as protocol actions would invite a client to treat UI configuration as a play. The related protocol-side intents (pass.until, pass.exhaustStack) have their own entries.",
         suggested_protocol_extension: "None wanted upstream — see local.pass-until-unsupported and local.exhaust-stack-pass-unsupported for the two intents that DO need a contract decision.",
     },
     UnsupportedCapability {
@@ -1275,8 +1275,8 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.loop-shortcut-unsupported",
         area: "responses",
-        reason: "CR 732: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
-        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 732.1 shortcuts are a table convention the protocol has no reason to model first.",
+        reason: "CR 733: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
+        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 733.1 shortcuts are a table convention the protocol has no reason to model first.",
     },
     UnsupportedCapability {
         code: "local.serum-powder-mulligan-vendor-extension",
@@ -1354,7 +1354,7 @@ pub fn build_game_view(
         winner_id,
         monarch_id: state.monarch.map(encode_player_id),
         initiative_holder_id: state.initiative.map(encode_player_id),
-        // CR 731.1: "The game starts with neither designation", so `None` is
+        // CR 732.1: "The game starts with neither designation", so `None` is
         // `Neither` rather than a missing value.
         day_time: match state.day_night {
             None => DayTime::Neither,
@@ -1461,6 +1461,9 @@ fn build_prompt_input(
         WaitingFor::DeclareAttackers {
             player: _,
             valid_attacker_ids,
+            declarer_valid_attacker_ids: _,
+            valid_attacker_ids_by_owner: _,
+            reopened_reason: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             attacker_constraints,
@@ -3110,7 +3113,8 @@ pub fn convert_available_action(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
-        | GameAction::SetTriggerOrderTemplate { .. } => {
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. } => {
             AvailableActionConversion::Unsupported("local.autopass-settings-unsupported")
         }
         GameAction::AssignCombatDamage { .. } => AvailableActionConversion::Skip,
@@ -3152,7 +3156,7 @@ pub fn convert_available_action(
         | GameAction::RevokeDebugPermission { .. } => {
             AvailableActionConversion::Unsupported("local.debug-action-unsupported")
         }
-        // CR 732.2a/b/c: the interactive loop-shortcut protocol is opt-in
+        // CR 733.2a/b/c: the interactive loop-shortcut protocol is opt-in
         // (`LoopDetectionMode::Interactive`) and never reached on the legacy manabrew
         // protocol — a legacy client never sets that mode.
         GameAction::DeclareShortcut { .. }
@@ -3612,7 +3616,7 @@ fn build_card_dto<L: CardTextLookup>(
         } else {
             Vec::new()
         },
-        // CR 712.4a / CR 730.2: mutate and meld piles.
+        // CR 713.1a / CR 731.2: mutate and meld piles.
         merged_card_ids: if board_state_visible {
             object
                 .merged_components
@@ -5981,7 +5985,7 @@ mod tests {
     }
 
     /// Sibling of the above. `ChooseBoardTargets` is built from two engine
-    /// states, and only one of them can be cancelled: CR 733.1 rollback
+    /// states, and only one of them can be cancelled: CR 734.1 rollback
     /// withdraws a pending *cast*, and a triggered ability has none
     /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
     /// `allows_cancel_cast` is false and no `CancelCast` candidate is
@@ -6385,6 +6389,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -6448,6 +6455,9 @@ mod tests {
         let some_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6476,6 +6486,9 @@ mod tests {
         let none_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -7404,11 +7417,16 @@ mod tests {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                 count: 1,
                 name: "Lesson Card".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: false,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");
@@ -8095,7 +8113,7 @@ mod tests {
         state.objects.get_mut(&class_id).unwrap().class_level = Some(2);
         let saga = state.objects.get_mut(&saga_id).unwrap();
         saga.card_types.subtypes.push("Saga".to_string());
-        // CR 714.2: `saga_chapter` is the chapter-symbol provenance that marks a
+        // CR 715.2: `saga_chapter` is the chapter-symbol provenance that marks a
         // trigger as a chapter ability; a bare lore threshold is not one, so
         // `final_chapter_number` would report `None` without it.
         saga.trigger_definitions = vec![
@@ -8111,7 +8129,7 @@ mod tests {
                     threshold: Some(3),
                 })
                 .saga_chapter(3),
-            // CR 714.2: a lore threshold WITHOUT chapter-symbol provenance is not
+            // CR 715.2: a lore threshold WITHOUT chapter-symbol provenance is not
             // a chapter ability. Its threshold is deliberately higher than the
             // real final chapter, so this fixture fails if `final_chapter_number`
             // ever regresses to inferring chapters from thresholds.

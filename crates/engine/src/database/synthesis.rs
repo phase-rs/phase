@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
@@ -9,7 +10,7 @@ use crate::parser::oracle::{
 use crate::parser::oracle_keyword::{
     expand_protection_parts, keyword_display_name, parse_granted_keyword_fragment,
 };
-use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, BracketMode};
+use crate::parser::oracle_util::strip_reminder_text;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
@@ -33,185 +34,24 @@ use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::format::{DeckCopyLimit, DeckSizeOverride};
 use crate::types::keywords::{
     BloodthirstValue, BuybackCost, CyclingCost, EchoCost, EntwineCost, Keyword, PartnerType,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerCounterKind;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
+use crate::types::text_grammar::parse_typecycling_card_type_phrase;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
+
+pub use crate::database::mtgjson::{map_layout, LayoutKind};
+pub(crate) use phase_parser::card_input::parse_oracle_with_cleave_brackets;
+pub use phase_parser::card_input::{prepare_oracle_parser_input, OracleParserInput};
 
 // ---------------------------------------------------------------------------
 // Shared helpers for building card faces from MTGJSON data
 // ---------------------------------------------------------------------------
-
-/// Exact primary Oracle-parser input prepared by the production face builder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OracleParserInput {
-    pub oracle_text: String,
-    pub card_name: String,
-    pub keyword_names: Vec<String>,
-    pub types: Vec<String>,
-    pub subtypes: Vec<String>,
-    pub has_cleave_variant: bool,
-    cleave_oracle_text: Option<String>,
-}
-
-/// Prepare the single primary parse performed by `build_oracle_face_inner`.
-pub fn prepare_oracle_parser_input(
-    mtgjson: &AtomicCard,
-    skip_mtgjson_keywords: bool,
-) -> OracleParserInput {
-    let mtgjson_keyword_names = mtgjson
-        .keywords
-        .as_ref()
-        .map(|keywords| {
-            keywords
-                .iter()
-                .map(|keyword| keyword.to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    let keyword_names = if skip_mtgjson_keywords {
-        vec!["__force_keyword_extract__".to_string()]
-    } else {
-        mtgjson_keyword_names
-    };
-    let raw_oracle_text = mtgjson.text.as_deref().unwrap_or("");
-    let (oracle_text, cleave_text) = prepare_cleave_oracle_text(raw_oracle_text, &keyword_names);
-    OracleParserInput {
-        oracle_text,
-        card_name: mtgjson
-            .face_name
-            .as_deref()
-            .unwrap_or(&mtgjson.name)
-            .to_string(),
-        keyword_names,
-        types: mtgjson.types.clone(),
-        subtypes: mtgjson.subtypes.clone(),
-        has_cleave_variant: cleave_text.is_some(),
-        cleave_oracle_text: cleave_text,
-    }
-}
-
-/// CR 702.148a-b + CR 612: Cleave removes bracketed rules text as a text-changing effect.
-fn prepare_cleave_oracle_text(
-    raw_oracle_text: &str,
-    keyword_names: &[String],
-) -> (String, Option<String>) {
-    if keyword_names.iter().any(|name| name == "cleave") {
-        (
-            apply_bracket_mode(raw_oracle_text, BracketMode::KeepContent),
-            Some(apply_bracket_mode(raw_oracle_text, BracketMode::RemoveSpan)),
-        )
-    } else {
-        (raw_oracle_text.to_string(), None)
-    }
-}
-
-/// CR 702.148a-b + CR 612: Parse a face's Oracle text under Cleave's
-/// text-changing semantics, returning the printed-cost parse and (when the face
-/// has Cleave) the bracket-removed cleave variant.
-///
-/// Single authority for the cleave bracket prep so the real card-data build
-/// pipeline (`build_oracle_face_inner`) and the test scenario harness
-/// (`scenario::build_face_from_oracle`) cannot silently diverge:
-///   * The base parse keeps the bracketed clause but drops the bracket
-///     characters (`BracketMode::KeepContent`) so the printed-cost spell parses
-///     correctly. For non-cleave faces the strip is a no-op (the text never
-///     enters the strip), preserving every other parse — and the strip is GATED
-///     on the face having Cleave so the ~362 planeswalkers using `[+N]`/`[−N]`
-///     loyalty brackets are never corrupted.
-///   * When the face has Cleave, a SECOND parse over the bracket-removed text
-///     (`BracketMode::RemoveSpan`) is stashed in the returned `CleaveVariant`.
-///     The casting flow swaps this onto the stack object when the spell is cast
-///     for its cleave cost. This is a leaf parse — never re-projected, so there
-///     is no cleave recursion.
-pub(crate) fn parse_oracle_with_cleave_brackets(
-    raw_oracle_text: &str,
-    card_name: &str,
-    keyword_names: &[String],
-    types: &[String],
-    subtypes: &[String],
-) -> (
-    crate::parser::oracle::ParsedAbilities,
-    Option<CleaveVariant>,
-) {
-    let (base_oracle_text, cleave_text) =
-        prepare_cleave_oracle_text(raw_oracle_text, keyword_names);
-    parse_prepared_oracle_text(
-        &base_oracle_text,
-        cleave_text.as_deref(),
-        card_name,
-        keyword_names,
-        types,
-        subtypes,
-    )
-}
-
-fn parse_prepared_oracle_text(
-    base_oracle_text: &str,
-    cleave_text: Option<&str>,
-    card_name: &str,
-    keyword_names: &[String],
-    types: &[String],
-    subtypes: &[String],
-) -> (
-    crate::parser::oracle::ParsedAbilities,
-    Option<CleaveVariant>,
-) {
-    let parsed = parse_oracle_text(base_oracle_text, card_name, keyword_names, types, subtypes);
-
-    let cleave_variant = if let Some(cleave_text) = cleave_text {
-        let cleave_parsed =
-            parse_oracle_text(cleave_text, card_name, keyword_names, types, subtypes);
-        Some(CleaveVariant {
-            abilities: cleave_parsed.abilities,
-            triggers: cleave_parsed.triggers,
-            static_abilities: cleave_parsed.statics,
-            replacements: cleave_parsed.replacements,
-        })
-    } else {
-        None
-    };
-
-    (parsed, cleave_variant)
-}
-
-/// Internal layout classification from MTGJSON layout strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayoutKind {
-    Single,
-    Split,
-    Flip,
-    Transform,
-    Meld,
-    Adventure,
-    Modal,
-    /// CR 702.xxx: Prepare (Strixhaven) — Adventure-family two-face layout.
-    /// Assign when WotC publishes SOS CR update.
-    Prepare,
-    /// Digital-only Specialize (Alchemy Horizons: Baldur's Gate).
-    Specialize,
-}
-
-pub fn map_layout(layout_str: &str) -> LayoutKind {
-    match layout_str {
-        "normal" | "saga" | "class" | "case" | "leveler" => LayoutKind::Single,
-        "split" => LayoutKind::Split,
-        "flip" => LayoutKind::Flip,
-        "transform" => LayoutKind::Transform,
-        "meld" => LayoutKind::Meld,
-        "adventure" => LayoutKind::Adventure,
-        "modal_dfc" => LayoutKind::Modal,
-        // CR 702.xxx: Prepare frame (Strixhaven) — two-face card whose face `b`
-        // is a "prepare spell". Assign when WotC publishes SOS CR update.
-        "prepare" => LayoutKind::Prepare,
-        "specialize" => LayoutKind::Specialize,
-        _ => LayoutKind::Single,
-    }
-}
 
 pub fn build_card_type(mtgjson: &AtomicCard) -> CardType {
     let supertypes = mtgjson
@@ -617,6 +457,36 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
     Some(def)
 }
 
+/// CR 707.9a + CR 702.6a: the equip ability that goes with an equip keyword a
+/// copy exception adds (The Miniaturizer: "Its equip cost is equal to its mana
+/// cost"). Card load synthesizes the ability for every printed equip keyword, so
+/// a copy exception must do the same: both are then copiable values, and a
+/// characteristic equip keyword always has its ability in the same set.
+///
+/// The mana cost is a copiable value set by the same copy, so the ability's cost
+/// is written out here rather than left as a `SelfManaCost` placeholder. CR
+/// 118.6: with no mana cost the equip cost is unpayable, so no ability is
+/// installed; a `ManaCost::NoCost` cost would be read as free.
+pub(crate) fn install_copy_exception_equip_ability(
+    keyword: &Keyword,
+    mana_cost: &ManaCost,
+    abilities: &mut Arc<Vec<AbilityDefinition>>,
+) {
+    let Keyword::Equip(cost) = keyword else {
+        return;
+    };
+    let cost = match (cost, mana_cost) {
+        (ManaCost::SelfManaCost, ManaCost::NoCost) => return,
+        (ManaCost::SelfManaCost, mana_cost) => mana_cost.clone(),
+        (cost, _) => cost.clone(),
+    };
+    if let Some(ability) = equip_ability_for_keyword(&Keyword::Equip(cost)) {
+        if !abilities.contains(&ability) {
+            Arc::make_mut(abilities).push(ability);
+        }
+    }
+}
+
 pub fn synthesize_equip(face: &mut CardFace) {
     let equip_abilities: Vec<AbilityDefinition> = face
         .keywords
@@ -765,7 +635,7 @@ pub fn synthesize_reconfigure(face: &mut CardFace) {
 /// CR 702.167a/b: Craft is an activated ability "[Cost], Exile this permanent,
 /// Exile [materials] from among permanents you control and/or cards in your
 /// graveyard: Return this card to the battlefield transformed under its owner's
-/// control. Activate only as a sorcery." (CR 712.14a: "transformed" enters the
+/// control. Activate only as a sorcery." (CR 712.11a: "transformed" enters the
 /// back face up.) Synthesized as a sorcery-speed activated ability whose cost is
 /// a `Composite` of the mana cost, the self-exile (`Exile { filter: SelfRef }`),
 /// and the materials exile (`ExileMaterials`); the effect returns the source
@@ -792,7 +662,7 @@ pub fn synthesize_craft(face: &mut CardFace) {
                     destination: Zone::Battlefield,
                     target: TargetFilter::SelfRef,
                     owner_library: false,
-                    // CR 712.14a: "transformed" — the card enters showing its back face.
+                    // CR 712.11a: "transformed" — the card enters showing its back face.
                     enter_transformed: true,
                     enters_under: None,
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
@@ -1154,10 +1024,10 @@ pub fn synthesize_for_mirrodin(face: &mut CardFace) {
 /// If the card has Changeling as a printed keyword, emit a characteristic-defining
 /// static ability that grants all creature types (expanded at runtime via
 /// `GameState::all_creature_types`).
-/// CR 702.184a + CR 721.2b: Synthesize Station's creature-at-threshold static.
+/// CR 702.184a + CR 722.2b: Synthesize Station's creature-at-threshold static.
 ///
 /// The Station keyword's reminder text includes "It's an artifact creature at
-/// N+." (CR 721.2b). The threshold N is the highest station symbol printed on
+/// N+." (CR 722.2b). The threshold N is the highest station symbol printed on
 /// the card — the point at which the Spacecraft gains the Creature type and
 /// uses its printed P/T. We extract N from the parenthesized Station reminder
 /// paragraph (kept on `oracle_text` before `strip_reminder_text` eats it for
@@ -1170,10 +1040,10 @@ pub fn synthesize_for_mirrodin(face: &mut CardFace) {
 /// minimum: N, maximum: None }`.
 ///
 /// Non-battlefield zones automatically do not apply this (layer system only
-/// evaluates battlefield objects), matching CR 721.2c: while in any zone
+/// evaluates battlefield objects), matching CR 722.2c: while in any zone
 /// other than the battlefield, station cards do not have power or toughness.
 pub fn synthesize_station(face: &mut CardFace) {
-    // CR 721.2b: Require printed P/T. Station Spacecraft without a printed P/T
+    // CR 722.2b: Require printed P/T. Station Spacecraft without a printed P/T
     // box (e.g. "The Eternity Elevator") are support-only; no creature-shift.
     let (Some(PtValue::Fixed(power)), Some(PtValue::Fixed(toughness))) =
         (face.power.as_ref(), face.toughness.as_ref())
@@ -1183,7 +1053,7 @@ pub fn synthesize_station(face: &mut CardFace) {
     let power = *power;
     let toughness = *toughness;
 
-    // CR 721.1: Spacecraft is the marker subtype — no Spacecraft subtype, no
+    // CR 722.1: Spacecraft is the marker subtype — no Spacecraft subtype, no
     // station striations, so no creature shift applies.
     if !face
         .card_type
@@ -1194,9 +1064,9 @@ pub fn synthesize_station(face: &mut CardFace) {
         return;
     }
 
-    // CR 721.2b / CR 721.3: The striation containing the printed P/T box is the
+    // CR 722.2b / CR 722.3: The striation containing the printed P/T box is the
     // highest N+ threshold on the card. Reminder text ("It's an artifact
-    // creature at N+") has no rules force (CR 721.3) and is deliberately
+    // creature at N+") has no rules force (CR 722.3) and is deliberately
     // ignored.
     let Some(oracle) = face.oracle_text.as_deref() else {
         return;
@@ -1225,7 +1095,7 @@ pub fn synthesize_station(face: &mut CardFace) {
                 ContinuousModification::SetToughness { value: toughness },
             ])
             .description(format!(
-                "CR 721.2b: Spacecraft is an artifact creature at {threshold}+"
+                "CR 722.2b: Spacecraft is an artifact creature at {threshold}+"
             )),
     );
 }
@@ -1676,7 +1546,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
     }
 }
 
-/// CR 719.2: Synthesize the intrinsic Case auto-solve trigger.
+/// CR 720.3a: Synthesize the intrinsic Case auto-solve trigger.
 /// Every Case with a solve condition has: "At the beginning of your end step,
 /// if this Case is not solved and its requirement is met, it becomes solved."
 pub fn synthesize_case_solve(face: &mut CardFace) {
@@ -1708,7 +1578,12 @@ pub fn synthesize_case_solve(face: &mut CardFace) {
                 Effect::SolveCase,
             ))
             .condition(TriggerCondition::SolveConditionMet)
-            .description("CR 719.2: Case auto-solve at end step".to_string()),
+            // CR 720.3a: "your end step" - only on its controller's turn.
+            .constraint(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
+            .description(
+                "CR 720.3a: At the beginning of your end step, if this Case's \"To solve\" condition is met and this Case is not solved, it becomes solved."
+                    .to_string(),
+            ),
     );
 }
 
@@ -2967,19 +2842,16 @@ pub fn synthesize_reinforce(face: &mut CardFace) {
     face.abilities.extend(reinforce_abilities);
 }
 
-/// Convert a typecycling subtype string to a `TargetFilter` for library search.
+/// CR 702.29e: Convert a typecycling keyword's "[type]" to the `TargetFilter` its
+/// library search finds.
 ///
-/// Single subtypes (e.g., "Plains", "Forest") → subtype filter.
-/// "Basic Land" → supertype Basic + core type Land.
+/// A [type] spelled with card-type words, optionally led by a supertype — "Basic
+/// Land" (Ash Barrens), "Artifact Land" (Sojourner's Companion) — is read by the
+/// shared typed grammar. Any other [type] is read as a single subtype ("Plains", "Sliver").
 fn typecycling_subtype_to_filter(subtype: &str) -> TargetFilter {
-    if subtype == "Basic Land" {
-        TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
-            FilterProp::HasSupertype {
-                value: Supertype::Basic,
-            },
-        ]))
-    } else {
-        TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string()))
+    match parse_typecycling_card_type_phrase(&subtype.to_lowercase()) {
+        Some(card_types) => TargetFilter::Typed(card_types),
+        None => TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string())),
     }
 }
 
@@ -3260,6 +3132,7 @@ pub(crate) fn replicate_cost_instance(
         ReplicateCost::TapOne(filter) => AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(1),
             filter: *filter,
+            direction: TapStateChange::Tap,
         },
         ReplicateCost::PayEnergy(amount) => AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed {
@@ -3424,6 +3297,7 @@ pub fn synthesize_conspire(face: &mut CardFace) {
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -3541,6 +3415,7 @@ pub fn synthesize_teamwork(face: &mut CardFace) {
                     n as i32,
                 ),
                 filter: teamwork_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -5787,6 +5662,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
                 .to_string(),
         );
     trigger.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         // CR 702.30a: echo cost may be mana (errata/Urza-block) or non-mana
         // ("Echo—Discard a card"). Map both to the general AbilityCost the
         // unless-pay interceptor + handle_unless_payment already understand.
@@ -5794,7 +5670,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
             EchoCost::Mana(c) => AbilityCost::Mana { cost: c },
             EchoCost::NonMana(c) => c,
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
     trigger
 }
@@ -5884,12 +5760,13 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
         },
     );
     sacrifice_branch.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::PerCounter {
             counter: CounterType::Age,
             target: TargetFilter::SelfRef,
             base: Box::new(base_cost),
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
 
     // Outer execute: "put an age counter on ~", then the sacrifice-or-pay
@@ -6253,9 +6130,9 @@ fn is_flanking_trigger(t: &TriggerDefinition) -> bool {
 /// and pumps `SelfRef`, mirroring self-trigger handling in `build_dethrone_trigger`.
 fn build_bushido_trigger(mode: TriggerMode, n: u32) -> TriggerDefinition {
     // CR 702.45a: "it gets +N/+N" — the Bushido creature itself. Target `SelfRef`,
-    // NOT `TriggeringSource`: for a `BecomesBlocked` event the triggering source
-    // resolves to the *blocker* (ambiguous/None with multiple blockers), so
-    // `TriggeringSource` would pump the wrong creature. The pending trigger's
+    // NOT `TriggeringSource`: on the `Blocks` half the triggering source is the
+    // blocker and on the bare `BecomesBlocked` half it is the blocked attacker;
+    // both are this creature, but the ability names itself. The pending trigger's
     // own source is this creature, so `SelfRef` is correct on both the blocks
     // and becomes-blocked halves. Mirrors the self-trigger Dethrone, not Exalted
     // (which watches other attacking creatures).
@@ -7126,8 +7003,8 @@ fn build_recover_self_change_zone(destination: Zone) -> Effect {
 /// `engine_payment_choices.rs`):
 ///   * The PRIMARY effect is the "otherwise exile this card" branch — it runs
 ///     when the controller declines or cannot pay (the unless-pay decline path).
-///   * The `unless_pay` modifier carries the Recover {cost}; the payer is the
-///     controller of the Recover card (`TargetFilter::Controller`).
+///   * The `unless_pay` modifier carries the Recover {cost} and asks the
+///     controller of the Recover trigger (`TargetFilter::OriginalController`).
 ///   * The pay-success ALTERNATIVE is a `sub_ability` gated on
 ///     `AbilityCondition::effect_performed()` (CR 608.2c "if you do"), which
 ///     returns this card from the graveyard to its owner's hand. On payment
@@ -7160,9 +7037,10 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
         build_recover_self_change_zone(Zone::Exile),
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana { cost },
-        // CR 702.59a: "you may pay" — the controller of the Recover card pays.
-        payer: TargetFilter::Controller,
+        // CR 702.59a: "you may pay" asks the controller of the trigger.
+        payer: TargetFilter::OriginalController,
     })
     .sub_ability(return_to_hand)
     .description("Otherwise, exile this card".to_string());
@@ -8003,7 +7881,11 @@ fn is_dies_return_with_counter_trigger(t: &TriggerDefinition, counter_type: &Cou
 ///      added counters from other sources, or -1/-1 counter annihilation).
 ///      The ability is marked `.optional()` per CR 603.5 — optional triggered
 ///      abilities go on the stack and the controller is prompted "you may"
-///      when the ability resolves.
+///      when the ability resolves. Its `ability_tag` is `AbilityTag::Modular`
+///      (CR 702.43a: only this triggered half is "a modular triggered
+///      ability"; the ETB replacement above stays untagged), so origin-gated
+///      counter replacements (Zabaz, the Glimmerwasp) can identify the
+///      placements it proposes.
 ///
 /// Build-for-the-class: any future "dies → transfer counters of one type to a
 /// target permanent of a fixed type/property class" keyword can lift this
@@ -8089,7 +7971,7 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // snapshot captured by `apply_zone_exit_cleanup` — capturing any
         // counters added by Hardened Scales, removed by -1/-1 annihilation,
         // etc. before death.
-        let transfer = AbilityDefinition::new(
+        let mut transfer = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::PutCounter {
                 counter_type: CounterType::Plus1Plus1,
@@ -8110,6 +7992,8 @@ pub fn synthesize_modular(face: &mut CardFace) {
         // CR 603.5: "you may" — optional triggered abilities go on the stack
         // and the controller is prompted to skip the option during resolution.
         .optional();
+        // CR 702.43a: mark the dies-transfer triggered ability (not the ETB static half) as a modular triggered ability so origin-gated replacements (Zabaz, the Glimmerwasp) identify its counter placements.
+        transfer.ability_tag = Some(AbilityTag::Modular);
 
         let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
             .origin(Zone::Battlefield)
@@ -8158,7 +8042,13 @@ fn is_modular_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 /// trigger. True iff `trigger` is a dies trigger (Battlefield → Graveyard) on
 /// `SelfRef` whose execute body is `Effect::PutCounter` placing P1P1 counters
 /// on an artifact-creature target with an LKI-counter-count quantity ref.
-fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
+///
+/// CR 702.43a: also the shape authority the legacy-save migration
+/// (`migrate_legacy_modular_trigger_origins` in `types/game_state.rs`) uses to
+/// recognize a saved Modular dies-transfer definition that predates its
+/// `AbilityTag::Modular` origin, so the stamp it restores is exactly the one
+/// `synthesize_modular` writes.
+pub(crate) fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     if !matches!(t.mode, TriggerMode::ChangesZone)
         || t.origin != Some(Zone::Battlefield)
         || t.destination != Some(Zone::Graveyard)
@@ -8166,11 +8056,18 @@ fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     {
         return false;
     }
-    let Some(execute) = t.execute.as_deref() else {
-        return false;
-    };
+    t.execute
+        .as_deref()
+        .is_some_and(|execute| is_modular_dies_transfer_effect(&execute.effect))
+}
+
+/// CR 702.43a: the synthesized Modular dies-transfer body ("put a +1/+1
+/// counter on target artifact creature for each +1/+1 counter on this
+/// permanent") — the single shape authority shared by synthesis idempotency
+/// and legacy-save refusal.
+pub(crate) fn is_modular_dies_transfer_effect(effect: &Effect) -> bool {
     matches!(
-        &*execute.effect,
+        effect,
         Effect::PutCounter {
             counter_type,
             count: QuantityExpr::Ref {
@@ -9821,15 +9718,18 @@ fn is_amplify_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 }
 
 /// CR 702.62a: Each face carrying `Keyword::Suspend { count, cost }` gets two exile triggers.
-/// A fixed count also gets a hand ability.
+/// A printed count, N or X, also gets a hand ability.
 ///
-///   1. **Hand special action** (fixed counts only, CR 116.2f)
+///   1. **Hand special action** (CR 116.2f)
 ///      ("Rather than cast this card from your hand,
 ///      you may pay [cost] and exile it with N time counters on it. This action
 ///      doesn't use the stack."). Modeled as an activated ability with
 ///      `activation_zone = Hand` and `ActivationRestriction::MatchesCardCastTiming`
 ///      (CR 702.62a "if you could begin to cast this card by putting it onto the
 ///      stack from your hand"). Cost is composite (mana + exile self from hand).
+///      "Suspend X" (CR 107.3d) places `Variable("X")` counters, the X announced
+///      for the {X} in that mana cost, and carries the printed "X can't be 0."
+///      as the ability's `min_x_value`.
 ///
 ///   2. **Upkeep counter-removal trigger** ("At the beginning of your upkeep,
 ///      if this card is suspended, remove a time counter from it.") fires from
@@ -9859,7 +9759,8 @@ pub fn synthesize_suspend(face: &mut CardFace) {
     use crate::types::ability::ActivationRestriction;
 
     // Find the first Suspend keyword. Cards do not print multiple Suspends.
-    let Some((time_counters, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
+    // allow-raw-authority: reads the printed keyword of a card face being built; no game object exists yet
+    let Some((suspend_count, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
         Keyword::Suspend { count, cost } => Some((*count, cost.clone())),
         _ => None,
     }) else {
@@ -9876,9 +9777,10 @@ pub fn synthesize_suspend(face: &mut CardFace) {
                     if *counter_type == CounterType::Time
             )
     });
-    // CR 702.62a: no card prints suspend 0 ("X can't be 0", Aeon Chronicler); a count of 0 is
-    // the placeholder for an unread X, whose cost reads {0} too.
-    if time_counters > 0 && !already_has_activation {
+    if let Some(time_counters) = suspend_count
+        .time_counters()
+        .filter(|_| !already_has_activation)
+    {
         let composite_cost = AbilityCost::Composite {
             costs: vec![
                 AbilityCost::Mana {
@@ -9899,15 +9801,17 @@ pub fn synthesize_suspend(face: &mut CardFace) {
             // takes the canonical `as_str()` value ("time").
             Effect::PutCounter {
                 counter_type: CounterType::Time,
-                count: QuantityExpr::Fixed {
-                    value: time_counters as i32,
-                },
+                count: time_counters,
                 target: TargetFilter::SelfRef,
             },
         )
         .cost(composite_cost)
         .activation_restrictions(vec![ActivationRestriction::MatchesCardCastTiming]);
         def.activation_zone = Some(Zone::Hand);
+        def.min_x_value = match suspend_count {
+            SuspendCount::Fixed(_) => 0,
+            SuspendCount::X { min } => min,
+        };
         face.abilities.push(def);
     }
 
@@ -10069,9 +9973,9 @@ pub(crate) fn build_plot_activation(
     def
 }
 
-/// CR 702.155a-b + CR 714.3b: Read Ahead — a Saga with read ahead lets its
+/// CR 702.155a-b + CR 715.3b: Read Ahead — a Saga with read ahead lets its
 /// controller choose which chapter it enters at. Replace the default Saga
-/// "enters with one lore counter" replacement (CR 714.3a, installed by
+/// "enters with one lore counter" replacement (CR 715.3a, installed by
 /// `parse_saga_chapters`) with "as it enters, choose a number between one and
 /// this Saga's final chapter number; it enters with that many lore counters."
 ///
@@ -10079,7 +9983,7 @@ pub(crate) fn build_plot_activation(
 /// pattern (Devour: a choice effect with a `PutCounter` sub-ability) and the
 /// `Effect::Choose { NumberRange, persist }` → `QuantityRef::ChosenNumber`
 /// number-choice primitive (Talion). `final` is the greatest chapter threshold
-/// among the Saga's parsed chapter triggers (CR 714.2d). The CR 702.155a
+/// among the Saga's parsed chapter triggers (CR 715.2d). The CR 702.155a
 /// suppression half — chapters 1..N-1 don't trigger the turn it enters at N —
 /// is enforced in `match_counter_added` (an exact-count gate for read-ahead
 /// Sagas that entered this turn), since the chapter triggers are
@@ -10092,9 +9996,9 @@ pub fn synthesize_read_ahead(face: &mut CardFace) {
     if !face.keywords.contains(&Keyword::ReadAhead) {
         return;
     }
-    // CR 714.2d: final chapter number = the greatest value among this Saga's
+    // CR 715.2d: final chapter number = the greatest value among this Saga's
     // chapter abilities, read from the chapter-symbol provenance the Saga parser
-    // records. Not inferred from lore thresholds: CR 714.2b gives a chapter
+    // records. Not inferred from lore thresholds: CR 715.2b gives a chapter
     // symbol that shape, but a lore threshold trigger acquired some other way is
     // not a chapter ability. No chapter abilities → nothing to read ahead to.
     let Some(final_chapter) = face.triggers.iter().filter_map(|t| t.saga_chapter).max() else {
@@ -10141,7 +10045,7 @@ pub fn synthesize_read_ahead(face: &mut CardFace) {
 }
 
 /// True for the default Saga "enters with one lore counter" replacement
-/// installed by `parse_saga_chapters` (CR 714.3a): a `Moved` replacement on
+/// installed by `parse_saga_chapters` (CR 715.3a): a `Moved` replacement on
 /// `SelfRef` whose execute puts exactly one `Lore` counter on `SelfRef`. After
 /// `synthesize_read_ahead` swaps the execute, this returns false (idempotency).
 fn is_default_saga_lore_etb(r: &ReplacementDefinition) -> bool {
@@ -10313,7 +10217,7 @@ pub fn synthesize_all(face: &mut CardFace) {
     // that fires from exile when the haunted creature dies. Runs after parser
     // triggers so the creature-form payoff can clone the parsed ETB effect.
     crate::database::haunt::synthesize_haunt(face);
-    // CR 701.42 / CR 712.4: Meld parity hook. The parser fully wires the meld
+    // CR 701.42 / CR 713.1: Meld parity hook. The parser fully wires the meld
     // instigator's gated ability + `Effect::Meld`; this hook exists for parity
     // with sibling keyword synthesizers and as a future-proofing seam.
     crate::database::meld::synthesize_meld(face);
@@ -10530,7 +10434,7 @@ pub fn synthesize_all(face: &mut CardFace) {
     // The parenthetical reminder text is stripped by the oracle parser, so
     // this trigger must be synthesized from the Keyword::Partner(With(name)).
     synthesize_partner_with(face);
-    // CR 721.2b: Spacecraft creature-shift at the max station-symbol striation
+    // CR 722.2b: Spacecraft creature-shift at the max station-symbol striation
     // threshold. Must run after Oracle parsing so `face.power`/`face.toughness`
     // are in place and `Keyword::Station` has been normalized.
     synthesize_station(face);
@@ -11153,17 +11057,11 @@ fn build_oracle_face_inner(
     let face_name = parser_input.card_name.as_str();
 
     // CR 702.148a-b + CR 612: Cleave's text-changing effect removes every
-    // square-bracketed span from the spell's rules text. `parse_oracle_with_cleave_brackets`
+    // square-bracketed span from the spell's rules text. `parse_prepared_oracle_text`
     // is the single authority for the dual (printed-cost / cleave-cost) parse,
     // shared with the test scenario harness so the two pipelines cannot diverge.
-    let (parsed, cleave_variant) = parse_prepared_oracle_text(
-        &parser_input.oracle_text,
-        parser_input.cleave_oracle_text.as_deref(),
-        &parser_input.card_name,
-        &parser_input.keyword_names,
-        &parser_input.types,
-        &parser_input.subtypes,
-    );
+    let (parsed, cleave_parsed) = parser_input.parse();
+    let cleave_variant = cleave_parsed.map(CleaveVariant::from);
 
     let extracted_keywords = parsed.extracted_keywords;
     let extracted_has_craft = extracted_keywords
@@ -11921,6 +11819,159 @@ mod cycling_synthesis_tests {
         ));
         let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
         assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+    }
+
+    /// SHAPE: CR 702.29e — a typecycling [type] that is a combination of card
+    /// types and/or a supertype searches for a card with every named type; any
+    /// other [type] stays a single subtype.
+    #[test]
+    fn typecycling_type_combination_searches_for_every_named_type() {
+        fn search_filter(subtype: &str) -> TargetFilter {
+            let mut face = CardFace {
+                keywords: vec![Keyword::Typecycling {
+                    cost: ManaCost::generic(2),
+                    subtype: subtype.to_string(),
+                }],
+                ..CardFace::default()
+            };
+            synthesize_cycling(&mut face);
+            let ability = face.abilities.first().expect("typecycling ability");
+            match &*ability.effect {
+                Effect::SearchLibrary { filter, .. } => filter.clone(),
+                other => panic!("expected SearchLibrary, got {other:?}"),
+            }
+        }
+
+        // CR 205.2b: Sojourner's Companion finds a card that is both an artifact
+        // and a land.
+        assert_eq!(
+            search_filter("Artifact Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land))
+        );
+        // CR 205.4a: Ash Barrens finds a land with the basic supertype.
+        assert_eq!(
+            search_filter("Basic Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                },
+            ]))
+        );
+        // Eternal Dragon ("Plainscycling {2}") finds any card with the subtype.
+        assert_eq!(
+            search_filter("Plains"),
+            TargetFilter::Typed(TypedFilter::card().subtype("Plains".to_string()))
+        );
+    }
+
+    /// CR 702.29e: Production `build_oracle_face` reads Sojourner's Companion's
+    /// "Artifact landcycling {2}" as a typecycling keyword and synthesizes its
+    /// hand-activated search for an artifact land card, leaving no coverage gap.
+    #[test]
+    fn build_oracle_face_sojourners_companion_has_no_coverage_gap() {
+        use crate::database::mtgjson::AtomicIdentifiers;
+
+        let oracle = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+        let mtgjson = AtomicCard {
+            name: "Sojourner's Companion".to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            text: Some(oracle.to_string()),
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-test".to_string()),
+                scryfall_id: Some("sojourners-companion-test-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+
+        let face = build_oracle_face(&mtgjson, None);
+
+        let affinity = Keyword::Affinity(TypedFilter::new(TypeFilter::Artifact));
+        let typecycling = Keyword::Typecycling {
+            cost: ManaCost::generic(2),
+            subtype: "Artifact Land".to_string(),
+        };
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&affinity),
+            "Affinity for artifacts must be a keyword"
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&typecycling),
+            "Artifact landcycling {{2}} must be a typecycling keyword"
+        );
+
+        let cycling: Vec<&AbilityDefinition> = face
+            .abilities
+            .iter()
+            .filter(|a| a.ability_tag == Some(AbilityTag::Cycling))
+            .collect();
+        assert_eq!(cycling.len(), 1, "exactly one cycling ability");
+        let cycling = cycling[0];
+        // CR 702.29a: a cycling ability functions only from its owner's hand.
+        assert_eq!(cycling.activation_zone, Some(Zone::Hand));
+        match &*cycling.effect {
+            Effect::SearchLibrary { filter, reveal, .. } => {
+                assert!(*reveal, "the found card is revealed");
+                assert_eq!(
+                    *filter,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land)
+                    )
+                );
+            }
+            other => panic!("expected SearchLibrary, got {other:?}"),
+        }
+        let put_in_hand = cycling.sub_ability.as_ref().expect("put in hand");
+        assert!(matches!(
+            &*put_in_hand.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                ..
+            }
+        ));
+        let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
+        assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+
+        assert!(
+            !face
+                .abilities
+                .iter()
+                .any(|a| matches!(&*a.effect, Effect::Unimplemented { .. })),
+            "no printed line may become an Unimplemented ability"
+        );
+        assert!(
+            crate::game::coverage::card_face_gaps(&face).is_empty(),
+            "Sojourner's Companion must be fully supported, gaps: {:?}",
+            crate::game::coverage::card_face_gaps(&face)
+        );
     }
 
     /// Issue #629: Production `build_oracle_face` must synthesize cycling and
@@ -14487,6 +14538,7 @@ mod fabricate_runtime_tests {
             from: Some(Zone::Stack),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: name.to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
@@ -18620,6 +18672,9 @@ mod myriad_runtime_tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -19066,10 +19121,11 @@ mod echo_synthesis_tests {
         assert!(matches!(
             trigger.unless_pay.as_ref(),
             Some(UnlessPayModifier {
+                kind: _,
                 cost: AbilityCost::Mana {
                     cost: ManaCost::Cost { generic: 3, .. },
                 },
-                payer: TargetFilter::Controller,
+                payer: TargetFilter::OriginalController,
             })
         ));
     }
@@ -19160,7 +19216,7 @@ mod cumulative_upkeep_synthesis_tests {
         ));
 
         let unless = sub.unless_pay.as_ref().expect("unless_pay on sub");
-        assert!(matches!(unless.payer, TargetFilter::Controller));
+        assert!(matches!(unless.payer, TargetFilter::OriginalController));
         match &unless.cost {
             AbilityCost::PerCounter {
                 counter,
@@ -20051,8 +20107,8 @@ mod station_synthesis_tests {
         assert_eq!(count, 1);
     }
 
-    /// CR 721.2b: Reminder text "It's an artifact creature at N+" has no
-    /// rules force (CR 721.3). The creature-shift threshold is derived from
+    /// CR 722.2b: Reminder text "It's an artifact creature at N+" has no
+    /// rules force (CR 722.3). The creature-shift threshold is derived from
     /// the highest N+ striation containing the printed P/T box.
     #[test]
     fn station_creature_shift_derived_from_max_threshold_not_reminder_text() {
@@ -20108,7 +20164,7 @@ mod station_synthesis_tests {
 
     #[test]
     fn station_no_creature_shift_when_no_printed_pt() {
-        // CR 721.2b: support-only Spacecraft (null P/T) gets no creature-shift.
+        // CR 722.2b: support-only Spacecraft (null P/T) gets no creature-shift.
         // Mirrors "the eternity elevator" — Station + 20+ threshold but no P/T.
         let mut face = spacecraft_face_with_reminder();
         face.power = None;
@@ -20140,7 +20196,7 @@ mod station_synthesis_tests {
         assert_eq!(face.static_abilities.len(), before);
     }
 
-    /// CR 721.2b: End-to-end regression for every TDM Spacecraft in the
+    /// CR 722.2b: End-to-end regression for every TDM Spacecraft in the
     /// pre-built export. Locks in per-card expected creature-shift thresholds
     /// against the ground-truth table derived from printed P/T + `N+ |`
     /// striations (plan §C3). A future data edit (MTGJSON patch, Oracle text
@@ -20272,7 +20328,7 @@ mod prepare_layout_invariant_tests {
 
     #[test]
     fn mtgjson_layout_prepare_maps_to_layout_kind_prepare() {
-        // `map_layout` returns the synthesis-local LayoutKind; the
+        // `map_layout` returns `mtgjson::LayoutKind`; the
         // `"prepare"` string is the MTGJSON-side marker for the Strixhaven
         // two-face Adventure-family frame.
         assert_eq!(map_layout("prepare"), LayoutKind::Prepare);
@@ -20312,13 +20368,57 @@ mod suspend_synthesis_tests {
     fn suspend_face(count: u32) -> CardFace {
         let mut face = CardFace::default();
         face.keywords.push(Keyword::Suspend {
-            count,
+            count: SuspendCount::Fixed(count),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 0,
             },
         });
         face
+    }
+
+    /// CR 107.3d + CR 702.62a: suspend X places the X chosen for its {X} cost, with the
+    /// printed floor on the ability. A bare suspend, with no N, has no hand ability.
+    ///
+    /// Floor 1 is Detritivore's keyword ("Suspend X—{X}{3}{R}. X can't be 0."). Two shapes
+    /// are made up: floor 0, which checks that the ability's floor follows the keyword's
+    /// (Detritivore is the nearest card; every printed Suspend X has "X can't be 0."), and
+    /// the bare suspend, which a card has only by gaining it (Jhoira of the Ghitu).
+    #[test]
+    fn synthesize_suspend_x_binds_the_count_and_floor_to_the_hand_ability() {
+        let cost = crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}");
+        for min in [0, 1] {
+            let mut face = CardFace::default();
+            face.keywords.push(Keyword::Suspend {
+                count: SuspendCount::X { min },
+                cost: cost.clone(),
+            });
+            synthesize_suspend(&mut face);
+            synthesize_suspend(&mut face);
+            let [activation] = face.abilities.as_slice() else {
+                panic!("one hand ability, got {:?}", face.abilities);
+            };
+            assert_eq!(activation.activation_zone, Some(Zone::Hand));
+            assert_eq!(activation.min_x_value, min);
+            assert!(matches!(
+                &*activation.effect,
+                Effect::PutCounter {
+                    counter_type: CounterType::Time,
+                    count: QuantityExpr::Ref { qty: QuantityRef::Variable { name } },
+                    target: TargetFilter::SelfRef,
+                } if name == "X"
+            ));
+            let Some(AbilityCost::Composite { costs }) = &activation.cost else {
+                panic!("composite cost, got {:?}", activation.cost);
+            };
+            assert_eq!(costs[0], AbilityCost::Mana { cost: cost.clone() });
+            assert_eq!(face.triggers.len(), 2);
+        }
+
+        let mut bare = suspend_face(0);
+        synthesize_suspend(&mut bare);
+        assert!(bare.abilities.is_empty());
+        assert_eq!(bare.triggers.len(), 2);
     }
 
     /// CR 702.62a: Suspend synthesizes (a) a hand-activated alt-cost ability,
@@ -20466,7 +20566,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn triggers_for_granted_suspend_returns_upkeep_and_cast_triggers() {
         let granted = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,
@@ -20484,7 +20584,7 @@ mod suspend_synthesis_tests {
         // A non-zero printed Suspend N returns the identical shared instances —
         // the triggers are SelfRef-scoped and parameter-free.
         let printed = Keyword::Suspend {
-            count: 4,
+            count: SuspendCount::Fixed(4),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 2,
@@ -20503,7 +20603,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn trigger_matches_keyword_kind_identifies_suspend_triggers() {
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,
@@ -21151,6 +21251,11 @@ mod idempotency_tests {
             1,
             "case-solve trigger should only register once"
         );
+        // CR 720.3a: it triggers at the beginning of your end step only.
+        assert_eq!(
+            face.triggers[0].constraint,
+            Some(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
+        );
     }
 
     #[test]
@@ -21501,7 +21606,7 @@ mod sorcery_speed_invariant_tests {
                 assert_eq!(*origin, Some(Zone::Exile));
                 assert_eq!(*destination, Zone::Battlefield);
                 assert_eq!(*target, TargetFilter::SelfRef);
-                assert!(*enter_transformed, "CR 712.14a: enters transformed");
+                assert!(*enter_transformed, "CR 712.11a: enters transformed");
             }
             other => panic!("expected ChangeZone effect, got {other:?}"),
         }
@@ -21994,7 +22099,7 @@ mod recover_synthesis_tests {
                 cost: recover_cost()
             }
         );
-        assert_eq!(unless_pay.payer, TargetFilter::Controller);
+        assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
 
         // Pay-success alternative: return SelfRef to hand, gated on
         // effect-performed ("if you do").
@@ -22700,6 +22805,7 @@ mod conspire_synthesis_tests {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
+                        direction: TapStateChange::Tap,
                     },
                 printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -22824,6 +22930,9 @@ mod modular_synthesis_tests {
         assert_eq!(counter_type, &CounterType::Plus1Plus1);
         assert!(matches!(target, TargetFilter::SelfRef));
         assert!(matches!(count, QuantityExpr::Fixed { value: 2 }));
+        // CR 702.43a: the "enters with N counters" half is a static ability,
+        // not "a modular triggered ability" — it carries no keyword origin.
+        assert_eq!(execute.ability_tag, None);
     }
 
     /// CR 702.43a clause 2: Dies-transfer trigger reads the source's LKI P1P1
@@ -22856,6 +22965,9 @@ mod modular_synthesis_tests {
             execute.optional,
             "modular dies-transfer must be optional per CR 702.43a 'you may'"
         );
+        // CR 702.43a: the dies-transfer half is "a modular triggered ability";
+        // its keyword origin rides to runtime via `ResolvedAbility.context`.
+        assert_eq!(execute.ability_tag, Some(AbilityTag::Modular));
 
         let Effect::PutCounter {
             counter_type,
@@ -22918,6 +23030,14 @@ mod modular_synthesis_tests {
             1,
             "dies-transfer trigger should be deduped"
         );
+        // The surviving dies trigger keeps its keyword origin after a re-run.
+        let dies = face
+            .triggers
+            .iter()
+            .find(|t| is_modular_dies_transfer_trigger(t))
+            .and_then(|t| t.execute.as_deref())
+            .expect("dies-transfer trigger execute");
+        assert_eq!(dies.ability_tag, Some(AbilityTag::Modular));
     }
 
     /// A face without `Keyword::Modular` is unaffected.
@@ -22986,6 +23106,15 @@ mod modular_synthesis_tests {
             triggers, 2,
             "each Modular instance independently emits its dies-transfer"
         );
+        // CR 702.43b: every instance's dies trigger is a modular triggered ability.
+        assert!(face
+            .triggers
+            .iter()
+            .filter(|t| is_modular_dies_transfer_trigger(t))
+            .all(|t| t
+                .execute
+                .as_deref()
+                .is_some_and(|e| e.ability_tag == Some(AbilityTag::Modular))));
     }
 
     /// Negative test: unrelated keywords do not synthesize Modular.
@@ -26081,7 +26210,7 @@ mod devour_synthesis_tests {
 
     /// Build a Saga face mirroring what `parse_saga_chapters` produces: one
     /// `CounterAdded` chapter trigger per chapter number, plus the default
-    /// CR 714.3a "enters with one lore counter" replacement.
+    /// CR 715.3a "enters with one lore counter" replacement.
     fn saga_face_with_chapters(chapters: &[u32], read_ahead: bool) -> CardFace {
         let mut face = CardFace::default();
         if read_ahead {
@@ -26095,7 +26224,7 @@ mod devour_synthesis_tests {
                         counter_type: CounterType::Lore,
                         threshold: Some(n),
                     })
-                    // CR 714.2: mirror what the Saga parser records — these
+                    // CR 715.2: mirror what the Saga parser records — these
                     // fixtures stand in for real chapter symbols.
                     .saga_chapter(n),
             );
@@ -26141,7 +26270,7 @@ mod devour_synthesis_tests {
         else {
             panic!("read-ahead ETB should choose a number");
         };
-        // CR 702.155b + CR 714.2d: between one and the final chapter number (3).
+        // CR 702.155b + CR 715.2d: between one and the final chapter number (3).
         assert_eq!((*min, *max), (1, Some(3)));
         assert!(*persist, "chosen number must persist for ChosenNumber");
 
