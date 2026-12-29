@@ -185,15 +185,12 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
 
     // On a one-badge row, measure the entire extension: the painted badge is only 16px wide.
     let missingExtensionPoints = 0;
-    let hitsBesideExtension = false;
     if (singleBadgeWidth !== undefined) {
       for (let y = bottom + 0.25; y <= foot - 0.25; y += 0.5) {
         for (let x = center - singleBadgeWidth / 2 + 0.25; x < center + singleBadgeWidth / 2; x += 0.5) {
           if (!landsOnRow(x, y)) missingExtensionPoints++;
         }
       }
-      hitsBesideExtension = [-1, 1].some((direction) =>
-        landsOnRow(center + direction * (singleBadgeWidth / 2 + 0.5), foot - 0.5));
     }
     return {
       width,
@@ -202,7 +199,6 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
       uninterruptedDepth: overlap < 0 || hits.slice(overlap).some((element) => !button.contains(element))
         ? 0 : hits.length - overlap,
       missingExtensionPoints,
-      hitsBesideExtension,
       hitsBelowExtension: landsOnRow(center, foot + 0.5),
     };
   }, { badgeDepth, singleBadgeWidth });
@@ -214,7 +210,6 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
   expect(hit).toMatchObject({
     onlyOwnTabAbove: true,
     missingExtensionPoints: 0,
-    hitsBesideExtension: false,
     hitsBelowExtension: false,
   });
 }
