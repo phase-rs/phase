@@ -180,8 +180,8 @@ impl ReversedCast {
 /// Casts this turn by seat, types and name; activations by seat and source name, with no types.
 type Plays = BTreeMap<(PlayerId, Vec<CoreType>, String), u32>;
 
-/// After a play the engine may need to see the loop this often before it offers it again.
-pub(crate) const REPETITIONS_AFTER_A_PLAY: i64 = 2;
+/// Two repetitions the engine may need to offer the loop again, one the play itself may add.
+const REPETITIONS_AFTER_A_PLAY: i64 = 3;
 
 /// A loop `seat` declared, and per axis it raises the level it reaches and one repetition's gain.
 #[derive(Debug, Clone)]
@@ -223,8 +223,9 @@ impl DeclaredLoop {
     fn is_repeated_by(&self, state: &GameState, action: &GameAction) -> bool {
         let holds = |more: i64, times: i64| {
             let held = levels(state, self.seat);
-            (self.reaches.iter())
-                .all(|(axis, (level, gain))| held.get(axis) >= Some(&(level + more + times * gain)))
+            move |(axis, (level, gain)): (&ResourceAxis, &(i64, i64))| {
+                held.get(axis) >= Some(&(level + more + times * gain))
+            }
         };
         match (&state.waiting_for, action) {
             _ if self.step != (state.turn_number, state.phase) => false,
@@ -232,7 +233,7 @@ impl DeclaredLoop {
                 // The seat's own permanent joins the loop, making another one, or rarely adds to it.
                 matches!(count, Fixed(count) if *count <= self.count)
                     && self.is_offered(state)
-                    && holds(0, 0)
+                    && self.reaches.iter().all(holds(0, 0))
                     && !self.played(state).keys().any(|(seat, types, _)| {
                         *seat != self.seat || !types.iter().any(|kind| kind.is_permanent_type())
                     })
@@ -251,8 +252,9 @@ impl DeclaredLoop {
                 !choices.is_empty()
                     && (choices.iter()).all(|pin| matches!(pin, MayChoice { take: Take, .. }))
                     && (state.objects.get(source_id)).is_some_and(|one| one.controller == self.seat)
-                    && (holds(1, REPETITIONS_AFTER_A_PLAY)
-                        || holds(1, 0) && self.played(state).is_empty())
+                    // Each repetition raises one of the loop's resources, so one gets this far.
+                    && (self.reaches.iter().any(holds(1, REPETITIONS_AFTER_A_PLAY))
+                        || self.reaches.iter().all(holds(1, 0)) && self.played(state).is_empty())
             }
             _ => false,
         }
@@ -420,6 +422,8 @@ impl AiSession {
         let mut gains = signature.map_or_else(Default::default, |s| s.period.total_over(count));
         gains.tokens_created.retain(|maker, _| maker == proposer);
         gains.mana.retain(|(owner, _), _| owner == proposer);
+        gains.life.retain(|gainer, _| gainer == proposer);
+        gains.energy.retain(|owner, _| owner == proposer);
         let gains = BTreeMap::from_iter(gains.axis_components());
         let held = levels(state, *proposer);
         let after = |axis: &_| held.get(axis).unwrap_or(&0) + gains.get(axis).unwrap_or(&0);

@@ -2942,7 +2942,6 @@ mod tests {
     mod taken_loops {
         use super::*;
         use crate::search::choose_action_with_session;
-        use crate::session::REPETITIONS_AFTER_A_PLAY;
         use crate::test_support::shared_integration_card_db;
         use engine::ai_support::legal_actions;
         use engine::analysis::loop_check::ShortcutResponse;
@@ -3267,6 +3266,13 @@ mod tests {
             }
         }
 
+        /// Every counter goes on `fed`, and only `oak` makes Squirrels.
+        fn feeding(oak: ObjectId, fed: ObjectId) -> impl Fn(&GameState, &GameAction) -> i32 {
+            on_top(oak, true, move |state: &GameState, action: &GameAction| {
+                i32::from(aims_at(action) == Some(fed)) + no(state, action)
+            })
+        }
+
         /// Scurry Oak + Ivy Lane Denizen at their first offer, a second Oak beside them, with
         /// `p0` and `p1` in play or in hand; and the Oak the loop feeds.
         fn oaks(p0: Cards, p1: Cards) -> (Game, ObjectId) {
@@ -3289,11 +3295,14 @@ mod tests {
             (game, fed)
         }
 
+        /// P1's Essence Warden gains life for each Squirrel; that life is not P0's to hold.
         #[test]
         fn a_loop_taken_in_full_is_declined_until_its_count_is_higher() {
-            let (mut game, oak) = oaks(&[], &[]);
+            let (mut game, oak) = oaks(&[], &[("Essence Warden", Battlefield, 1)]);
             let wish = yes(&[oak]);
-            for expected in ["take", "yes", "decline"] {
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            game.run.state_mut().players[1].life = 10;
+            for expected in ["yes", "decline"] {
                 assert_eq!(game.ask(&wish, &[oak]), Some(expected));
             }
             game.count = Some(4);
@@ -3772,63 +3781,60 @@ mod tests {
             }
         }
 
-        /// The engine does not offer the loop once Mazirek, Kraul Death Priest has triggered.
+        /// One Mazirek trigger puts a counter on every creature, which uses up the whole allowance.
         #[test]
-        fn plays_the_loop_is_not_offered_after_share_one_allowance() {
+        fn a_loop_mazirek_restarts_stays_refused() {
             let (mut game, oak) = oaks(
                 &[
                     ("Mazirek, Kraul Death Priest", Battlefield, 1),
-                    ("Ashnod's Altar", Battlefield, 1),
-                    ("Viscera Seer", Battlefield, 1),
-                    ("Grizzly Bears", Battlefield, 1),
-                    ("Swamp", Battlefield, 12),
-                    ("Scurry Oak", Hand, 1),
+                    ("Swamp", Battlefield, 4),
                     ("Village Rites", Hand, 4),
-                    ("Llanowar Elves", Hand, 2),
+                    ("Llanowar Elves", Hand, 1),
                 ],
                 &[],
             );
-            // The other Oaks make no Squirrel.
-            let feeding = |fed: ObjectId| {
-                on_top(oak, true, move |state: &GameState, action: &GameAction| {
-                    i32::from(aims_at(action) == Some(fed)) + no(state, action)
-                })
-            };
-            let wish = feeding(oak);
+            let wish = feeding(oak, oak);
             game.count = Some(9);
             assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
-            let held = game.named("Squirrel").len();
-
-            // An Oak cast since has resolved, though its trigger is still on the stack.
-            let mazirek = game.id("Mazirek, Kraul Death Priest");
-            let cast = *game.ids[&(P0, "Scurry Oak")]
-                .last()
-                .expect("an Oak in hand");
-            game.cast(cast);
-            game.until(&feeding(mazirek), |_| false);
-            let bears = game.id("Grizzly Bears");
-            game.spend(game.id("Ashnod's Altar"), bears, None);
-            assert_eq!(game.ask(&wish, &[oak]), Some("yes"));
-            assert!(game.state().stack.iter().any(|one| one.source_id == cast));
-            assert_eq!(game.play_on(&wish, &[oak]).last(), Some(&"no"));
-
-            // One after the other, then two at once; and then a creature that restarts the loop.
-            let elves = game.ids[&(P0, "Llanowar Elves")].clone();
-            for (name, elf) in ["Viscera Seer", "Village Rites"].into_iter().zip(elves) {
-                let mut copies = game.ids[&(P0, name)].clone().into_iter().cycle();
-                for uses in [1, 1, 2] {
-                    for id in copies.by_ref().take(uses) {
-                        let squirrel = game.named("Squirrel")[0];
-                        game.spend(id, squirrel, None);
-                    }
-                    let said = game.play_on(&wish, &[oak]);
-                    assert!(game.state().stack.is_empty(), "{name}: {said:?}");
+            let mut rites = game.ids[&(P0, "Village Rites")].clone().into_iter();
+            for uses in [1, 1, 2] {
+                for id in rites.by_ref().take(uses) {
+                    let squirrel = game.named("Squirrel")[0];
+                    game.spend(id, squirrel, None);
                 }
-                game.cast(elf);
-                assert_eq!(game.play_on(&wish, &[oak]), ["no"], "{name}");
+                assert_eq!(game.play_on(&wish, &[oak]), vec!["no"; uses]);
             }
-            let allowed = usize::try_from(REPETITIONS_AFTER_A_PLAY).expect("a small count");
-            assert_eq!(game.named("Squirrel").len(), held + allowed);
+            game.cast(game.id("Llanowar Elves"));
+            assert_eq!(game.play_on(&wish, &[oak]), ["no"]);
+        }
+
+        /// Sacrificing Essence Warden makes Mazirek restart the loop, which gains no more life.
+        #[test]
+        fn a_loop_that_lost_a_payoff_stops_at_what_it_still_makes() {
+            for casts in [false, true] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Mazirek, Kraul Death Priest", Battlefield, 1),
+                        ("Ashnod's Altar", Battlefield, 1),
+                        ("Essence Warden", Battlefield, 1),
+                        ("Elvish Mystic", Hand, 1),
+                    ],
+                    &[],
+                );
+                let wish = feeding(oak, oak);
+                assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+                if casts {
+                    game.cast(game.id("Elvish Mystic"));
+                    let mazirek = game.id("Mazirek, Kraul Death Priest");
+                    game.until(&feeding(oak, mazirek), |_| false);
+                }
+                let held = game.named("Squirrel").len();
+                game.spend(game.id("Ashnod's Altar"), game.id("Essence Warden"), None);
+                let said = game.play_on(&wish, &[oak]);
+                assert_eq!(said.last(), Some(&"no"), "{said:?}");
+                assert!(game.state().stack.is_empty());
+                assert!(game.named("Squirrel").len() <= held + 2, "{said:?}");
+            }
         }
 
         /// Essence Warden is countered; Wings of Velis Vel resolves.
