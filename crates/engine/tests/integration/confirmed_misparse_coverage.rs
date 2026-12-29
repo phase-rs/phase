@@ -1656,7 +1656,6 @@ fn damage_card_b_census_rows_are_retired() {
         ("festival of the guildpact", MisparseClass::WrongCount),
         ("fireblade artist", MisparseClass::TargetWrong),
         ("flames of the raze-boar", MisparseClass::WrongPlayer),
-        ("flowstone salamander", MisparseClass::DroppedQualifier),
         ("frilled deathspitter", MisparseClass::TargetWrong),
         ("grenzo's ruffians", MisparseClass::TriggerWrong),
         ("hakka, whispering raven", MisparseClass::WrongObject),

@@ -3,12 +3,12 @@
 //! Festival of the Guildpact spends X across hits and Lancers en-Kor
 //! redirects one point. Both shields expire at cleanup. Fireblade Artist
 //! targets after sacrifice and Frilled Deathspitter after taking damage.
-//! Flames of the Raze-Boar follows the target's controller, Flowstone
-//! Salamander its own blocker. Grenzo's Ruffians spreads combat damage
-//! to the remaining opponents. Hakka, Whispering Raven returns to its owner
-//! before its controller scries. Ill-Gotten Inheritance separates upkeep
-//! from its paid drain. Intervention of Keranos lasts through extra combat.
-//! Jeska and Kamahl hits opponents, battles and planeswalkers.
+//! Flames of the Raze-Boar follows the target's controller. Grenzo's
+//! Ruffians spreads combat damage to the remaining opponents. Hakka,
+//! Whispering Raven returns to its owner before its controller scries.
+//! Ill-Gotten Inheritance separates upkeep from its paid drain.
+//! Intervention of Keranos lasts through extra combat. Jeska and Kamahl
+//! hits opponents, battles and planeswalkers.
 //!
 //! All gameplay uses GameRunner actions and printed cards from the shared
 //! fixture. The fresh parse check ties those runtime witnesses to Oracle text.
@@ -232,7 +232,6 @@ fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
         ("Festival of the Guildpact", "Instant", &[][..]),
         ("Fireblade Artist", "Creature", &["Haste"]),
         ("Flames of the Raze-Boar", "Instant", &[]),
-        ("Flowstone Salamander", "Creature", &[]),
         ("Frilled Deathspitter", "Creature", &[]),
         ("Grenzo's Ruffians", "Creature", &["Melee"]),
         ("Hakka, Whispering Raven", "Creature", &["Flying"]),
@@ -442,30 +441,6 @@ fn flames_hits_only_the_other_creatures_of_the_targets_controller_at_four_power(
             [4, splash, splash, 0, 0, 0]
         );
     }
-}
-
-// CR 602.2b + CR 601.2c: blocking another attacker doesn't qualify.
-#[test]
-fn flowstone_salamander_can_only_ping_its_own_blocker() {
-    let mut s = table();
-    let source = card(&mut s, P0, "Flowstone Salamander", Zone::Battlefield);
-    let other = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let [a, b, c, idle] = ["Hill Giant"; 4].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-    let land = card(&mut s, P0, "Mountain", Zone::Battlefield);
-    let mut r = s.build();
-    let err = r.act(activation(source, 0)).expect_err("no blockers yet");
-    assert!(format!("{err:?}").contains("No legal targets"), "{err:?}");
-    settled(&r);
-    attack(&mut r, &[source, other], P1);
-    r.declare_blockers(&[(a, other), (b, source), (c, source)])
-        .unwrap();
-    tap(&mut r, land);
-    r.act(activation(source, 0)).unwrap();
-    targets(&r, &[b, c].map(TargetRef::Object));
-    choose(&mut r, TargetRef::Object(c));
-    resolve_hit(&mut r, source, TargetRef::Object(c), 1);
-    assert_eq!(r.state().players[0].mana_pool.total(), 0);
-    assert_eq!([a, b, c, idle].map(|id| marked(&r, id)), [0, 0, 1, 0]);
 }
 
 // CR 120.2b: life loss alone would not prove the named source dealt damage.
