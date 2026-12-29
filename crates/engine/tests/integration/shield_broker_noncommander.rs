@@ -79,7 +79,7 @@ fn in_library(scenario: &mut GameScenario, player: PlayerId, name: &str) -> Obje
     scenario.add_real_card(player, name, Zone::Library, db())
 }
 
-/// CR 903.3: mark a battlefield permanent as a commander, leaving it in place.
+/// CR 903.3: mark a card or permanent as a commander, leaving it where it is.
 fn designate_commander(runner: &mut GameRunner, id: ObjectId) {
     runner
         .state_mut()

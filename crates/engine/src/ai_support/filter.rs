@@ -1230,8 +1230,9 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::Unpaired
         | FilterProp::OtherThanEarlierTargets
         // CR 205.3m + CR 903.3: POISON, and deliberately NOT grouped with
-        // `IsCommander` above. `IsCommander` reads `obj.is_commander` — a field ON
-        // the candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool
+        // `IsCommander` above. `IsCommander` reads the candidate's own flag and its
+        // merged components' flags, and `object_fingerprint` never memoizes a merged
+        // candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool
         // registration, falling back to an is_commander object scan) and compares it
         // against the candidate, so its answer depends on state outside the
         // candidate's fingerprint entirely. Memoizing on the candidate alone would
