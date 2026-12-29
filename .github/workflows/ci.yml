@@ -84,6 +84,20 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Add swap for Clippy
+        # The full pass checks the engine lib tests at the same time as phase-ai. Runners
+        # have shut down there with exit 143, probably out of memory. Extra swap is
+        # best-effort so Clippy can still run if it fails.
+        continue-on-error: true
+        run: |
+          df -h /
+          sudo fallocate -l 16G /swapfile-clippy
+          sudo chmod 600 /swapfile-clippy
+          sudo mkswap /swapfile-clippy
+          sudo swapon /swapfile-clippy
+          swapon --show
+          free -h
+
       # `--locked` costs nothing here (this step already resolves the whole
       # workspace) and asserts the committed root Cargo.lock is in sync with the
       # manifests. Without it, dropping a crate leaves dead entries in the lock,
@@ -94,9 +108,24 @@ jobs:
       # they never overlap the engine lib-test target (together they exceed the
       # hosted runner's memory); the second is the full command and reuses them.
       - name: Clippy
+        id: clippy
         run: |
+          cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-clippy"
           cargo clippy --locked --workspace --exclude phase-tauri --test 'integration*' --features engine/proptest -- -D warnings
           cargo clippy --locked --workspace --exclude phase-tauri --all-targets --features engine/proptest -- -D warnings
+
+      - name: Report memory and disk use from Clippy
+        # As in the archive build: the change in the whole system's counters since just
+        # before Clippy. Nonzero pswpout means pages were swapped out while it ran.
+        if: always() && steps.clippy.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          df -h /
+          free -h
+          awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
+            if (NR == FNR) before[$1] = $2
+            else print $1, $2 - before[$1]
+          }' "$RUNNER_TEMP/vmstat-before-clippy" /proc/vmstat
 
       - name: Interaction bindings are current
         run: ./scripts/check-interaction-bindings.sh --check
