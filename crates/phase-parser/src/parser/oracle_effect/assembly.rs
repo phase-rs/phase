@@ -2516,6 +2516,47 @@ fn is_delayed_source_zone_condition(condition: &StaticCondition) -> bool {
     }
 }
 
+/// CR 608.2c: true when a later instruction names every token just created as one
+/// group ("They gain haste", "Sacrifice them"), so it reads the same whether the
+/// tokens came from one batch or from one batch per player.
+fn collective_token_rider(def: &AbilityDefinition) -> bool {
+    if def.sub_ability.is_some()
+        || def.else_ability.is_some()
+        || def.repeat_for.is_some()
+        || def.repeat_until.is_some()
+        || def.player_scope.is_some()
+        || def.modal.is_some()
+        || !def.mode_abilities.is_empty()
+        || def.condition.is_some()
+        || def.unless_pay.is_some()
+        || def.optional
+        || !super::lower::effect_targets_last_created(&def.effect)
+    {
+        return false;
+    }
+    match def.effect.as_ref() {
+        Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } => {
+            target
+                .as_ref()
+                .is_none_or(|t| *t == TargetFilter::LastCreated)
+                && !static_abilities.is_empty()
+                && static_abilities.iter().all(|s| {
+                    s.affected.as_ref().or(target.as_ref()) == Some(&TargetFilter::LastCreated)
+                })
+        }
+        Effect::CreateDelayedTrigger { effect, .. } => collective_token_rider(effect),
+        Effect::Sacrifice {
+            count: crate::types::ability::SacrificeSelection::EntireReferent,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -4262,7 +4303,21 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // here would land in `card-data.json` and break V7's acceptance diff.
             def.optional_player = None;
         }
-        if let Some(ref qty) = clause_ir.repeat_for {
+        if let Effect::Token {
+            attack_requirement: Some(requirement),
+            ..
+        } = def.effect.as_ref()
+        {
+            // CR 701.7a: one creation instruction with a batch per player.
+            if clause_ir.repeat_for.as_ref() != Some(&requirement.player_count())
+                || clause_ir.parsed.sub_ability.is_some()
+            {
+                *def.effect = Effect::unimplemented(
+                    "token_attack_iteration",
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        } else if let Some(ref qty) = clause_ir.repeat_for {
             let has_delayed_copy_cleanup =
                 matches!(def.effect.as_ref(), Effect::CopyTokenOf { .. })
                     && matches!(ir.clauses.as_slice(), [_, cleanup]
@@ -5519,6 +5574,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     })
             })
     });
+
+    // The plural grant's recipient is only known after anaphor binding.
+    if let Some(index) = defs.iter().position(|def| {
+        matches!(
+            *def.effect,
+            Effect::Token {
+                attack_requirement: Some(_),
+                ..
+            }
+        )
+    }) {
+        if !defs[index + 1..].iter().all(collective_token_rider) {
+            let def = &mut defs[index];
+            *def.effect = Effect::unimplemented(
+                "token_attack_continuation",
+                def.description.clone().unwrap_or_default(),
+            );
+        }
+    }
 
     // The arena still mirrors these slots here. A later fold can consume a
     // slot, so bind its finished operands before folding the instruction line.
