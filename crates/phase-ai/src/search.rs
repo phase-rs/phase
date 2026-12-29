@@ -5989,6 +5989,13 @@ pub(crate) fn deterministic_choice_with_deadline(
         return Some(action);
     }
 
+    // CR 608.2d: the zones of an "and/or" search are chosen before the library is
+    // looked at, so search them all (the first option) instead of scoring a
+    // choice that would depend on hidden cards.
+    if engine::game::effects::search_library::is_zone_choice(&state.waiting_for) {
+        return Some(GameAction::ChooseBranch { index: 0 });
+    }
+
     if matches!(state.waiting_for, WaitingFor::BetweenGamesSideboard { .. }) {
         return actions
             .iter()
@@ -7488,6 +7495,114 @@ mod tests {
     use crate::policies::{DecisionKind, PolicyReason, TacticalPolicy};
     use crate::session::SessionCache;
     use crate::test_support::{context_with_plans, default_deck_plan, ramp_deck_plan};
+
+    /// Casts or activates an "and/or" search up to its zone choice, with the only card sought in
+    /// the AI's library.
+    fn ai_zone_choice(card: &str) -> (GameRunner, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        if card == "Finale of Devastation" {
+            let sought = scenario
+                .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                .with_mana_cost(ManaCost::generic(2))
+                .id();
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    card,
+                    false,
+                    "Search your library and/or graveyard for a creature card with mana value X or less and put it onto the battlefield. If you search your library this way, shuffle. If X is 10 or more, creatures you control get +X/+X and gain haste until end of turn.",
+                )
+                .with_mana_cost(ManaCost::Cost {
+                    generic: 0,
+                    shards: vec![ManaCostShard::X, ManaCostShard::Green, ManaCostShard::Green],
+                })
+                .id();
+            let mut runner = scenario.build();
+            let _ = runner.cast(spell).x(2).commit();
+            runner.act(GameAction::PassPriority).unwrap();
+            runner.act(GameAction::PassPriority).unwrap();
+            (runner, sought)
+        } else {
+            let sought = scenario
+                .add_creature_to_library_top(P0, "Scion of Darkness", 6, 6)
+                .id();
+            let source = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    card,
+                    1,
+                    1,
+                    "{T}, Sacrifice three Clerics: Search your graveyard, hand, and/or library for a card named Scion of Darkness and put it onto the battlefield. If you search your library this way, shuffle.",
+                )
+                .id();
+            let clerics: Vec<_> = (0..3)
+                .map(|_| {
+                    scenario
+                        .add_creature(P0, "Cleric", 1, 1)
+                        .with_subtypes(vec!["Cleric"])
+                        .id()
+                })
+                .collect();
+            let mut runner = scenario.build();
+            runner.activate(source, 0).pay_with(&clerics).resolve();
+            (runner, sought)
+        }
+    }
+
+    /// CR 608.2d: the zones are chosen before the library is looked at, so the AI searches all of
+    /// them rather than scoring a choice that depends on hidden cards.
+    #[test]
+    fn ai_searches_every_zone_of_an_and_or_search() {
+        for (card, options) in [("Finale of Devastation", 3), ("Dark Supplicant", 7)] {
+            let (runner, sought) = ai_zone_choice(card);
+            assert!(
+                matches!(&runner.state().waiting_for,
+                    WaitingFor::ChooseOneOfBranch { branches, .. } if branches.len() == options),
+                "{card}: {:?}",
+                runner.state().waiting_for
+            );
+            for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Medium] {
+                let config = create_config(difficulty, Platform::Native);
+                for seed in 0..8 {
+                    let mut rng = SmallRng::seed_from_u64(seed);
+                    assert_eq!(
+                        choose_action(runner.state(), P0, &config, &mut rng),
+                        Some(GameAction::ChooseBranch { index: 0 }),
+                        "{card}: {difficulty:?}, seed {seed}"
+                    );
+                }
+            }
+            let mut runner = runner;
+            let config = create_config(AiDifficulty::Medium, Platform::Native);
+            let mut rng = SmallRng::seed_from_u64(1);
+            for _ in 0..10 {
+                if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                    && runner.state().stack.is_empty()
+                {
+                    break;
+                }
+                let action =
+                    choose_action(runner.state(), P0, &config, &mut rng).expect("the AI answers");
+                runner.act(action).expect("the AI's answer is legal");
+            }
+            assert!(
+                runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty(),
+                "{card}: the effect resolved completely"
+            );
+            assert_eq!(
+                runner.state().objects[&sought].zone,
+                Zone::Battlefield,
+                "{card}"
+            );
+        }
+    }
 
     #[test]
     fn noncaster_ai_answers_its_own_table_creature_type_choice() {
