@@ -31603,6 +31603,7 @@ pub enum ModeUnavailableReason {
     NoLegalTarget,
     /// CR 700.2a-b: Excluded because target legality could not be proved legal
     /// at prompt construction time without proving target absence specifically.
+    /// Also the reason for a mode restored from a save that recorded no reason.
     Unavailable,
 }
 
@@ -31654,6 +31655,30 @@ impl UnavailableMode {
         modes.sort_unstable();
         modes.dedup_by_key(|mode| mode.index);
     }
+}
+
+/// Decodes a modal prompt's `unavailable_modes`, including the bare mode
+/// indices that saves from v0.152.0 and earlier hold. Such an index stays
+/// excluded as [`ModeUnavailableReason::Unavailable`], because the save does
+/// not record why.
+fn deserialize_unavailable_modes<'de, D>(deserializer: D) -> Result<Vec<UnavailableMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedMode {
+        Current(UnavailableMode),
+        BareIndex(usize),
+    }
+
+    Ok(Vec::<SavedMode>::deserialize(deserializer)?
+        .into_iter()
+        .map(|mode| match mode {
+            SavedMode::Current(mode) => mode,
+            SavedMode::BareIndex(index) => UnavailableMode::unavailable(index),
+        })
+        .collect())
 }
 
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
@@ -33237,7 +33262,11 @@ pub enum WaitingFor {
         /// Modes that cannot be chosen and the engine-authoritative reason why
         /// (CR 700.2 / CR 700.2a: repeat constraints or unsatisfied targeting
         /// requirements). Mirrors `AbilityModeChoice`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
         unavailable_modes: Vec<UnavailableMode>,
     },
     /// Player must choose which cards to discard down to maximum hand size (cleanup step).
@@ -33527,7 +33556,11 @@ pub enum WaitingFor {
         /// Modes that cannot be chosen and the engine-authoritative reason why
         /// (CR 700.2 / CR 700.2a-b: repeat constraints or unsatisfied targeting
         /// requirements). Mirrors `ModeChoice`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
         unavailable_modes: Vec<UnavailableMode>,
     },
     /// CR 608.2d: Player must choose whether to perform an optional effect ("You may X").
@@ -97609,6 +97642,74 @@ mod client_unread_journal_tests {
             decoded,
             WaitingFor::AbilityModeChoice { unavailable_modes, .. } if unavailable_modes.is_empty()
         ));
+    }
+
+    /// Saves from v0.152.0 and earlier hold `unavailable_modes` as bare
+    /// indices. Both modal prompts must still load, raw and trusted, with the
+    /// mode still excluded.
+    #[test]
+    fn saved_bare_index_unavailable_modes_restore_as_unavailable() {
+        let player = PlayerId(0);
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_descriptions: vec!["a".to_string(), "b".to_string()],
+            ..Default::default()
+        };
+        let unavailable_modes = vec![UnavailableMode::unavailable(0)];
+        let prompts = [
+            WaitingFor::ModeChoice {
+                player,
+                modal: modal.clone(),
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(10),
+                    CardId(1),
+                    ResolvedAbility::new(
+                        crate::types::ability::Effect::unimplemented("test", "test"),
+                        Vec::new(),
+                        ObjectId(10),
+                        player,
+                    ),
+                    ManaCost::NoCost,
+                )),
+                unavailable_modes: unavailable_modes.clone(),
+            },
+            WaitingFor::AbilityModeChoice {
+                player,
+                modal,
+                source_id: ObjectId(10),
+                mode_abilities: Vec::new(),
+                is_activated: false,
+                ability_index: None,
+                ability_cost: None,
+                activation_cost_snapshot: None,
+                activation_payment_mode: CastPaymentMode::Auto,
+                unavailable_modes,
+            },
+        ];
+
+        for prompt in prompts {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = prompt.clone();
+            let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
+                .expect("serialize raw save");
+            let trusted = serde_json::to_value(PersistedGameState::capture(state))
+                .expect("serialize trusted save");
+
+            for (mut save, waiting_for) in [(raw, "/waiting_for"), (trusted, "/state/waiting_for")]
+            {
+                let saved_modes = save
+                    .pointer_mut(&format!("{waiting_for}/data/unavailable_modes"))
+                    .expect("the save holds the prompt's unavailable modes");
+                *saved_modes = serde_json::json!([0]);
+
+                let restored = serde_json::from_value::<PersistedGameState>(save)
+                    .expect("a bare-index save decodes")
+                    .into_game_state_unchecked();
+                assert_eq!(restored.waiting_for, prompt);
+            }
+        }
     }
 }
 
