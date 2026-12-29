@@ -71,7 +71,8 @@ struct CombatStaticGates {
     has_cant_attack_or_block: bool,
     has_must_attack: bool,
     has_goad: bool,
-    /// CR 508.1c: any functioning `StaticMode::AttackOnlyNeighbor` present.
+    /// CR 508.1c: any `StaticMode::AttackOnlyNeighbor` in force, on a
+    /// functioning object or held by a player.
     has_attack_only_neighbor: bool,
     /// CR 604.1 + CR 702.3b: the carriers of every functioning
     /// `CanAttackWithDefender` static, resolved by ONE whole-battlefield sweep
@@ -109,12 +110,13 @@ impl CombatStaticGates {
     /// Reads the presence flags from the O(1) `StaticModePresence` index
     /// (Unit 1) instead of sweeping `game_functioning_statics`.
     ///
-    /// `has_attack_only_neighbor` (CR 508.1c) is read from the SAME index; the
-    /// enforcement loop still sweeps `game_functioning_statics`, and the index is
-    /// precise post-flush (a spurious `true` merely runs that loop, which finds no
-    /// `AttackOnlyNeighbor` static and is inert), so the flag and the enforcement
-    /// stay consistent while the per-combat sweep is eliminated. CR 113.6:
-    /// command-zone statics function and are included in the refresh sweep.
+    /// `has_attack_only_neighbor` (CR 508.1c) also counts the grants players
+    /// hold (`static_kind_in_force`), which the index does not cover. The
+    /// enforcement loop reads both. The index is precise post-flush (a spurious
+    /// `true` merely runs that loop, which finds no `AttackOnlyNeighbor` static
+    /// and is inert), so the flag and the enforcement stay consistent while the
+    /// per-combat sweep is eliminated. CR 113.6: command-zone statics function
+    /// and are included in the refresh sweep.
     /// Does NOT increment the static-full-scan perf counter: no scan occurs here.
     fn compute(state: &GameState) -> Self {
         CombatStaticGates {
@@ -122,7 +124,7 @@ impl CombatStaticGates {
             has_cant_attack_or_block: static_kind_present(state, StaticModeKind::CantAttackOrBlock),
             has_must_attack: static_kind_present(state, StaticModeKind::MustAttack),
             has_goad: static_kind_present(state, StaticModeKind::Goaded),
-            has_attack_only_neighbor: static_kind_present(
+            has_attack_only_neighbor: super::static_abilities::static_kind_in_force(
                 state,
                 StaticModeKind::AttackOnlyNeighbor,
             ),
@@ -9527,11 +9529,18 @@ fn attack_passes_neighbor_restriction(
     let Some(attacker_controller) = state.objects.get(&attacker_id).map(|o| o.controller) else {
         return true;
     };
-    for (source, def) in super::functioning_abilities::game_functioning_statics(state) {
-        if !matches!(def.mode, StaticMode::AttackOnlyNeighbor) {
-            continue;
-        }
-        let Some(dir) = source.chosen_direction() else {
+    let is_neighbor_mode = |mode: &StaticMode| matches!(mode, StaticMode::AttackOnlyNeighbor);
+    // CR 607.2d: a printed or object-bound restriction reads its object's
+    // choice; CR 611.2a: a player-held one reads the direction latched on it.
+    let object_statics = super::functioning_abilities::game_functioning_statics(state)
+        .filter(|(_, def)| is_neighbor_mode(&def.mode))
+        .map(|(source, _)| (source.id, source.chosen_direction()));
+    let player_held = super::static_abilities::player_held_grants(state, None)
+        .filter(|grant| is_neighbor_mode(&grant.definition.mode))
+        .map(|grant| (grant.effect.source_id, grant.effect.chosen_direction));
+    // Each restriction applies on its own: an attack must satisfy all of them.
+    for (source_id, direction) in object_statics.chain(player_held) {
+        let Some(dir) = direction else {
             continue;
         };
         let Some(nearest) = crate::game::players::nearest_opponent(state, attacker_controller, dir)
@@ -9540,7 +9549,7 @@ fn attack_passes_neighbor_restriction(
         };
         if !crate::game::restrictions::attack_target_matches_defended_scope(
             state,
-            source.id,
+            source_id,
             Some(&target),
             &crate::types::triggers::AttackTargetFilter::PlayerOrPlaneswalker,
             nearest,
@@ -25718,30 +25727,21 @@ mod tests {
         );
     }
 
-    /// CR 508.1c + CR 611.2a/c + CR 607.2d: RUNTIME test for Teyo, Geometric
-    /// Tactician's [−2] duration-bound grant — the seam a parser-shape test
-    /// cannot reach. Teyo's [−2] resolves an `Effect::GenericEffect` that grants
-    /// `StaticMode::AttackOnlyNeighbor` to itself until its controller's next
-    /// turn. This test drives the full runtime chain, NOT the AST shape:
+    /// CR 508.1c + CR 611.2a + CR 607.2d: the object-bound Teyo grant, the shape
+    /// a game saved before the restriction became player-held still carries: a
+    /// `SpecificObject{Teyo}` transient effect granting `AttackOnlyNeighbor`,
+    /// with no latched direction. A fresh [−2] makes a player-held grant instead
+    /// (see `temporary_player_effects.rs`). This pins that the old shape still
+    /// works:
     ///
-    /// 1. Install the grant through the SAME production storage the effect
-    ///    resolver uses: `effect::register_transient_effect`'s `SelfRef` branch
-    ///    calls `add_transient_continuous_effect` with a `SpecificObject{self}`
-    ///    filter, a `GrantStaticAbility(AttackOnlyNeighbor)` modification, and the
-    ///    `UntilNextTurnOf{Controller}` duration. We call that same function with
-    ///    the same arguments, then run the real `evaluate_layers` so the granted
-    ///    static is materialized onto Teyo's `static_definitions` and surfaced by
-    ///    `battlefield_active_statics` (CR 611.2c object-set fixing).
+    /// 1. Install it with `add_transient_continuous_effect`, then run the real
+    ///    `evaluate_layers` so the granted static is materialized onto Teyo's
+    ///    `static_definitions`.
     /// 2. Bind Teyo's direction through the production `bind_named_choice`
-    ///    authority (source = Teyo) — the SAME {Left,Right} hijack the printed
-    ///    card uses — so `Teyo.chosen_direction()` is set, NOT hand-pushed.
-    /// 3. Assert the combat gate READS the layer-granted static: with Left chosen,
-    ///    the non-neighbor attack via real `declare_attackers` is rejected and the
-    ///    neighbor attack is legal (proves the granted static reaches the gate).
-    /// 4. Assert EXPIRY: prune P0's `UntilNextTurnOf{Controller}` grant via the
-    ///    production `prune_until_next_turn_effects` (the exact call the untap step
-    ///    makes at the controller's next turn), re-evaluate layers, and confirm the
-    ///    same non-neighbor attack is now legal — the restriction is gone.
+    ///    authority, so `Teyo.chosen_direction()` is set, NOT hand-pushed.
+    /// 3. Real `declare_attackers` rejects the non-neighbor and accepts the
+    ///    neighbor.
+    /// 4. Prune through `prune_until_next_turn_effects`; the attack is legal.
     ///
     /// REVERT-FAILING: without the grant+layer wiring, the granted static never
     /// lands on Teyo and step 3's `is_err` flips to `is_ok`; without the duration
@@ -25759,12 +25759,7 @@ mod tests {
         // materialized by the layer system from the transient continuous effect.
         let teyo = create_planeswalker(&mut state, PlayerId(0), "Teyo, Geometric Tactician");
 
-        // Step 1: install the grant exactly as `effect::register_transient_effect`
-        // (SelfRef branch) does when Teyo's parsed [−2] `GenericEffect` resolves:
-        // a `SpecificObject{self}`-affected transient continuous effect carrying a
-        // `GrantStaticAbility(AttackOnlyNeighbor)` modification, bounded by the
-        // `UntilNextTurnOf{Controller}` duration `try_parse_temporary_attack_only_neighbor`
-        // attaches. This is the identical grant the [−2] `GenericEffect` produces.
+        // Step 1: the object-bound grant an old save carries.
         state.add_transient_continuous_effect(
             teyo,
             PlayerId(0),

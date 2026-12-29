@@ -237,6 +237,7 @@ mod special_action_x_runtime;
 mod specialize_runtime;
 mod speed_maxspeed_recursion;
 mod spell_being_cast_cost_fodder;
+mod spell_cast_trigger_qualifiers;
 mod spell_controller_is_derived;
 mod spell_copula_gate;
 mod spell_cost_and_cant_be_countered;

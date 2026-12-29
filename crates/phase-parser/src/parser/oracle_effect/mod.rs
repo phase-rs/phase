@@ -4151,7 +4151,7 @@ fn lower_whenever_event<'a>(
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     // An intervening "if" in a delayed body is read by the chain parser below,
     // so it does not take part in this pin.
-    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.condition_object_antecedent = source_pin
         .is_none()
@@ -8094,19 +8094,16 @@ pub(super) fn player_held_static_grant(
     }
 }
 
-/// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until
-/// your next turn, each player may attack only the nearest opponent in the last
-/// chosen direction and planeswalkers controlled by that opponent." A
-/// duration-bound directional attack restriction — grant the same
-/// `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier print,
-/// but only until the controller's next turn (CR 611.2a: a continuous effect
-/// from a resolving ability lasts as long as stated by that ability, here the
-/// specified "until your next turn" duration — NOT a cleanup-step "until end of
-/// turn" effect, so CR 514.2 does not govern its expiry; CR 611.2c fixes the
-/// affected object set at the time the effect begins). The prefix strip
-/// discriminates the temporary grant from a printed static; the shared static
-/// authority (`parse_static_line`) does the actual line recognition so both
-/// wordings ("the chosen" / "the last chosen") flow through one parser.
+/// CR 508.1c + CR 611.2a + CR 611.2c + CR 113.7a: Teyo, Geometric Tactician's
+/// [−2]: "Until your next turn, each player may attack only the nearest opponent
+/// in the last chosen direction and planeswalkers controlled by that opponent."
+/// The `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier
+/// print, held by the controller until their next turn. It changes the rules of
+/// combat, not any object's characteristics, so CR 611.2c fixes no object set
+/// and it outlives its source. The prefix strip discriminates the temporary
+/// grant from a printed static; the shared static authority (`parse_static_line`)
+/// does the line recognition, so both wordings ("the chosen" / "the last
+/// chosen") flow through one parser.
 fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     let (_, rest_orig) = nom_on_lower(tp.original, tp.lower, |input| {
         value((), tag::<_, _, OracleError<'_>>("until your next turn, ")).parse(input)
@@ -8117,35 +8114,12 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
         return None;
     }
 
-    let duration = Duration::UntilNextTurnOf {
-        player: PlayerScope::Controller,
-    };
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                }])],
-            duration: Some(duration.clone()),
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: Some(duration),
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }),
+    ))
 }
 
 /// CR 611.2a + CR 611.2c + CR 701.26a + CR 508.1f: "Until your next turn, those
@@ -8154,10 +8128,9 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
 /// "can't become tapped" continuous effect over the parent ability's chosen
 /// objects (the goaded creatures — `ParentTarget`), lifted only by attacker
 /// declaration (CR 508.1f: tapping a creature as it's declared an attacker isn't
-/// a cost). Modeled exactly like `try_parse_temporary_attack_only_neighbor` (a
-/// `GenericEffect` that grants a `StaticMode` static until the controller's next
-/// turn), except the subject is `ParentTarget` (the inherited goad targets) and
-/// the granted static is `StaticMode::CantTap`.
+/// a cost). Modeled as a `GenericEffect` that grants the `StaticMode::CantTap`
+/// static to `ParentTarget` (the inherited goad targets) until the controller's
+/// next turn.
 ///
 /// The subject phrase and the declared-as-attackers exemption are hand-rolled
 /// here rather than delegated to `parse_static_line`: "those creatures" →
@@ -18775,8 +18748,9 @@ fn fold_retained_type_into_animation(
         .iter_mut()
         .filter(|definition| static_changes_types(definition))
     {
-        // Appended, never prepended: a `SetCardTypes` before it would drop the
-        // retained type again.
+        // CR 205.1b: the sentence keeps every prior card type, not only the one
+        // it names. Prior creature types are still dropped (#12924).
+        animation::restore_added_card_types(&mut definition.modifications);
         for modification in &retained.modifications {
             if !definition.modifications.contains(modification) {
                 definition.modifications.push(modification.clone());
@@ -50308,14 +50282,16 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
         )
     };
 
-    // CR 608.2c + CR 701.24a: An ordinary all-player wheel lowers each private
-    // origin as a consecutive terminal-shuffle-suppressed move. Validate the
-    // complete marked chain before changing any target so an unrelated library
-    // move or concrete/anaphoric player target cannot be partially rebound.
+    // CR 608.2c + CR 701.24a + CR 701.24d: An ordinary all-player wheel lowers
+    // each named origin (hand, graveyard, or both) as a consecutive
+    // terminal-shuffle-suppressed move, and every player's library is shuffled
+    // even if that player had no cards there. Validate the complete marked chain
+    // before changing any target so an unrelated library move or
+    // concrete/anaphoric player target cannot be partially rebound.
     if !matches!(
         def.effect.as_ref(),
         Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
+            origin: Some(_),
             destination: Zone::Library,
             target,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50362,12 +50338,20 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
                     *target = TargetFilter::ScopedPlayer;
                 }
                 if let Some(draw) = current.sub_ability.as_deref_mut() {
+                    // CR 608.2c + CR 109.5: "then draws" carries the "each player"
+                    // scope. "then you draw" is a step without it, so it stays the
+                    // controller's. A separate sentence resolves once after the loop,
+                    // so either target gives the controller the draw.
+                    let rebinds_draw = draw.player_scope == Some(PlayerFilter::All)
+                        || draw.sub_link == SubAbilityLink::SequentialSibling;
                     if let Effect::Draw {
                         count: QuantityExpr::Fixed { .. },
                         target,
                     } = draw.effect.as_mut()
                     {
-                        if matches!(target, TargetFilter::Controller | TargetFilter::Any) {
+                        if rebinds_draw
+                            && matches!(target, TargetFilter::Controller | TargetFilter::Any)
+                        {
                             *target = TargetFilter::ScopedPlayer;
                         }
                     }

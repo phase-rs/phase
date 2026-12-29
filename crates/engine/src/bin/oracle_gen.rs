@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use engine::database::card_data_provenance::CardDataProvenance;
 use engine::database::legality::{legalities_to_export_map, normalize_legalities};
 use engine::database::mtgjson::{
+    export_layout, hidden_face_key, is_homonym_atomic_group, is_multi_face_group,
     load_atomic_cards_from_bytes, load_card_types, AtomicCard, AtomicCardsFile, Ruling, SetCard,
     SetFile,
 };
@@ -538,34 +539,6 @@ fn write_sidecar(dir: &Path, code: &str, map: &BTreeMap<String, LocalizedFace>) 
         .unwrap_or_else(|e| panic!("Failed to promote {}: {e}", final_path.display()));
 }
 
-/// MTGJSON sometimes groups unrelated single-faced cards that share a printed
-/// name under one atomic key (homonyms). Example: MKM's *Pick Your Poison*
-/// and a Mystery Booster playtest card with the same name. These are not true
-/// multi-face cards — each face has `layout: normal` and, when MTGJSON provides
-/// IDs, no duplicate oracle id. Missing oracle IDs stay on this conservative
-/// all-single path rather than being reconstructed as a bogus multi-face card.
-fn is_homonym_atomic_group(faces: &[AtomicCard]) -> bool {
-    if faces.len() < 2 {
-        return false;
-    }
-    if !faces
-        .iter()
-        .all(|face| map_layout(&face.layout) == LayoutKind::Single)
-    {
-        return false;
-    }
-    let mut oracle_ids = HashSet::new();
-    for face in faces {
-        let Some(oracle_id) = face.identifiers.scryfall_oracle_id.as_ref() else {
-            continue;
-        };
-        if !oracle_ids.insert(oracle_id) {
-            return false;
-        }
-    }
-    true
-}
-
 fn legality_export_score(legalities: &BTreeMap<String, String>) -> u32 {
     legalities
         .values()
@@ -600,7 +573,7 @@ fn homonym_face_priority(existing: &CardExportEntry, new: &CardExportEntry) -> b
 fn hidden_multiface_key(key: &str, entry: &CardExportEntry) -> Option<String> {
     let oracle_id = entry.face.scryfall_oracle_id.as_ref()?;
     entry.layout.as_ref()?;
-    Some(format!("{key} [{oracle_id}]"))
+    Some(hidden_face_key(key, oracle_id))
 }
 
 fn insert_hidden_multiface(
@@ -921,7 +894,7 @@ fn build_card_work<'a>(
                 FacePriority::Homonym,
             ));
         }
-    } else if faces.len() >= 2 {
+    } else if is_multi_face_group(faces) {
         let mut legalities_by_face = BTreeMap::new();
         let layout = build_export_layout(faces, oracle_id, layout_kind);
         for (face, source) in layout_faces(&layout).iter().zip(faces.iter()) {
@@ -947,10 +920,6 @@ fn build_card_work<'a>(
             let legalities = legalities_by_face.remove(&key).unwrap_or_default();
             let mut face = face_ref.clone();
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
-            let layout_str = match layout_kind {
-                LayoutKind::Single => None,
-                _ => Some(faces[0].layout.clone()),
-            };
             // Front face (index 0) owns the rulings; back faces get an empty vec.
             // MTGJSON duplicates rulings across faces; this dedups at export time.
             let rulings = if face_idx == 0 {
@@ -973,7 +942,7 @@ fn build_card_work<'a>(
                 CardExportEntry {
                     face,
                     legalities,
-                    layout: layout_str,
+                    layout: export_layout(faces).map(str::to_string),
                     face_index: Some(face_idx),
                     printings: faces[0].printings.clone(),
                     rulings,
@@ -3002,6 +2971,48 @@ mod tests {
             !is_homonym_atomic_group(faces),
             "true multi-face cards must not be treated as homonyms"
         );
+    }
+
+    /// CR 702.127a: aftermath is found on split cards, so the export keeps both halves.
+    #[test]
+    fn export_layout_keeps_both_aftermath_halves() {
+        let faces = |layout: &str| {
+            [
+                (
+                    "Commit",
+                    "Instant",
+                    "Put target spell or nonland permanent into its owner's library second from the top.",
+                ),
+                (
+                    "Memory",
+                    "Sorcery",
+                    "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.",
+                ),
+            ]
+            .map(|(face_name, card_type, text)| AtomicCard {
+                face_name: Some(face_name.to_string()),
+                text: Some(text.to_string()),
+                types: vec![card_type.to_string()],
+                layout: layout.to_string(),
+                ..atomic_single("Commit // Memory", Some("commit-oracle"))
+            })
+        };
+        let exported = |layout: &str| {
+            let faces = faces(layout);
+            let layout = build_export_layout(&faces, None, map_layout(&faces[0].layout));
+            layout_faces(&layout)
+                .into_iter()
+                .map(|face| {
+                    // allow-raw-authority: an exported face, before there is a game object
+                    let aftermath = face.keywords.contains(&Keyword::Aftermath);
+                    (face.name.clone(), aftermath)
+                })
+                .collect::<Vec<_>>()
+        };
+        let halves = [("Commit".to_string(), false), ("Memory".to_string(), true)];
+        assert_eq!(exported("aftermath"), halves);
+        assert_eq!(exported("split"), halves);
+        assert_eq!(exported("normal"), halves[..1]);
     }
 
     #[test]

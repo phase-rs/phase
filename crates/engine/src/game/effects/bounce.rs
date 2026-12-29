@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::stack;
 use crate::game::zone_pipeline::{
     self, BatchMoveResult, MoveActors, PausedMoveOwner, SimultaneousMoveResult,
     StagedChangeZoneOutcome, ZoneMoveRequest, ZoneMoveResult,
@@ -10,10 +11,9 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    change_zone_settled_facts, BatchCompletion, CastingVariant, ChangeZoneArrangementPlan,
-    ChangeZoneBatchTail, ChangeZoneCountPolicy, GameState, OwnExileLinkSettlement,
-    ParkedBatchOwner, PausedZonePublication, PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
-    ZoneChangeAnnouncement,
+    change_zone_settled_facts, BatchCompletion, ChangeZoneArrangementPlan, ChangeZoneBatchTail,
+    ChangeZoneCountPolicy, GameState, OwnExileLinkSettlement, ParkedBatchOwner,
+    PausedZonePublication, PendingPlayerScopeChoice, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -94,42 +94,10 @@ fn untargeted_battlefield_pool(
         .collect()
 }
 
-/// Finds a spell's casting variant while it is on the stack or resolving.
-///
-/// Resolving spells leave `GameState::stack` before their chained instructions
-/// run, so the resolution carrier is also an authoritative source.
-fn stack_spell_casting_variant(
-    state: &GameState,
-    obj_id: crate::types::identifiers::ObjectId,
-) -> Option<CastingVariant> {
-    state
-        .stack
-        .iter()
-        .find_map(|entry| match &entry.kind {
-            StackEntryKind::Spell {
-                casting_variant, ..
-            } if entry.id == obj_id => Some(*casting_variant),
-            _ => None,
-        })
-        .or_else(|| {
-            // CR 608.2m + CR 608.2n: resolving spells are popped from the live
-            // stack before their effect chain runs, but their casting variant stays
-            // authoritative in the resolution carrier until the chain completes.
-            state
-                .resolving_stack_entry
-                .as_ref()
-                .and_then(|entry| match &entry.kind {
-                    StackEntryKind::Spell {
-                        casting_variant, ..
-                    } if entry.id == obj_id => Some(*casting_variant),
-                    _ => None,
-                })
-        })
-}
-
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
 /// on the battlefield or in a graveyard moves there; a spell on the stack moves to
-/// a hand, or to exile when its casting variant says so. Anything else is skipped.
+/// a hand, or to exile when it is exiled as it leaves the stack
+/// (`stack::destination_from_stack`). Anything else is skipped.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
@@ -147,13 +115,8 @@ fn return_requests(
             let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
-                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
-                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
-                        Zone::Exile
-                    } else {
-                        destination
-                    }
-                })
+                stack::stack_spell_casting_variant(state, obj_id)
+                    .map(|_| stack::destination_from_stack(state, obj_id, destination))
             } else {
                 None
             };
@@ -1342,7 +1305,7 @@ mod tests {
     use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::CoreType;
-    use crate::types::game_state::{CastingVariant, StackEntry};
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
 

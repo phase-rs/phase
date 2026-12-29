@@ -2772,13 +2772,8 @@ pub(super) fn match_spell_cast(
                 // spuriously.
                 return false;
             };
-            // CR 601.2a + CR 707.13 + CR 400.11: a copy created outside the game
-            // is cast from no zone — the stamped `origin` is only its staging zone.
-            let origin = state
-                .objects
-                .get(object_id)
-                .is_none_or(|object| !object.created_outside_game)
-                .then_some(origin);
+            let origin =
+                super::casting::cast_origin_for_caster(state, *object_id, *controller, origin);
             if !constraint.matches_cast_origin(origin) {
                 return false;
             }
