@@ -169,14 +169,14 @@ fn cast_for_nothing(ctx: &PolicyContext<'_>, sweep: &mut PolicySweep<'_>) -> Opt
 /// What the announced X is paid with. An X that costs mana as well as life
 /// (Bond of Agony) is `Life`: only the life can lose the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XPayment {
+pub(crate) enum XPayment {
     Mana,
     Life,
 }
 
 /// CR 601.2b + CR 602.2b: read the costs the pending announcement still has to
 /// pay, from the cast or activation itself.
-fn x_payment(pending: &PendingCast) -> XPayment {
+pub(crate) fn x_payment(pending: &PendingCast) -> XPayment {
     let additional = pending
         .additional_cost_flow
         .iter()

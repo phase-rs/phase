@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Znacznik",
       "ringBearer": "Ring",
       "keep": "Zach."
     }
@@ -475,8 +476,8 @@
     "attackAll": "Atakuj wszystkich",
     "splitAttacks": "Rozdziel ataki",
     "confirmSplitAttacks": "Potwierdź rozdzielenie ataków",
-    "attackWith_one": "Atakuj <name>{{label}}</name> {{count}} stworem",
-    "attackWith_other": "Atakuj <name>{{label}}</name> {{count}} stworami",
+    "attackWith_one": "Atakuj <name/> {{count}} stworem",
+    "attackWith_other": "Atakuj <name/> {{count}} stworami",
     "allTo": "Wszyscy → <name>{{label}}</name>",
     "creatureFallback": "Stwór #{{id}}",
     "planeswalkerFallback": "Wędrowiec #{{id}}",
@@ -2368,6 +2369,7 @@
         "twoLife_other": "Zapłać {{count}} punktu życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Przekręć dowolną liczbę nieprzekręconych istot",
     "offspring": {
       "question": "Zapłacić koszt potomstwa {{cost}}?",
       "pay": "Zapłać za potomstwo",
@@ -3254,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Połóż znaczniki",
       "ringBearer": "Choose",
       "keep": "Zachowaj"
     },
@@ -3264,6 +3267,8 @@
       "protectedObject": "Zapłać, aby ochronić {{object}}",
       "blightCounters_one": "Połóż znacznik -1/-1 na stworze, którego kontrolujesz",
       "blightCounters_other": "Połóż {{count}} znaczników -1/-1 na stworze, którego kontrolujesz",
+      "putCounters_one": "Połóż znacznik {{counter}} na permanencie, którego kontrolujesz",
+      "putCounters_other": "Połóż znaczniki {{counter}} ({{count}}) na permanencie, którego kontrolujesz",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3324,8 +3329,8 @@
     "chooseAttackers": "Wybierz atakujących",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

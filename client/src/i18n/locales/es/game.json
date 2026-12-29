@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Contador",
       "ringBearer": "Ring",
       "keep": "Mant."
     }
@@ -475,8 +476,8 @@
     "attackAll": "Atacar a todos",
     "splitAttacks": "Dividir ataques",
     "confirmSplitAttacks": "Confirmar ataques divididos",
-    "attackWith_one": "Atacar a <name>{{label}}</name> con {{count}} criatura",
-    "attackWith_other": "Atacar a <name>{{label}}</name> con {{count}} criaturas",
+    "attackWith_one": "Atacar a <name/> con {{count}} criatura",
+    "attackWith_other": "Atacar a <name/> con {{count}} criaturas",
     "allTo": "Todas → <name>{{label}}</name>",
     "creatureFallback": "Criatura n.º {{id}}",
     "planeswalkerFallback": "Planeswalker n.º {{id}}",
@@ -2368,6 +2369,7 @@
         "twoLife_other": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Gira cualquier número de criaturas enderezadas",
     "offspring": {
       "question": "¿Pagar el coste de cría de {{cost}}?",
       "pay": "Pagar cría",
@@ -3254,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Poner contadores",
       "ringBearer": "Choose",
       "keep": "Conservar"
     },
@@ -3264,6 +3267,8 @@
       "protectedObject": "Paga para proteger a {{object}}",
       "blightCounters_one": "Pon un contador -1/-1 en una criatura que controles",
       "blightCounters_other": "Pon {{count}} contadores -1/-1 en una criatura que controles",
+      "putCounters_one": "Pon un contador {{counter}} en un permanente que controles",
+      "putCounters_other": "Pon {{count}} contadores {{counter}} en un permanente que controles",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3324,8 +3329,8 @@
     "chooseAttackers": "Elige atacantes",
     "yourPriority": "Tu prioridad",
     "yourPriorityReason": "Tu prioridad — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

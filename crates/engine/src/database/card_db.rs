@@ -1692,7 +1692,8 @@ fn map_layout_str(s: &str) -> Option<LayoutKind> {
         "transform" => Some(LayoutKind::Transform),
         "adventure" => Some(LayoutKind::Adventure),
         "meld" => Some(LayoutKind::Meld),
-        "split" => Some(LayoutKind::Split),
+        // CR 702.127a: aftermath is found on split cards.
+        "split" | "aftermath" => Some(LayoutKind::Split),
         "flip" => Some(LayoutKind::Flip),
         "omen" => Some(LayoutKind::Omen),
         // CR 702.xxx: Prepare (Strixhaven) — Adventure-family frame. Assign

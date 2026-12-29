@@ -550,7 +550,8 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
 /// names. Only the listed arms answer true, so an unlisted choice reads as none.
 pub(crate) fn effect_names_choice(e: &Effect) -> bool {
     use crate::types::ability::{
-        BounceSelection, CardSelectionMode, CopyRetargetPermission, QuantityRef, SacrificeSelection,
+        BounceSelection, CardSelectionMode, CopyRetargetPermission, CopyTargetReferent,
+        QuantityRef, SacrificeSelection,
     };
     use crate::types::zones::Zone;
     match e {
@@ -578,9 +579,10 @@ pub(crate) fn effect_names_choice(e: &Effect) -> bool {
             ..
         }
         | Effect::ChooseOneOf { .. }
-        // CR 707.10c: the controller may choose new targets for the copy.
+        // CR 707.10c + CR 707.10e: New targets or one of several created tokens.
         | Effect::CopySpell {
-            retarget: CopyRetargetPermission::MayChooseNewTargets,
+            retarget: CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::Specified { referent: CopyTargetReferent::LastCreated },
             ..
         } => true,
         _ => false,
@@ -879,6 +881,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         cost_paid_objects: _, // concrete cost-paid membership records (issue #4948)
         effect_context_object: _, // concrete captured-object snapshot
         amassed_army_object: _, // concrete captured-object snapshot
+        sacrificed_object: _, // concrete captured-object snapshot
         ability_index: _, // usize provenance
         may_trigger_origin: _, // provenance tag
         target_selection_mode, // CR 115.1: the controller chooses, or the game at random

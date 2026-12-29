@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Marcador",
       "ringBearer": "Ring",
       "keep": "Manter"
     }
@@ -475,8 +476,8 @@
     "attackAll": "Atacar Todos",
     "splitAttacks": "Dividir Ataques",
     "confirmSplitAttacks": "Confirmar Divisão de Ataques",
-    "attackWith_one": "Atacar <name>{{label}}</name> com {{count}} criatura",
-    "attackWith_other": "Atacar <name>{{label}}</name> com {{count}} criaturas",
+    "attackWith_one": "Atacar <name/> com {{count}} criatura",
+    "attackWith_other": "Atacar <name/> com {{count}} criaturas",
     "allTo": "Todos → <name>{{label}}</name>",
     "creatureFallback": "Criatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2368,6 +2369,7 @@
         "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Vire qualquer número de criaturas desviradas",
     "offspring": {
       "question": "Pagar o custo de prole de {{cost}}?",
       "pay": "Pagar prole",
@@ -3254,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Colocar marcadores",
       "ringBearer": "Choose",
       "keep": "Manter"
     },
@@ -3264,6 +3267,8 @@
       "protectedObject": "Pague para proteger {{object}}",
       "blightCounters_one": "Coloque um marcador -1/-1 em uma criatura que você controla",
       "blightCounters_other": "Coloque {{count}} marcadores -1/-1 em uma criatura que você controla",
+      "putCounters_one": "Coloque um marcador {{counter}} em uma permanente que você controla",
+      "putCounters_other": "Coloque {{count}} marcadores {{counter}} em uma permanente que você controla",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3324,8 +3329,8 @@
     "chooseAttackers": "Escolha atacantes",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

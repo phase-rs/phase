@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Marke",
       "ringBearer": "Ring",
       "keep": "Behalt."
     }
@@ -475,8 +476,8 @@
     "attackAll": "Alle angreifen",
     "splitAttacks": "Angriffe aufteilen",
     "confirmSplitAttacks": "Aufgeteilte Angriffe bestätigen",
-    "attackWith_one": "<name>{{label}}</name> mit {{count}} Kreatur angreifen",
-    "attackWith_other": "<name>{{label}}</name> mit {{count}} Kreaturen angreifen",
+    "attackWith_one": "<name/> mit {{count}} Kreatur angreifen",
+    "attackWith_other": "<name/> mit {{count}} Kreaturen angreifen",
     "allTo": "Alle → <name>{{label}}</name>",
     "creatureFallback": "Kreatur #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2368,6 +2369,7 @@
         "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken"
       }
     },
+    "tapAnyNumberOfCreatures": "Tappe beliebig viele ungetappte Kreaturen",
     "offspring": {
       "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
       "pay": "Nachwuchs bezahlen",
@@ -3254,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Marken legen",
       "ringBearer": "Choose",
       "keep": "Behalten"
     },
@@ -3264,6 +3267,8 @@
       "protectedObject": "Bezahle, um {{object}} zu schützen",
       "blightCounters_one": "Lege eine -1/-1-Marke auf eine Kreatur, die du kontrollierst",
       "blightCounters_other": "Lege {{count}} -1/-1-Marken auf eine Kreatur, die du kontrollierst",
+      "putCounters_one": "Lege eine {{counter}}-Marke auf eine bleibende Karte, die du kontrollierst",
+      "putCounters_other": "Lege {{count}} {{counter}}-Marken auf eine bleibende Karte, die du kontrollierst",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3324,8 +3329,8 @@
     "chooseAttackers": "Angreifer wählen",
     "yourPriority": "Du hast Priorität",
     "yourPriorityReason": "Du hast Priorität — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

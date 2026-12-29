@@ -6161,6 +6161,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -11946,6 +11947,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -13760,7 +13762,7 @@ pub(crate) fn order_by_timestamp(
 /// carries a `FilterProp::IsChosenColor` reference somewhere in its filter,
 /// requiring the granting source's chosen color to be resolved at
 /// apply-time. See `resolve_static_mode_chosen_color`.
-fn static_mode_uses_chosen_color(mode: &crate::types::statics::StaticMode) -> bool {
+pub(crate) fn static_mode_uses_chosen_color(mode: &crate::types::statics::StaticMode) -> bool {
     use crate::types::statics::StaticMode;
     match mode {
         StaticMode::CantBeBlockedBy { filter } => target_filter_uses_chosen_color(filter),
@@ -14033,9 +14035,11 @@ fn target_filter_uses_chosen_color(filter: &TargetFilter) -> bool {
 /// `FilterProp::IsChosenColor` inside the static mode's filter to a concrete
 /// `FilterProp::HasColor { color }`, using the granting source's chosen
 /// color. When no chosen color is available, the IsChosenColor prop is
-/// stripped — leaving an unresolvable predicate on the recipient would make
-/// the restriction match every creature.
-fn resolve_static_mode_chosen_color(
+/// stripped, which leaves a restriction that matches EVERY creature. That is
+/// reached only when no color was ever chosen: a mode created by a resolution
+/// arrives with its color already latched
+/// (`effect::snapshot_transient_modifications`).
+pub(crate) fn resolve_static_mode_chosen_color(
     mode: &crate::types::statics::StaticMode,
     chosen_color: Option<crate::types::mana::ManaColor>,
 ) -> crate::types::statics::StaticMode {
@@ -15207,12 +15211,15 @@ fn apply_continuous_effect_filtered(
     //     is baked live, every evaluation, right here);
     // (b) a resolution-generated `AddKeyword { HexproofFrom(ChosenColor) }` grant whose
     //     source announced no colour at all (the `None` fallback arm of
-    //     `snapshot_transient_modifications`, CR 609.3 + follow-up F1) — the
+    //     `snapshot_transient_modifications`, CR 609.3) — the
     //     modification is left unresolved and still needs this live read;
     // (c) `ContinuousModification::AddChosenColor` (CR 105.3) — Mondo Gecko,
     //     Foraging Wickermaw;
     // (d) `ContinuousModification::AddStaticMode` carrying an `IsChosenColor`
-    //     filter prop — Skrelv, Defector Mite; Sungold Sentinel.
+    //     filter prop, granted by a printed static ability (CR 611.3a) or by a
+    //     resolution for which no colour was chosen. A grant whose resolution
+    //     announced a colour (Skrelv, Defector Mite; Sungold Sentinel) arrives
+    //     latched.
     // Cross-reference the sibling `chosen_keyword` pre-read immediately below.
     let chosen_color = if matches!(
         effect.modification,
@@ -16964,6 +16971,13 @@ fn compute_copiable_values_where(
 
 #[cfg(test)]
 mod tests {
+
+    /// CR 205.3g + CR 205.3j: Communicator is an artifact type and Sifa is a planeswalker type.
+    #[test]
+    fn new_artifact_and_planeswalker_types_own_their_subtype_sets() {
+        assert_eq!(subtype_set_of("Communicator"), SubtypeSet::Artifact);
+        assert_eq!(subtype_set_of("Sifa"), SubtypeSet::Planeswalker);
+    }
 
     /// CR 500.8 + CR 506.1 + CR 506.2 + CR 611.3a (structural review round 4):
     /// the static "As long as it's the first combat phase of your turn" gate
@@ -29275,6 +29289,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -29314,6 +29329,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -29365,6 +29381,7 @@ mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: String::new(),
                     public_source_name: Default::default(),
                     bound_actor: None,

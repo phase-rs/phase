@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Segnalino",
       "ringBearer": "Ring",
       "keep": "Tieni"
     }
@@ -475,8 +476,8 @@
     "attackAll": "Attacca tutti",
     "splitAttacks": "Dividi attacchi",
     "confirmSplitAttacks": "Conferma attacchi divisi",
-    "attackWith_one": "Attacca <name>{{label}}</name> con {{count}} creatura",
-    "attackWith_other": "Attacca <name>{{label}}</name> con {{count}} creature",
+    "attackWith_one": "Attacca <name/> con {{count}} creatura",
+    "attackWith_other": "Attacca <name/> con {{count}} creature",
     "allTo": "Tutti → <name>{{label}}</name>",
     "creatureFallback": "Creatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2368,6 +2369,7 @@
         "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Tappa un qualsiasi numero di creature STAPpate",
     "offspring": {
       "question": "Pagare il costo di prole di {{cost}}?",
       "pay": "Paga prole",
@@ -3254,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Metti segnalini",
       "ringBearer": "Choose",
       "keep": "Mantieni"
     },
@@ -3264,6 +3267,8 @@
       "protectedObject": "Paga per proteggere {{object}}",
       "blightCounters_one": "Metti un segnalino -1/-1 su una creatura che controlli",
       "blightCounters_other": "Metti {{count}} segnalini -1/-1 su una creatura che controlli",
+      "putCounters_one": "Metti un segnalino {{counter}} su un permanente che controlli",
+      "putCounters_other": "Metti {{count}} segnalini {{counter}} su un permanente che controlli",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3324,8 +3329,8 @@
     "chooseAttackers": "Scegli attaccanti",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

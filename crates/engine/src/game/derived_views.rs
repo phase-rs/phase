@@ -3027,8 +3027,8 @@ pub struct DerivedViews {
     /// decided by the projection the caller supplies (CR 400.2).
     ///
     /// It inherits the gaps of `effective_mana_value`: the door costs of a
-    /// battlefield Room, melded permanents, spells cast with disturb while on the
-    /// stack, and aftermath cards, whose second face is not loaded.
+    /// battlefield Room, melded permanents, and spells cast with disturb while on
+    /// the stack.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mana_values: BTreeMap<ObjectId, u32>,
 
