@@ -121,6 +121,45 @@ describe("CastingVariantModal", () => {
     expect(screen.queryByRole("heading", { name: "Choose Cast" })).not.toBeInTheDocument();
   });
 
+  it("labels the beam me up option", () => {
+    const frontier = gameObjectFactory
+      .sorcery()
+      .inGraveyard()
+      .withId(77)
+      .named("Final Frontier")
+      .withCost(["Green"])
+      .build();
+    const waitingFor: WaitingFor = {
+      type: "CastingVariantChoice",
+      data: {
+        player: 0,
+        object_id: frontier.id,
+        card_id: frontier.card_id,
+        options: [
+          {
+            variant: { type: "BeamMeUp" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+          },
+        ],
+      },
+    };
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(0, 1)
+        .withObjects(frontier)
+        .waitingFor(waitingFor)
+        .build(),
+      legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],
+    });
+
+    render(<CastingVariantModal />);
+
+    expect(
+      screen.getByRole("button", { name: /Cast with Beam me up Final Frontier/ }),
+    ).toBeInTheDocument();
+  });
+
   // CR 601.2f-h: a menu option that pays an alternative cost with a non-mana
   // part (Tenacious Underdog's Blitz: "{2}{B}{B}, Pay 2 life") shows that part,
   // exactly as the engine provides it; an option without one shows none.

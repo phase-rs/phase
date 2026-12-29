@@ -199,6 +199,9 @@ pub enum CastingVariant {
     /// CR 702.180a: Cast from graveyard for harmonize cost. On resolution, exiled
     /// instead of going anywhere else (unlike Escape which returns to graveyard).
     Harmonize,
+    /// CR 702.196a: Cast from the graveyard for the beam me up cost. Exiled
+    /// instead of going anywhere else any time it would leave the stack.
+    BeamMeUp,
     /// CR 702.187b: Cast from graveyard for mayhem cost (allowed only while the
     /// card was discarded this turn). Unlike Flashback/Harmonize, the spell is
     /// NOT exiled — it resolves normally (like Escape), so it can be discarded
@@ -494,6 +497,7 @@ impl CastingVariant {
             CastingVariant::Escape => Some(KeywordKind::Escape),
             CastingVariant::Retrace => Some(KeywordKind::Retrace),
             CastingVariant::Harmonize => Some(KeywordKind::Harmonize),
+            CastingVariant::BeamMeUp => Some(KeywordKind::BeamMeUp),
             CastingVariant::Mayhem => Some(KeywordKind::Mayhem),
             CastingVariant::Flashback => Some(KeywordKind::Flashback),
             CastingVariant::Aftermath => Some(KeywordKind::Aftermath),
@@ -552,6 +556,7 @@ impl CastingVariant {
             CastingVariant::Warp
             | CastingVariant::Escape
             | CastingVariant::Harmonize
+            | CastingVariant::BeamMeUp
             | CastingVariant::Mayhem
             | CastingVariant::Flashback
             | CastingVariant::HandPermission { .. }
@@ -669,6 +674,7 @@ impl CastingVariant {
             | CastingVariant::Escape
             | CastingVariant::Flashback
             | CastingVariant::Harmonize
+            | CastingVariant::BeamMeUp
             | CastingVariant::Mayhem
             | CastingVariant::Disturb
             | CastingVariant::GraveyardPermission { .. }
@@ -683,6 +689,7 @@ impl CastingVariant {
             CastingVariant::Flashback
                 | CastingVariant::Aftermath
                 | CastingVariant::Harmonize
+                | CastingVariant::BeamMeUp
                 // CR 702.133a: "exile this card instead of putting it anywhere
                 // else any time it would leave the stack."
                 | CastingVariant::JumpStart

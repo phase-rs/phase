@@ -8793,6 +8793,7 @@ pub(crate) fn keyword_cost_reads_growing_class(kw: &Keyword) -> bool {
         | Keyword::Teamwork(_)
         | Keyword::Waterbend
         | Keyword::Harmonize(_)
+        | Keyword::BeamMeUp(_)
         | Keyword::Delve
         | Keyword::Craft { .. }
         | Keyword::Emerge(_)
@@ -9268,6 +9269,7 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         | Keyword::Madness(_)
         | Keyword::Dash(_)
         | Keyword::Harmonize(_)
+        | Keyword::BeamMeUp(_)
         | Keyword::Foretell(_)
         | Keyword::Mutate(_)
         | Keyword::Disturb(_)

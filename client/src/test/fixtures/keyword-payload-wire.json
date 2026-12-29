@@ -446,6 +446,15 @@
       }
     },
     {
+      "BeamMeUp": {
+        "generic": 2,
+        "shards": [
+          "Red"
+        ],
+        "type": "Cost"
+      }
+    },
+    {
       "Evoke": {
         "data": {
           "amount": {

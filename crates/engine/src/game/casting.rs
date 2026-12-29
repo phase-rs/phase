@@ -2034,6 +2034,11 @@ fn graveyard_spell_objects_available_to_cast(
         if graveyard_aftermath_half_offered(state, obj, player)
             || (has_effective_graveyard_cast_keyword(state, player, obj_id, obj)
                 && (has_harmonize_keyword(state, obj_id)
+                    || super::keywords::object_has_effective_keyword_kind(
+                        state,
+                        obj_id,
+                        KeywordKind::BeamMeUp,
+                    )
                     || has_flashback_keyword(state, obj_id)
                     || has_aftermath_keyword(state, obj_id)
                     || has_disturb_keyword(state, obj_id)
@@ -2883,8 +2888,8 @@ pub(crate) fn complete_foretell_cost_move(
 
 // CR 702.34 (Flashback) / CR 702.81 (Retrace) / CR 702.127 (Aftermath) /
 // CR 702.133 (Jump-start) / CR 702.138 (Escape) / CR 702.146 (Disturb) /
-// CR 702.180 (Harmonize): graveyard-cast alternative permissions. Sneak
-// (CR 702.190a) is a HAND-cast alt-cost and is deliberately NOT listed here —
+// CR 702.180 (Harmonize) / CR 702.196 (Beam me up): graveyard-cast alternative
+// permissions. Sneak (CR 702.190a) is a HAND-cast alt-cost and is deliberately NOT listed here —
 // including it would misclassify graveyard objects with a granted Sneak as
 // castable from the graveyard, which the rules do not permit.
 fn has_effective_graveyard_cast_keyword(
@@ -2905,6 +2910,7 @@ fn has_effective_graveyard_cast_keyword(
         || has_flashback_keyword(state, object_id)
         || has_aftermath_keyword(state, object_id)
         || super::keywords::effective_disturb_cost(state, object_id).is_some()
+        || super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::BeamMeUp)
         // CR 702.187b: Mayhem makes the graveyard a castable zone only while the
         // card was discarded this turn, and only for the player who discarded it.
         || mayhem_castable_from_graveyard(state, player, object_id)
@@ -8469,8 +8475,8 @@ impl From<GraveyardAuthorityError> for EngineError {
 ///   `Ambiguous`, and the cast goes through the announcement menu.
 ///
 /// Never called for a graveyard route that is its own authority (Escape,
-/// Flashback, Retrace, Harmonize, Mayhem, Aftermath, Jump-start, Disturb, a
-/// timed alternative cost).
+/// Flashback, Retrace, Harmonize, Beam me up, Mayhem, Aftermath, Jump-start,
+/// Disturb, a timed alternative cost).
 fn resolve_graveyard_authority(
     state: &GameState,
     player: PlayerId,
@@ -10006,8 +10012,8 @@ pub fn graveyard_slot_demand(
 
 /// CR 601.2a + CR 601.2f: can some announced way to cast `object_id` be paid
 /// now with automatic mana payment? When several graveyard permissions or
-/// several flashback/escape/warp instances (CR 113.2c) could authorize the cast
-/// there is no single exact cost (`effective_spell_cost` is `None` until one is
+/// several flashback/escape/warp/beam me up instances (CR 113.2c) could authorize
+/// the cast there is no single exact cost (`effective_spell_cost` is `None` until one is
 /// announced), so the cast is payable when any option of its announcement menu
 /// is. From the hand the printed cost is one of those options (CR 118.9b).
 /// `false` for a card with no such announcement, or with no option.
@@ -10574,6 +10580,7 @@ fn apply_casting_variant_characteristics(
         | CastingVariant::Escape
         | CastingVariant::Retrace
         | CastingVariant::Harmonize
+        | CastingVariant::BeamMeUp
         | CastingVariant::Mayhem
         | CastingVariant::Flashback
         | CastingVariant::Aftermath
@@ -11568,6 +11575,13 @@ fn casting_candidates(
         if has_harmonize_keyword(state, object_id) {
             candidates.push(CastingVariant::Harmonize);
         }
+        if super::keywords::object_has_effective_keyword_kind(
+            state,
+            object_id,
+            KeywordKind::BeamMeUp,
+        ) {
+            candidates.push(CastingVariant::BeamMeUp);
+        }
         // CR 702.187b: Mayhem is available only while the card was discarded this
         // turn. The cost may be printed or granted to graveyard cards by a static
         // (Green Goblin), so query the effective off-zone keyword cost.
@@ -12202,8 +12216,8 @@ fn prepare_spell_cast_announced_inner(
     let graveyard_keywords_open = graveyard_keyword_routes_open(state, obj, player);
     // CR 118.9a + CR 608.2g: a cast bound to a resolution offer's grant pays that
     // grant's cost. A graveyard keyword whose own alternative cost would be a
-    // second one (Flashback, Escape, Harmonize, Mayhem, Disturb) is not its
-    // route, so no instance of it is elected. Routes with no alternative cost of
+    // second one (Flashback, Escape, Harmonize, Beam me up, Mayhem, Disturb)
+    // is not its route, so no instance of it is elected. Routes with no alternative cost of
     // their own (Retrace, Jump-start, Aftermath) and exile routes (Suspend) keep
     // their meaning.
     let keyword_alternative_costs_open =
@@ -12565,6 +12579,15 @@ fn prepare_spell_cast_announced_inner(
         None
     };
 
+    // CR 601.2b + CR 702.196a: beam me up is a graveyard alternative-cost
+    // route; its cost is read from the elected instance below.
+    let beam_me_up_open = keyword_alternative_costs_open
+        && super::keywords::object_has_effective_keyword_kind(
+            state,
+            object_id,
+            KeywordKind::BeamMeUp,
+        );
+
     // CR 702.34a: Flashback — use flashback cost when casting from graveyard.
     let flashback_cost = if keyword_alternative_costs_open {
         super::keywords::effective_flashback_cost(state, object_id)
@@ -12618,8 +12641,8 @@ fn prepare_spell_cast_announced_inner(
     let (flashback_mana_cost, flashback_non_mana_cost) =
         split_flashback_cost_components(flashback_cost.as_ref());
 
-    // Precedence: Escape > Retrace > Harmonize > Mayhem > Flashback > Aftermath >
-    // Disturb > Jump-start > GraveyardPermission > Warp > Normal.
+    // Precedence: Escape > Retrace > Harmonize > Beam me up > Mayhem > Flashback >
+    // Aftermath > Disturb > Jump-start > GraveyardPermission > Warp > Normal.
     // No standard card has multiple graveyard-cast keywords; if one did, the card's own
     // keyword overrides an external source's grant (GraveyardPermission).
     //
@@ -12695,6 +12718,8 @@ fn prepare_spell_cast_announced_inner(
             CastingVariant::Retrace
         } else if harmonize_cost.is_some() {
             CastingVariant::Harmonize
+        } else if beam_me_up_open {
+            CastingVariant::BeamMeUp
         } else if has_mayhem {
             CastingVariant::Mayhem
         } else if flashback_cost.is_some() {
@@ -13295,6 +13320,15 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
+    // CR 601.2f + CR 118.9: the beam me up cost of the instance this cast
+    // elected is paid rather than the mana cost.
+    let effective_beam_me_up_cost_for_path =
+        match (casting_variant, alternative_cost_keyword.as_ref()) {
+            (CastingVariant::BeamMeUp, Some(Keyword::BeamMeUp(cost))) => Some(
+                super::keywords::resolve_keyword_mana_cost(state, object_id, cost),
+            ),
+            _ => None,
+        };
     let effective_mayhem_cost_for_path = if casting_variant == CastingVariant::Mayhem {
         mayhem_cost
     } else {
@@ -13337,6 +13371,7 @@ fn prepare_spell_cast_announced_inner(
             .or(prototype_cost)
             .or(effective_escape_cost_for_path)
             .or(effective_harmonize_cost_for_path)
+            .or(effective_beam_me_up_cost_for_path)
             .or(effective_mayhem_cost_for_path)
             .or(effective_flashback_mana_cost_for_path)
             .or(effective_disturb_cost_for_path)
@@ -28593,8 +28628,8 @@ fn can_cast_prepared_now(
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
     // alternative cost must be payable in full. Payment applies the same check
     // before mana abilities, so legal actions must not offer a cast it rejects.
-    // For Flashback and Escape the cost is the announced instance's (CR 113.2c +
-    // CR 601.2b).
+    // For Flashback, Escape and Beam me up the cost is the announced instance's
+    // (CR 113.2c + CR 601.2b).
     match casting_costs::alternative_cost_residual(
         state,
         player,

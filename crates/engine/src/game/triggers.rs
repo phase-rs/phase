@@ -65409,6 +65409,7 @@ pub mod tests {
             | Keyword::Freerunning(_)
             | Keyword::Specialize(_)
             | Keyword::Offering(_)
+            | Keyword::BeamMeUp(_)
             | Keyword::Unknown(_) => false,
         }
     }

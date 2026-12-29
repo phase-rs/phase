@@ -15649,6 +15649,7 @@ fn keyword_reads_filter_population(
         | Keyword::Miracle(..)
         | Keyword::Dash(..)
         | Keyword::Harmonize(..)
+        | Keyword::BeamMeUp(..)
         | Keyword::Foretell(..)
         | Keyword::Mutate(..)
         | Keyword::Disturb(..)

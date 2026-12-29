@@ -84,6 +84,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
         | Keyword::Miracle(cost)
         | Keyword::Dash(cost)
         | Keyword::Harmonize(cost)
+        | Keyword::BeamMeUp(cost)
         | Keyword::Foretell(cost)
         | Keyword::Mutate(cost)
         | Keyword::Disturb(cost)

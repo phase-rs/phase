@@ -49,6 +49,7 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
   "Skulk":         "Can't be blocked by creatures with greater power.",
   "Madness":       "If you discard this card, you may cast it for its madness cost instead.",
   "Escape":        "Cast from your graveyard for its escape cost by also exiling other cards from your graveyard.",
+  "Beam me up":    "Cast from your graveyard for its beam me up cost by also returning a creature you control to its owner's hand, then exile it.",
   "Mayhem":        "Cast from your graveyard for its mayhem cost if you discarded it this turn.",
   "Evoke":         "Cast for its evoke cost and sacrifice it when it enters the battlefield.",
   "Embalm":        "Exile from your graveyard: create a white Zombie token copy of this card.",
@@ -234,6 +235,7 @@ const NAME_OVERRIDES: Record<string, string> = {
   ReadAhead: "Read Ahead",
   WebSlinging: "Web-Slinging",
   LevelUp: "Level Up",
+  BeamMeUp: "Beam me up",
 };
 
 /**
@@ -356,7 +358,7 @@ export function formatKeywordManaCost(cost: ManaCost): string {
 const MANA_COST_KEYWORDS = new Set([
   "Unearth", "Reconfigure", "Kicker", "Equip", "Ninjutsu", "CommanderNinjutsu",
   "Prowl", "Megamorph", "Mayhem", "Madness", "Miracle", "Dash",
-  "Harmonize", "Foretell", "Mutate", "Disturb", "Overload",
+  "Harmonize", "BeamMeUp", "Foretell", "Mutate", "Disturb", "Overload",
   "Spectacle", "Surge", "Encore", "Outlast", "Scavenge", "Fortify",
   "Plot", "Offspring", "LevelUp", "Warp", "Sneak", "WebSlinging", "Squad",
   "Transmute", "Transfigure", "Recover", "Cleave",

@@ -484,9 +484,10 @@ fn effective_keyword_for_object(
 /// keeps its single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
-        CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
-            variant.cast_keyword()
-        }
+        CastingVariant::Flashback
+        | CastingVariant::Escape
+        | CastingVariant::Warp
+        | CastingVariant::BeamMeUp => variant.cast_keyword(),
         CastingVariant::Normal
         | CastingVariant::Adventure
         | CastingVariant::Omen
@@ -575,6 +576,7 @@ pub fn has_alternative_cost_instance_choice(state: &GameState, object_id: Object
         CastingVariant::Flashback,
         CastingVariant::Escape,
         CastingVariant::Warp,
+        CastingVariant::BeamMeUp,
     ]
     .into_iter()
     .filter_map(instance_elected_kind)

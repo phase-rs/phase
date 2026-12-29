@@ -696,6 +696,7 @@ pub enum KeywordKind {
     Dash,
     Craft,
     Harmonize,
+    BeamMeUp,
     Warp,
     Devour,
     Offspring,
@@ -1551,6 +1552,10 @@ pub enum Keyword {
     /// CR 702.180: Harmonize {cost} — cast from graveyard for harmonize cost,
     /// tap up to one creature to reduce cost by its power, exile on resolution.
     Harmonize(ManaCost),
+    /// CR 702.196a: Beam me up {cost} — cast from the graveyard for {cost} and by
+    /// returning a creature you control to its owner's hand; exiled whenever it
+    /// would leave the stack.
+    BeamMeUp(ManaCost),
     /// CR 702.74a + CR 118.9: see `EvokeCost` for the mana / non-mana split.
     /// Pure-mana evoke (Lorwyn cycle) is `EvokeCost::Mana`; MH2 Incarnations
     /// (Solitude et al.) carry `EvokeCost::NonMana(AbilityCost::Exile { .. })`.
@@ -2142,6 +2147,7 @@ impl Keyword {
             | Keyword::Emerge(_)
             | Keyword::Escape(_)
             | Keyword::Harmonize(_)
+            | Keyword::BeamMeUp(_)
             | Keyword::Evoke(_)
             | Keyword::Foretell(_)
             | Keyword::Mutate(_)
@@ -2360,6 +2366,7 @@ impl Keyword {
             Keyword::Dash(_) => KeywordKind::Dash,
             Keyword::Craft { .. } => KeywordKind::Craft,
             Keyword::Harmonize(_) => KeywordKind::Harmonize,
+            Keyword::BeamMeUp(_) => KeywordKind::BeamMeUp,
             Keyword::Warp(_) => KeywordKind::Warp,
             Keyword::Devour { .. } => KeywordKind::Devour,
             Keyword::Offspring(_) => KeywordKind::Offspring,
@@ -2662,6 +2669,7 @@ impl Keyword {
             | Keyword::Gift(_)
             | Keyword::Graft(_)
             | Keyword::Harmonize(_)
+            | Keyword::BeamMeUp(_)
             | Keyword::Haste
             | Keyword::Horsemanship
             | Keyword::Increment
@@ -2800,6 +2808,7 @@ impl Keyword {
                 | Keyword::Squad(_)
                 | Keyword::Conspire
                 | Keyword::Harmonize(_)
+                | Keyword::BeamMeUp(_)
                 | Keyword::Casualty(_)
                 | Keyword::Aftermath
                 | Keyword::Disturb(_)
@@ -3425,6 +3434,7 @@ fn parse_parameterized(name: &str, p: &str) -> Option<Keyword> {
         // CR 702.119a: Bare Emerge defaults to sacrificing a creature.
         "emerge" => Keyword::Emerge(EmergeCost::creature(parse_keyword_mana_cost(p)?)),
         "harmonize" => Keyword::Harmonize(parse_keyword_mana_cost(p)?),
+        "beam me up" | "beammeup" => Keyword::BeamMeUp(parse_keyword_mana_cost(p)?),
         "escape" => {
             // CR 702.138a: The legacy text form supplies the mana component.
             // Oracle parsing supplies the exile cost. `effective_escape_data`
@@ -4401,6 +4411,7 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
             .map(Keyword::Emerge)
             .map_err(|error| format!("EmergeFromQuality: {error}")),
         "Harmonize" => Ok(Keyword::Harmonize(mana(data)?)),
+        "BeamMeUp" => Ok(Keyword::BeamMeUp(mana(data)?)),
         // CR 702.138a: MTGJSON provides bare "Escape" with no structured cost data.
         // Accept both legacy ManaCost format and new EscapeCost tagged format
         // (Mana / NonMana compound) — mirrors Flashback/Evoke/Bestow.
@@ -4870,6 +4881,7 @@ pub mod test_helpers {
             )),
             Keyword::Escape(EscapeCost::NonMana(pay_life_cost())),
             Keyword::Harmonize(mc("{2}{R}")),
+            Keyword::BeamMeUp(mc("{2}{R}")),
             Keyword::Evoke(EvokeCost::NonMana(pay_life_cost())),
             Keyword::Foretell(mc("{2}{R}")),
             Keyword::Mutate(mc("{2}{R}")),
@@ -5140,6 +5152,7 @@ mod tests {
                 Keyword::Emerge(EmergeCost::creature(cost))
             }),
             ("harmonize:", Keyword::Harmonize),
+            ("beam me up:", Keyword::BeamMeUp),
             ("escape:", |cost| Keyword::Escape(EscapeCost::Mana(cost))),
             ("evoke:", |cost| Keyword::Evoke(EvokeCost::Mana(cost))),
             ("foretell:", Keyword::Foretell),
@@ -7386,6 +7399,7 @@ mod tests {
             Keyword::Emerge(..) => Some("Emerge"),
             Keyword::Escape(..) => Some("Escape"),
             Keyword::Harmonize(..) => Some("Harmonize"),
+            Keyword::BeamMeUp(..) => Some("BeamMeUp"),
             Keyword::Evoke(..) => Some("Evoke"),
             Keyword::Foretell(..) => Some("Foretell"),
             Keyword::Mutate(..) => Some("Mutate"),

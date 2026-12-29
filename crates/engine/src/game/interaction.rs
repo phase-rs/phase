@@ -6681,6 +6681,7 @@ fn project_casting_variant(
         CastingVariant::Escape => "Escape",
         CastingVariant::Retrace => "Retrace",
         CastingVariant::Harmonize => "Harmonize",
+        CastingVariant::BeamMeUp => "BeamMeUp",
         CastingVariant::Mayhem => "Mayhem",
         CastingVariant::Flashback => "Flashback",
         CastingVariant::Aftermath => "Aftermath",

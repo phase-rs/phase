@@ -1,0 +1,727 @@
+//! Printed beam me up (CR 702.196a): a card is cast from its
+//! owner's graveyard for its beam me up cost by also returning a creature its
+//! caster controls to its owner's hand, and the spell is exiled however it
+//! leaves the stack.
+
+use crate::support::shared_card_db;
+use engine::ai_support::legal_actions;
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::parser::parse_oracle_text;
+use engine::types::ability::{AbilityDefinition, Effect, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, CastingVariant, PayCostKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("the committed card fixture loads")
+}
+
+fn main_phase() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn add(
+    scenario: &mut GameScenario,
+    player: engine::types::player::PlayerId,
+    name: &str,
+    zone: Zone,
+) -> ObjectId {
+    scenario.add_real_card(player, name, zone, db())
+}
+
+fn add_n(
+    scenario: &mut GameScenario,
+    player: engine::types::player::PlayerId,
+    name: &str,
+    count: usize,
+) -> Vec<ObjectId> {
+    (0..count)
+        .map(|_| add(scenario, player, name, Zone::Battlefield))
+        .collect()
+}
+
+fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
+}
+
+/// How the caster answers each prompt of a beam me up cast.
+#[derive(Default)]
+struct Answers {
+    /// `DecideOptionalCost` index for a casualty offer (0 pays, 1 declines).
+    casualty: Option<usize>,
+    /// The creature sacrificed when casualty is paid.
+    sacrifice: Option<ObjectId>,
+    target: Option<TargetRef>,
+    returned: Option<ObjectId>,
+}
+
+struct CastTrace {
+    prompts: Vec<&'static str>,
+    return_choices: Vec<ObjectId>,
+    variant_options: Vec<(CastingVariant, ManaCost, bool)>,
+}
+
+fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is announced");
+}
+
+/// Answers every cast prompt until the spell is on the stack, choosing the
+/// beam me up route at a casting-variant menu.
+fn beam_cast(runner: &mut GameRunner, spell: ObjectId, answers: &Answers) -> CastTrace {
+    announce(runner, spell);
+    let mut trace = CastTrace {
+        prompts: Vec::new(),
+        return_choices: Vec::new(),
+        variant_options: Vec::new(),
+    };
+    let mut target = answers.target.clone();
+    loop {
+        let waiting_for = runner.state().waiting_for.clone();
+        trace.prompts.push(waiting_for.variant_name());
+        let action = match &waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                trace.variant_options = options
+                    .iter()
+                    .map(|o| (o.variant, o.mana_cost.clone(), o.additional_cost.is_some()))
+                    .collect();
+                let index = options
+                    .iter()
+                    .position(|o| o.variant == CastingVariant::BeamMeUp)
+                    .expect("the menu offers beam me up");
+                GameAction::ChooseCastingVariant { index }
+            }
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost {
+                index: answers.casualty.expect("a casualty answer"),
+            },
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: target.take(),
+            },
+            WaitingFor::DistributeAmong { total, targets, .. } => GameAction::DistributeAmong {
+                distribution: vec![(targets[0].clone(), *total)],
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::ReturnToHand,
+                choices,
+                ..
+            } => {
+                trace.return_choices = choices.clone();
+                GameAction::SelectCards {
+                    cards: vec![answers.returned.expect("a creature to return")],
+                }
+            }
+            WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                cards: vec![answers.sacrifice.expect("a casualty sacrifice")],
+            },
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected cast prompt {other:?}"),
+        };
+        runner.act(action).expect("the cast prompt is answered");
+    }
+    trace
+}
+
+/// Resolves the stack, taking the first card at a library search.
+fn resolve_all(runner: &mut GameRunner) {
+    for _ in 0..10 {
+        runner.advance_until_stack_empty();
+        let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+            return;
+        };
+        let cards = vec![cards[0]];
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("the search is answered");
+    }
+}
+
+fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
+    legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+fn contains_unimplemented(definition: &AbilityDefinition) -> bool {
+    matches!(definition.effect.as_ref(), Effect::Unimplemented { .. })
+        || definition
+            .sub_ability
+            .as_deref()
+            .is_some_and(contains_unimplemented)
+}
+
+fn cost(generic: u32, shards: &[ManaCostShard]) -> ManaCost {
+    ManaCost::Cost {
+        shards: shards.to_vec(),
+        generic,
+    }
+}
+
+/// Each printed card's Oracle text parses to its beam me up cost with no
+/// MTGJSON keyword names, and the loaded face carries the same keyword.
+#[test]
+fn printed_beam_me_up_lines_parse_to_their_cost() {
+    use ManaCostShard::{Black, Blue, Green, Red, White};
+    let cards = [
+        ("Adversary by Algorithm", cost(3, &[Green])),
+        ("Boarding Action", cost(2, &[Red])),
+        ("Energize", cost(3, &[Blue])),
+        ("Federation Resupply", cost(3, &[White])),
+        ("Final Frontier", cost(1, &[Green])),
+        ("Open Communications", cost(2, &[Blue])),
+        ("Pattern Buffer Preservation", cost(1, &[Black])),
+        ("Pure Energy", cost(2, &[White])),
+        ("There's Coffee in that Nebula", cost(2, &[White])),
+        ("Transporter Malfunction", cost(3, &[Red, Red, Red])),
+    ];
+    for (name, printed) in cards {
+        let face = db().get_face_by_name(name).expect("fixture face");
+        let oracle = face.oracle_text.as_deref().expect("oracle text");
+        let types: Vec<String> = face
+            .card_type
+            .core_types
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        let subtypes = face.card_type.subtypes.clone();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        let expected = Keyword::BeamMeUp(printed);
+        assert_eq!(parsed.extracted_keywords, vec![expected.clone()], "{name}");
+        assert!(
+            !parsed.abilities.iter().any(contains_unimplemented),
+            "{name}: {parsed:#?}"
+        );
+        assert!(
+            face.keywords.contains(&expected),
+            "{name}: {:?}",
+            face.keywords
+        );
+    }
+}
+
+/// Final Frontier with one Forest and Llanowar Elves: the Elves' mana pays
+/// {1}{G} before it returns (CR 601.2g + CR 601.2h).
+#[test]
+fn final_frontier_spends_the_returned_elves_mana() {
+    let mut scenario = main_phase();
+    add(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let fetched = add(&mut scenario, P0, "Forest", Zone::Library);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    let trace = beam_cast(
+        &mut runner,
+        frontier,
+        &Answers {
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(trace.return_choices, vec![elves]);
+    assert_eq!(trace.prompts, vec!["PayCost", "Priority"]);
+    assert_eq!(zone(&runner, frontier), Zone::Stack);
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    resolve_all(&mut runner);
+    assert_eq!(zone(&runner, fetched), Zone::Battlefield);
+    assert!(runner.state().objects[&fetched].tapped);
+    assert_eq!(zone(&runner, frontier), Zone::Exile);
+}
+
+struct EnergizeBoard {
+    runner: GameRunner,
+    energize: ObjectId,
+    elves: ObjectId,
+    giant: ObjectId,
+    opponent_bears: ObjectId,
+}
+
+fn energize_board(islands: usize, own: &[&str]) -> (EnergizeBoard, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", islands);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let own = own
+        .iter()
+        .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+        .collect();
+    let giant = add(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+    let opponent_bears = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let energize = add(&mut scenario, P0, "Energize", Zone::Graveyard);
+    (
+        EnergizeBoard {
+            runner: scenario.build(),
+            energize,
+            elves,
+            giant,
+            opponent_bears,
+        },
+        own,
+    )
+}
+
+/// With Silverquill's casualty declined, Energize's target is chosen before
+/// the return (CR 601.2c before CR 601.2h), and the Elves' mana still pays.
+#[test]
+fn energize_chooses_its_target_before_the_return_with_casualty_declined() {
+    let (mut board, _) = energize_board(3, &["Silverquill, the Disputant"]);
+
+    let trace = beam_cast(
+        &mut board.runner,
+        board.energize,
+        &Answers {
+            casualty: Some(1),
+            target: Some(TargetRef::Object(board.giant)),
+            returned: Some(board.elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(
+        trace.prompts,
+        vec![
+            "OptionalCostChoice",
+            "TargetSelection",
+            "PayCost",
+            "Priority"
+        ]
+    );
+    resolve_all(&mut board.runner);
+    assert_eq!(zone(&board.runner, board.giant), Zone::Hand);
+    assert!(board.runner.state().players[1].hand.contains(&board.giant));
+    assert_eq!(zone(&board.runner, board.energize), Zone::Exile);
+}
+
+/// Anhelo offers casualty 2 (Grizzly Bears has power 2); declined, the
+/// targetless Final Frontier still spends the returned Elves' mana.
+#[test]
+fn final_frontier_with_anhelo_casualty_declined() {
+    let mut scenario = main_phase();
+    add(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    add(&mut scenario, P0, "Anhelo, the Painter", Zone::Battlefield);
+    add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    add(&mut scenario, P0, "Forest", Zone::Library);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    let trace = beam_cast(
+        &mut runner,
+        frontier,
+        &Answers {
+            casualty: Some(1),
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(
+        trace.prompts,
+        vec!["OptionalCostChoice", "PayCost", "Priority"]
+    );
+    assert_eq!(zone(&runner, frontier), Zone::Stack);
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+}
+
+/// Casualty paid with Grizzly Bears (CR 702.153a): the copy resolves and the
+/// beamed original is exiled.
+#[test]
+fn energize_with_casualty_paid_exiles_the_original() {
+    let (mut board, own) = energize_board(5, &["Silverquill, the Disputant", "Grizzly Bears"]);
+    let own_bears = own[1];
+
+    beam_cast(
+        &mut board.runner,
+        board.energize,
+        &Answers {
+            casualty: Some(0),
+            sacrifice: Some(own_bears),
+            target: Some(TargetRef::Object(board.giant)),
+            returned: Some(board.elves),
+        },
+    );
+    for _ in 0..10 {
+        board.runner.advance_until_stack_empty();
+        if !matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::CopyRetarget { .. }
+        ) {
+            break;
+        }
+        board
+            .runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(board.opponent_bears)),
+            })
+            .expect("the copy is retargeted");
+    }
+
+    assert!(board.runner.state().stack.is_empty());
+    assert_eq!(zone(&board.runner, board.opponent_bears), Zone::Hand);
+    assert_eq!(zone(&board.runner, board.giant), Zone::Hand);
+    assert_eq!(zone(&board.runner, board.energize), Zone::Exile);
+    assert_eq!(zone(&board.runner, own_bears), Zone::Graveyard);
+    assert_eq!(zone(&board.runner, board.elves), Zone::Hand);
+}
+
+/// Transporter Malfunction targets the Elves it then returns: the target is
+/// legal when chosen, illegal on resolution (CR 400.7 + CR 608.2b), and the
+/// fizzled spell is exiled.
+#[test]
+fn transporter_malfunction_fizzles_into_exile() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Mountain", 5);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let malfunction = add(
+        &mut scenario,
+        P0,
+        "Transporter Malfunction",
+        Zone::Graveyard,
+    );
+    let mut runner = scenario.build();
+
+    let trace = beam_cast(
+        &mut runner,
+        malfunction,
+        &Answers {
+            target: Some(TargetRef::Object(elves)),
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(
+        trace.prompts,
+        vec!["TargetSelection", "PayCost", "Priority"]
+    );
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    resolve_all(&mut runner);
+    assert_eq!(runner.state().players[1].life, 20);
+    assert_eq!(zone(&runner, malfunction), Zone::Exile);
+}
+
+/// Pure Energy divides its counters (CR 601.2d) before costs are paid, and
+/// the Elves' mana still pays {2}{W} before they return.
+#[test]
+fn pure_energy_divides_before_the_return() {
+    let board = |plains: usize| {
+        let mut scenario = main_phase();
+        add_n(&mut scenario, P0, "Plains", plains);
+        let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+        let bears = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+        let energy = add(&mut scenario, P0, "Pure Energy", Zone::Graveyard);
+        (scenario.build(), elves, bears, energy)
+    };
+
+    let (runner, _, _, energy) = board(1);
+    assert!(!offered(&runner, energy), "one mana short");
+
+    let (mut runner, elves, bears, energy) = board(2);
+    assert!(offered(&runner, energy));
+    let trace = beam_cast(
+        &mut runner,
+        energy,
+        &Answers {
+            target: Some(TargetRef::Object(bears)),
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(
+        trace.prompts,
+        vec![
+            "TargetSelection",
+            "TargetSelection",
+            "DistributeAmong",
+            "PayCost",
+            "Priority"
+        ]
+    );
+    assert_eq!(trace.return_choices, vec![elves]);
+    assert_eq!(zone(&runner, energy), Zone::Stack);
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    resolve_all(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bears].power(engine::game::object_reads::Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(zone(&runner, energy), Zone::Exile);
+}
+
+/// Beams Energize at the opponent's Hill Giant, passes, and lets the
+/// opponent cast `response` targeting it.
+fn energize_answered_by(response: &str, islands: usize) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", 3);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let giant = add(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+    add_n(&mut scenario, P1, "Island", islands);
+    let response = add(&mut scenario, P1, response, Zone::Hand);
+    let energize = add(&mut scenario, P0, "Energize", Zone::Graveyard);
+    let mut runner = scenario.build();
+    beam_cast(
+        &mut runner,
+        energize,
+        &Answers {
+            target: Some(TargetRef::Object(giant)),
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the caster passes");
+    runner.cast(response).target_object(energize).commit();
+    resolve_all(&mut runner);
+    (runner, energize, giant)
+}
+
+/// Cancel counters a beamed Energize, which is exiled instead of put into its
+/// owner's graveyard (CR 701.6a).
+#[test]
+fn countered_beam_spell_is_exiled() {
+    let (runner, energize, giant) = energize_answered_by("Cancel", 3);
+    assert_eq!(zone(&runner, giant), Zone::Battlefield);
+    assert_eq!(zone(&runner, energize), Zone::Exile);
+}
+
+/// Remand's "put it into its owner's hand instead" still exiles a beamed spell.
+#[test]
+fn remanded_beam_spell_is_exiled() {
+    let (runner, energize, giant) = energize_answered_by("Remand", 2);
+    assert_eq!(zone(&runner, giant), Zone::Battlefield);
+    assert_eq!(zone(&runner, energize), Zone::Exile);
+}
+
+/// Unsubstantiate returns a beamed spell to hand: it is exiled instead.
+#[test]
+fn bounced_beam_spell_is_exiled() {
+    let (runner, energize, giant) = energize_answered_by("Unsubstantiate", 2);
+    assert_eq!(zone(&runner, giant), Zone::Battlefield);
+    assert_eq!(zone(&runner, energize), Zone::Exile);
+}
+
+/// Open Communications cast normally from hand resolves to the graveyard.
+#[test]
+fn hand_cast_beam_card_goes_to_the_graveyard() {
+    let mut scenario = main_phase();
+    add(&mut scenario, P0, "Island", Zone::Battlefield);
+    add(&mut scenario, P0, "Island", Zone::Library);
+    let communications = add(&mut scenario, P0, "Open Communications", Zone::Hand);
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(communications).resolve();
+
+    assert_eq!(outcome.zone_of(communications), Zone::Graveyard);
+    assert_eq!(outcome.hand_drawn(P0), 1);
+}
+
+/// The graveyard route is offered only when the beam me up cost and a
+/// creature to return are both available, and only from its owner's graveyard.
+#[test]
+fn beam_me_up_is_offered_only_when_payable() {
+    let board = |islands: usize, elves: bool, owner| {
+        let mut scenario = main_phase();
+        add_n(&mut scenario, P0, "Island", islands);
+        if elves {
+            add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+        }
+        let communications = add(&mut scenario, owner, "Open Communications", Zone::Graveyard);
+        let runner = scenario.build();
+        offered(&runner, communications)
+    };
+
+    assert!(!board(3, false, P0), "no creature to return");
+    assert!(board(2, true, P0), "the Elves pay and return");
+    assert!(!board(1, true, P0), "one mana short");
+    assert!(!board(3, true, P1), "the opponent's graveyard");
+}
+
+/// Sorcery timing (CR 117.1a): not offered with a nonempty stack, in combat,
+/// or on the opponent's turn.
+#[test]
+fn beam_sorcery_keeps_sorcery_timing() {
+    let board = || {
+        let mut scenario = main_phase();
+        add(&mut scenario, P0, "Forest", Zone::Battlefield);
+        add(&mut scenario, P0, "Island", Zone::Battlefield);
+        add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+        add(&mut scenario, P0, "Island", Zone::Library);
+        let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+        let opt = add(&mut scenario, P0, "Opt", Zone::Hand);
+        (scenario, frontier, opt)
+    };
+
+    let (scenario, frontier, _) = board();
+    assert!(
+        offered(&scenario.build(), frontier),
+        "main phase, empty stack"
+    );
+
+    let (scenario, frontier, opt) = board();
+    let mut runner = scenario.build();
+    runner.cast(opt).commit();
+    assert!(!runner.state().stack.is_empty());
+    assert!(!offered(&runner, frontier), "nonempty stack");
+
+    let (mut scenario, frontier, _) = board();
+    scenario.at_phase(Phase::BeginCombat);
+    assert!(!offered(&scenario.build(), frontier), "combat");
+
+    let (scenario, frontier, _) = board();
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    assert!(!offered(&runner, frontier), "opponent's turn");
+}
+
+/// A creature the caster controls but does not own can be returned; it goes
+/// to its owner's hand.
+#[test]
+fn stolen_creature_returns_to_its_owners_hand() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", 9);
+    let bears = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let giant = add(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+    let mind_control = add(&mut scenario, P0, "Mind Control", Zone::Hand);
+    let energize = add(&mut scenario, P0, "Energize", Zone::Graveyard);
+    let mut runner = scenario.build();
+    runner.cast(mind_control).target_object(bears).resolve();
+    assert_eq!(runner.state().objects[&bears].controller, P0);
+
+    let trace = beam_cast(
+        &mut runner,
+        energize,
+        &Answers {
+            target: Some(TargetRef::Object(giant)),
+            returned: Some(bears),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(trace.return_choices, vec![bears]);
+    assert!(runner.state().players[1].hand.contains(&bears));
+}
+
+/// Ark of Hunger's play permission and beam me up are offered side by side;
+/// the beam me up choice pays its own cost and exiles the spell.
+#[test]
+fn beam_me_up_beside_a_play_permission() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", 3);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let ark = add(&mut scenario, P0, "Ark of Hunger", Zone::Battlefield);
+    let communications = add(&mut scenario, P0, "Open Communications", Zone::Library);
+    let mut runner = scenario.build();
+    runner.activate(ark, 0).resolve();
+    assert_eq!(zone(&runner, communications), Zone::Graveyard);
+
+    let trace = beam_cast(
+        &mut runner,
+        communications,
+        &Answers {
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    let variants: Vec<_> = trace.variant_options.iter().map(|o| o.0).collect();
+    assert!(variants.contains(&CastingVariant::Normal), "{variants:?}");
+    assert!(trace.variant_options.contains(&(
+        CastingVariant::BeamMeUp,
+        cost(2, &[ManaCostShard::Blue]),
+        true
+    )));
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    resolve_all(&mut runner);
+    assert_eq!(zone(&runner, communications), Zone::Exile);
+}
+
+/// Thalia's tax applies to the beam me up cost (CR 601.2f), while the
+/// spell's mana value stays its printed {U} (CR 118.9c + CR 202.3).
+#[test]
+fn cost_increase_applies_and_mana_value_is_unchanged() {
+    let board = |islands: usize| {
+        let mut scenario = main_phase();
+        let islands = add_n(&mut scenario, P0, "Island", islands);
+        let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+        add(
+            &mut scenario,
+            P1,
+            "Thalia, Guardian of Thraben",
+            Zone::Battlefield,
+        );
+        add(&mut scenario, P0, "Island", Zone::Library);
+        let communications = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+        (scenario.build(), islands, elves, communications)
+    };
+
+    let (runner, _, _, communications) = board(2);
+    assert!(
+        !offered(&runner, communications),
+        "{{2}}{{U}} alone is short"
+    );
+
+    let (mut runner, islands, elves, communications) = board(3);
+    beam_cast(
+        &mut runner,
+        communications,
+        &Answers {
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+    assert!(islands.iter().all(|id| runner.state().objects[id].tapped));
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_eq!(zone(&runner, communications), Zone::Stack);
+    assert_eq!(
+        runner.state().objects[&communications]
+            .mana_cost
+            .mana_value(),
+        1
+    );
+}
+
+/// Cancelling at the return prompt leaves the board as it was.
+#[test]
+fn cancel_at_the_return_prompt_restores_the_board() {
+    let mut scenario = main_phase();
+    let forest = add(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+    announce(&mut runner, frontier);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::ReturnToHand,
+            ..
+        }
+    ));
+
+    runner
+        .act(GameAction::CancelCast)
+        .expect("the cast is cancelled");
+
+    assert_eq!(zone(&runner, elves), Zone::Battlefield);
+    assert_eq!(zone(&runner, frontier), Zone::Graveyard);
+    assert!(!runner.state().objects[&forest].tapped);
+    assert!(!runner.state().objects[&elves].tapped);
+    assert!(runner.state().pending_cast.is_none());
+}

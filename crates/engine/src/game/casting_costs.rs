@@ -19286,8 +19286,10 @@ fn defiler_reduction_alongside(
 ///   Tenacious Underdog's "Pay 2 life").
 /// - CR 702.138a: Escape's residual after its mana sub-cost ("Exile three other
 ///   cards from your graveyard"; possibly a Composite, Lunar Hatchling).
+/// - CR 702.196a: Beam me up's "returning a creature you control to its owner's
+///   hand".
 ///
-/// For Flashback and Escape the residual is the announced instance's
+/// For Flashback, Escape and Beam me up the residual is the announced instance's
 /// (`alternative_cost_keyword`, CR 113.2c + CR 601.2b); a cast that announced
 /// none reads its sole instance and is refused when it has several.
 ///
@@ -19337,6 +19339,25 @@ pub(super) fn alternative_cost_residual(
             Keyword::Blitz(cost) => Some(super::casting::split_blitz_cost_components(cost).1),
             _ => None,
         }),
+        // CR 702.196a: the alternative cost is the keyword's mana cost plus
+        // returning a creature you control to its owner's hand. Fail closed
+        // when no instance is bound.
+        CastingVariant::BeamMeUp => {
+            super::keywords::bound_alternative_cost_keyword(
+                state,
+                object_id,
+                crate::types::keywords::KeywordKind::BeamMeUp,
+                alternative_cost_keyword,
+            )?
+            .ok_or_else(|| EngineError::ActionNotAllowed("no beam me up instance".to_string()))?;
+            Some(AbilityCost::ReturnToHand {
+                count: 1,
+                filter: Some(TargetFilter::Typed(
+                    TypedFilter::creature().controller(crate::types::ability::ControllerRef::You),
+                )),
+                from_zone: None,
+            })
+        }
         _ => None,
     })
 }
