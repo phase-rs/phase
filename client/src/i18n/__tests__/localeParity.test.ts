@@ -52,6 +52,9 @@ function load(locale: string, ns: string): Flat {
   return flatten(JSON.parse(readFileSync(join(LOCALES_DIR, locale, ns), "utf8")));
 }
 
+/** The component slots of a string, such as `<player/>`. */
+const tagSlots = (value: unknown) => (String(value).match(/<\/?\w+\s*\/?>/g) ?? []).sort();
+
 /** The `{{name}}` placeholders a string interpolates, sorted for comparison. */
 function placeholders(value: unknown): string[] {
   if (typeof value !== "string") return [];
@@ -346,10 +349,14 @@ describe("locale parity", () => {
         expect((value as string).trim(), `${locale}:${key}`).not.toBe("");
         const same = (value as string).trim().toLowerCase() === (source[key] as string).trim().toLowerCase();
         expect(same, `${locale}:${key} equals English`).toBe(SAME_AS_ENGLISH.has(`${locale}:${key}`));
+        expect(tagSlots(value), `${locale}:${key} slots`).toEqual(tagSlots(source[key]));
       }
     }
     for (const [locale, target] of catalogs) {
-      expect(target["status.seat.declareBlockers"], locale).not.toBe(target["status.seat.declareAttackers"]);
+      // A narrow badge may show only the first word.
+      const [attack, block] = ["declareAttackers", "declareBlockers"]
+        .map((label) => String(target[`status.seat.${label}`]).trim().toLowerCase().split(/\s+/)[0]);
+      expect(block, locale).not.toBe(attack);
     }
   });
 
@@ -489,8 +496,9 @@ describe("locale parity", () => {
     const game = load(locale, "game.json");
     expect(game["status.waitingFor"]).toContain("<player/>");
     expect(game["status.waitingForReason"]).toContain("<player/>");
-    expect(game["attackTargetPicker.attackWith_one"]).toContain("<name/>");
-    expect(game["attackTargetPicker.attackWith_other"]).toContain("<name/>");
+    for (const form of ["one", "few", "many", "other"]) {
+      expect(game[`attackTargetPicker.attackWith_${form}`], form).toContain("<name/>");
+    }
   });
 
   describe.each(locales)("%s", (locale) => {
