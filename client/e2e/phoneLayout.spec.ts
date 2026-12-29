@@ -177,7 +177,7 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
   const bottom = axis === "depth"
     ? await row.evaluate((button) => parseFloat(getComputedStyle(button, "::before").bottom))
     : 0;
-  const style = await page.addStyleTag({ content: "" });
+  const style = await page.addStyleTag({ content: ":root {}" });
   try {
     // The unmodified target already passed. Changing only width keeps the extension centred.
     for (let candidate = size + 1; candidate <= 44; candidate++) {
