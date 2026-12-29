@@ -880,6 +880,12 @@ pub(super) fn record_spell_cast_undo(
     record_payment_inverse(state, before, action_start)?;
     let action_start = cast_start.map_or(action_start, |boundary| boundary.journal_start);
     match role {
+        // CR 601.2g: this action answered a question that a mana ability asked after its mana,
+        // and the cast still waits for its payment. The rest of that ability pays no cost.
+        CastUndoAction::Casting
+            if before.has_produced_mana_root()
+                && cast_awaits_mana(before)
+                && cast_awaits_mana(state) => {}
         CastUndoAction::Casting => note_spell_cost_mutations(state, action_start),
         CastUndoAction::ManaAbilityReversal => {
             // CR 734.1: reversing a mana ability is no payment (CR 601.2h), so it is

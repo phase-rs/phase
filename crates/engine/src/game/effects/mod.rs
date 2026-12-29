@@ -480,6 +480,24 @@ pub(crate) fn resolved_battlefield_population_ids(
         .collect()
 }
 
+/// CR 608.2h + CR 506.4: freeze the selected population before acting.
+/// Removal clears the attacking status used to select the creatures, and
+/// neither removal nor a tap-state change needs to emit an event per member.
+fn selection_before_resolution(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
+    match &ability.effect {
+        Effect::SetTapState {
+            target,
+            scope: EffectScope::All,
+            ..
+        } => tap_untap::mass_tap_state_selection(state, ability, target),
+        Effect::RemoveFromCombat {
+            target,
+            scope: EffectScope::All,
+        } => resolved_battlefield_population_ids(state, ability, target),
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn target_filter_controller_scope(filter: &TargetFilter) -> Option<ControllerRef> {
     filter.controller_scope()
 }
@@ -8222,7 +8240,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
     }
 }
 
-fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
+pub(crate) fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
     if waits_for_instruction_choice(waiting_for) {
         return true;
     }
@@ -12524,7 +12542,7 @@ fn duration_outlives_declined_gate(duration: &Duration) -> bool {
         // turn identity, nothing the gated action produced — and the bind
         // prelude fails closed when the grant itself was declined, so this is
         // observably identical to `false` in that case.
-        Duration::UntilEndOfGrantedTurn { .. } => true,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => true,
         Duration::UntilNextTurnOf { player }
         | Duration::UntilEndOfNextTurnOf { player }
         | Duration::UntilNextStepOf { step: _, player } => match player {
@@ -14317,6 +14335,7 @@ fn duration_reads_filter_population(
         | Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilHostLeavesPlay
         | Duration::WhileHostOnBattlefield
@@ -21503,7 +21522,7 @@ fn affected_objects_from_events(
         // untapped). A mass tap/untap publishes the permanents its filter
         // selects (CR 115.10a); a carried or declared target contributes only
         // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
-        // unions in from `tap_untap::selection_before_resolution`. Object
+        // unions in from `selection_before_resolution`. Object
         // targets the mass node merely carries — a delayed payload's
         // snapshotted referents (CR 603.7c) or targets inherited from an
         // earlier clause — are not its population. Publishing them made
@@ -22755,7 +22774,7 @@ pub(crate) enum TrackedSetPublicationInput<'a> {
         ability: &'a ResolvedAbility,
         events: &'a [GameEvent],
         /// CR 608.2c: the population the instruction selected before acting
-        /// ([`tap_untap::selection_before_resolution`]). A member whose state
+        /// ([`selection_before_resolution`]). A member whose state
         /// the instruction left unchanged emits no event but is still among
         /// its referents; empty when the referents are exactly the events.
         selection: &'a [ObjectId],
@@ -36637,7 +36656,7 @@ fn resolve_chain_body(
     // CR 608.2c: the population the instruction selects, read before it acts,
     // for a following reference to it.
     let selection_before = if resolution_next_needs_tracked_set(state, ability) {
-        tap_untap::selection_before_resolution(state, ability)
+        selection_before_resolution(state, ability)
     } else {
         Vec::new()
     };

@@ -4886,6 +4886,14 @@ pub enum Duration {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<ExtraTurnId>,
     },
+    /// CR 500.8 + CR 611.2a: "that combat" names one added phase, even
+    /// when a newer combat intervenes. Only layer-applied attack requirements
+    /// and restrictions use this window. Other consumers may read conditions
+    /// without checking duration identity. None is unbound and never installed.
+    UntilEndOfAddedCombat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<ExtraPhaseId>,
+    },
     /// CR 611.2a: Effect expires when the source object leaves the
     /// battlefield — the general "lasts as long as stated" rule.
     ///
@@ -4995,6 +5003,7 @@ impl Duration {
             | Self::UntilEndOfCombat
             | Self::UntilNextTurnOf { .. }
             | Self::UntilEndOfNextTurnOf { .. }
+            | Self::UntilEndOfAddedCombat { .. }
             | Self::UntilEndOfGrantedTurn { .. }
             | Self::UntilNextStepOf { .. }
             | Self::ForAsLongAs { .. }
@@ -5030,6 +5039,7 @@ impl Duration {
             | Self::UntilEndOfCombat
             | Self::UntilNextTurnOf { .. }
             | Self::UntilEndOfNextTurnOf { .. }
+            | Self::UntilEndOfAddedCombat { .. }
             | Self::UntilEndOfGrantedTurn { .. }
             | Self::UntilNextStepOf { .. }
             | Self::ForAsLongAs { .. }
@@ -5057,6 +5067,7 @@ impl Duration {
             | Self::UntilEndOfCombat
             | Self::UntilNextTurnOf { .. }
             | Self::UntilEndOfNextTurnOf { .. }
+            | Self::UntilEndOfAddedCombat { .. }
             | Self::UntilEndOfGrantedTurn { .. }
             | Self::UntilNextStepOf { .. }
             | Self::UntilSourceExilesAnotherCard
@@ -50653,6 +50664,7 @@ pub fn expiry_from_duration(duration: Option<&Duration>) -> ReplacementDurationE
         // context here from which to bind it, so it fails closed too.
         Some(Duration::UntilNextTurnOf { .. })
         | Some(Duration::UntilEndOfNextTurnOf { .. })
+        | Some(Duration::UntilEndOfAddedCombat { .. })
         | Some(Duration::UntilEndOfGrantedTurn { .. })
         | Some(Duration::UntilNextStepOf { .. }) => ReplacementDurationExpiry::Unsupported,
         // CR 611.2b: the CONTROL reading, and only it. The gate this class

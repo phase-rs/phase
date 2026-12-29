@@ -1649,6 +1649,23 @@ fn cost_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_energy_damage.rs`.
+#[test]
+fn energy_damage_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("galvanic discharge", MisparseClass::WrongObject),
+        ("harnessed lightning", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `energy_paid_for_each.rs`.
+#[test]
+fn die_young_census_row_is_retired() {
+    assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
+}
+
 /// The one `[−X]` cost of the fixture face `key`.
 fn fixture_minus_x_cost(key: &str) -> AbilityCost {
     let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]

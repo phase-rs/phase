@@ -1162,6 +1162,11 @@ pub fn poison_loss_measure(state: &GameState, player: &Player) -> Option<PoisonL
     }
 }
 
+/// Whether this seat has a life total that can be checked for a loss.
+pub(crate) fn has_life_loss_total(state: &GameState, player: PlayerId) -> bool {
+    is_alive(state, player) && !super::horde::player_has_no_life_total(state, player)
+}
+
 /// CR 704.5a + CR 704.5c + CR 704.6a + CR 704.6b: the seats whose life or poison one state-based
 /// loss is checked against together, and how far that total still is from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1177,13 +1182,25 @@ impl LossPool {
     /// CR 704.5a / CR 704.6a: 0 or less life loses. `None` for a seat out of the game or with no
     /// life total.
     pub(crate) fn life(state: &GameState, player: PlayerId) -> Option<LossPool> {
-        if !is_alive(state, player) || super::horde::player_has_no_life_total(state, player) {
+        if !has_life_loss_total(state, player) {
             return None;
         }
         Some(LossPool {
             members: super::topology::shared_life_members(state, player),
-            to_threshold: i64::from(team_life_total(state, player)),
+            to_threshold: Self::life_distance(state, player),
         })
+    }
+
+    /// For a seat already checked by [`has_life_loss_total`], the distance to zero life.
+    fn life_distance(state: &GameState, player: PlayerId) -> i64 {
+        i64::from(team_life_total(state, player))
+    }
+
+    /// Requires a seat already checked by [`has_life_loss_total`].
+    /// CR 704.5a / CR 704.6a: zero or less life reaches the individual or team loss threshold.
+    /// CR 904.13b applies CR 810.8c to Archenemy Commander's shared hero life total.
+    pub(crate) fn life_reached(state: &GameState, player: PlayerId) -> bool {
+        Self::threshold_reached(Self::life_distance(state, player))
     }
 
     /// CR 704.5c / CR 704.6b: the poison-loss rule [`poison_loss_measure`] applies. `None` for a
@@ -1199,8 +1216,12 @@ impl LossPool {
         })
     }
 
+    fn threshold_reached(to_threshold: i64) -> bool {
+        to_threshold <= 0
+    }
+
     pub(crate) fn reached(&self) -> bool {
-        self.to_threshold <= 0
+        Self::threshold_reached(self.to_threshold)
     }
 
     /// CR 810.9 / CR 810.10: what `axis` moves the pool's total by, summed over its members.
