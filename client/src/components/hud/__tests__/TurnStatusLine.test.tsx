@@ -334,11 +334,11 @@ describe("TurnStatusLine", () => {
 });
 
 const LOCALIZED_STATUS = [
-  { language: "de", playerName: "Sorin", waiting: "Warten auf Sorin", stackTooltip: "Warten auf Sorin — auf den Stapel reagieren", declareTooltip: "Warten auf Sorin — Angreifer deklarieren", thinkingTooltip: "Warten auf Sorin — entscheidet", seatDeclareAttackers: "Angreifer", seatThinking: "Überlegt" },
+  { language: "de", playerName: "Sorin", waiting: "Warten auf Sorin", stackTooltip: "Warten auf Sorin — auf den Stapel reagieren", declareTooltip: "Warten auf Sorin — Angreifer deklarieren", thinkingTooltip: "Warten auf Sorin — Entscheidung", seatDeclareAttackers: "Angreifer", seatThinking: "Überlegt" },
   { language: "es", playerName: "Sorin", waiting: "Esperando a Sorin", stackTooltip: "Esperando a Sorin — respondiendo a la pila", declareTooltip: "Esperando a Sorin — declarando atacantes", thinkingTooltip: "Esperando a Sorin — decidiendo", seatDeclareAttackers: "Atacando", seatThinking: "Pensando" },
   { language: "fr", playerName: "Alice", waiting: "On attend Alice", stackTooltip: "On attend Alice — réponse à la pile", declareTooltip: "On attend Alice — attaquants à déclarer", thinkingTooltip: "On attend Alice — réflexion", seatDeclareAttackers: "Attaquants", seatThinking: "Réflexion" },
   { language: "it", playerName: "Sorin", waiting: "In attesa di Sorin", stackTooltip: "In attesa di Sorin — risposta alla pila", declareTooltip: "In attesa di Sorin — attaccanti da dichiarare", thinkingTooltip: "In attesa di Sorin — decidendo", seatDeclareAttackers: "Attaccanti", seatThinking: "Pensando" },
-  { language: "pl", playerName: "Michał", waiting: "Decyduje: Michał", stackTooltip: "Oczekiwanie na gracza: Michał — odpowiadanie na stos", declareTooltip: "Oczekiwanie na gracza: Michał — wybór atakujących", thinkingTooltip: "Oczekiwanie na gracza: Michał — decyduje", seatDeclareAttackers: "Atakowanie", seatThinking: "Podejmowanie decyzji" },
+  { language: "pl", playerName: "Michał", waiting: "Decyduje: Michał", stackTooltip: "Oczekiwanie na gracza: Michał — odpowiadanie na stos", declareTooltip: "Oczekiwanie na gracza: Michał — wybór atakujących", thinkingTooltip: "Oczekiwanie na gracza: Michał — decyzja", seatDeclareAttackers: "Atakowanie", seatThinking: "Podejmowanie decyzji" },
   { language: "pt", playerName: "Sorin", waiting: "Aguardando Sorin", stackTooltip: "Aguardando Sorin — respondendo à pilha", declareTooltip: "Aguardando Sorin — declarando atacantes", thinkingTooltip: "Aguardando Sorin — decidindo", seatDeclareAttackers: "Atacando", seatThinking: "Pensando" },
 ] as const;
 
@@ -423,9 +423,9 @@ describe("TurnStatusLine — localized status", () => {
   );
 
   it.each([
-    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — entscheidet" },
-    { players: 3, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — entscheidet" },
-    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 0, cards: [] } }, waiting: "Du hast Priorität", tooltip: "Du hast Priorität — entscheidet" },
+    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — Entscheidung" },
+    { players: 3, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — Entscheidung" },
+    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 0, cards: [] } }, waiting: "Du hast Priorität", tooltip: "Du hast Priorität — Entscheidung" },
   ] satisfies { players: number; waitingFor: WaitingFor; waiting: string; tooltip: string }[])(
     "reads the German thinking phrase when $waiting ($players players)",
     async ({ players, waitingFor, waiting, tooltip }) => {
@@ -456,8 +456,8 @@ describe("TurnStatusLine — localized status", () => {
 
     const waitingTab = document.querySelector<HTMLButtonElement>('button[data-player-hud="1"]');
     expect(waitingTab).not.toBeNull();
-    expect(within(waitingTab as HTMLElement).getByTitle("ausgelöste Fähigkeiten anordnen")).toHaveTextContent(
-      "ausgelöste Fähigkeiten anordnen",
+    expect(within(waitingTab as HTMLElement).getByTitle("Reihenfolge der ausgelösten Fähigkeiten")).toHaveTextContent(
+      "Reihenfolge der ausgelösten Fähigkeiten",
     );
   });
 });

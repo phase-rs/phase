@@ -3341,13 +3341,13 @@
       "payingCost": "Kosten bezahlen",
       "mulligan": "Mulligan-Entscheidung",
       "discarding": "Karten abwerfen",
-      "orderingTriggers": "ausgelöste Fähigkeiten anordnen",
-      "orderingCostReductions": "Kostenreduzierungen anordnen",
+      "orderingTriggers": "Reihenfolge der ausgelösten Fähigkeiten",
+      "orderingCostReductions": "Reihenfolge der Kostenreduzierungen",
       "respondingToStack": "auf den Stapel reagieren",
       "priorityCombat": "Kampf",
       "priorityMain": "Hauptphase",
       "priority": "Priorität",
-      "thinking": "entscheidet"
+      "thinking": "Entscheidung"
     },
     "seat": {
       "declareAttackers": "Angreifer",

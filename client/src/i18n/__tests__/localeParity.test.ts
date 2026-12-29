@@ -341,10 +341,10 @@ describe("locale parity", () => {
     for (const { key, locales: changed } of TRANSLATED_KEYS) {
       expect(source[key], `en:${key}`).toEqual(expect.any(String));
       for (const locale of changed) {
-        if (SAME_AS_ENGLISH.has(`${locale}:${key}`)) continue;
         const value = catalogs.get(locale)?.[key];
         expect(value, `${locale}:${key}`).toEqual(expect.any(String));
         expect((value as string).trim(), `${locale}:${key}`).not.toBe("");
+        if (SAME_AS_ENGLISH.has(`${locale}:${key}`)) continue;
         expect(value, `${locale}:${key}`).not.toBe(source[key]);
       }
     }
