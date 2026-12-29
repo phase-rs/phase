@@ -322,6 +322,28 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(result.current.deck.main).toEqual([lurrus]);
   });
 
+  it("does not drop a sideboard copy when the card is already in the companion slot or dirty on empty remove", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    companionQuery.mockResolvedValue([lurrus.name]);
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }],
+      sideboard: [lurrus],
+      companion: lurrus.name,
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name)).toBe(true));
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+
+    const clean = setup();
+    expect(clean.result.current.dirty).toBe(false);
+    await act(async () => clean.result.current.handleRemoveCompanion());
+    expect(clean.result.current.dirty).toBe(false);
+  });
+
   it("decrements the main-deck copy count rather than removing every copy", async () => {
     const { result } = setup();
     await withMain(result, [{ count: 3, name: LEGEND }]);

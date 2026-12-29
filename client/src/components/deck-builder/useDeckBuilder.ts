@@ -308,15 +308,16 @@ export function useDeckBuilder({
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([signatureSpellSelectionPolicy(candidateRequest), companionCandidates(candidateRequest)])
+    Promise.all([
+      signatureSpellSelectionPolicy(candidateRequest),
+      offersDedicatedCompanion ? companionCandidates(candidateRequest) : Promise.resolve(null),
+    ])
       .then(([signaturePolicy, companionCandidates]) => {
         if (cancelled) return;
         setSignatureSpellCandidates(
           signaturePolicy.type === "Required" ? signaturePolicy.data.candidates : null,
         );
-        setCompanionCandidateNames(
-          offersDedicatedCompanion ? companionCandidates : null,
-        );
+        setCompanionCandidateNames(companionCandidates);
       })
       .catch(() => {
         if (!cancelled) {
@@ -1096,6 +1097,8 @@ export function useDeckBuilder({
       const cardName = typeof card === "string" ? card : card.name;
       if (!companionCandidateNames?.includes(cardName)) return;
       const current = liveEditor.current;
+      // Do not consume another copy when this card is already in the companion slot.
+      if (current.deck.companion === cardName) return;
       const sections: readonly ("main" | "sideboard")[] = fromSection
         ? [fromSection, fromSection === "main" ? "sideboard" : "main"]
         : ["main", "sideboard"];
@@ -1135,6 +1138,7 @@ export function useDeckBuilder({
   );
 
   const handleRemoveCompanion = useCallback(() => {
+    if (!liveEditor.current.deck.companion) return;
     markDirty();
     setDeck((prev) => {
       if (!prev.companion) return prev;

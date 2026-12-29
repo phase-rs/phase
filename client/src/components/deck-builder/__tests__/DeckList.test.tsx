@@ -622,7 +622,7 @@ it("renders the pinned companion section and lets eligible main/sideboard rows p
   const onRemoveCompanion = vi.fn();
   const onCardHover = vi.fn();
   const cardDataCache = new Map([
-    [lurrus.name, { id: "lurrus-id" }],
+    [lurrus.name, { id: "lurrus-id", type_line: "Legendary Creature — Cat Nightmare" }],
   ]) as unknown as Map<string, never>;
   render(
     <DeckList
