@@ -1353,131 +1353,6 @@ fn is_blocked_by_cant_cast_spells(
     is_blocked_by_cant_cast_spells_for(state, caster, spell_obj, false)
 }
 
-fn captured_cast_name_property(
-    prop: &FilterProp,
-    spell: &super::game_object::GameObject,
-    fused: bool,
-) -> Option<bool> {
-    match prop {
-        FilterProp::Named { name } => {
-            Some(super::filter::spell_has_chosen_name(spell, fused, name))
-        }
-        FilterProp::AnyOf { props } if !props.is_empty() => {
-            props.iter().try_fold(false, |matched, prop| {
-                let prop_matches = captured_cast_name_property(prop, spell, fused)?;
-                Some(matched || prop_matches)
-            })
-        }
-        FilterProp::AnyOf { .. }
-        | FilterProp::Token
-        | FilterProp::NonToken
-        | FilterProp::RepresentedByCard
-        | FilterProp::ControllerChoseLabel { .. }
-        | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
-        | FilterProp::CastThisTurn { .. }
-        | FilterProp::Attacking { .. }
-        | FilterProp::Blocking
-        | FilterProp::BlockingSource
-        | FilterProp::CombatRelation { .. }
-        | FilterProp::BlockStatus { .. }
-        | FilterProp::AttackingAlone
-        | FilterProp::BlockingAlone
-        | FilterProp::Tapped
-        | FilterProp::Untapped
-        | FilterProp::IsSaddled
-        | FilterProp::SaddledSource
-        | FilterProp::CrewedThisTurn { .. }
-        | FilterProp::ConvokedSource
-        | FilterProp::ProtectorMatches { .. }
-        | FilterProp::HasHasteOrControlledSinceTurnBegan
-        | FilterProp::WithKeyword { .. }
-        | FilterProp::HasKeywordKind { .. }
-        | FilterProp::WithoutKeyword { .. }
-        | FilterProp::WithoutKeywordKind { .. }
-        | FilterProp::CanEnchant { .. }
-        | FilterProp::Counters { .. }
-        | FilterProp::Cmc { .. }
-        | FilterProp::ManaValueParity { .. }
-        | FilterProp::ManaCostIn { .. }
-        | FilterProp::InZone { .. }
-        | FilterProp::Owned { .. }
-        | FilterProp::Foretold
-        | FilterProp::HasAdventure
-        | FilterProp::EnchantedBy
-        | FilterProp::EquippedBy
-        | FilterProp::AttachedTo { .. }
-        | FilterProp::HasAttachment { .. }
-        | FilterProp::HasAnyAttachmentOf { .. }
-        | FilterProp::Another
-        | FilterProp::Unpaired
-        | FilterProp::OtherThanEarlierTargets
-        | FilterProp::OtherThanTriggerObject
-        | FilterProp::HasColor { .. }
-        | FilterProp::PtComparison { .. }
-        | FilterProp::PowerGTSource
-        | FilterProp::ColorCount { .. }
-        | FilterProp::CardTypeCount { .. }
-        | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType { .. }
-        | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor { .. }
-        | FilterProp::IsChosenCardType
-        | FilterProp::MatchesLastChosenCardPredicate
-        | FilterProp::HasSingleTarget
-        | FilterProp::Modal
-        | FilterProp::PrepareSpell
-        | FilterProp::NotColor { .. }
-        | FilterProp::NotSupertype { .. }
-        | FilterProp::Suspected
-        | FilterProp::Renowned
-        | FilterProp::Goaded
-        | FilterProp::Prepared
-        | FilterProp::ToughnessGTPower
-        | FilterProp::PowerExceedsBase
-        | FilterProp::Not { .. }
-        | FilterProp::InTrackedSet { .. }
-        | FilterProp::Modified
-        | FilterProp::Historic
-        | FilterProp::NotHistoric
-        | FilterProp::DifferentNameFrom { .. }
-        | FilterProp::DistinctFrom { .. }
-        | FilterProp::InAnyZone { .. }
-        | FilterProp::SharesQuality { .. }
-        | FilterProp::WasDealtDamageThisTurn
-        | FilterProp::DealtDamageThisTurn { .. }
-        | FilterProp::EnteredThisTurn
-        | FilterProp::ControlledContinuouslySinceTurnBegan
-        | FilterProp::ZoneChangedThisTurn { .. }
-        | FilterProp::AttackedThisTurn { .. }
-        | FilterProp::BlockedThisTurn
-        | FilterProp::FoughtThisTurn
-        | FilterProp::HadToAttackThisCombat
-        | FilterProp::AttackedOrBlockedThisTurn
-        | FilterProp::CountersPutOnThisTurn { .. }
-        | FilterProp::FaceDown
-        | FilterProp::Transformed
-        | FilterProp::TargetsOnly { .. }
-        | FilterProp::Targets { .. }
-        | FilterProp::CouldBeTargetedByTriggeringSpell
-        | FilterProp::HasXInManaCost
-        | FilterProp::HasXInActivationCost
-        | FilterProp::WasKicked
-        | FilterProp::HasManaAbility
-        | FilterProp::HasNoAbilities
-        | FilterProp::SameName
-        | FilterProp::SameNameAsParentTarget
-        | FilterProp::SameNameAsExiledBySource
-        | FilterProp::NameMatchesAnyPermanent { .. }
-        | FilterProp::IsCommander
-        | FilterProp::SharesCreatureTypeWithCommander
-        | FilterProp::Other { .. } => None,
-    }
-}
-
 /// Fuse-aware sibling of [`is_blocked_by_cant_cast_spells`]. `fused` projects a
 /// pre-payment fused split spell with its COMBINED characteristics (CR 702.102b)
 /// so `CastSpells { spell_filter }` prohibitions keyed on mana value / colors see
@@ -1523,29 +1398,9 @@ fn is_blocked_by_cant_cast_spells_for(
         caster_affected
             && match spell_filter {
                 Some(filter) => spell_obj.is_some_and(|spell_obj| {
-                    // CR 611.2a + CR 709.4d: Captured names outlive their source
-                    // and match either name of a fused spell.
-                    let captured_match = match filter {
-                        TargetFilter::Typed(TypedFilter {
-                            type_filters,
-                            controller: None,
-                            properties,
-                        }) if type_filters.is_empty() && !properties.is_empty() => {
-                            properties.iter().try_fold(true, |matched, prop| {
-                                let prop_matches =
-                                    captured_cast_name_property(prop, spell_obj, fused)?;
-                                Some(matched && prop_matches)
-                            })
-                        }
-                        _ => None,
-                    };
-                    captured_match.unwrap_or_else(|| {
-                        state.objects.get(source).is_some_and(|source_obj| {
-                            cant_cast_filter_matches_for(
-                                state, spell_obj, filter, source_obj, caster, fused, None,
-                            )
-                        })
-                    })
+                    super::filter::spell_matches_cast_prohibition(
+                        state, spell_obj, filter, *source, caster, fused, None,
+                    )
                 }),
                 None => true,
             }
@@ -17802,22 +17657,9 @@ impl<'a> SpellCostView<'a> {
             TargetFilter::Not { filter: inner } => !self
                 .matches_cost_filter_on_view(state, spell_obj, origin, inner, source_id, read_pt),
             // CR 201.2: "spells with the chosen name" (Disruptor Flute).
-            TargetFilter::HasChosenName => {
-                let Some(source_obj) = state.objects.get(&source_id) else {
-                    return false;
-                };
-                cant_cast_filter_matches_for(
-                    state, spell_obj, filter, source_obj, caster, fused, None,
-                )
-            }
-            TargetFilter::Named { .. } => {
-                let Some(source_obj) = state.objects.get(&source_id) else {
-                    return false;
-                };
-                cant_cast_filter_matches_for(
-                    state, spell_obj, filter, source_obj, caster, fused, None,
-                )
-            }
+            TargetFilter::HasChosenName => super::filter::spell_matches_cast_prohibition(
+                state, spell_obj, filter, source_id, caster, fused, None,
+            ),
             // CR 601.2f: Apply only cost modifications whose spell filter matches.
             // Fail-closed: unrecognized filter shapes do not universally reduce costs.
             _ => false,
@@ -47637,7 +47479,9 @@ fn is_blocked_by_cant_cast_during_for(
             let Some(spell) = spell_obj else {
                 continue;
             };
-            if !cant_cast_filter_matches_for(state, spell, affected, bf_obj, caster, fused, None) {
+            if !super::filter::spell_matches_cast_prohibition(
+                state, spell, affected, bf_obj.id, caster, fused, None,
+            ) {
                 continue;
             }
         }
@@ -48064,11 +47908,11 @@ fn is_blocked_by_cant_be_cast_with(
         // CR 604.1: Check spell filter if present.
         if let Some(ref affected) = def.affected {
             let matches_with = |announced_x: Option<u32>| {
-                cant_cast_filter_matches_for(
+                super::filter::spell_matches_cast_prohibition(
                     state,
                     spell_obj,
                     affected,
-                    source_obj,
+                    source_obj.id,
                     caster,
                     fused,
                     announced_x,
@@ -48108,80 +47952,6 @@ fn is_blocked_by_cant_be_cast_with(
         return true;
     }
     false
-}
-
-/// CR 101.2: Check if a spell matches a CantBeCast affected filter.
-/// Handles type filters, mana value comparisons, chosen name, and chosen card type.
-/// Evaluate a `CantBeCast` affected filter against a spell being cast, with the
-/// prohibiting permanent as the filter source.
-///
-/// Only `HasChosenName` needs a dedicated arm — the shared spell-filter matcher
-/// has no top-level chosen-name variant. Every other filter, including the
-/// chosen-attribute *properties* (`IsChosenColor` per CR 105.2/105.4,
-/// `IsChosenCardType` per CR 205), is evaluated as a normal typed-filter
-/// conjunction through the source-aware `spell_object_matches_filter_from_state`
-/// path. That path resolves each chosen property against the source permanent's
-/// chosen attributes from context, so a prohibition can combine a chosen
-/// attribute with any card-type, controller, or zone axis without a bespoke
-/// per-property matcher here.
-/// `fused` requests the COMBINED-characteristics projection (CR 702.102b) for a
-/// pre-payment fused split spell; payment-time callers pass `false` and rely on
-/// the `fused_split_spell` marker OR-gate inside `spell_cast_record_for`. The
-/// `HasChosenName` arm reads only the caller's `fused` hint (never the persisted
-/// marker, which can be stale).
-/// `announced_x: Some(x)` reads the spell's mana value with X announced as `x`
-/// (CR 202.3e); `None` reads the object as it currently presents itself.
-fn cant_cast_filter_matches_for(
-    state: &GameState,
-    spell_obj: &super::game_object::GameObject,
-    filter: &TargetFilter,
-    source_obj: &super::game_object::GameObject,
-    caster: PlayerId,
-    fused: bool,
-    announced_x: Option<u32>,
-) -> bool {
-    use crate::types::ability::ChosenAttribute;
-
-    match filter {
-        // CR 201.2a + CR 709.4a + CR 709.4d: "spells with the chosen name" —
-        // the shared spell-filter path has no top-level chosen-name variant,
-        // so match the spell's names against the source's chosen name here.
-        TargetFilter::HasChosenName => source_obj.chosen_attributes.iter().any(|a| match a {
-            ChosenAttribute::CardName(n) => {
-                crate::game::filter::spell_has_chosen_name(spell_obj, fused, n)
-            }
-            ChosenAttribute::Color(_)
-            | ChosenAttribute::CreatureType(_)
-            | ChosenAttribute::BasicLandType(_)
-            | ChosenAttribute::CardType(_)
-            | ChosenAttribute::OddOrEven(_)
-            | ChosenAttribute::Number(_)
-            | ChosenAttribute::RevealedNumber(_)
-            | ChosenAttribute::Player(_)
-            | ChosenAttribute::TwoColors(_)
-            | ChosenAttribute::TributeOutcome(_)
-            | ChosenAttribute::Keyword(_)
-            | ChosenAttribute::Label(_)
-            | ChosenAttribute::Card(_)
-            | ChosenAttribute::Counter(_)
-            | ChosenAttribute::Direction(_)
-            | ChosenAttribute::CopiableSnapshot(_)
-            | ChosenAttribute::NotedManaSpent(_) => false,
-        }),
-        // Everything else — including IsChosenColor / IsChosenCardType properties —
-        // flows through the shared source-aware typed-filter conjunction.
-        _ => super::filter::spell_object_matches_filter_with_announced_x(
-            state,
-            spell_obj,
-            spell_obj.zone,
-            caster,
-            filter,
-            source_obj.id,
-            &state.all_creature_types,
-            fused,
-            announced_x,
-        ),
-    }
 }
 
 /// CR 101.2 + CR 604.1: Check if any PerTurnCastLimit static on the battlefield prevents

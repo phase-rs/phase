@@ -10947,7 +10947,7 @@ fn spell_record_matches_filter_unchecked(
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties
                 .iter()
-                .all(|prop| spell_record_matches_property(record, prop, controller))
+                .all(|prop| spell_record_matches_property(record, prop, Some(controller)))
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
             spell_record_matches_filter_unchecked(record, inner, controller, all_creature_types)
@@ -11102,8 +11102,9 @@ pub fn spell_object_matches_filter_from_for(
         origin_zone,
         caster,
         filter,
-        source_controller,
+        Some(source_controller),
         all_creature_types,
+        fused_spell_right_name(spell_obj, fused),
         None,
     )
 }
@@ -11205,9 +11206,61 @@ pub(super) fn spell_object_matches_filter_with_view(
     announced_x: Option<u32>,
     projected_spell: Option<&GameObject>,
 ) -> bool {
-    let Some(source_obj) = state.objects.get(&source_id) else {
+    let Some(source) = state.objects.get(&source_id) else {
         return false;
     };
+    match_live_spell_filter(
+        state,
+        spell_obj,
+        origin_zone,
+        caster,
+        filter,
+        all_creature_types,
+        fused,
+        announced_x,
+        Some(source),
+        projected_spell,
+    )
+}
+
+/// CR 101.2 + CR 611.2a: A prohibition with captured values can still match
+/// after its source leaves. Source-relative predicates use the live source.
+pub(super) fn spell_matches_cast_prohibition(
+    state: &GameState,
+    spell_obj: &GameObject,
+    filter: &TargetFilter,
+    source_id: ObjectId,
+    caster: PlayerId,
+    fused: bool,
+    announced_x: Option<u32>,
+) -> bool {
+    match_live_spell_filter(
+        state,
+        spell_obj,
+        spell_obj.zone,
+        caster,
+        filter,
+        &state.all_creature_types,
+        fused,
+        announced_x,
+        state.objects.get(&source_id),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_live_spell_filter(
+    state: &GameState,
+    spell_obj: &GameObject,
+    origin_zone: Zone,
+    caster: PlayerId,
+    filter: &TargetFilter,
+    all_creature_types: &[String],
+    fused: bool,
+    announced_x: Option<u32>,
+    source: Option<&GameObject>,
+    projected_spell: Option<&GameObject>,
+) -> bool {
     let mut record = spell_cast_record_from_object_for(spell_obj, origin_zone, fused);
     record.from_zone_owner = record
         .from_zone_owner
@@ -11220,22 +11273,13 @@ pub(super) fn spell_object_matches_filter_with_view(
         origin_zone,
         caster,
         filter,
-        source_obj.controller,
+        source.map(|source| source.controller),
         all_creature_types,
-        Some(SpellFilterContext {
+        fused_spell_right_name(spell_obj, fused),
+        source.map(|source| SpellFilterContext {
             state,
-            source_id,
-            source_controller: source_obj.controller,
-            // CR 109.1 is cited as the identity foundation here (an object
-            // is uniquely the object that it is) because the Comprehensive
-            // Rules have no dedicated entry defining "another" — the
-            // standard reading across the rules text is "an object distinct
-            // from the referenced object". Thread the cast-spell's
-            // object_id through so `FilterProp::Another` ("other Dragon
-            // spells you cast") can exclude the case where the spell being
-            // cast IS the static's own source (e.g. casting The Ur-Dragon
-            // itself from the command zone — Eminence must not reduce its
-            // own cost).
+            source_id: source.id,
+            source_controller: source.controller,
             spell_object_id: Some(spell_obj.id),
             projected_spell,
         }),
@@ -11285,13 +11329,15 @@ struct SpellFilterContext<'a> {
     projected_spell: Option<&'a GameObject>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spell_object_matches_filter_inner(
     record: &SpellCastRecord,
     zone: Zone,
     caster: PlayerId,
     filter: &TargetFilter,
-    source_controller: PlayerId,
+    source_controller: Option<PlayerId>,
     all_creature_types: &[String],
+    fused_right_name: Option<&str>,
     context: Option<SpellFilterContext<'_>>,
 ) -> bool {
     !record_threshold_reads_candidate(filter)
@@ -11302,17 +11348,20 @@ fn spell_object_matches_filter_inner(
             filter,
             source_controller,
             all_creature_types,
+            fused_right_name,
             context,
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spell_object_matches_filter_inner_unchecked(
     record: &SpellCastRecord,
     zone: Zone,
     caster: PlayerId,
     filter: &TargetFilter,
-    source_controller: PlayerId,
+    source_controller: Option<PlayerId>,
     all_creature_types: &[String],
+    fused_right_name: Option<&str>,
     context: Option<SpellFilterContext<'_>>,
 ) -> bool {
     match filter {
@@ -11324,8 +11373,8 @@ fn spell_object_matches_filter_inner_unchecked(
         }) => {
             if let Some(ctrl) = controller {
                 match ctrl {
-                    ControllerRef::You if caster != source_controller => return false,
-                    ControllerRef::Opponent if caster == source_controller => return false,
+                    ControllerRef::You if source_controller != Some(caster) => return false,
+                    ControllerRef::Opponent if source_controller.is_none_or(|source| caster == source) => return false,
                     ControllerRef::ScopedPlayer => return false,
                     // CR 109.4: Target-player scope is undefined for spell-cast
                     // history (no ability context). Fail closed. TargetOpponent must
@@ -11374,6 +11423,7 @@ fn spell_object_matches_filter_inner_unchecked(
                     prop,
                     source_controller,
                     all_creature_types,
+                    fused_right_name,
                     context,
                 )
             })
@@ -11386,6 +11436,7 @@ fn spell_object_matches_filter_inner_unchecked(
                 inner,
                 source_controller,
                 all_creature_types,
+                fused_right_name,
                 context,
             )
         }),
@@ -11397,6 +11448,7 @@ fn spell_object_matches_filter_inner_unchecked(
                 inner,
                 source_controller,
                 all_creature_types,
+                fused_right_name,
                 context,
             )
         }),
@@ -11407,8 +11459,18 @@ fn spell_object_matches_filter_inner_unchecked(
             inner,
             source_controller,
             all_creature_types,
+            fused_right_name,
             context,
         ),
+        // CR 201.2a + CR 709.4a: Match any name chosen for the source.
+        TargetFilter::HasChosenName => context
+            .and_then(|ctx| ctx.state.objects.get(&ctx.source_id))
+            .is_some_and(|source| {
+                source.chosen_attributes.iter().any(|attribute| {
+                    matches!(attribute, ChosenAttribute::CardName(name)
+                        if spell_name_matches(record, fused_right_name, name))
+                })
+            }),
         TargetFilter::None
         | TargetFilter::Player
         // CR 118.12a: unless-payer population, never an object filter.
@@ -11465,7 +11527,6 @@ fn spell_object_matches_filter_inner_unchecked(
         | TargetFilter::ControllerAndControlledPermanents { .. }
         | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
         | TargetFilter::Named { .. }
         // CR 201.5a: spell matching does not bind the granter, so it fails closed.
@@ -11658,13 +11719,15 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
 
 /// `licensed` answers a top-level `Owned` as in [`zone_axis_admits`]; a nested property gets
 /// `None`, so it keeps a single comparison.
+#[allow(clippy::too_many_arguments)]
 fn spell_object_matches_property(
     record: &SpellCastRecord,
     zone: Zone,
     licensed: Option<Zone>,
     prop: &FilterProp,
-    source_controller: PlayerId,
+    source_controller: Option<PlayerId>,
     all_creature_types: &[String],
+    fused_right_name: Option<&str>,
     context: Option<SpellFilterContext<'_>>,
 ) -> bool {
     match prop {
@@ -11729,6 +11792,7 @@ fn spell_object_matches_property(
             inner,
             source_controller,
             all_creature_types,
+            fused_right_name,
             context,
         ),
         FilterProp::AnyOf { props } => props.iter().any(|inner| {
@@ -11739,6 +11803,7 @@ fn spell_object_matches_property(
                 inner,
                 source_controller,
                 all_creature_types,
+                fused_right_name,
                 context,
             )
         }),
@@ -11923,6 +11988,7 @@ fn spell_object_matches_property(
                 .and_then(|id| ctx.state.objects.get(&id))
                 .is_some_and(|spell| spell.is_represented_by_a_card())
         }),
+        FilterProp::Named { name } => spell_name_matches(record, fused_right_name, name),
         _ => spell_record_matches_property(record, prop, source_controller),
     }
 }
@@ -11977,7 +12043,7 @@ fn spell_record_matches_type_filter(
 fn spell_record_matches_property(
     record: &SpellCastRecord,
     prop: &FilterProp,
-    controller: PlayerId,
+    controller: Option<PlayerId>,
 ) -> bool {
     match prop {
         FilterProp::WithKeyword { value } => record.keywords.iter().any(|k| k == value),
@@ -12084,7 +12150,7 @@ fn spell_record_matches_property(
                 && record.from_zone == *zone
                 && match owner {
                     None => true,
-                    Some(ControllerRef::You) => record.from_zone_owner.is_none_or(|o| o == controller),
+                    Some(ControllerRef::You) => controller.is_some_and(|controller| record.from_zone_owner.is_none_or(|owner| owner == controller)),
                     // The ordinal filter guard refuses other owners.
                     Some(
                         ControllerRef::Opponent
@@ -14904,12 +14970,22 @@ pub(crate) fn source_has_chosen_name(
         || source.is_some_and(|o| o.fused_split_spell && right_half_has_name(o, chosen))
 }
 
-/// CR 709.4a + CR 709.4d + CR 702.102a: a spell as it is being cast has the chosen name if its own name is it, or if it
-/// is cast fused (both halves, CR 702.102b) and its right half's name is. `fused` is the caller's variant-derived
-/// determination (`CastingVariant::Fuse`), deliberately NOT the persisted `fused_split_spell` marker, which is never
-/// cleared when a fused spell resolves or a fused cast is cancelled and so can be stale on a card cast unfused later.
-pub(crate) fn spell_has_chosen_name(spell: &GameObject, fused: bool, chosen: &str) -> bool {
-    card_names_match(&spell.name, chosen) || (fused && right_half_has_name(spell, chosen))
+/// CR 709.4a + CR 709.4d: Only the cast's fuse choice supplies a second name.
+fn fused_spell_right_name(spell: &GameObject, fused: bool) -> Option<&str> {
+    spell
+        .back_face
+        .as_ref()
+        .filter(|_| fused)
+        .map(|face| face.name.as_str())
+}
+
+fn spell_name_matches(
+    record: &SpellCastRecord,
+    fused_right_name: Option<&str>,
+    name: &str,
+) -> bool {
+    card_names_match(&record.name, name)
+        || fused_right_name.is_some_and(|right| card_names_match(right, name))
 }
 
 /// CR 603.10: Evaluate a `FilterProp` against a zone-change event snapshot.
@@ -21996,7 +22072,11 @@ mod tests {
             zone: Zone::Graveyard,
             owner: Some(ControllerRef::You),
         };
-        assert!(spell_record_matches_property(&record, &prop, PlayerId(0)));
+        assert!(spell_record_matches_property(
+            &record,
+            &prop,
+            Some(PlayerId(0))
+        ));
     }
 
     #[test]
@@ -28261,62 +28341,33 @@ mod tests {
         let mut sc = GameScenario::new();
         let toil = sc.add_real_card(P0, "Toil", Zone::Hand, db);
 
+        let matches = |spell: &GameObject, fused, name: &str| {
+            let filter = TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::Named { name: name.into() }]),
+            );
+            spell_object_matches_filter_from_for(spell, Zone::Hand, P0, &filter, P0, &[], fused)
+        };
+
         // Marker unset, hint false: only the front name (CR 709.3b).
-        assert!(spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            false,
-            "Toil"
-        ));
-        assert!(!spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            false,
-            "Trouble"
-        ));
+        assert!(matches(&sc.state.objects[&toil], false, "Toil"));
+        assert!(!matches(&sc.state.objects[&toil], false, "Trouble"));
 
         // Marker unset, hint true (fused, CR 709.4d): both names.
-        assert!(spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            true,
-            "Trouble"
-        ));
-        assert!(spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            true,
-            "trouble"
-        ));
-        assert!(spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            true,
-            "Toil"
-        ));
-        assert!(!spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            true,
-            "Grizzly Bears"
-        ));
+        assert!(matches(&sc.state.objects[&toil], true, "Trouble"));
+        assert!(matches(&sc.state.objects[&toil], true, "trouble"));
+        assert!(matches(&sc.state.objects[&toil], true, "Toil"));
+        assert!(!matches(&sc.state.objects[&toil], true, "Grizzly Bears"));
 
         // Stale marker (a resolved fused cast returned by Regrowth, or a
         // cancelled fused cast), hint false: the unfused cast keeps only
         // Toil's name.
         sc.state.objects.get_mut(&toil).unwrap().fused_split_spell = true;
-        assert!(!spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            false,
-            "Trouble"
-        ));
-        assert!(spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            false,
-            "Toil"
-        ));
+        assert!(!matches(&sc.state.objects[&toil], false, "Trouble"));
+        assert!(matches(&sc.state.objects[&toil], false, "Toil"));
 
         // Hint true with no back face: no second name to match.
         sc.state.objects.get_mut(&toil).unwrap().back_face = None;
-        assert!(!spell_has_chosen_name(
-            &sc.state.objects[&toil],
-            true,
-            "Trouble"
-        ));
+        assert!(!matches(&sc.state.objects[&toil], true, "Trouble"));
     }
 
     #[test]
@@ -30935,7 +30986,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &legendary_record,
             &FilterProp::Historic,
-            PlayerId(0),
+            Some(PlayerId(0)),
         ));
 
         // Leg 2: non-legendary artifact spell.
@@ -30943,7 +30994,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &artifact_record,
             &FilterProp::Historic,
-            PlayerId(0),
+            Some(PlayerId(0)),
         ));
 
         // Leg 3: Saga spell (legendary enchantment subtype).
@@ -30955,7 +31006,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &saga_record,
             &FilterProp::Historic,
-            PlayerId(0),
+            Some(PlayerId(0)),
         ));
 
         // Negative: vanilla creature spell.
@@ -30963,7 +31014,7 @@ mod tests {
         assert!(!spell_record_matches_property(
             &vanilla_record,
             &FilterProp::Historic,
-            PlayerId(0),
+            Some(PlayerId(0)),
         ));
     }
 

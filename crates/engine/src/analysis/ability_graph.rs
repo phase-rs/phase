@@ -1639,9 +1639,10 @@ fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilte
 /// Every mode with no modeled producer returns `None` as an explicit arm.
 fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
     match &trig.mode {
-        // CR 601.2a + CR 701.18b: Spell casts also feed play-a-card triggers.
-        TriggerMode::PlayCard
-        | TriggerMode::SpellCast
+        // CR 601.2i + CR 701.18b: Spell casts also feed play-a-card triggers.
+        TriggerMode::PlayCard => Some(AxisKey::Casts),
+        // CR 601.2i + CR 707.10: Cast and copy triggers share the cast axis.
+        TriggerMode::SpellCast
         | TriggerMode::SpellCopy
         | TriggerMode::SpellCastOrCopy
         | TriggerMode::SpellAbilityCast
@@ -3768,36 +3769,11 @@ fn graph_cycles(graph: &AbilityGraph) -> Vec<CandidateCycle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{
         default_target_filter_any, ChooseOneOfKind, EffectScope, PlayerFilter, PtValue,
         QuantityRef, SacrificeCost, TriggerDefinition, TypedFilter,
     };
     use crate::types::counter::CounterType;
-
-    #[test]
-    fn endstone_consumes_the_cast_axis() {
-        let endstone = parse_oracle_text(
-            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
-            "The Endstone",
-            &[],
-            &["Artifact".into()],
-            &[],
-        );
-        let horn = parse_oracle_text(
-            "Whenever a player plays a land, that player draws a card.",
-            "Horn of Greed",
-            &[],
-            &["Artifact".into()],
-            &[],
-        );
-        assert_eq!(
-            endstone.triggers.iter().find_map(trigger_axis),
-            Some(AxisKey::Casts)
-        );
-        assert_eq!(horn.triggers[0].mode, TriggerMode::LandPlayed);
-        assert_eq!(trigger_axis(&horn.triggers[0]), None);
-    }
 
     // --- fixture helpers ---------------------------------------------------
 

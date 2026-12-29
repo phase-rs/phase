@@ -666,6 +666,7 @@
     "condCantLoseLife": "No puede perder vidas",
     "condCantPayLife": "No puede pagar vidas",
     "condCantCast": "No puede lanzar hechizos",
+    "condCantCastNamedSpell": "No puede lanzar hechizos llamados «{{name}}»",
     "condCantActivate": "No puede activar habilidades",
     "condCastOnlyFromZones": "Solo puede lanzar desde zonas limitadas",
     "condFromSource": "{{condition}} — de {{name}}",

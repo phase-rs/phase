@@ -705,6 +705,7 @@
     "condCantLoseLife": "Can't lose life",
     "condCantPayLife": "Can't pay life",
     "condCantCast": "Can't cast spells",
+    "condCantCastNamedSpell": "Can't cast spells named {{name}}",
     "condCantActivate": "Can't activate abilities",
     "condCastOnlyFromZones": "Can cast only from limited zones",
     "condFromSource": "{{condition}} — from {{name}}",

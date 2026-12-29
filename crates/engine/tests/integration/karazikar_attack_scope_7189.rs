@@ -16,16 +16,12 @@ const P2: PlayerId = PlayerId(2);
 fn setup() -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let karazikar = scenario.add_real_card(
-        P0,
-        "Karazikar, the Eye Tyrant",
-        Zone::Battlefield,
-        shared_card_db().expect("integration card fixture"),
-    );
+    let db = shared_card_db().expect("integration card fixture");
+    let karazikar = scenario.add_real_card(P0, "Karazikar, the Eye Tyrant", Zone::Battlefield, db);
     for player in [P0, P1, P2] {
         scenario.with_library_top(player, &["Card"; 3]);
     }
-    let attacker = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let attacker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     (scenario.build(), karazikar, attacker)
 }
 

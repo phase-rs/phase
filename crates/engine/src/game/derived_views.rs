@@ -55,8 +55,8 @@ use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
     AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
-    CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity,
-    RestrictionPlayerScope, TargetFilter, TargetRef,
+    CounterCostSelection, Duration, Effect, FilterProp, GameRestriction, KeywordAction,
+    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -254,6 +254,8 @@ pub enum PlayerConditionKind {
     /// temporary `ProhibitActivity::CastSpells`, possibly spell-filtered — the
     /// `source` card identifies the specifics for the tooltip).
     CantCastSpells,
+    /// CR 101.2 + CR 201.2a: this player can't cast spells with the displayed name.
+    CantCastNamedSpell { name: String },
     /// CR 101.2 + CR 602.5: this player can't activate abilities (mana abilities
     /// may still be exempt — the `source` card identifies the specifics).
     CantActivateAbilities,
@@ -5946,6 +5948,22 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
             continue;
         }
         let kind = match activity {
+            ProhibitedActivity::CastSpells {
+                spell_filter:
+                    Some(TargetFilter::Typed(TypedFilter {
+                        type_filters,
+                        controller: None,
+                        properties,
+                    })),
+            } if type_filters.is_empty() => match properties.as_slice() {
+                [FilterProp::Named { name }] => {
+                    PlayerConditionKind::CantCastNamedSpell { name: name.clone() }
+                }
+                _ => PlayerConditionKind::CantCastSpells,
+            },
+            ProhibitedActivity::CastSpells {
+                spell_filter: Some(TargetFilter::HasChosenName),
+            } => continue,
             ProhibitedActivity::CastSpells { .. } => PlayerConditionKind::CantCastSpells,
             ProhibitedActivity::ActivateAbilities { .. } => {
                 PlayerConditionKind::CantActivateAbilities

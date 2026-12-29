@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Riches now pauses for each opponent to submit SelectCards in turn, shows earlier picks, and resumes with one simultaneous control transfer. Older peers expect the caster's target continuation and cannot follow the new choice sequence."
+}

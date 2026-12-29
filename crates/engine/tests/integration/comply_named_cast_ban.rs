@@ -4,14 +4,23 @@ use engine::game::casting::{
 };
 use engine::game::derived_views::{derive_views, PlayerConditionKind};
 use engine::game::engine::apply;
+use engine::game::printed_cards::{
+    apply_card_face_to_back_face, apply_card_face_to_object, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CastingPermission, ExileGrantCostProvenance};
+use engine::parser::oracle::parse_oracle_text;
+use engine::types::ability::{
+    FilterProp, GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
+    TargetFilter, TypedFilter,
+};
 use engine::types::actions::GameAction;
-use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+use engine::types::format::{ChallengeDeck, FormatConfig, WaveTermination};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -145,13 +154,13 @@ fn add_plunder(scenario: &mut GameScenario) -> ObjectId {
 
 // CR 608.2d + CR 601.3: pick a name during resolution and prohibit its casting.
 #[test]
-fn comply_only_bans_the_named_spell_for_each_opponent() {
+fn freshly_parsed_comply_only_bans_the_named_spell_for_each_opponent() {
     assert_named_ban("Failure", Zone::Graveyard);
 }
 
 // CR 608.2d + CR 601.3: Academic Probation's first mode has the same scope.
 #[test]
-fn academic_probation_only_bans_the_named_spell_for_each_opponent() {
+fn freshly_parsed_academic_probation_only_bans_the_named_spell_for_each_opponent() {
     assert_named_ban("Academic Probation", Zone::Hand);
 }
 
@@ -165,6 +174,39 @@ fn assert_named_ban(card: &str, zone: Zone) {
         (player, bolt, opt)
     });
     let mut runner = start(scenario);
+
+    let name = if zone == Zone::Graveyard {
+        "Comply"
+    } else {
+        card
+    };
+    let mut face = shared_card_db()
+        .unwrap()
+        .get_face_by_name(name)
+        .unwrap()
+        .clone();
+    let types = face
+        .card_type
+        .core_types
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let parsed = parse_oracle_text(
+        face.oracle_text.as_deref().unwrap(),
+        &face.name,
+        &[],
+        &types,
+        &face.card_type.subtypes,
+    );
+    assert!(!parsed.abilities.is_empty(), "{name} must parse as a spell");
+    face.abilities = parsed.abilities;
+    face.modal = parsed.modal;
+    let object = runner.state_mut().objects.get_mut(&spell).unwrap();
+    if zone == Zone::Graveyard {
+        apply_card_face_to_back_face(object.back_face.as_mut().unwrap(), &face);
+    } else {
+        apply_card_face_to_object(object, &face);
+    }
 
     if zone == Zone::Graveyard {
         runner.cast(spell).modal_back_face(true).commit();
@@ -194,6 +236,16 @@ fn assert_named_ban(card: &str, zone: Zone) {
         );
     }
     assert!(castable(&runner, P0, own_bolt));
+
+    let (player, bolt, opt) = opponents[0];
+    advance(
+        &mut runner,
+        |r| matches!(r.state().waiting_for, WaitingFor::Priority { player: holder } if holder == player),
+    );
+    let cast = cast_action(&runner, bolt);
+    runner.act(cast).expect_err("the named spell is refused");
+    runner.cast(opt).commit();
+    assert_eq!(runner.state().stack.back().unwrap().id, opt);
 }
 
 // CR 101.2 + CR 601.3: a casting ban takes precedence over permission in any zone.
@@ -202,45 +254,55 @@ fn named_spell_is_prohibited_in_each_castable_zone() {
     let mut scenario = board(FormatConfig::standard(), 2);
     let comply_card = add(&mut scenario, P0, "Failure", Zone::Graveyard);
     add(&mut scenario, P1, "Future Sight", Zone::Battlefield);
-    let zones = [Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Library];
-    let spells = zones.map(|zone| add(&mut scenario, P1, "Think Twice", zone));
-    let opt = add(&mut scenario, P1, "Opt", Zone::Hand);
+    for _ in 0..3 {
+        add(&mut scenario, P1, "Island", Zone::Battlefield);
+    }
+    let stage = add(&mut scenario, P1, "Light Up the Stage", Zone::Hand);
+    let hand = add(&mut scenario, P1, "Think Twice", Zone::Hand);
+    let graveyard = add(&mut scenario, P1, "Think Twice", Zone::Graveyard);
+    let exiled = add(&mut scenario, P1, "Think Twice", Zone::Library);
+    let bolt = add(&mut scenario, P1, "Lightning Bolt", Zone::Library);
+    let top = add(&mut scenario, P1, "Think Twice", Zone::Library);
     let mut runner = start(scenario);
+
+    next_upkeep(&mut runner, P1);
+    advance(&mut runner, |r| r.state().phase == Phase::PreCombatMain);
     let library = runner.state_mut().library_of_mut(P1);
-    assert_eq!(library.pop_back(), Some(spells[3]));
-    library.push_front(spells[3]);
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&spells[2])
-        .unwrap()
-        .casting_permissions
-        .push(CastingPermission::ExileWithAltCost {
-            cost: ManaCost::zero(),
-            cost_provenance: ExileGrantCostProvenance::Alternative,
-            cast_transformed: false,
-            constraint: None,
-            granted_to: Some(P1),
-            resolution_cleanup: None,
-            duration: None,
-            source_id: None,
-            graveyard_replacement: None,
-            enters_with_counter: None,
-            enters_with_modifications: Default::default(),
-            mana_spend_permission: None,
-            cast_cost_modifier: None,
-            single_use_group: None,
-            alt_ability_cost: None,
-        });
-    for (zone, spell) in zones.into_iter().zip(spells) {
+    library.retain(|id| ![exiled, bolt, top].contains(id));
+    for id in [top, bolt, exiled] {
+        library.push_front(id);
+    }
+    runner.cast(stage).resolve();
+    assert_eq!(runner.state().objects[&exiled].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+
+    let spells = [
+        (Zone::Hand, hand),
+        (Zone::Graveyard, graveyard),
+        (Zone::Exile, exiled),
+        (Zone::Library, top),
+    ];
+    for (zone, spell) in spells {
         assert!(castable(&runner, P1, spell), "reachable from {zone:?}");
     }
 
+    next_upkeep(&mut runner, P0);
+    advance(&mut runner, |r| r.state().phase == Phase::PreCombatMain);
     comply(&mut runner, comply_card, "Think Twice");
-    for (zone, spell) in zones.into_iter().zip(spells) {
+    next_upkeep(&mut runner, P1);
+    for (zone, spell) in spells {
         assert!(!castable(&runner, P1, spell), "prohibited from {zone:?}");
     }
-    assert!(castable(&runner, P1, opt));
+    let cast = cast_action(&runner, exiled);
+    assert!(!legal_actions(runner.state()).contains(&cast));
+    runner
+        .act(cast)
+        .expect_err("Comply refuses the exiled Think Twice");
+    assert_eq!(runner.state().objects[&exiled].zone, Zone::Exile);
+
+    assert!(castable(&runner, P1, bolt));
+    runner.cast(bolt).target_player(P0).resolve();
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
 }
 
 // CR 611.2a: the named ban ends at the start of the caster's next turn.
@@ -248,12 +310,24 @@ fn named_spell_is_prohibited_in_each_castable_zone() {
 fn comply_expires_before_upkeep_priority_of_the_casters_next_turn() {
     let mut scenario = board(FormatConfig::standard(), 3);
     let spell = add(&mut scenario, P0, "Failure", Zone::Graveyard);
+    add(
+        &mut scenario,
+        P0,
+        "Sphinx of the Second Sun",
+        Zone::Battlefield,
+    );
     let bolt = add(&mut scenario, P1, "Lightning Bolt", Zone::Hand);
     let opt = add(&mut scenario, P1, "Opt", Zone::Hand);
     let mut runner = start(scenario);
     assert!(castable(&runner, P1, bolt));
 
     comply(&mut runner, spell, "Lightning Bolt");
+    // CR 500.8: The additional beginning phase is part of the current turn.
+    let turn = runner.state().turn_number;
+    advance(&mut runner, |r| r.state().phase == Phase::Upkeep);
+    assert_eq!(runner.state().turn_number, turn);
+    assert!(!castable(&runner, P1, bolt));
+
     next_upkeep(&mut runner, P1);
     assert!(!castable(&runner, P1, bolt));
     assert!(castable(&runner, P1, opt));
@@ -264,6 +338,33 @@ fn comply_expires_before_upkeep_priority_of_the_casters_next_turn() {
     next_upkeep(&mut runner, P0);
     assert!(castable(&runner, P1, bolt));
     assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+}
+
+// CR 500.11 + CR 611.2a: skipping untap still begins the turn that ends the ban.
+#[test]
+fn comply_expires_when_stasis_skips_the_casters_untap() {
+    let mut scenario = board(FormatConfig::standard(), 2);
+    let spell = add(&mut scenario, P0, "Failure", Zone::Graveyard);
+    let plains = add(&mut scenario, P0, "Plains", Zone::Battlefield);
+    let stasis = add(&mut scenario, P0, "Stasis", Zone::Battlefield);
+    let bolt = add(&mut scenario, P1, "Lightning Bolt", Zone::Hand);
+    let mut runner = start(scenario);
+
+    comply(&mut runner, spell, "Lightning Bolt");
+    runner.state_mut().objects.get_mut(&plains).unwrap().tapped = true;
+    // CR 614.10a: The skipped turn does not satisfy a next-turn deadline.
+    runner.state_mut().turns_to_skip[0] = 1;
+    next_upkeep(&mut runner, P1);
+    assert!(!castable(&runner, P1, bolt));
+    next_upkeep(&mut runner, P1);
+    assert!(!castable(&runner, P1, bolt));
+    next_upkeep(&mut runner, P0);
+    assert_eq!(runner.state().objects[&stasis].zone, Zone::Battlefield);
+    assert!(
+        runner.state().objects[&plains].tapped,
+        "Stasis skipped untap"
+    );
+    assert!(castable(&runner, P1, bolt));
 }
 
 // CR 109.5: the spell's opponents are determined by its caster.
@@ -284,6 +385,96 @@ fn stolen_comply_binds_to_its_casters_opponents_after_resolution() {
     assert_eq!(source.controller, P1);
     assert!(!castable(&runner, P1, opposing_bolt));
     assert!(castable(&runner, P0, own_bolt));
+}
+
+// CR 800.4a + CR 608.2m: Concession removes the card, and its spell still resolves.
+#[test]
+fn stolen_comply_keeps_its_answer_when_the_owner_concedes_at_the_prompt() {
+    let mut scenario = board(FormatConfig::standard(), 3);
+    let spell = add(&mut scenario, P1, "Failure", Zone::Graveyard);
+    let plunder = add_plunder(&mut scenario);
+    let bolt = add(&mut scenario, P2, "Lightning Bolt", Zone::Hand);
+    let shock = add(&mut scenario, P2, "Shock", Zone::Hand);
+    let mut runner = start(scenario);
+    assert!(castable(&runner, P2, bolt));
+    cast_through_plunder(&mut runner, plunder, spell);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, .. }
+    ));
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(!runner.state().objects.contains_key(&spell));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Lightning Bolt".into(),
+        })
+        .expect("P0 answers the surviving choice");
+    assert!(runner.state().stack.is_empty());
+    advance(&mut runner, |r| {
+        matches!(r.state().waiting_for, WaitingFor::Priority { player: P2 })
+    });
+    assert!(!castable(&runner, P2, bolt));
+    let cast = cast_action(&runner, bolt);
+    runner.act(cast).expect_err("the named spell is refused");
+    runner.cast(shock).target_player(P0).resolve();
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Graveyard);
+}
+
+// CR 608.2d + CR 709.4d: the restored choice and ban still distinguish Tear from Wear.
+#[test]
+fn comply_prompt_and_fused_name_ban_survive_a_save_round_trip() {
+    let mut scenario = board(FormatConfig::standard(), 2);
+    let spell = add(&mut scenario, P0, "Failure", Zone::Graveyard);
+    let split = add(&mut scenario, P1, "Wear", Zone::Hand);
+    add(&mut scenario, P0, "Darksteel Citadel", Zone::Battlefield);
+    add(&mut scenario, P0, "Seal of Cleansing", Zone::Battlefield);
+    let mut runner = start(scenario);
+    let can_fuse = |runner: &GameRunner| {
+        current_casting_variant_choice_options(runner.state(), P1, split)
+            .iter()
+            .any(|option| option.variant == CastingVariant::Fuse)
+    };
+    assert!(can_fuse(&runner));
+    runner.cast(spell).modal_back_face(true).commit();
+    runner.resolve_top();
+
+    let restore = |runner: &GameRunner| {
+        let db = shared_card_db().unwrap();
+        let saved =
+            serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let state = serde_json::from_str::<PersistedGameState>(&saved)
+            .unwrap()
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|state| {
+                engine::game::rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                state.all_card_names = db.card_names();
+                Ok(())
+            })
+            .unwrap();
+        GameRunner::from_state(state)
+    };
+    let mut runner = restore(&runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Tear".into(),
+        })
+        .unwrap();
+    let runner = restore(&runner);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+    assert!(can_cast_modal_face_now(runner.state(), P1, split, false));
+    assert!(!can_cast_modal_face_now(runner.state(), P1, split, true));
+    assert!(!can_fuse(&runner));
 }
 
 // CR 709.3a + CR 709.4a + CR 702.102b: a fused spell has both names.
@@ -414,10 +605,16 @@ fn comply_player_status_lists_only_the_casters_opponents() {
     let mut badged: Vec<_> = derive_views(runner.state(), None)
         .player_status
         .into_iter()
-        .filter(|status| {
-            status.kind == PlayerConditionKind::CantCastSpells && status.source == Some(spell)
+        .filter(|status| status.source == Some(spell))
+        .map(|status| {
+            assert_eq!(
+                status.kind,
+                PlayerConditionKind::CantCastNamedSpell {
+                    name: "Lightning Bolt".into()
+                }
+            );
+            status.player
         })
-        .map(|status| status.player)
         .collect();
     badged.sort_unstable();
     assert_eq!(badged, [P2, P3]);
@@ -452,12 +649,26 @@ fn shamans_trance_still_stops_its_casters_teammate() {
     let trance = add(&mut scenario, P0, "Shaman's Trance", Zone::Hand);
     let teammate = add(&mut scenario, P1, "Think Twice", Zone::Graveyard);
     let opponent = add(&mut scenario, P2, "Think Twice", Zone::Graveyard);
+    add(&mut scenario, P1, "Crucible of Worlds", Zone::Battlefield);
+    let island = add(&mut scenario, P1, "Island", Zone::Graveyard);
     let mut runner = start(scenario);
+    let play = GameAction::PlayLand {
+        object_id: island,
+        card_id: runner.state().objects[&island].card_id,
+    };
+    let mut control = runner.state().clone();
+    apply(&mut control, P1, play.clone()).expect("Crucible lets the teammate play the land");
+    assert_eq!(control.objects[&island].zone, Zone::Battlefield);
     assert!(castable(&runner, P1, teammate));
     assert!(castable(&runner, P2, opponent));
+
     runner.cast(trance).resolve();
     assert!(!castable(&runner, P1, teammate));
     assert!(!castable(&runner, P2, opponent));
+    let cast = cast_action(&runner, teammate);
+    apply(runner.state_mut(), P1, cast).expect_err("Trance refuses the teammate's spell");
+    apply(runner.state_mut(), P1, play).expect_err("Trance refuses the teammate's land");
+    assert_eq!(runner.state().objects[&island].zone, Zone::Graveyard);
 }
 
 // CR 800.4m: the ban persists until the departed caster's next turn would start.
@@ -485,4 +696,58 @@ fn comply_expires_when_the_departed_casters_next_turn_would_begin() {
     next_upkeep(&mut runner, P1);
     assert!(castable(&runner, P1, first));
     assert!(castable(&runner, P2, second));
+}
+
+// CR 805.4 gives ordinary teams one shared turn. The Two Towers Horde ruleset
+// alternates its commanders, so each ban has its own turn-start deadline (CR 611.2a).
+#[test]
+fn horde_commanders_next_turn_bans_end_separately() {
+    let mut rules = ChallengeDeck::LotrTwoTowersHorde.default_ruleset();
+    rules.wave = WaveTermination::FixedCount(0);
+    rules.survivor_setup_turns = 1;
+    let mut scenario = board(FormatConfig::horde(rules), 3);
+    let first = add(&mut scenario, P0, "Failure", Zone::Exile);
+    let second = add(&mut scenario, P1, "Failure", Zone::Exile);
+    let bolt = add(&mut scenario, P2, "Lightning Bolt", Zone::Hand);
+    let opt = add(&mut scenario, P2, "Opt", Zone::Hand);
+    let mut runner = start(scenario);
+    assert_eq!(runner.state().horde_seats, [P0, P1]);
+    assert_eq!(runner.state().active_player, P2);
+    assert!(castable(&runner, P2, bolt));
+    assert!(castable(&runner, P2, opt));
+    for (player, source, name) in [(P0, first, "Lightning Bolt"), (P1, second, "Opt")] {
+        // CR 500.11: The turn still begins when this step is skipped.
+        runner.state_mut().steps_to_skip[usize::from(player.0)].insert(Phase::Untap, 1);
+        runner
+            .state_mut()
+            .restrictions
+            .push(GameRestriction::ProhibitActivity {
+                source,
+                affected_players: RestrictionPlayerScope::SpecificPlayer(P2),
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
+                activity: ProhibitedActivity::CastSpells {
+                    spell_filter: Some(TargetFilter::Typed(
+                        TypedFilter::default()
+                            .properties(vec![FilterProp::Named { name: name.into() }]),
+                    )),
+                },
+            });
+    }
+    assert!(!castable(&runner, P2, bolt));
+    assert!(!castable(&runner, P2, opt));
+
+    // CR 800.4m: If the second commander leaves, its deadline is the next Horde turn.
+    let mut departed = GameRunner::from_state(runner.state().clone());
+    departed.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(!castable(&departed, P2, opt));
+    next_upkeep(&mut departed, P0);
+    assert!(castable(&departed, P2, opt));
+
+    next_upkeep(&mut runner, P0);
+    assert!(castable(&runner, P2, bolt));
+    assert!(!castable(&runner, P2, opt));
+    next_upkeep(&mut runner, P2);
+    assert!(!castable(&runner, P2, opt));
+    next_upkeep(&mut runner, P1);
+    assert!(castable(&runner, P2, opt));
 }

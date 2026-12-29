@@ -15232,6 +15232,16 @@ fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
     );
     // No card-type narrowing — any land/spell from a non-hand zone qualifies.
     assert!(def.valid_card.is_none());
+    assert!(matches!(
+        def.execute
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player_filter: PlayerFilter::Opponent,
+            damage_source: None,
+        })
+    ));
 }
 
 #[test]
@@ -15267,31 +15277,38 @@ fn matrix_of_time_play_trigger_rejects_unread_linked_origin() {
 }
 
 #[test]
-fn demo_tables_play_trigger_rejects_unread_expansion_symbol() {
-    let parsed = parse_oracle_text(
-        "Play the Game, See the World — When you planeswalk here, each player may search their library for a basic land card, put it into their hand, then shuffle.\nHere I Rule — Whenever you play a basic land card or a card with a Foundations or core set expansion symbol (Alpha counts!), draw a card.\nIgnite Your Spark — Whenever chaos ensues, you gain life equal to the number of years you've played Magic. Then planeswalk.",
-        "Demo Tables",
-        &[],
-        &["Plane".into()],
-        &["MagicCon".into()],
-    );
-    let [_, play, _] = parsed.triggers.as_slice() else {
-        panic!(
-            "expected one play trigger between the planar triggers, got {:?}",
-            parsed.triggers
+fn explicit_exile_origins_keep_separate_land_and_cast_triggers() {
+    for (name, text, actor) in [
+        (
+            "Rocco, Street Chef",
+            "Whenever a player plays a land from exile or casts a spell from exile, you put a +1/+1 counter on target creature and create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")",
+            None,
+        ),
+        (
+            "Pia Nalaar, Consul of Revival",
+            "Whenever you play a land from exile or cast a spell from exile, create a 1/1 colorless Thopter artifact creature token with flying.",
+            Some(TargetFilter::Controller),
+        ),
+    ] {
+        let triggers = parse_trigger_lines(text, name);
+        let [land, cast] = triggers.as_slice() else {
+            panic!("{name}: expected separate land and cast triggers, got {triggers:?}");
+        };
+        assert_eq!(land.mode, TriggerMode::LandPlayed, "{name}");
+        assert_eq!(
+            land.valid_card.as_ref().and_then(TargetFilter::extract_in_zone),
+            Some(Zone::Exile),
+            "{name}"
         );
-    };
-    assert!(play
-        .description
-        .as_deref()
-        .unwrap()
-        .starts_with("Whenever you play"));
-    assert!(
-        matches!(play.mode, TriggerMode::Unknown(_)),
-        "{:?}",
-        play.mode
-    );
+        assert_eq!(cast.mode, TriggerMode::SpellCast, "{name}");
+        assert_eq!(cast.spell_cast_origin, OriginConstraint::Equals(Zone::Exile), "{name}");
+        assert_eq!(land.valid_target, actor, "{name}");
+        assert_eq!(cast.valid_target, actor, "{name}");
+    }
+}
 
+#[test]
+fn hidden_herd_keeps_its_land_play_trigger() {
     let herd = parse_oracle_text(
         "When an opponent plays a nonbasic land, if this permanent is an enchantment, it becomes a 3/3 Beast creature.",
         "Hidden Herd",
