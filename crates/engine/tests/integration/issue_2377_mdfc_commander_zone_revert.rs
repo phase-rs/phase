@@ -1,5 +1,5 @@
 //! Regression (issue #2377): An MDFC commander cast as its back face must revert
-//! to its front face when it returns to the command zone (CR 712.8a).
+//! to its front face when it returns to the command zone (CR 712.6a).
 
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -12,7 +12,7 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
-/// CR 712.8a + CR 903.9a: A commander MDFC cast as its back face must show
+/// CR 712.6a + CR 903.9a: A commander MDFC cast as its back face must show
 /// front-face characteristics when it reaches the command zone — the command
 /// zone is "a zone other than the battlefield or stack."
 #[test]
@@ -89,7 +89,7 @@ fn issue_2377_mdfc_commander_reverts_to_front_face_on_return_to_command_zone() {
         &mut events,
     );
 
-    // CR 712.8a: the graveyard revert fires during move_to_zone; verify before SBA.
+    // CR 712.6a: the graveyard revert fires during move_to_zone; verify before SBA.
     let obj = &runner.state().objects[&battlefield_id];
     assert_eq!(
         obj.zone,
@@ -98,11 +98,11 @@ fn issue_2377_mdfc_commander_reverts_to_front_face_on_return_to_command_zone() {
     );
     assert!(
         !obj.modal_back_face,
-        "modal_back_face must be cleared on exit from the battlefield (CR 712.8a)"
+        "modal_back_face must be cleared on exit from the battlefield (CR 712.6a)"
     );
     assert_eq!(
         obj.name, "Peter Parker",
-        "must show front face in the graveyard (CR 712.8a)"
+        "must show front face in the graveyard (CR 712.6a)"
     );
 
     // CR 903.9a: SBA raises the commander zone return choice.
@@ -121,7 +121,7 @@ fn issue_2377_mdfc_commander_reverts_to_front_face_on_return_to_command_zone() {
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("DecideOptionalEffect{accept} accepted");
 
-    // CR 712.8a: in the command zone, must show front face.
+    // CR 712.6a: in the command zone, must show front face.
     let obj = &runner.state().objects[&battlefield_id];
     assert_eq!(
         obj.zone,
@@ -130,7 +130,7 @@ fn issue_2377_mdfc_commander_reverts_to_front_face_on_return_to_command_zone() {
     );
     assert!(
         !obj.modal_back_face,
-        "modal_back_face must remain cleared in the command zone (CR 712.8a)"
+        "modal_back_face must remain cleared in the command zone (CR 712.6a)"
     );
     assert_eq!(
         obj.name, "Peter Parker",

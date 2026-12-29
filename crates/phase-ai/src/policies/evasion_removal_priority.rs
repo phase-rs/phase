@@ -1,3 +1,4 @@
+use engine::game::combat::tapped_status_bars_block;
 use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -182,7 +183,7 @@ fn evasion_score(
             .filter(|&&id| {
                 ctx.state.objects.get(&id).is_some_and(|obj| {
                     obj.controller == ctx.ai_player
-                        && !obj.tapped
+                        && !tapped_status_bars_block(ctx.state, obj)
                         && obj.card_types.core_types.contains(&CoreType::Creature)
                         && slices.can_block_pair(ctx.state, id, target_id)
                 })

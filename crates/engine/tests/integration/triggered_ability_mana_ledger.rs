@@ -996,7 +996,7 @@ fn blink_and_capture_etb_ref(runner: &mut GameRunner, object: ObjectId) -> Trigg
         .expect("the blinked creature's ETB trigger is on the stack")
 }
 
-/// CR 732.2a + CR 104.4b: an unconstrained triggered-mana loop under one
+/// CR 733.2a + CR 104.4b: an unconstrained triggered-mana loop under one
 /// incarnation saturates the ledger, so two projected cycles compare equal.
 #[test]
 fn loop_projection_certifies_a_fixed_source_mana_loop() {
@@ -1021,7 +1021,7 @@ fn loop_projection_certifies_a_fixed_source_mana_loop() {
     assert!(loop_states_equal_modulo_resources(&left, &right));
 }
 
-/// CR 400.7 + CR 732.2a: a loop whose mana-trigger source changes incarnation
+/// CR 400.7 + CR 733.2a: a loop whose mana-trigger source changes incarnation
 /// each cycle mints a fresh ref every cycle; the projection clears the ledger,
 /// so the cycles still compare equal while strict equality sees the growth.
 #[test]

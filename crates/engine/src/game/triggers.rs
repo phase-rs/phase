@@ -267,10 +267,15 @@ pub struct ConsumedTriggerEventOccurrence {
     pub scope: ConsumedTriggerEventScope,
 }
 
-/// CR 603.7b: delayed watchers offered a departure before its final claim.
+/// CR 603.7b: which zone changes an `AllCollectors` claim first offers to
+/// every installed delayed trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelayedDepartureHandoff {
-    PinnedOnly,
+    /// All but battlefield entries. A resumed owner's entries have their own
+    /// single offer (entry custody, or
+    /// `collect_logical_zone_entry_delayed_observers`).
+    AllButEntries,
+    /// Every zone change being claimed.
     AllWatchers,
 }
 
@@ -1260,7 +1265,7 @@ impl TriggerCollectionSession {
 /// virtual source authority, ordered semantic operations, and collected
 /// contexts. Each continuation reconstructs an ephemeral staged clone from the
 /// current live state and replays the operations before collecting its next
-/// event slice. Dropping it is cancellation (CR 733.1): neither operations nor
+/// event slice. Dropping it is cancellation (CR 734.1): neither operations nor
 /// contexts escape to the live game.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingActivationTriggerCollection {
@@ -1358,6 +1363,13 @@ impl PendingActivationTriggerCollection {
     /// completes. Read-only, for the restore validator.
     pub(crate) fn pending_contexts(&self) -> &[PendingTriggerContext] {
         &self.pending_contexts
+    }
+
+    /// Visits every event the collected triggers hold.
+    pub(crate) fn for_each_context_event_mut(&mut self, f: &mut impl FnMut(&mut GameEvent)) {
+        for context in &mut self.pending_contexts {
+            crate::types::game_state::pending_trigger_context_events_mut(context, f);
+        }
     }
 
     /// Test fixture: a collection already holding `context`.
@@ -6892,6 +6904,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
     start: usize,
 ) -> bool {
     unclaimed_mana_frame_events(state, events, start)
+        .delayed
         .events
         .iter()
         .filter(|event| {
@@ -7080,9 +7093,9 @@ pub(super) fn resolve_tap_mana_triggers_inline(
 fn collect_mana_frame_triggers(
     state: &mut GameState,
     events: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
 ) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
-    let ordinary_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
+    let ordinary_events = unclaimed.map_or(events, |frame| frame.ordinary.as_slice());
     let seed = collect_triggers_for_batch(state, ordinary_events);
     let (collected, _) = collect_pending_and_delayed_triggers_reporting_terminalized(
         state,
@@ -7090,9 +7103,16 @@ fn collect_mana_frame_triggers(
         events,
         DelayedTriggerEventScope::Any,
         None,
-        unclaimed,
+        unclaimed.map(|frame| &frame.delayed),
     );
     partition_collected_mana_frame_contexts(state, collected.contexts)
+}
+
+/// The unclaimed suffix of one mana frame, per collector: a claim can hide an
+/// occurrence from ordinary triggers alone.
+struct UnclaimedManaFrame {
+    ordinary: Vec<GameEvent>,
+    delayed: UnclaimedTriggerEvents,
 }
 
 /// CR 603.2c: the logical owner already observed claimed deaths for pinned
@@ -7101,18 +7121,22 @@ fn unclaimed_mana_frame_events(
     state: &GameState,
     events: &[GameEvent],
     events_before: usize,
-) -> UnclaimedTriggerEvents {
-    let mut unclaimed = unclaimed_trigger_events_from(
-        events,
-        events_before,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
+) -> UnclaimedManaFrame {
+    let unclaimed_by = |requester| {
+        unclaimed_trigger_events_from(
+            events,
+            events_before,
+            requester,
+            &state.consumed_before_priority_trigger_events,
+        )
+    };
+    let ordinary = unclaimed_by(TriggerCollectionRequester::Ordinary).events;
+    let mut delayed = unclaimed_by(TriggerCollectionRequester::Delayed);
     // Claims were matched against the full buffer. The matcher uses the suffix.
-    for position in &mut unclaimed.positions {
+    for position in &mut delayed.positions {
         *position -= events_before;
     }
-    unclaimed
+    UnclaimedManaFrame { ordinary, delayed }
 }
 
 /// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
@@ -8932,15 +8956,16 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority(
     state: &mut GameState,
     group: &LogicalZoneChangeGroup,
     events: &[GameEvent],
-    scope: ConsumedTriggerEventScope,
 ) {
     mark_logical_zone_events_consumed_before_priority_for(
         state,
         group,
         events,
         EntryOccurrenceCollector::Owner,
-        scope,
-        DelayedDepartureHandoff::PinnedOnly,
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // An ordinary-only claim offers nothing: the post-action delayed scan
+        // still reads these events.
+        DelayedDepartureHandoff::AllButEntries,
     );
 }
 
@@ -8987,6 +9012,32 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         .filter(|event| owner_collects_occurrence(collector, event))
         .cloned()
         .collect();
+    // CR 603.10a + CR 603.2g: a departure that a co-departing suppressor
+    // (Hushbringer) suppressed stays hidden from delayed triggers too: the
+    // post-action scan reads the live board, where that suppressor is gone. A
+    // suppressor with a trigger-source filter depends on the watcher, so it is
+    // not decided here (passing no trigger source skips it). A group without a
+    // latch keeps the plain scope.
+    let suppressors = (scope == ConsumedTriggerEventScope::OrdinaryCollectorsOnly)
+        .then(|| group.immediately_before_latches().ok())
+        .flatten()
+        .map(|(_, suppressors)| suppressors);
+    let claim_scope = |event: &GameEvent| {
+        let suppressed = battlefield_entry_key(event).is_none()
+            && suppressors.is_some_and(|suppressors| {
+                event_is_suppressed_by_static_triggers_cached(
+                    state,
+                    event,
+                    None,
+                    &latched_suppress_trigger_statics(suppressors, event),
+                )
+            });
+        if suppressed {
+            ConsumedTriggerEventScope::AllCollectors
+        } else {
+            scope
+        }
+    };
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
@@ -9004,7 +9055,7 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
                     ConsumedTriggerEventOccurrence {
                         event: event.clone(),
                         occurrence: trigger_event_occurrence(events, index),
-                        scope,
+                        scope: claim_scope(event),
                     }
                 })
         })
@@ -9015,85 +9066,54 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         })
         .collect();
     if scope == ConsumedTriggerEventScope::AllCollectors {
-        // CR 603.7b + CR 603.10a: preserve the shared pinned-only seam;
-        // sole-collector SBA/merged owners offer every installed watcher.
-        match delayed_handoff {
-            DelayedDepartureHandoff::PinnedOnly => {
-                let mut deaths = Vec::new();
-                let mut pins = HashSet::new();
-                for claim in &occurrences {
-                    if matches!(
-                        claim.event,
-                        GameEvent::ZoneChanged {
-                            to: Zone::Graveyard,
-                            ..
-                        }
-                    ) {
-                        if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
-                            pins.insert(pin);
-                            deaths.push(claim.event.clone());
-                        }
-                    }
-                }
-                if !deaths.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &deaths,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        Some(&|delayed| {
-                            departure_watch(delayed).is_some_and(|pin| pins.contains(&pin))
-                        }),
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
-            DelayedDepartureHandoff::AllWatchers => {
-                // CR 603.2c: offer each occurrence once. Origin-agnostic
-                // watchers still see individual merged-component arrivals.
-                let zone_changes: Vec<_> = occurrences
-                    .iter()
-                    .map(|claim| claim.event.clone())
-                    .filter(|event| {
-                        !claimed_for_delayed_watchers(
-                            event,
-                            &state.consumed_before_priority_trigger_events,
-                        )
-                    })
-                    .collect();
-                if !zone_changes.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &zone_changes,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        None,
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
+        // CR 603.6c + CR 603.7b + CR 603.10a: a claim that hides departures
+        // from delayed triggers offers them to every installed watcher first.
+        let offered: Vec<_> = match delayed_handoff {
+            // Read the group, not the buffer: a move held across a pause may
+            // not be in this action's buffer.
+            DelayedDepartureHandoff::AllButEntries => group
+                .all_origin_occurrences
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .filter(|event| {
+                    owner_collects_occurrence(collector, event)
+                        && battlefield_entry_key(event).is_none()
+                })
+                .cloned()
+                .collect(),
+            // CR 603.2c: offer each occurrence once. Origin-agnostic
+            // watchers still see individual merged-component arrivals.
+            DelayedDepartureHandoff::AllWatchers => occurrences
+                .iter()
+                .map(|claim| claim.event.clone())
+                .collect(),
+        };
+        let zone_changes: Vec<_> = offered
+            .into_iter()
+            .filter(|event| {
+                !claimed_for_delayed_watchers(event, &state.consumed_before_priority_trigger_events)
+            })
+            .collect();
+        if !zone_changes.is_empty() {
+            let (_, suppressors) = group
+                .immediately_before_latches()
+                .expect("completed departure owner must have an immediately-before latch");
+            let matched = collect_matching_delayed_triggers_with(
+                state,
+                &zone_changes,
+                DelayedTriggerEventScope::Any,
+                AsEntersRollScan::Held,
+                Some(suppressors),
+                None,
+                None,
+            );
+            resolve_and_apply_trigger_collection(
+                state,
+                ResolvedTriggerCollection::DeferPending {
+                    contexts: matched.contexts,
+                },
+            )
+            .expect("logical departure trigger collection must have a live cause");
         }
     }
     resolve_and_apply_trigger_collection(
@@ -9633,7 +9653,7 @@ fn collect_pending_triggers_with_collection(
     // CR 603.2c: Track which batched triggers (source_id, trig_idx) have already
     // fired in this pass so "one or more" triggers fire at most once per batch.
     let mut batched_this_pass: HashSet<(ObjectId, usize)> = HashSet::new();
-    // CR 726.2: the initiative steal is "whenever ONE OR MORE creatures a
+    // CR 727.2: the initiative steal is "whenever ONE OR MORE creatures a
     // player controls deal combat damage", so each damaging player steals at
     // most once per pass no matter how many of their creatures connect.
     let mut initiative_stolen_this_pass: HashSet<PlayerId> = HashSet::new();
@@ -11536,7 +11556,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: At the beginning of the monarch's end step, that player draws a card.
+        // CR 726.2: At the beginning of the monarch's end step, that player draws a card.
         // Synthetic game-rule trigger — not attached to any permanent.
         if let GameEvent::PhaseChanged { phase: Phase::End } = event {
             if let Some(monarch_id) = state.monarch {
@@ -11548,7 +11568,7 @@ fn collect_pending_triggers_with_collection(
                     let draw_ability =
                         ResolvedAbility::new(draw_effect, Vec::new(), ObjectId(0), monarch_id);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 725.2: the label a viewer sees for this sourceless ability.
+                        // CR 726.2: the label a viewer sees for this sourceless ability.
                         .description("The Monarch".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -11572,7 +11592,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: At the beginning of the initiative holder's upkeep,
+        // CR 727.2: At the beginning of the initiative holder's upkeep,
         // that player ventures into the Undercity. Synthetic game-rule trigger.
         if let GameEvent::PhaseChanged {
             phase: Phase::Upkeep,
@@ -11586,7 +11606,7 @@ fn collect_pending_triggers_with_collection(
                     let venture_ability =
                         ResolvedAbility::new(venture_effect, Vec::new(), ObjectId(0), init_holder);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 726.2 (NOT 725.2, which is the monarch): the label a viewer
+                        // CR 727.2 (NOT 726.2, which is the monarch): the label a viewer
                         // sees for this sourceless ability.
                         .description("The Initiative".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
@@ -11655,7 +11675,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: When a creature deals combat damage to the monarch, its controller
+        // CR 726.2: When a creature deals combat damage to the monarch, its controller
         // becomes the monarch. Synthetic game-rule trigger.
         if let GameEvent::DamageDealt {
             source_id,
@@ -11669,7 +11689,7 @@ fn collect_pending_triggers_with_collection(
                 if let Some(attacker) = state.objects.get(source_id) {
                     let new_monarch = attacker.controller;
                     if new_monarch != *target_player {
-                        // CR 725.2: the synthetic trigger's controller IS the
+                        // CR 726.2: the synthetic trigger's controller IS the
                         // new monarch, so the printed-default subject axis is
                         // exactly right here.
                         let become_effect = Effect::BecomeMonarch {
@@ -11684,7 +11704,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         become_ability.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Monarch steal (CR 725.2)".to_string());
+                            .description("Monarch steal (CR 726.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_monarch,
@@ -11708,7 +11728,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: When one or more creatures a player controls deal combat
+        // CR 727.2: When one or more creatures a player controls deal combat
         // damage to the initiative holder, that player takes the initiative.
         if let GameEvent::DamageDealt {
             source_id,
@@ -11732,7 +11752,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         take_init.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Initiative steal (CR 726.2)".to_string());
+                            .description("Initiative steal (CR 727.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_holder,
@@ -11806,11 +11826,11 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 728.1: At the beginning of each player's precombat main phase,
+        // CR 729.1: At the beginning of each player's precombat main phase,
         // if that player has one or more rad counters, that player mills cards
         // equal to their rad counter count. For each nonland card milled,
         // that player loses 1 life and removes one rad counter.
-        // CR 728.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
+        // CR 729.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
         // player, one of the active players.
         if let GameEvent::PhaseChanged {
             phase: Phase::PreCombatMain,
@@ -11831,7 +11851,7 @@ fn collect_pending_triggers_with_collection(
                         active,
                     );
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 728.1: the label a viewer sees for this sourceless ability.
+                        // CR 729.1: the label a viewer sees for this sourceless ability.
                         .description("Rad counters".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -13548,10 +13568,10 @@ fn apply_trigger_order_template(
                 | PinnedDecision::Mode { .. }
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
-                // CR 608.2d: a mana-color pin is a CR 732.2a loop-choice template pin, never a
+                // CR 608.2d: a mana-color pin is a CR 733.2a loop-choice template pin, never a
                 // CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ManaColor { .. }
-                // CR 601.2h: a convoke cost-payment pin is a CR 732.2a loop-choice
+                // CR 601.2h: a convoke cost-payment pin is a CR 733.2a loop-choice
                 // template pin, never a CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ConvokeTaps { .. }
                 | PinnedDecision::CleanupDiscard { .. } => None,
@@ -13796,8 +13816,8 @@ pub fn drain_order_triggers_with_identity(
 ///
 /// CR 113.7 defines an ability's source as the object that generated it; CR
 /// 113.8 instead defines an ability's controller. The inherent ability rules
-/// modeled here directly make four abilities sourceless: CR 725.2 (the monarch),
-/// CR 726.2 (the initiative), CR 728.1 (rad counters), and CR 702.179d (speed).
+/// modeled here directly make four abilities sourceless: CR 726.2 (the monarch),
+/// CR 727.2 (the initiative), CR 729.1 (rad counters), and CR 702.179d (speed).
 /// CR 901.8 separately makes Planechase's planeswalking ability sourceless. The
 /// engine models the four triggers here faithfully, which leaves the wire with
 /// nothing to name.
@@ -14191,7 +14211,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: no abilities trigger from an undone cast.
+        // CR 734.1: no abilities trigger from an undone cast.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -17180,8 +17200,8 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     // "From <name>" without rebinding an old trigger to a reused id.
     let source_name =
         trigger_source_display_name(state, source_id, &ability, description.as_deref());
-    // The four source-less inherent triggers constructed here (CR 725.2 monarch,
-    // CR 726.2 initiative, CR 728.1 rad counters, CR 702.179d speed) use the
+    // The four source-less inherent triggers constructed here (CR 726.2 monarch,
+    // CR 727.2 initiative, CR 729.1 rad counters, CR 702.179d speed) use the
     // `ObjectId(0)` no-source sentinel. CR 113.7 governs source; CR 113.8 governs
     // controller, while CR 901.8 separately makes the planeswalking ability
     // sourceless. A viewer cannot dereference the sentinel, so such an entry MUST
@@ -17469,6 +17489,15 @@ fn assign_pending_trigger_entry_ability(
         .and_then(|entry| entry.ability())
         .cloned();
     let mut assigned_ability = source_ability.clone();
+    // CR 113.7a + CR 400.7: a pending ability with no source incarnation of its own
+    // (a spell's reflexive trigger) keeps the one captured as it was put on the
+    // stack, so it does not read as an ability of whatever object its source
+    // becomes later (that spell cast again).
+    if assigned_ability.source_incarnation.is_none() {
+        if let Some(provisional) = provisional_ability.as_ref() {
+            assigned_ability.set_source_incarnation_recursive(provisional.source_incarnation);
+        }
+    }
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential
     // force-blocks here so that replacement cannot discard the stack-time
@@ -17690,7 +17719,11 @@ fn prepare_trigger_targets_with_policy(
                 prepared_trigger.source_id,
                 prepared_trigger.controller,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Triggered,
+                    crate::types::events::AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        // Recorded once the caller pushes the entry.
+                        stack_entry: None,
+                    },
                 )),
                 &mut events,
             );
@@ -18240,6 +18273,22 @@ fn dispatch_pending_trigger_context_core(
             rng,
             events,
         } => {
+            let targeting_start = events_out.len();
+            let source_id = prepared_trigger.source_id;
+            // CR 603.3d + CR 113.7a: the targets were chosen while the ability was
+            // put on the stack; name the entry it became.
+            let bind_targeting = |events_out: &mut [GameEvent], entry_id| {
+                for event in &mut events_out[targeting_start..] {
+                    super::casting::bind_ability_targeter(
+                        event,
+                        source_id,
+                        crate::types::events::AbilityTargeter {
+                            kind: crate::types::ability::StackAbilityKind::Triggered,
+                            stack_entry: Some(entry_id),
+                        },
+                    );
+                }
+            };
             commit_prepared_trigger_targets(state, rng, events, events_out);
             if let Some(unit) = prepared_trigger.distribute.clone() {
                 if let Some(total) = super::casting_targets::extract_distribution_total(
@@ -18278,6 +18327,7 @@ fn dispatch_pending_trigger_context_core(
                                     firing,
                                     causes,
                                 );
+                            bind_targeting(events_out, entry_id);
                             state.pending_trigger_event_batch = trigger_events;
                             state.pending_trigger = Some(Box::new(pending_for_state));
                             state.pending_trigger_firing = Some(firing);
@@ -18296,7 +18346,7 @@ fn dispatch_pending_trigger_context_core(
                     }
                 }
             }
-            push_pending_trigger_to_stack_with_firing_and_duration_events(
+            let entry_id = push_pending_trigger_to_stack_with_firing_and_duration_events(
                 state,
                 prepared_trigger,
                 trigger_events,
@@ -18305,6 +18355,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            bind_targeting(events_out, entry_id);
             restore_trigger_event_context(state, context_snapshot);
             TriggerDispatchDisposition::Pushed
         }
@@ -18606,7 +18657,7 @@ pub(crate) fn collect_mana_action_trigger_batch(
 fn settle_collected_mana_action_triggers(
     state: &mut GameState,
     raw_batch: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
     // The dispatch buffer is frame-local, exactly as baseline `process_triggers`
@@ -20437,6 +20488,7 @@ fn latched_property_kind(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -20504,6 +20556,7 @@ fn latched_property_kind(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -21465,9 +21518,10 @@ pub(crate) fn filter_consumed_trigger_events(
 ///    only after `drain_pending_batch_deliveries` has moved it out and
 ///    re-assembled it, so its ordinals use a re-ordered buffer. See the warning
 ///    on [`filter_consumed_trigger_events_from`]. Staged ChangeZone and Destroy
-///    population completions claim ordinary collectors only; legacy drains and
-///    the shared synchronous arm of `move_arranged_batch_then` claim all
-///    collectors. Its callers are `move_owner_arranged_batch_then`,
+///    population completions and the shared synchronous arm of
+///    `move_arranged_batch_then` claim ordinary collectors only; legacy drains
+///    claim all collectors, after offering the departures to delayed triggers.
+///    That arm's callers are `move_owner_arranged_batch_then`,
 ///    `move_objects_simultaneously_then`, and `move_component_batch_then`.
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
@@ -21526,7 +21580,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// sites that construct a `ZoneChanged` into an event buffer ship the index
 /// `restrictions::record_zone_change` assigned: `move_to_zone`'s tail,
 /// `record_and_emit_entry_from_no_zone`, `move_to_library_at_index` when
-/// `from != Zone::Library`, and `merge.rs`'s CR 730.3c component split. Only
+/// `from != Zone::Library`, and `merge.rs`'s CR 731.3c component split. Only
 /// the same-library reorder branch emits neither a `ZoneChanged` event nor a
 /// ledger row. The recorder is the SOLE grower of `state.zone_changes_this_turn` (it reads
 /// `len()`, stamps, then pushes) and the ledger never shrinks mid-turn, so two
@@ -21553,7 +21607,7 @@ pub(crate) fn filter_consumed_trigger_events(
 ///     `state.deferred_triggers`, so a witness that survives a turn boundary
 ///     could in principle alias a reset index. The queue is bounded only by
 ///     drain-at-priority (`drain_deferred_trigger_queue_unchecked`), by the
-///     CR 724 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
+///     CR 725 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
 ///     — NOT by the turn boundary.
 ///   * R2 — deserialized states bypass the recorder.
 ///     `PersistedGameState::into_game_state` (`types/game_state.rs`)
@@ -22016,7 +22070,7 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             }
         },
         // CR 608.2c + CR 602.2a: the per-turn use ledgers of THIS printed
-        // ability, keyed `(source_id, ability_index)`.
+        // ability, keyed by `AbilityResolutionKey` and `AbilityUsageKey`.
         AbilityCondition::AbilityUseCountThisTurn { .. } => match reader {
             // The fire-time leg has no resolution to publish them.
             BindingReader::DelayedTriggerFireTime => true,
@@ -22128,13 +22182,13 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
         | AbilityCondition::CurrentPhaseIs { .. }
         | AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
-        // CR 731.1: day/night is a designation the GAME has.
+        // CR 732.1: day/night is a designation the GAME has.
         | AbilityCondition::DayNightIs { .. }
         | AbilityCondition::DayNightIsNeither
         // Controller-keyed designations and per-game/per-turn accumulators. The
         // fire-time leg is handed the delayed ability's own controller
-        // (CR 109.5), so each reads the same player's row: CR 725.1 monarch,
-        // CR 726.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
+        // (CR 109.5), so each reads the same player's row: CR 726.1 monarch,
+        // CR 727.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
         // story, CR 701.54b Ring-bearer, CR 702.179e max speed, CR 309.7 dungeon
         // completion, CR 903.3 commander control.
         | AbilityCondition::IsMonarch
@@ -23177,6 +23231,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         // CR 400.7 + CR 301.5 + CR 303.4: source-relative reads, all served by
         // the `TriggerSourceContext` the fire-time leg carries.
         | FilterProp::SameName
@@ -23220,7 +23275,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
-        // CR 722.3d: live per-object prepare-spell marker plus zone, scanned
+        // CR 723.3d: live per-object prepare-spell marker plus zone, scanned
         // identically on both legs.
         | FilterProp::PrepareSpell
         | FilterProp::Suspected
@@ -23255,6 +23310,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
         | FilterProp::AttackedOrBlockedThisTurn
+        // CR 506.7: per-COMBAT history keyed by the object; both legs read the same
+        // ledger.
+        | FilterProp::HadToAttackThisCombat
         // An unrecognized parser escape hatch matches nothing on either leg.
         | FilterProp::Other { .. } => false,
 
@@ -24739,6 +24797,7 @@ pub(crate) fn process_collected_triggers_with_delayed_phase_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::PhaseChangedOnly,
         None,
         events_out,
@@ -24757,6 +24816,7 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::Any,
         None,
         events_out,
@@ -24765,17 +24825,22 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
 
 /// CR 603.2c: pinned death watchers already observed the answer in the
 /// claimed-event-aware priority scan or at the logical owner's handoff.
-/// Preserve the answer replay for legacy delayed watchers.
+/// Preserve the answer replay for legacy delayed watchers, over
+/// `unclaimed_events` only: the occurrences of the answer no delayed collector
+/// has claimed. Reflexive triggers still expire against all of `answer_events`
+/// (CR 603.12).
 pub(crate) fn process_collected_triggers_with_sba_answer_events(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
-    delayed_events: &[GameEvent],
+    answer_events: &[GameEvent],
+    unclaimed_events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,
-        delayed_events,
+        unclaimed_events,
+        answer_events,
         DelayedTriggerEventScope::Any,
         Some(&|delayed| departure_watch(delayed).is_none()),
         events_out,
@@ -24786,6 +24851,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
     delayed_events: &[GameEvent],
+    closing_events: &[GameEvent],
     delayed_scope: DelayedTriggerEventScope,
     admits_watcher: Option<&dyn Fn(&DelayedTrigger) -> bool>,
     events_out: &mut Vec<GameEvent>,
@@ -24809,7 +24875,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
         None,
     )
     .0;
-    terminalize_unmatched_reflexives_for_closed_batch(state, delayed_events, delayed_scope);
+    terminalize_unmatched_reflexives_for_closed_batch(state, closing_events, delayed_scope);
 
     // CR 603.3b (issue #770 cluster): a truly-empty batch for *this* event
     // must still surface an orphaned `pending_trigger`/`deferred_triggers`
@@ -24933,6 +24999,7 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
         process_collected_triggers_with_delayed_events_scoped(
             state,
             pending,
+            &delayed_events,
             &delayed_events,
             DelayedTriggerEventScope::DeclarationSettlement,
             None,
@@ -25580,8 +25647,8 @@ fn check_trigger_constraint_with_ref(
             };
             comparator.evaluate(nth_in_turn as i32, *n as i32)
         }
-        // CR 716.2a: "When this Class becomes level N" — fire only at the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: "When this Class becomes level N" — fire only at the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerConstraint::AtClassLevel { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() == *level)
         }
@@ -25686,7 +25753,7 @@ pub fn hypothetical_trigger_fireable(
     // CR 603.2-603.4: the trigger's own constraint, in hypothetical (no-event)
     // mode — the shared authority the live pipeline also uses. The source
     // context is supplied (a current snapshot of `source`) so SOURCE-sensitive
-    // constraints like `AtClassLevel` (CR 716) read the real class level; only
+    // constraints like `AtClassLevel` (CR 717) read the real class level; only
     // the triggering EVENT is withheld (`None`), so event-dependent constraints
     // stay conservatively not-fireable.
     let source_context = trigger_source_context_for_latch(state, source);
@@ -25717,7 +25784,7 @@ pub fn hypothetical_trigger_fireable(
 /// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
 /// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
 /// entered the battlefield now. The entry starts with its spell's controller (its
-/// `StackEntryKind::Spell` controller) and its entering face (CR 712.8c + CR 712.13: a
+/// `StackEntryKind::Spell` controller) and its entering face (CR 712.6b + CR 712.10: a
 /// spell cast transformed enters back face up; the engine keeps it front face up on the
 /// stack, so the face comes from its paid facts, as resolution reads it). Read-only:
 /// replacement effects settle the entry on a detached board (CR 614.12 + CR 707.5),
@@ -25763,7 +25830,7 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
     else {
         return Vec::new();
     };
-    // CR 712.8c + CR 712.13 + CR 310.12b: the face it enters with, from the finalized
+    // CR 712.6b + CR 712.10 + CR 310.12b: the face it enters with, from the finalized
     // paid facts `stack::resolve_top` reads to set `enter_transformed`.
     let cast_transformed = state
         .stack_paid_facts
@@ -26560,7 +26627,7 @@ fn evaluate_trigger_condition_with_source(
             count,
         } => attackers_declared_count(state, trigger_event, controller, source_context, subject)
             .is_some_and(|actual| comparator.evaluate(actual as i32, *count as i32)),
-        // CR 603.4 + CR 719.3a: recheck the fired ability's condition, not any
+        // CR 603.4 + CR 720.3a: recheck the fired ability's condition, not any
         // replacement text the permanent gained, and use its current designation.
         TriggerCondition::SolveConditionMet => source_context.is_some_and(|source| {
             !source.source_read(state).case_is_solved()
@@ -26572,8 +26639,8 @@ fn evaluate_trigger_condition_with_source(
                         evaluate_solve_condition(state, condition, controller, source)
                     })
         }),
-        // CR 716.2a: True when the source Class is at or above the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: True when the source Class is at or above the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerCondition::ClassLevelGE { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() >= *level)
         }
@@ -27346,7 +27413,7 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SpellCastWithVariantThisTurn { variant } => {
             crate::game::restrictions::spell_cast_with_variant_this_turn(state, variant)
         }
-        // CR 725.1 + CR 603.4: the monarch check is evaluated against the player
+        // CR 726.1 + CR 603.4: the monarch check is evaluated against the player
         // the condition names. `PlayerScope::Controller` is CR 109.5's "you";
         // every other scope is an event/combat anchor resolved from the SAME
         // explicit `trigger_event` this function threads everywhere else, so the
@@ -27409,9 +27476,9 @@ fn evaluate_trigger_condition_with_source(
             );
             matches!((subject, anchor), (Some(a), Some(b)) if a == b)
         }
-        // CR 726.3: True when the controller has the initiative.
+        // CR 727.3: True when the controller has the initiative.
         TriggerCondition::IsInitiative => eval_is_initiative(state, controller),
-        // CR 725.1: True when no player holds the monarch designation.
+        // CR 726.1: True when no player holds the monarch designation.
         TriggerCondition::NoMonarch => eval_no_monarch(state),
         // CR 702.131a: True when the controller has the city's blessing.
         TriggerCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
@@ -27459,7 +27526,7 @@ fn evaluate_trigger_condition_with_source(
                 source_context.is_some_and(|source| source.source_read(state).lki().tapped)
             }
         }
-        // CR 701.27g: True when the trigger source is a transformed permanent (DFC
+        // CR 701.27h: True when the trigger source is a transformed permanent (DFC
         // with its back face up). Negation wraps via `Not { Box::new(SourceIsTransformed) }`.
         TriggerCondition::SourceIsTransformed => {
             source_context.is_some_and(|source| source.source_read(state).transformed())
@@ -28480,7 +28547,7 @@ fn stack_condition_for_trigger(
     }
 }
 
-/// CR 719.3a: Evaluate the "To solve" condition against the current game state.
+/// CR 720.3a: Evaluate the "To solve" condition against the current game state.
 fn evaluate_solve_condition(
     state: &GameState,
     condition: &crate::types::ability::SolveCondition,
@@ -28512,7 +28579,7 @@ fn evaluate_solve_condition(
                 .count() as i32;
             comparator.evaluate(count, *threshold as i32)
         }
-        // CR 719.3a: A general game-state solve condition is evaluated at the
+        // CR 720.3a: A general game-state solve condition is evaluated at the
         // controller's end step through the single condition
         // evaluator that powers intervening-ifs and static abilities.
         SolveCondition::Condition { condition } => {
@@ -42542,6 +42609,20 @@ pub mod tests {
         (state, a, b, group, events)
     }
 
+    /// A recurring "whenever ... changes zones this turn" watcher, which is
+    /// offered every occurrence of a batch.
+    fn watch_every_zone_change(state: &mut GameState) {
+        let source = state.delayed_triggers[0].source_id;
+        let latched = trigger_source_context_for_latch(state, &state.objects[&source]);
+        state.delayed_triggers[0].ability.trigger_source = Some(latched);
+        state.delayed_triggers[0].condition = DelayedTriggerCondition::WheneverEvent {
+            trigger: Box::new(crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::ChangesZone,
+            )),
+            expiry: crate::types::ability::WheneverEventExpiry::EndOfTurn,
+        };
+    }
+
     /// CR 603.2c + CR 603.7b: offer only previously unclaimed occurrences.
     #[test]
     fn all_collectors_handoff_skips_a_claimed_departure_and_fires_the_fresh_one() {
@@ -42576,20 +42657,55 @@ pub mod tests {
         assert!(matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == b));
     }
 
-    /// CR 603.7b: the shared seam does not collect an unpinned duration watcher.
+    /// CR 603.6c + CR 603.7b: a claim that hides departures from delayed
+    /// triggers offers them to every installed watcher, once.
     #[test]
-    fn shared_all_collectors_handoff_does_not_fire_an_unpinned_watcher() {
+    fn all_but_entries_handoff_offers_departures_to_every_watcher() {
         let (mut state, _, _, group, events) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        for _ in 0..2 {
+            mark_logical_zone_events_consumed_before_priority_for(
+                &mut state,
+                &group,
+                &events,
+                EntryOccurrenceCollector::Owner,
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllButEntries,
+            );
+            assert_eq!(state.deferred_triggers.len(), 2);
+        }
+    }
+
+    /// CR 603.7b: a resumed owner's entries have their own single offer, so
+    /// the departure claim offers the departure only.
+    #[test]
+    fn all_but_entries_handoff_leaves_battlefield_entries_to_their_own_offer() {
+        let (mut state, a, _, _, _) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        let entrant = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(0),
+            "Entrant".to_string(),
+            Zone::Hand,
+        );
+        let mut group = allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[a, entrant], Zone::Graveyard),
+        );
+        let mut events = vec![];
+        crate::game::zones::move_to_zone(&mut state, a, Zone::Graveyard, &mut events);
+        crate::game::zones::move_to_zone(&mut state, entrant, Zone::Battlefield, &mut events);
+        group.append_delivery_events(&events).unwrap();
         mark_logical_zone_events_consumed_before_priority_for(
             &mut state,
             &group,
             &events,
             EntryOccurrenceCollector::Owner,
             ConsumedTriggerEventScope::AllCollectors,
-            DelayedDepartureHandoff::PinnedOnly,
+            DelayedDepartureHandoff::AllButEntries,
         );
-        assert!(state.deferred_triggers.is_empty());
-        assert_eq!(state.delayed_triggers.len(), 1);
+        assert_eq!(state.deferred_triggers.len(), 1);
     }
 
     #[test]
@@ -44229,7 +44345,7 @@ pub mod tests {
         assert!(output
             .iter()
             .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
-        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // CR 800.4a / CR 725.1a: departure and ending the turn can retire
         // construction without a failed-target decision. Neither owns that receipt.
         for departing in [Some(P0), Some(PlayerId(2)), None] {
             let mut cleanup = state.clone();
@@ -49329,7 +49445,7 @@ pub mod tests {
 
     #[test]
     fn test_no_monarch_trigger_condition() {
-        // CR 725.1: NoMonarch is true only when no player holds the monarch.
+        // CR 726.1: NoMonarch is true only when no player holds the monarch.
         let mut state = setup();
         let source = ObjectId(10);
         let condition = TriggerCondition::NoMonarch;
@@ -49391,7 +49507,7 @@ pub mod tests {
         }
     }
 
-    /// CR 725.1 + CR 109.5: the controller subject is CR 109.5's "you".
+    /// CR 726.1 + CR 109.5: the controller subject is CR 109.5's "you".
     #[test]
     fn is_monarch_controller_subject_reads_the_ability_controller() {
         let (mut state, source) = monarch_setup();
@@ -49418,7 +49534,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
+    /// CR 726.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
     /// player the TRIGGERING creature is attacking, not the ability controller.
     ///
     /// Revert-failing: an arm that ignores `player` and calls
@@ -49719,7 +49835,7 @@ pub mod tests {
         assert!(!check(&state, &guard, None));
     }
 
-    /// CR 725.1: vacancy and identity stay distinct predicates after the
+    /// CR 726.1: vacancy and identity stay distinct predicates after the
     /// subject axis is added.
     #[test]
     fn monarch_vacancy_and_identity_remain_distinct_cr_725_1() {
@@ -50701,7 +50817,7 @@ pub mod tests {
         ));
     }
 
-    // === CR 701.27g + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
+    // === CR 701.27h + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
 
     #[test]
     fn source_is_transformed_fires_when_object_transformed() {
@@ -50758,7 +50874,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 701.27g: a live source answers `SourceIsTransformed` through
+    /// CR 701.27h: a live source answers `SourceIsTransformed` through
     /// `transform::is_transformed_permanent`, so a modal double-faced card back face up is a
     /// transformed permanent and a front-face-up one with both flags set is not. Synthetic:
     /// `SourceIsTransformed` has no parser producer; the nearest printed reader of
@@ -62746,6 +62862,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Jhoira".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -63849,6 +63966,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Keyword Granter".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -63973,6 +64091,7 @@ pub mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: "Grant source".to_string(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -64126,6 +64245,7 @@ pub mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
                     public_source_name: Default::default(),
                     bound_actor: None,

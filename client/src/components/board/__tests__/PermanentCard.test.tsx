@@ -17,6 +17,8 @@ import type {
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { DockedRailReserveContext } from "../../../hooks/useRailFootprintReserve.ts";
+import { fanRoom } from "../heldOutsets.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -1012,7 +1014,7 @@ describe("PermanentCard", () => {
     }
   });
 
-  // CR 732.2a / CR 701.34a: an accepted counter-growth ∞ loop (Kilo proliferate → Pentad
+  // CR 733.2a / CR 701.34a: an accepted counter-growth ∞ loop (Kilo proliferate → Pentad
   // charge) annotates the pumped row in `derived.counter_display`; the pill renders ∞
   // instead of the (still-finite) real count. Matched pair — the ONLY difference between the
   // two cases is the row's `magnitude`, so it is the discriminator.
@@ -1661,6 +1663,25 @@ describe("PermanentCard", () => {
 
     expect(container.querySelectorAll('[data-object-id="1"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-object-id="2"]')).toHaveLength(1);
+  });
+
+  it("reserves a classic tapped fan below instead of beside the host at the dock", () => {
+    const gameState = makeState();
+    gameState.objects[1].tapped = true;
+    gameState.objects[1].attachments = [2, 3];
+    gameState.objects[2].attachments = [];
+    gameState.objects[3].attached_to = { type: "Object", data: 1 };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    useUiStore.setState({ selectedObjectId: 1 });
+    const host = <PermanentCard objectId={1} />;
+    const { container, rerender } = render(
+      <DockedRailReserveContext.Provider value={true}>{host}</DockedRailReserveContext.Provider>,
+    );
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+    expect(card.style.marginBottom).toContain("44px");
+    expect(fanRoom([card])).toBe(0);
+    rerender(<DockedRailReserveContext.Provider value={false}>{host}</DockedRailReserveContext.Provider>);
+    expect(fanRoom([card])).toBe(44);
   });
 
   it("keeps multiple direct attachments collapsed through hover and inspection, but expands when selected", () => {

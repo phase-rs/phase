@@ -1,4 +1,4 @@
-//! Cross-episode CR 732.2a ranking rows that need a whole board rather than a resolver fixture.
+//! Cross-episode CR 733.2a ranking rows that need a whole board rather than a resolver fixture.
 //!
 //! **Row R2-d** lives here: a ranked `AnnouncementSubject::Seat` is judged as a CR 601.2c
 //! TARGET, not merely as PRESENT — and the CR 115.10a CHOICE class keeps its existence-only
@@ -128,7 +128,7 @@ fn ranked_seat(player: PlayerId) -> TargetPin {
 ///   at the same slot still resolves. This is the arm that proves (b) is AUTHORITY SELECTION
 ///   and not a newly-strict engine: CR 115.10a says a player who is not identified by the word
 ///   "target" is not a target, so applying hexproof to a merely CHOSEN seat would be an
-///   over-veto that refuses legal CR 732.2a proposals. Losing arm (c) is the failure mode the
+///   over-veto that refuses legal CR 733.2a proposals. Losing arm (c) is the failure mode the
 ///   shipped `a_shrouded_player_pin_is_still_published_by_the_offer_builder` guards from the
 ///   other side.
 ///
@@ -212,7 +212,7 @@ fn r2d_a_ranked_seat_is_judged_as_a_target_while_the_choice_class_keeps_existenc
         "CR 115.10a: a seat that is CHOSEN rather than targeted is not subject to CR 702.11c, \
          so the choice class still resolves on the very board the target class refuses. \
          Applying the targeting exclusions here would be the over-veto — it would refuse legal \
-         CR 732.2a proposals, e.g. a CR 701.34a proliferate choice"
+         CR 733.2a proposals, e.g. a CR 701.34a proliferate choice"
     );
 }
 
@@ -251,7 +251,7 @@ pub(super) fn grid_template(
 }
 
 /// **Row R3-b.** The CROSS-EPISODE CARRIER: a `DecisionKind::LoopChoice` template SURVIVES the
-/// CR 603.3b batch boundary, and it is owner-scoped per viewer under CR 723.4. This is P4's
+/// CR 603.3b batch boundary, and it is owner-scoped per viewer under CR 724.4. This is P4's
 /// precondition, pinned before P4 leans on it.
 ///
 /// The seam is `GameState::clear_ephemeral_trigger_order_templates`, whose retain predicate is
@@ -261,7 +261,7 @@ pub(super) fn grid_template(
 ///
 /// The real 4-player drive reaches this boundary, and that is a SHIPPED ROW rather than a
 /// retired probe: `fantastic_four_bounded_loop::r3b_driven_a_loop_choice_carrier_survives_a_
-/// whole_accepted_f4_drive` plants the cells on the f4 dump and drives an accepted CR 732.2a
+/// whole_accepted_f4_drive` plants the cells on the f4 dump and drives an accepted CR 733.2a
 /// shortcut through `apply()` — MEASURED `3 → 2`, survivors
 /// `[(LoopChoice, ephemeral), (TriggerOrdering, persistent)]`. So the boundary is reached in
 /// production, and the grid below states WHICH cell it removes.
@@ -338,14 +338,14 @@ fn r3b_a_loop_choice_carrier_survives_the_batch_boundary_and_is_owner_scoped_per
             (DecisionKind::LoopChoice, false),
         ],
         "CR 603.3b: the batch boundary drops EXACTLY the `TriggerOrdering` + ephemeral cell. \
-         The ephemeral `LoopChoice` surviving is the CR 732.2a cross-episode carrier P4 rides; \
+         The ephemeral `LoopChoice` surviving is the CR 733.2a cross-episode carrier P4 rides; \
          the ephemeral `TriggerOrdering` being dropped is the paired positive that stops a \
          keep-everything predicate from passing. A `LoopChoice` missing here means the \
          predicate lost its KIND conjunct; a `TriggerOrdering`/ephemeral survivor means it lost \
          its EPHEMERALITY conjunct"
     );
 
-    // ── the hostile arm: CR 723.4 owner scoping, on a board with NO second authority ──
+    // ── the hostile arm: CR 724.4 owner scoping, on a board with NO second authority ──
     let (mut projected_board, anchor) = board_with_source();
     projected_board.decision_templates = vec![
         grid_template(P0, DecisionKind::LoopChoice, true, anchor),
@@ -374,7 +374,7 @@ fn r3b_a_loop_choice_carrier_survives_the_batch_boundary_and_is_owner_scoped_per
     assert_eq!(
         owners(P0),
         vec![P0],
-        "CR 723.4: a viewer is projected their OWN carrier and not a non-owner's — the retain \
+        "CR 724.4: a viewer is projected their OWN carrier and not a non-owner's — the retain \
          is keyed to private access, and on this board the only access is self-access"
     );
     assert_eq!(

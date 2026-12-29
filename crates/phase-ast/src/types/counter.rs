@@ -26,7 +26,7 @@ pub enum CounterType {
     /// CR 122.1d: When a permanent with a stun counter would become untapped during its
     /// controller's untap step, one stun counter is removed instead of untapping.
     Stun,
-    /// CR 714.3 + CR 714.4: Lore counters track Saga chapter progression and
+    /// CR 715.3 + CR 715.4: Lore counters track Saga chapter progression and
     /// the sacrifice state-based action at the final chapter.
     Lore,
     /// CR 702.62a + CR 702.63a: Time counters track Suspend / Vanishing duration.
@@ -153,7 +153,7 @@ impl CounterType {
     }
 
     /// Whether a counter kind is a *monotone* loop resource — one a beneficial
-    /// loop (CR 732.2a) only ever drives in one direction within a cycle, so two
+    /// loop (CR 733.2a) only ever drives in one direction within a cycle, so two
     /// cycles of the loop must compare as the same board with the counter projected
     /// out (see `analysis::resource::project_out_resources`).
     ///
@@ -171,7 +171,7 @@ impl CounterType {
     /// - CR 702.62a / CR 702.63a: `Time` (Suspend / Vanishing duration).
     /// - CR 702.32a: `Fade` (Fading duration).
     /// - CR 702.24a: `Age` (Cumulative upkeep).
-    /// - CR 714.3 + CR 714.4: `Lore` (Saga chapter progression / sacrifice SBA).
+    /// - CR 715.3 + CR 715.4: `Lore` (Saga chapter progression / sacrifice SBA).
     /// - CR 122.1h: `Finality` (death→exile redirect — a state-gating
     ///   replacement, not a monotone pump).
     /// - CR 122.1b: `Keyword(_)` (grants a keyword).
@@ -627,7 +627,7 @@ mod tests {
         ] {
             assert!(ct.is_monotone_loop_resource(), "{ct:?} must be monotone");
         }
-        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 714.3/.4: consumable => preserved.
+        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 715.3/.4: consumable => preserved.
         for ct in [
             CounterType::Stun,
             CounterType::Lore,

@@ -46,10 +46,12 @@ fn belladonna_took_resolves_ordinal_token_entry_clauses_in_order() {
         "the third token entry must place exactly one +1/+1 counter on the witness"
     );
     assert_eq!(
-        second
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(belladonna, 0)),
+        second.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: belladonna,
+                ability_index: 0,
+            }
+        ),
         Some(&4),
         "two two-token spells must resolve Belladonna Took's trigger four times"
     );

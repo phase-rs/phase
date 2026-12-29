@@ -1,9 +1,12 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
+import { ARRIVING_ATTRIBUTE } from "../../animation/tileShape.ts";
+
 import {
   COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath, rebuiltControlKey, seatReplayOf,
   type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease, trackPictureAuthority,
 } from "./seatActivation.ts";
+import { carryControlGlow } from "../../animation/controlGlow.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 
@@ -410,6 +413,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       markPictured(copy, content);
       content.querySelectorAll("*").forEach((node, i) => {
         markPictured(copies[i], node);
+        carryControlGlow(node, copies[i]);
         if (node.matches(PRESS_TARGET)) {
           const origin = pressIdentity(node);
           origins.set(copies[i], origin);
@@ -726,6 +730,11 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       wanted = "none";
       const zoomed = content.style.zoom;
       if (relaxing && zoomed) {
+        // A still picture would freeze the host's held reading and cut off the flight.
+        if (content.querySelector(`[${ARRIVING_ATTRIBUTE}]`)) {
+          schedule("relax");
+          return;
+        }
         // A zoomed seat gives its rows different room, so their card sizes are only true for the zoom they were solved at, and a
         // seat that would fit at full size can look as if it did not. Try full size for real.
         busy = true;
