@@ -1270,6 +1270,13 @@ fn is_plural_arrival_rider(ability: &ResolvedAbility) -> bool {
 /// After settlement the typed arrival result carries that handoff through resume.
 fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
     reads_arrival_controller(ability)
+        || (fight::inherits_fighter(ability)
+            && (ability.context.pending_forwarded_zone_result.is_some()
+                || ability
+                    .context
+                    .forwarded_result_context
+                    .as_ref()
+                    .is_some_and(|result| result.battlefield_arrivals.is_some())))
         || (is_plural_arrival_rider(ability)
             && ability
                 .context
@@ -1288,6 +1295,23 @@ fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
 }
 
 fn forwards_arrival_population(ability: &ResolvedAbility) -> bool {
+    // CR 400.7j + CR 603.12: a return followed by "when you do, it
+    // fights" needs the selected arrival even without generic forwarding.
+    if matches!(
+        ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            ..
+        }
+    ) && matches!(ability.targets.as_slice(), [TargetRef::Object(_)])
+        && ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(fight::inherits_fighter)
+    {
+        return true;
+    }
     forwards_battlefield_move(ability)
         && ability.sub_ability.as_deref().is_some_and(|child| {
             reads_arrival_controller(child)
@@ -1793,6 +1817,14 @@ fn bind_completed_forwarded_zone_result(
     result: ForwardedResultContext,
     producer_events: &[GameEvent],
 ) {
+    // CR 400.7j: both settlement callers matched the top or parent frame.
+    // Bind this single-card arrival there even while delivery owns the top.
+    if let Some(frame) = state.ability_continuation_at_top_or_parent_mut() {
+        if fight::inherits_fighter(&frame.pending.chain) && result.battlefield_arrivals.is_some() {
+            bind_completed_arrival_population(&mut frame.pending.chain, result);
+            return;
+        }
+    }
     let Some((producer, source_set)) = state
         .active_ability_continuation()
         .and_then(|pending| pending.chain.context.pending_forwarded_zone_result.as_ref())
@@ -6865,6 +6897,7 @@ fn try_materialize_reflexive_trigger_inner(
         //   * `should_propagate_parent_targets` — the shared authority, so the
         //     `ExiledBySource` / resolution-timing carve-outs stay in one place.
         if creates_reflexive_trigger
+            && !fight::inherits_fighter(&owned)
             && ability_refs_parent_target(&owned)
             && should_propagate_parent_targets(parent, &owned)
         {
@@ -6872,8 +6905,27 @@ fn try_materialize_reflexive_trigger_inner(
             propagated_parent_targets = true;
         }
         apply_parent_chain_context(&mut owned, parent, effect_context_object, state);
+        fight::bind_token_host_candidate(state, parent, &mut owned);
         reflexive_context_owned = owned;
         &reflexive_context_owned
+    } else {
+        reflexive
+    };
+
+    let mut fighter_owned;
+    let reflexive = if matches!(reflexive.condition, Some(AbilityCondition::WhenYouDo))
+        && matches!(
+            reflexive.effect,
+            Effect::Fight {
+                subject: TargetFilter::ParentTarget | TargetFilter::SpecificObject { .. },
+                ..
+            }
+        ) {
+        fighter_owned = Box::new(reflexive.clone());
+        if !fight::settle_inherited_fighter(state, &mut fighter_owned) {
+            return Ok(Some(ResolutionProgress::Complete));
+        }
+        fighter_owned.as_ref()
     } else {
         reflexive
     };
@@ -7426,6 +7478,7 @@ fn bind_one_sided_fight_subject(child: &mut ResolvedAbility, subject: OneSidedFi
 // selection continues to take precedence.
 fn bind_forwarded_result_targets_for_legacy_effect(child: &mut ResolvedAbility) {
     if !matches!(&child.effect, Effect::GenericEffect { .. })
+        && !fight::inherits_fighter(child)
         && child.reads_chosen_group.is_none()
         && child.targets.is_empty()
         && effect_refs_parent_target(&child.effect)
@@ -10337,6 +10390,25 @@ fn resolve_optional_effect_decision_step(
             events,
             depth,
         );
+    }
+    // CR 118.3 + CR 122.1 + CR 608.2d + CR 800.4a: a counter-bearing permanent
+    // can leave with its owner while the choice is open; recheck before recording
+    // acceptance so an unaffordable removal resolves as declined rather than
+    // partially paying.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::RemoveCounter { .. })
+    {
+        let effective = hydrate_event_context_targets(state, &ability);
+        if counters::remove_counter_optional_is_infeasible(state, effective.as_ref()) {
+            return resolve_optional_effect_decision_step(
+                state,
+                ability,
+                AutoMayChoice::Decline,
+                events,
+                depth,
+            );
+        }
     }
     // CR 608.2d + CR 118.12 + CR 800.4a: a recipient can leave with its
     // owner while the offer is open. Decline before recording acceptance.
@@ -24862,12 +24934,15 @@ fn optional_instruction_is_infeasible(
                 target_condition.as_ref(),
             )
         }),
-        // CR 122.1: "you may remove a <kind> counter from <object>. If you do, X"
-        // with zero matching counters cannot be performed — removing a counter
-        // that isn't there does nothing, so the up-front prompt (and its
-        // `OptionalEffectPerformed` rider) must be suppressed (Sun Droplet #4776).
+        // CR 118.3 + CR 122.1 + CR 608.2d: "you may remove N <kind> counters
+        // from <object>. If you do, X" without enough matching counters cannot
+        // be performed — suppress the up-front prompt (and its
+        // `OptionalEffectPerformed` rider) (Sun Droplet #4776, Magnanimous
+        // Magistrate #9620). Hydrate event-context targets first so anaphoric
+        // targets and quantities read the same context as resolution.
         Effect::RemoveCounter { .. } => {
-            counters::remove_counter_optional_is_infeasible(state, ability)
+            let effective = hydrate_event_context_targets(state, ability);
+            counters::remove_counter_optional_is_infeasible(state, effective.as_ref())
         }
         // CR 122.5 + CR 608.2d: hydrate event-context targets before asking the
         // move resolver's feasibility authority, exactly as resolution does.
@@ -32987,10 +33062,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // every instruction, and a new top-level resolution cannot inherit a
     // prior resolution's "that kind" if no such instruction is reached.
     state.chosen_counter_kind_this_resolution = None;
-    // CR 608.2d: same reasoning, one axis over — a new top-level
-    // resolution cannot inherit a prior resolution's announced colour.
-    state.chosen_color_this_resolution = None;
-    // CR 608.2c: nor a prior resolution's "that color".
+    // CR 608.2c + CR 608.2d: nor a prior resolution's announced colour ("that color").
     state.named_color_this_resolution = None;
     // CR 607.2d + CR 608.2c: nor a prior resolution's "that label" — a
     // recycled self-or-others scheme's fresh answer must not inherit the label
@@ -35550,6 +35622,11 @@ fn resolve_chain_body(
             | Effect::Bounce { .. }
             | Effect::PutSticker { .. }
             | Effect::MoveCounters { .. }
+            // CR 118.3 + CR 118.12 + CR 608.2d: an optional counter removal that
+            // cannot be paid in full is a declined option — falling through to
+            // `resolve_remove` would strip the short counter pool on a cost
+            // never paid in full (Magnanimous Magistrate #9620, Verazol, Nazar).
+            | Effect::RemoveCounter { .. }
             | Effect::Transform {
                 target: TargetFilter::SelfRef,
                 ..
@@ -38988,7 +39065,9 @@ fn resolve_chain_body(
             let receives_revealed_targets = receives_last_revealed(state, ability, &sub_clone);
             if receives_revealed_targets {
                 sub_clone.set_unpinned_targets(inject_last_revealed_targets(state, ability, sub));
-            } else if should_propagate_parent_targets(ability, &sub_clone) {
+            } else if !fight::inherits_fighter(sub)
+                && should_propagate_parent_targets(ability, &sub_clone)
+            {
                 sub_clone.replace_target_occurrences(inherited_parent_occurrences(ability, sub));
             }
             apply_parent_chain_context(
@@ -38997,6 +39076,7 @@ fn resolve_chain_body(
                 effect_context_object.as_ref(),
                 state,
             );
+            fight::bind_token_host_candidate(state, ability, &mut sub_clone);
             if receives_revealed_targets {
                 stamp_parent_target_iteration_members(&mut sub_clone);
             }

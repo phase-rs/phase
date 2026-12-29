@@ -1,7 +1,9 @@
 use crate::parser::oracle_nom::error::OracleError;
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till, take_until};
-use nom::character::complete::{alpha1, anychar, digit1, multispace0, one_of, space0, space1};
+use nom::character::complete::{
+    alpha1, anychar, digit1, multispace0, one_of, satisfy, space0, space1,
+};
 use nom::combinator::{
     all_consuming, consumed, eof, fail, map, map_opt, not, opt, peek, recognize, rest, value,
     verify,
@@ -42,7 +44,8 @@ use super::oracle_ir::trigger::{
 use super::oracle_modal::try_parse_inline_modal_ir;
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::{
-    parse_affirmative_reflexive_connector, parse_elided_subject_state_condition, parse_havent,
+    parse_affirmative_reflexive_connector, parse_apostrophe_s,
+    parse_elided_subject_state_condition, parse_havent,
 };
 use super::oracle_nom::condition::{
     parse_inner_condition, parse_spell_history_filter, parse_there_are_battlefield_count_clause,
@@ -94,9 +97,10 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::ManaProduction;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    indicated_action_commit, optional_addressee_is_always_controller, CardPlayMode,
-    CastFromZoneDriver, IndicatedActionCommit,
+    filter_contains_filter_prop, indicated_action_commit, optional_addressee_is_always_controller,
+    CardPlayMode, CastFromZoneDriver, IndicatedActionCommit,
 };
+use crate::types::ability::{rewrite_filter_props, spell_history_filter_is_evaluable};
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     AdditionalCostOrigin, AdditionalCostPaymentSource, AttachmentKind, AttachmentReferent,
@@ -116,7 +120,7 @@ use crate::types::ability::{
     TypeFilter, TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChoiceCandidateSource,
     ZoneRef,
 };
-use crate::types::card_type::{is_land_subtype, CoreType};
+use crate::types::card_type::{is_land_subtype, noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::CounterType;
 use crate::types::event_kinds::{ClashResult, PlayerActionKind};
 use crate::types::keywords::{Keyword, KeywordKind};
@@ -148,35 +152,22 @@ fn filter_references_self(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 108.3 + CR 109.5: "Whenever you cast a spell you don't own" — the spell's
-/// owner differs from the trigger source's controller.
-fn strip_spell_not_owned_qualifier(payload: &str) -> (&str, bool) {
-    let mut parser = alt((
-        terminated(
-            take_until(" you don't own"),
-            tag::<_, _, OracleError<'_>>(" you don't own"),
-        ),
-        terminated(take_until(" you do not own"), tag(" you do not own")),
-    ));
-    parser
-        .parse(payload)
-        .map(|(body, _)| (body.trim(), true))
-        .unwrap_or((payload, false))
-}
-
 /// CR 108.3 + CR 603.2: "Whenever a player casts a spell they don't own" — the casting
 /// player is the trigger event's player; the spell must not be owned by them.
+/// Returns the text before the phrase, which must end the payload right after the
+/// spell's own noun. In "a spell that targets a creature they don't own" it describes
+/// the target, so it stays in the text.
 fn strip_spell_they_dont_own_qualifier(payload: &str) -> (&str, bool) {
-    let mut parser = alt((
-        terminated(
-            take_until(" they don't own"),
-            tag::<_, _, OracleError<'_>>(" they don't own"),
-        ),
-        terminated(take_until(" they do not own"), tag(" they do not own")),
-    ));
-    parser
-        .parse(payload)
-        .map(|(body, _)| (body.trim(), true))
+    nom_primitives::scan_at_word_boundaries_with_offset(payload, parse_cast_noun)
+        .filter(|(_, _, after_noun)| {
+            all_consuming(alt((
+                tag::<_, _, OracleError<'_>>(" they don't own"),
+                tag(" they do not own"),
+            )))
+            .parse(after_noun)
+            .is_ok()
+        })
+        .map(|(_, _, after_noun)| (&payload[..payload.len() - after_noun.len()], true))
         .unwrap_or((payload, false))
 }
 
@@ -1126,9 +1117,14 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
         // spell half keeps the constraint and is the one live counted definition.
         // Lifting this is gated on activation-half runtime tests.
         if results.iter().any(|ir| {
+            // An `Err` line fails in lowering, so its other half must not stay live.
             lowered_trigger_constraint(&ir.modifiers, &ir.partial_def)
-                .as_ref()
-                .is_some_and(constraint_counts_per_definition)
+                .ok()
+                .is_none_or(|(constraint, _)| {
+                    constraint
+                        .as_ref()
+                        .is_some_and(constraint_counts_per_definition)
+                })
         }) {
             let (mode, def) = unknown_trigger_definition(&split.halves[1].condition);
             let activation_half = &mut results[1];
@@ -3980,25 +3976,18 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
-    if lower_first_time_event(modifiers.first_time_limit, &mut def).is_err() {
+    let constrained = lower_first_time_event(modifiers.first_time_limit, &mut def)
+        .and_then(|()| lowered_trigger_constraint(modifiers, &def))
+        .map(|(constraint, window)| {
+            def.constraint = constraint;
+            attach_event_window(&mut def, window);
+        });
+    if constrained.is_err() {
         return crate::parser::oracle_ir::history_provenance::Lowered {
             value: unknown_trigger_definition(&ir.source_text).1,
             history: Vec::new(),
         };
     }
-    let selected = lowered_trigger_constraint(modifiers, &def);
-    if modifiers
-        .constraint
-        .as_ref()
-        .is_some_and(constraint_counts_per_definition)
-        && def.constraint != selected
-    {
-        // CR 603.2 + CR 603.4: the printed limit takes the slot, so keep the window
-        // as a condition on the event, not one rechecked on resolution.
-        let window = def.constraint.take().and_then(turn_window_condition);
-        attach_event_window(&mut def, window);
-    }
-    def.constraint = selected;
     // CR 603.2h + CR 608.2d: the engine observes the indicated action as the controller
     // accepting the ability's single non-iterated "you may" instruction. Any other body
     // names an action the engine cannot observe — strict failure, not a limit that never
@@ -4696,9 +4685,23 @@ fn valid_target_blocks_event_source_lift(
         // the card that moved. Other player-targeted
         // zone-change triggers can bind later instructions to that player
         // (Thought Prison's "from it"), so they must retain ParentTarget.
+        // CR 608.2k + CR 603.6: on a put-into-a-graveyard trigger, a
+        // graveyard-owner scope (`TypedFilter { type_filters: [], controller: Some(_), properties: [] }`,
+        // emitted by `try_parse_put_into_graveyard` for "put into your/an opponent's graveyard":
+        // Angelic Renewal, Nim Deathmantle, Narcomoeba, Creeping Chill) is never a
+        // chosen target player — so "that card" / "it" in the body names the moved
+        // card, not that player.
         TriggerMode::ChangesZone
-            if matches!(valid_card, Some(TargetFilter::SelfRef))
-                && destination == Some(Zone::Graveyard)
+            if destination == Some(Zone::Graveyard)
+                && (matches!(valid_card, Some(TargetFilter::SelfRef))
+                    || matches!(
+                        valid_target,
+                        Some(TargetFilter::Typed(TypedFilter {
+                            type_filters,
+                            controller: Some(_),
+                            properties,
+                        })) if type_filters.is_empty() && properties.is_empty()
+                    ))
                 && valid_target.is_some_and(TargetFilter::is_player_scope) =>
         {
             false
@@ -4772,6 +4775,13 @@ fn positive_count_gate_qty(condition: &TriggerCondition) -> Option<QuantityRef> 
             quality: _,
         } => Some(qty.clone()),
         TriggerCondition::QuantityQuality { .. } => None,
+        // CR 603.4 + CR 603.10a + CR 202.3 + CR 608.2h: a positive dying/zone-change
+        // numeric gate ("if its mana value was 1 or greater", Magnanimous Magistrate;
+        // "if its power was 1 or greater") measures the event object's LKI characteristic
+        // so a downstream "that many" / "that much" binds to that exact quantity.
+        TriggerCondition::ZoneChangeObjectMatchesFilter { filter, .. } => {
+            positive_zone_change_filter_gate_qty(filter)
+        }
         TriggerCondition::And { conditions } => {
             let mut gates = conditions.iter().filter_map(positive_count_gate_qty);
             let first = gates.next()?;
@@ -4789,6 +4799,60 @@ fn positive_count_gate_qty(condition: &TriggerCondition) -> Option<QuantityRef> 
         TriggerCondition::EventTime { .. } => None,
         _ => None,
     }
+}
+
+/// CR 603.4 + CR 603.10a + CR 202.3 + CR 107.1b: True when a fixed comparison
+/// guarantees a positive value (`>= 1`, `> 0`, `== n >= 1`, plus `!= 0` ONLY for
+/// inherently non-negative characteristics such as mana value under CR 202.3;
+/// signed stats like power/toughness can be negative under CR 107.1b + CR 208.1).
+fn is_positive_fixed_threshold(
+    comparator: Comparator,
+    value: &QuantityExpr,
+    non_negative_domain: bool,
+) -> bool {
+    match (comparator, value) {
+        (Comparator::GE, QuantityExpr::Fixed { value }) => *value >= 1,
+        (Comparator::GT, QuantityExpr::Fixed { value }) => *value >= 0,
+        (Comparator::EQ, QuantityExpr::Fixed { value }) => *value >= 1,
+        (Comparator::NE, QuantityExpr::Fixed { value }) if non_negative_domain => *value == 0,
+        _ => false,
+    }
+}
+
+/// Extract the unique positive event-object characteristic measured by a
+/// `ZoneChangeObjectMatchesFilter` condition (e.g. `FilterProp::Cmc { GE, 1 }`
+/// -> `QuantityRef::ObjectManaValue { scope: ObjectScope::EventSource }`).
+fn positive_zone_change_filter_gate_qty(filter: &TargetFilter) -> Option<QuantityRef> {
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    let mut measured = typed.properties.iter().filter_map(|prop| match prop {
+        FilterProp::Cmc { comparator, value }
+            if is_positive_fixed_threshold(*comparator, value, true) =>
+        {
+            Some(QuantityRef::ObjectManaValue {
+                scope: ObjectScope::EventSource,
+            })
+        }
+        FilterProp::PtComparison {
+            stat,
+            comparator,
+            value,
+            ..
+        } if is_positive_fixed_threshold(*comparator, value, false) => match stat {
+            PtStat::Power => Some(QuantityRef::Power {
+                scope: ObjectScope::EventSource,
+                target_slot: Default::default(),
+            }),
+            PtStat::Toughness => Some(QuantityRef::Toughness {
+                scope: ObjectScope::EventSource,
+            }),
+            PtStat::TotalPowerToughness => None,
+        },
+        _ => None,
+    });
+    let first = measured.next()?;
+    measured.all(|qty| qty == first).then_some(first)
 }
 
 /// Top-level target rewrite: `ParentTarget` → `TriggeringSource` on the
@@ -5978,33 +6042,48 @@ fn lower_first_time_event(
     Ok(())
 }
 
-/// The explicit printed limit takes precedence over a limit from the event
-/// parser, then the generic "for the first time" fallback.
+/// CR 603.2: the one constraint a definition can hold, and the turn window that
+/// had to leave its slot. The explicit printed limit comes first, then the generic
+/// "for the first time" limit, then the event parser's own constraint.
+///
+/// A displaced turn window is still checked as a condition on the event
+/// ([`attach_event_window`]). No other constraint has a second place to live (an
+/// ordinal beside "triggers only once", Sapphire Collector), so the line is `Err`
+/// and the caller turns it into a strict failure.
 fn lowered_trigger_constraint(
     modifiers: &TriggerModifiers,
     def: &TriggerDefinition,
-) -> Option<TriggerConstraint> {
-    modifiers
-        .constraint
-        .clone()
-        .or_else(|| def.constraint.clone())
-        .or_else(|| {
-            if attack_declaration_ordinal(modifiers, &def.mode).is_some()
-                || def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
-            {
-                return None;
-            }
-            // CR 603.2: Apply trigger-event frequency limits as a fallback.
-            modifiers.first_time_limit.and_then(|limit| match limit {
-                // A firing count. It is not claimed for event history: no printed
-                // card says "becomes tapped for the first time each turn".
-                FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
-                    spent_by: TriggerLimitSpend::Triggering,
-                }),
-                // Lowered by `lower_first_time_event`, which owns these limits.
-                FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn => None,
-            })
+) -> Result<(Option<TriggerConstraint>, Option<TriggerCondition>), ()> {
+    let first_time_limit = if attack_declaration_ordinal(modifiers, &def.mode).is_some()
+        || def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
+    {
+        None
+    } else {
+        // CR 603.2: Apply trigger-event frequency limits as a fallback.
+        modifiers.first_time_limit.and_then(|limit| match limit {
+            // A firing count. It is not claimed for event history: no printed
+            // card says "becomes tapped for the first time each turn".
+            FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            }),
+            // Lowered by `lower_first_time_event`, which owns these limits.
+            FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn => None,
         })
+    };
+    let mut printed = [
+        modifiers.constraint.clone(),
+        first_time_limit,
+        def.constraint.clone(),
+    ]
+    .into_iter()
+    .flatten();
+    let selected = printed.next();
+    let mut window = None;
+    for displaced in printed.filter(|constraint| Some(constraint) != selected.as_ref()) {
+        let turn = turn_window_condition(displaced).ok_or(())?;
+        window = Some(append_trigger_condition(window, turn));
+    }
+    Ok((selected, window))
 }
 
 /// CR 113.2c + CR 603.2 + CR 603.2h: the halves of one printed triggered ability that a
@@ -11557,9 +11636,11 @@ fn parse_entering_pt_vs_source_possessive_disjunct(input: &str) -> OracleResult<
     Ok((rest, stat))
 }
 
-/// CR 603.4 + CR 603.10a + CR 208.1: Death/LTB P/T-vs-fixed intervening-if —
-/// "if its <power|toughness> was <comparator> <N>" (Massacre Girl, Known Killer:
-/// "if its toughness was less than 1"). Subject "it" is the dying creature carried
+/// CR 603.4 + CR 603.10a + CR 202.3 + CR 208.1: dies-trigger intervening-if that
+/// compares the dying object's power, toughness or mana value with a fixed number —
+/// "if its <power|toughness|mana value> was <comparator> <N>" (Massacre Girl, Known
+/// Killer: "if its toughness was less than 1"; Magnanimous Magistrate: "if its mana
+/// value was 1 or greater"). Subject "it" is the dying creature carried
 /// by the zone-change event; the past-tense "was" keys the CR 603.10a look-back
 /// snapshot, so origin=battlefield, destination=graveyard (the "was"-keyed
 /// predicate convention in this module). The threshold is a LITERAL integer, so a
@@ -11569,34 +11650,56 @@ fn parse_entering_pt_vs_source_possessive_disjunct(input: &str) -> OracleResult<
 fn parse_dying_object_pt_comparison_condition<'a>(
     input: &'a str,
     dying_subject: Option<&TargetFilter>,
+    trigger_zone_change: Option<(Zone, Zone)>,
 ) -> OracleResult<'a, TriggerCondition> {
+    // CR 603.4 + CR 603.10a + CR 700.4: This builder hardcodes a
+    // Battlefield -> Graveyard look-back snapshot, so in production (where
+    // `dying_subject` is supplied) it MUST only activate on a proven dies
+    // trigger head (`Some((Battlefield, Graveyard))`), matching sibling
+    // `parse_zone_change_object_keyword_possession`. Non-dies heads (exile,
+    // mill, discard, LTB) decline rather than emitting an unmatchable
+    // Battlefield -> Graveyard predicate.
+    if dying_subject.is_some() && trigger_zone_change != Some((Zone::Battlefield, Zone::Graveyard))
+    {
+        return Err(oracle_err(input));
+    }
     let (fragment, _) = tag("if ").parse(input)?;
-    // CR 603.6c + CR 201.5 + CR 603.10a + CR 603.4: dying/leaves-the-battlefield
-    // intervening-if whose possessive "its" names an object whose P/T is snapshot
-    // via the CR 603.10a look-back (the past-tense "was"). CR 201.5: when the
-    // trigger's dying subject is the SOURCE itself (self-death: "When this
-    // creature dies, if its power was 3 or greater" — Deathknell Berserker), "its"
-    // binds to the source, and the established `parse_inner_condition` path binds
-    // `QuantityComparison{<stat>(Source)}`; defer to it. When the dying subject is
-    // some OTHER object (Massacre Girl: "a creature an opponent controls dies, if
-    // its toughness was less than 1"), "its" is the dying event object → build the
-    // event-object `ZoneChangeObjectMatchesFilter` below.
-    match dying_subject {
-        // Self-death: "its" == the source. Defer to the parse_inner_condition path.
-        Some(TargetFilter::SelfRef) => return Err(oracle_err(input)),
-        // Other-death: "its" == the dying event object. Fall through to the builder.
-        // ponytail: this arm is broader than "a dying creature" — a non-SelfRef
-        // PLAYER subject (e.g. Typed{controller:Opponent} from an "an opponent"
-        // actor trigger) carrying an "if its <stat> was N" clause would also land
-        // here and mis-bind to the event object. No such card exists (players have
-        // no P/T; the retired proxy mis-binds it identically, so this is not a
-        // regression). If a non-SelfRef player-subject dying condition ever
-        // appears, discriminate object-vs-player subject before this arm.
-        Some(_) => {}
-        // Test-only (extract_if_condition wrapper passes None): no subject
-        // available — keep the parse_inner_condition proxy so the shielded test
-        // sites stay behavior-identical. Production always supplies Some(_).
-        None => {
+    let (rest, _) = alt((
+        value((), tag("its ")),
+        value(
+            (),
+            (
+                tag("that "),
+                alt((tag("creature"), tag("permanent"), tag("card"))),
+                parse_apostrophe_s,
+                tag(" "),
+            ),
+        ),
+    ))
+    .parse(fragment)?;
+    // CR 603.4 + CR 603.10a + CR 202.3: dying-object mana-value snapshot
+    // ("if its mana value was 1 or greater", Magnanimous Magistrate) or
+    // dying-object P/T snapshot ("if its toughness was less than 1", Massacre Girl).
+    #[derive(Clone, Copy)]
+    enum DyingStat {
+        Pt(PtStat),
+        ManaValue,
+    }
+    let (rest, stat) = alt((
+        value(DyingStat::ManaValue, tag("mana value")),
+        map(parse_pt_stat_word, DyingStat::Pt),
+    ))
+    .parse(rest)?;
+    // CR 603.6c + CR 201.5 + CR 603.10a + CR 603.4: when the dying subject is
+    // the SOURCE itself (self-death: "When this creature dies, if its power was
+    // 3 or greater" — Deathknell Berserker), P/T defers to `parse_inner_condition`
+    // which binds `QuantityComparison { <stat>(Source) }`. Mana value is not
+    // parsed by `parse_inner_condition`, so both self-death and other-death
+    // mana-value snapshots build the event-object `ZoneChangeObjectMatchesFilter`.
+    match (stat, dying_subject) {
+        (DyingStat::Pt(_), Some(TargetFilter::SelfRef)) => return Err(oracle_err(input)),
+        (_, Some(_)) => {}
+        (DyingStat::Pt(_), None) => {
             if parse_inner_condition(fragment)
                 .ok()
                 .and_then(|(_rest, sc)| static_condition_to_trigger_condition(&sc))
@@ -11605,23 +11708,37 @@ fn parse_dying_object_pt_comparison_condition<'a>(
                 return Err(oracle_err(input));
             }
         }
+        (DyingStat::ManaValue, None) => {}
     }
-    let (rest, _) = tag("its ").parse(fragment)?;
-    let (rest, stat) = parse_pt_stat_word(rest)?;
     let (rest, _) = tag(" was ").parse(rest)?;
     let (rest, (comparator, threshold)) = parse_dying_pt_comparison_tail(rest)?;
-    Ok((
-        rest,
-        dies_lookback_condition(
-            vec![FilterProp::PtComparison {
-                stat,
-                scope: PtValueScope::Current,
-                comparator,
-                value: QuantityExpr::Fixed { value: threshold },
-            }],
-            false,
-        ),
-    ))
+    match stat {
+        DyingStat::Pt(pt_stat) => Ok((
+            rest,
+            dies_lookback_condition(
+                vec![FilterProp::PtComparison {
+                    stat: pt_stat,
+                    scope: PtValueScope::Current,
+                    comparator,
+                    value: QuantityExpr::Fixed { value: threshold },
+                }],
+                false,
+            ),
+        )),
+        DyingStat::ManaValue => Ok((
+            rest,
+            TriggerCondition::ZoneChangeObjectMatchesFilter {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Graveyard,
+                filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                    FilterProp::Cmc {
+                        comparator,
+                        value: QuantityExpr::Fixed { value: threshold },
+                    },
+                ])),
+            },
+        )),
+    }
 }
 
 /// CR 208.1 + CR 107.1: Comparison tail against a LITERAL integer threshold, for
@@ -11800,7 +11917,8 @@ fn parse_zone_change_object_filter_condition<'a>(
     // CR 603.10a: dying-object P/T-vs-fixed ("if its toughness was less than 1",
     // Massacre Girl). Shares the "if its <stat> " prefix with the possessive arm
     // but diverges at " was " vs " is greater than ", so ordering is safe.
-    if let Ok((rest, condition)) = parse_dying_object_pt_comparison_condition(input, dying_subject)
+    if let Ok((rest, condition)) =
+        parse_dying_object_pt_comparison_condition(input, dying_subject, trigger_zone_change)
     {
         return Ok((rest, condition));
     }
@@ -15643,6 +15761,12 @@ fn unknown_trigger_definition(description: &str) -> (TriggerMode, TriggerDefinit
     (mode, def)
 }
 
+/// An `Unknown` trigger for a clause whose `unread` part has no reading.
+fn unread_trigger(clause: &str, unread: &str) -> (TriggerMode, TriggerDefinition) {
+    tracing::debug!(target: "engine::parser::binding", clause, unread, "unread trigger text");
+    unknown_trigger_definition(clause)
+}
+
 /// CR 208.1 + CR 614.12a: The power/toughness legs of the
 /// "power or toughness equal to the chosen number" comparison — shared by the
 /// spell-quality suffix (Talion, the Kindly Lord) and the attack-batch
@@ -15669,56 +15793,6 @@ fn chosen_number_pt_props() -> Vec<FilterProp> {
             value: chosen,
         },
     ]
-}
-
-/// CR 202.3 + CR 208.1: Spell-cast quality suffix comparing mana value and/or
-/// power/toughness against the source's chosen number (Talion class).
-fn parse_spell_chosen_number_quality(spell_clause: &str) -> Option<TypedFilter> {
-    const SUFFIXES: &[(&str, bool)] = &[
-        (
-            "with mana value, power, or toughness equal to the chosen number",
-            true,
-        ),
-        (
-            "with mana value, power, or toughness equal to that number",
-            true,
-        ),
-        ("with mana value equal to the chosen number", false),
-        ("with mana value equal to that number", false),
-    ];
-    let (rest, include_pt) = SUFFIXES.iter().find_map(|(suffix, include_pt)| {
-        spell_clause
-            .strip_suffix(suffix) // allow-noncombinator: structural suffix on tokenized spell-quality chunk
-            .map(|rest| (rest.trim(), *include_pt))
-    })?;
-    let base_tf = if rest.is_empty() || rest == "spell" {
-        TypedFilter::default()
-    } else {
-        let (filter, _) = parse_type_phrase_folding(rest);
-        match filter {
-            TargetFilter::Typed(tf) => tf,
-            _ => TypedFilter::default(),
-        }
-    };
-    let chosen = QuantityExpr::Ref {
-        qty: QuantityRef::ChosenNumber,
-    };
-    let props = if include_pt {
-        // Order is load-bearing for byte-identical output: mana value first,
-        // then the shared power/toughness legs.
-        let mut any_of = vec![FilterProp::Cmc {
-            comparator: Comparator::EQ,
-            value: chosen.clone(),
-        }];
-        any_of.extend(chosen_number_pt_props());
-        vec![FilterProp::AnyOf { props: any_of }]
-    } else {
-        vec![FilterProp::Cmc {
-            comparator: Comparator::EQ,
-            value: chosen,
-        }]
-    };
-    Some(base_tf.properties(props))
 }
 
 /// CR 603.4: AND-compose a newly extracted trigger condition onto any existing
@@ -16923,12 +16997,11 @@ fn trigger_object_pronoun_ref_for_condition(
     }
 
     // CR 509.3c + CR 608.2k: in a bare "<creature> becomes blocked" condition
-    // the condition's object is the BLOCKED ATTACKER. The event carries the
-    // (blocker, attacker) pair, whose `TriggeringSource` is the blocker
-    // (`targeting::extract_source_from_event`), so "it gets +1/+1" would pump
-    // the blocker. `ParentTarget` resolves the blocked attacker from that same
-    // event (`targeting::blocked_attacker_from_event`) — the binding "that Hero"
-    // already uses (She-Hulk, Wallbreaker).
+    // the condition's object is the BLOCKED ATTACKER, which the trigger event
+    // names. `ParentTarget` resolves it from that event
+    // (`targeting::blocked_attacker_from_event`). It is the pin, rather than
+    // `TriggeringSource`, because target seeding reads it: the binding "that
+    // Hero" uses (She-Hulk, Wallbreaker).
     if condition_object_antecedent(after_keyword, trigger_subject)
         == Some(ConditionObjectAntecedent::BlockedAttacker)
     {
@@ -17857,7 +17930,9 @@ fn conjoin_filter_property(filter: TargetFilter, prop: FilterProp) -> TargetFilt
 
 /// CR 607.2d + CR 105.4: "of the chosen color" after "spell" names the colour
 /// recorded by the source's linked "choose a color" ability (Prism Ring,
-/// Paradise Plume). The whole modifier must be that phrase.
+/// Paradise Plume). The whole modifier must be that phrase. Only a cast trigger
+/// reads the linked answer, so this is not an arm of [`parse_post_spell_modifier`],
+/// which other callers share.
 fn parse_chosen_color_spell_modifier(modifier: &str) -> Option<FilterProp> {
     all_consuming(value(
         FilterProp::IsChosenColor {
@@ -17881,17 +17956,6 @@ fn parse_spell_designation_adjective(i: &str) -> OracleResult<'_, FilterProp> {
         value(FilterProp::PrepareSpell, tag("prepared ")),
     ))
     .parse(i)
-}
-
-/// CR 700.2 + CR 723.3d: re-attach the optional designation adjective peeled by
-/// `parse_spell_designation_adjective` to the built spell filter (`None` leaves
-/// the filter unchanged). Every cast-trigger branch (`you cast`, `<who> casts`)
-/// attaches through here, before owner scoping, so the branches cannot drift.
-fn with_spell_designation(filter: TargetFilter, designation: Option<FilterProp>) -> TargetFilter {
-    match designation {
-        Some(prop) => conjoin_filter_property(filter, prop),
-        None => filter,
-    }
 }
 
 fn add_controller(filter: TargetFilter, controller: ControllerRef) -> TargetFilter {
@@ -19636,8 +19700,7 @@ fn try_parse_event(
         // you control leave the battlefield during your turn") and Suki,
         // Courageous Rescuer ("another permanent you control leaves the
         // battlefield during your turn").
-        let (tail, turn_constraint) = peel_trailing_turn_constraint(tail);
-        let turn_condition = turn_constraint.and_then(turn_window_condition);
+        let (tail, turn_condition) = peel_trailing_window(tail, parse_trailing_turn_condition);
         let without_dying = all_consuming(tag::<_, _, OracleError<'_>>("without dying"))
             .parse(tail)
             .is_ok();
@@ -19679,7 +19742,7 @@ fn try_parse_event(
         // during your turn" form (Kishla Skimmer) otherwise collapses to Unknown.
         // Mirrors the LeavesBattlefield branch above and the plural batched-leave
         // path; `turn_condition` was already derived from the same trailing peel.
-        let (rest_peeled, _) = peel_trailing_turn_constraint(rest);
+        let (rest_peeled, _) = peel_trailing_window(rest, parse_trailing_turn_condition);
         if let Some(clause) = parse_zone_change_clause(subject, rest_peeled) {
             let mut def = make_base();
             def.mode = TriggerMode::ChangesZone;
@@ -22086,8 +22149,8 @@ fn parse_event_amount_quantifier(input: &str) -> OracleResult<'_, (Comparator, u
     alt((parse_exactly, parse_or_more)).parse(input)
 }
 
-/// CR 601.2a + CR 707.10: "When[ever] {actor} cast[s] or cop[ies] a[n] [type] spell"
-/// — unified parser for all SpellCastOrCopy trigger variants. `match_spell_cast`
+/// CR 601.2a + CR 707.10: "When[ever] {actor} cast[s] or cop[ies] a [quality] spell
+/// [qualifier]" — unified parser for all SpellCastOrCopy trigger variants. `match_spell_cast`
 /// in trigger_matchers.rs validates the caster against `valid_target`, so:
 /// - "you cast or copy"       → `TargetFilter::Controller`
 /// - "an opponent casts or copies" → `TypedFilter` with `ControllerRef::Opponent`
@@ -22096,6 +22159,10 @@ fn parse_event_amount_quantifier(input: &str) -> OracleResult<'_, (Comparator, u
 ///
 /// Covers Storm-Kiln Artist (you), Mage Hunter (opponent), and any future card
 /// that triggers on any player casting or copying a spell.
+///
+/// Once the actor and verb match, the answer is final: [`parse_cast_spell_quality`]
+/// and [`split_cast_origin`] read the rest, and text they cannot read makes the
+/// trigger `Unknown`.
 fn try_parse_casts_or_copies_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
     // CR 603.1: "When"/"Whenever" trigger keyword.
     let (rest, _) = alt((
@@ -22134,44 +22201,77 @@ fn try_parse_casts_or_copies_trigger(lower: &str) -> Option<(TriggerMode, Trigge
     .parse(rest)
     .ok()?;
 
-    // CR 601.2a + CR 707.10: optional spell-type restriction.
-    // `terminated(..., tag(" spell"))` avoids repeating the trailing word across arms.
-    let (_, spell_filter) = terminated(
-        alt((
-            value(
-                Some(TargetFilter::Or {
-                    filters: vec![
-                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
-                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
-                    ],
-                }),
-                tag::<_, _, OracleError<'_>>("an instant or sorcery"),
-            ),
-            value(
-                Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature))),
-                tag("a creature"),
-            ),
-            value(
-                Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant))),
-                tag("an instant"),
-            ),
-            value(
-                Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery))),
-                tag("a sorcery"),
-            ),
-            // Generic — any spell, no type restriction.
-            value(None, tag("a")),
-        )),
-        tag(" spell"),
-    )
-    .parse(rest)
-    .ok()?;
-
+    let payload = nom_primitives::parse_article(rest).map_or(rest, |(rest, ())| rest);
     let mut def = make_base();
     def.mode = TriggerMode::SpellCastOrCopy;
-    def.valid_card = spell_filter;
     def.valid_target = Some(caster_filter);
+    let (payload, cast_origin) = match split_cast_origin(payload) {
+        Ok(split) => split,
+        Err(unread) => return Some(unread_trigger(lower, unread)),
+    };
+    def.spell_cast_origin = cast_origin;
+    match parse_cast_spell_quality(payload) {
+        CastSpellQuality::Unrestricted => {}
+        // CR 707.10: a copy isn't cast, so `TriggeringPlayer` names nobody when this
+        // event is a copy, and "their graveyard" has no reading here.
+        CastSpellQuality::Filtered(filter)
+            if filter_contains_filter_prop(&filter, &|prop| {
+                matches!(
+                    prop,
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer
+                    }
+                )
+            }) =>
+        {
+            return Some(unread_trigger(lower, payload));
+        }
+        CastSpellQuality::Filtered(filter) => def.valid_card = Some(filter),
+        CastSpellQuality::Unread(unread) => return Some(unread_trigger(lower, unread)),
+    }
     Some((TriggerMode::SpellCastOrCopy, def))
+}
+
+/// CR 102.1 + CR 603.2: the player a "[player] casts a [quality] spell" head
+/// names, or `None` for "a player", who may be anyone. The phrase is read whole, so
+/// words this does not know refuse the head instead of widening it to every player.
+/// The trigger word is absent inside "until a player casts ...".
+fn parse_spell_caster(i: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    all_consuming(preceded(
+        opt(alt((tag("whenever "), tag("when ")))),
+        alt((
+            value(None, tag("a player")),
+            // CR 102.3: everyone but the ability's controller. A teammate is another
+            // player and not an opponent (Aerial Extortionist).
+            value(
+                Some(TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::Controller),
+                        relation: PlayerRelation::All,
+                    }),
+                }),
+                tag("another player"),
+            ),
+            value(
+                Some(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                )),
+                tag("an opponent"),
+            ),
+            // CR 303.4m + CR 702.5a: whatever player this Aura is attached to, which
+            // Enchant player guarantees is a player (Maddening Hex).
+            // `player_matches_filter` resolves `AttachedTo` to that player.
+            value(Some(TargetFilter::AttachedTo), tag("enchanted player")),
+            // CR 607.2d: the player a LINKED choice recorded (Sewer Nemesis).
+            // `player_matches_filter` resolves `SourceChosenPlayer` from the source's
+            // `chosen_attributes`.
+            value(
+                Some(TargetFilter::SourceChosenPlayer),
+                tag("the chosen player"),
+            ),
+        )),
+    ))
+    .parse(i)
 }
 
 fn try_parse_special_trigger_pattern(
@@ -24912,7 +25012,8 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
     // CR 601.2: "Whenever you cast a/an [type] spell [post-spell modifier]" — extract
     // the spell filter. Handles pre-spell type qualifier, post-spell modifier
     // (e.g. "with {X} in its mana cost", CR 107.3 + CR 202.1), or both.
-    // CR 603.4: "another" prefix adds FilterProp::Another to exclude the source.
+    // CR 603.2: "another" is part of the trigger event; FilterProp::Another
+    // excludes the source.
     if let Some((_, is_another, after)) = scan_preceded(lower, |i| {
         alt((
             value(true, tag::<_, _, OracleError<'_>>("you cast another ")),
@@ -24926,49 +25027,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // "you" = trigger's controller
         def.valid_target = Some(TargetFilter::Controller);
 
-        // CR 105.2 + CR 601.2a: "spell that's <colors>" disjunctions span commas
-        // (Questing Druid: "a spell that's white, blue, black, or red"). The
-        // condition/effect splitter keeps the full list in `after`; recognize it
-        // on the untruncated remainder before the comma-truncation below, which
-        // would otherwise cut the color list to its first leg.
-        if let Some(filter) = parse_spell_that_clause_filter(after.trim()) {
-            let filter = if is_another {
-                add_another_prop(filter)
-            } else {
-                filter
-            };
-            def.valid_card = Some(filter);
-            return Some((TriggerMode::SpellCast, def));
-        }
-
-        // Truncate at ", " so any effect clause doesn't leak into the type
-        // parser — but skip commas that continue an Oxford-comma type list
-        // (CR 205.3a: "an Aura, Equipment, or Vehicle spell" is set-union
-        // sugar whose internal commas belong to the payload). Naive
-        // first-comma truncation collapsed such filters to their first leg,
-        // so the trigger fired only on the first listed type (issue #5324,
-        // Sram, Senior Edificer). Commas inside an exact-value number list in a
-        // stat qualifier belong to the payload too ("a creature spell with
-        // power 4, 5, or 6" — Sarkhan's Unsealing; "… with mana value 4, 5, or
-        // 6" — Kozilek's Unsealing).
-        let payload = {
-            let mut scan = after;
-            let mut cut = after;
-            while let Ok((_, (_, rest))) = nom_primitives::split_once_on(scan, ", ") {
-                let comma_pos = after.len() - rest.len() - ", ".len();
-                if starts_with_type_list_continuation(rest)
-                    || continues_number_disjunction(after, comma_pos)
-                {
-                    scan = rest;
-                } else {
-                    cut = &after[..comma_pos];
-                    break;
-                }
-            }
-            cut
-        }
-        .trim();
-        let (payload, spell_not_owned_by_you) = strip_spell_not_owned_qualifier(payload);
+        let payload = after.trim();
         let (payload, turn_constraint) = peel_trailing_turn_constraint(payload);
         if let Some(constraint) = turn_constraint {
             def.constraint = Some(constraint);
@@ -24978,273 +25037,98 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         let (payload, mana_source_gate) = peel_trailing_cast_mana_source(payload);
         attach_event_window(&mut def, mana_source_gate);
 
-        // CR 601.2a: pre-extract the "from <zone>" cast-origin tail BEFORE
-        // running the type-phrase parser. `parse_type_phrase_folding`'s
-        // `parse_zone_suffix` would otherwise attach the zone as a
-        // `FilterProp::InZone` on `valid_card` — semantically wrong for
-        // SpellCast triggers because the spell object's zone at
-        // fire-time is `Stack`, not its cast origin. Pulling the tail
-        // first keeps `valid_card` clean and routes the constraint
-        // through the matcher's typed `spell_cast_origin` gate.
-        let (payload, cast_origin) = match nom_primitives::split_once_on(payload, " from ") {
-            Ok((_, (before, after))) => {
-                // Re-prepend the "from " literal so the tail
-                // combinator's leading-tag matcher sees its expected
-                // shape.
-                let tail = format!("from {after}");
-                let constraint =
-                    parse_origin_constraint_tail(tail.as_str(), parse_cast_origin_zone)
-                        .map(|(_, c)| c)
-                        .unwrap_or(OriginConstraint::Any);
-                (before, constraint)
-            }
-            Err(_) => (payload, OriginConstraint::Any),
+        let (payload, cast_origin) = match split_cast_origin(payload) {
+            Ok(split) => split,
+            Err(unread) => return Some(unread_trigger(lower, unread)),
         };
         def.spell_cast_origin = cast_origin;
 
-        // CR 700.2 + CR 723.3d: Peel an optional leading spell-designation
-        // adjective ("modal ", "prepared ") off the payload BEFORE the
-        // type-phrase / spell-qualifier parsers run. Neither word is a card
-        // type, so `parse_type_phrase_folding("modal spell")` yields an empty
-        // filter and `parse_spell_qualifier_payload` treats the adjective as an
-        // unknown pre-spell word — either way the designation is silently
-        // dropped and `valid_card` is left `None`, over-triggering on every
-        // spell (issue #750, Riku, of Many Paths; Codie, Ravenous Codex).
-        // Peeling here reduces the payload to the bare type phrase (e.g.
-        // "modal spell" → "spell", "prepared instant spell" → "instant spell");
-        // the designation is re-attached as its `FilterProp` after the filter is
-        // built. Scoped to the type-phrase / spell-qualifier paths below — the
-        // color-disjunction `parse_spell_that_clause_filter` branch above
-        // (Questing Druid: "a spell that's white…") returns before reaching here
-        // and is not exercised by any "modal <color>" card.
+        // CR 700.2 + CR 723.3d: "modal" says the spell has modes and "prepared" that
+        // the copy of a prepare spell was cast. Neither is a card type, so the
+        // quality reader does not know them (Riku, of Many Paths; Codie, Ravenous
+        // Codex).
         let (payload, designation) = opt(parse_spell_designation_adjective)
             .parse(payload)
             .unwrap_or((payload, None));
 
-        // CR 601.2: A top-level "or" may disjoin two complete spell qualities
-        // ("an Equipment spell or a spell that targets a creature you
-        // control", "a noncreature spell or a Dragon spell"). Try that first,
-        // then the post-spell-modifier-aware decomposition for shapes that
-        // include "with {X} in its mana cost" etc.; both share the same
-        // qualifier/owner wrapping below.
-        let filter = parse_spell_quality_disjunction(payload)
-            .or_else(|| parse_spell_qualifier_payload(payload));
-        if let Some(filter) = filter {
-            let filter = if is_another {
-                add_another_prop(filter)
-            } else {
-                filter
-            };
-            let filter = with_spell_designation(filter, designation);
-            let filter = if spell_not_owned_by_you {
-                conjoin_filter_property(
-                    filter,
-                    super::oracle_util::not_owned_by(ControllerRef::You),
-                )
-            } else {
-                filter
-            };
-            def.valid_card = Some(filter);
-            return Some((TriggerMode::SpellCast, def));
+        let mut quality = parse_cast_spell_quality(payload);
+        if is_another {
+            quality = quality.with_property(FilterProp::Another);
         }
-
-        // Fall back to the classic type-phrase parser for bare type filters.
-        let (filter, rest) = parse_type_phrase_folding(payload);
-        // CR 607.2d: "spell of the chosen color" restricts colour only, so the
-        // `Card` read from the head noun "spell" is not a type restriction.
-        let filter = match parse_chosen_color_spell_modifier(rest) {
-            Some(prop) => {
-                let filter = match filter {
-                    TargetFilter::Typed(mut typed) => {
-                        typed
-                            .type_filters
-                            .retain(|ty| !matches!(ty, TypeFilter::Card));
-                        TargetFilter::Typed(typed)
-                    }
-                    other => other,
-                };
-                conjoin_filter_property(filter, prop)
-            }
-            None => filter,
-        };
-        let filter = if is_another {
-            add_another_prop(filter)
-        } else {
-            filter
-        };
-        let filter = with_spell_designation(filter, designation);
-        let filter = if spell_not_owned_by_you {
-            conjoin_filter_property(filter, super::oracle_util::not_owned_by(ControllerRef::You))
-        } else {
-            filter
-        };
-        let is_meaningful = match &filter {
-            TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
-            // Or-filters are always meaningful (e.g. "instant or sorcery spell")
-            TargetFilter::Or { .. } => true,
-            _ => false,
-        };
-        if is_meaningful || spell_not_owned_by_you {
-            def.valid_card = Some(filter);
+        if let Some(designation) = designation {
+            quality = quality.with_property(designation);
+        }
+        match quality {
+            CastSpellQuality::Unrestricted => {}
+            CastSpellQuality::Filtered(filter) => def.valid_card = Some(filter),
+            CastSpellQuality::Unread(unread) => return Some(unread_trigger(lower, unread)),
         }
         return Some((TriggerMode::SpellCast, def));
     }
 
     // "an opponent casts a [quality] spell" / "a player casts a spell from a graveyard"
     if let Ok((_, (who, _))) = nom_primitives::split_once_on(lower, " casts a") {
-        // CR 603.4: `split_once_on` scans anywhere in the string. A "who
+        // CR 603.2: `split_once_on` scans anywhere in the string. A "who
         // control(s)" relative clause in the pre-`" casts a"` slice means the
         // actor is a who-controls subject; decline here so subject
         // decomposition + the who-controls clause-lift path
         // (`parse_single_subject`) handles it instead of silently dropping the
         // clause.
         if !scan_contains(who, "who controls") && !scan_contains(who, "who control") {
+            let Ok((_, caster)) = parse_spell_caster(who) else {
+                return Some(unread_trigger(lower, who));
+            };
             let mut def = make_base();
             def.mode = TriggerMode::SpellCast;
+            def.valid_target = caster;
 
-            // Determine the caster filter
-            if scan_contains(who, "opponent") {
-                def.valid_target = Some(TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::Opponent),
-                ));
-            } else if scan_contains(who, "enchanted player") {
-                // CR 303.4m + CR 702.5a: "enchanted player" refers to whatever
-                // player this Aura is attached to (CR 303.4m); Enchant player
-                // (CR 702.5a) guarantees the source is attached to a player. So
-                // "Whenever enchanted player casts a [quality] spell" (Maddening
-                // Hex) scopes the caster to the enchanted player. `AttachedTo` —
-                // which `player_matches_filter` resolves to the source's attached
-                // player — fires the trigger only for that player's casts, not
-                // every player's. Without this the caster filter stays unset (any
-                // player).
-                def.valid_target = Some(TargetFilter::AttachedTo);
-            } else if scan_contains(who, "the chosen player") {
-                // CR 607.2d: "the chosen player" names the player a LINKED choice
-                // recorded. So "Whenever the chosen player casts a [quality]
-                // spell" (Sewer Nemesis) scopes the caster to the source's
-                // persisted choice. `SourceChosenPlayer` — which
-                // `player_matches_filter` resolves from the source's
-                // `chosen_attributes` — fires the trigger only for that player's
-                // casts, not every player's. Without this the caster filter stays
-                // unset (any player).
-                def.valid_target = Some(TargetFilter::SourceChosenPlayer);
-            }
-
-            // Parse the spell quality generically (e.g., "creature spell", "multicolored spell")
-            // using the same parse_type_phrase_folding building block as the "you cast" branch above.
             // The condition/effect boundary was already split by `split_trigger`; do not
             // truncate on ", " here — spell qualities may contain commas (Talion:
             // "mana value, power, or toughness equal to the chosen number").
             let after_casts = &lower[who.len() + " casts a".len()..].trim_start();
-            let after_article = value((), tag::<_, _, OracleError<'_>>("n ")) // "an" → strip the trailing "n "
+            let spell_clause = value((), tag::<_, _, OracleError<'_>>("n ")) // "an" → strip the trailing "n "
                 .parse(after_casts)
                 .map(|(rest, _)| rest)
                 .unwrap_or(after_casts)
                 .trim_start();
-            let (spell_clause, spell_not_owned_by_caster) =
-                strip_spell_they_dont_own_qualifier(after_article);
             let (spell_clause, turn_constraint) = peel_trailing_turn_constraint(spell_clause);
             if let Some(constraint) = turn_constraint {
                 def.constraint = Some(constraint);
             }
             let (spell_clause, window) = peel_trailing_window(spell_clause, parse_caster_window);
             attach_event_window(&mut def, window);
-            // CR 108.3 + CR 601.2a: the caster controls the spell independently
-            // of who owns it.
-            if spell_not_owned_by_caster {
-                def.valid_target = Some(TargetFilter::TriggeringPlayer);
-            }
-            // CR 601.2a: pre-extract the "from <zone>" cast-origin tail (see
-            // the rationale in the "you cast a/an" branch above). Without
-            // this, the zone constraint is silently dropped (Ghostly Pilferer
-            // class) or mis-routed into `valid_card` via `parse_zone_suffix`.
-            // Only strip the tail when the zone combinator recognises it as
-            // a well-formed cast origin; an unrecognized residual
-            // ("from <some other phrase>") leaves the spell_clause intact
-            // so downstream parsing observes the original shape.
-            let (spell_clause, cast_origin) =
-                match nom_primitives::split_once_on(spell_clause, " from ") {
-                    Ok((_, (before, after))) => {
-                        let tail = format!("from {after}");
-                        match parse_origin_constraint_tail(tail.as_str(), parse_cast_origin_zone) {
-                            Ok((_, constraint)) => (before, constraint),
-                            Err(_) => (spell_clause, OriginConstraint::Any),
-                        }
-                    }
-                    Err(_) => (spell_clause, OriginConstraint::Any),
-                };
+            let (spell_clause, cast_origin) = match split_cast_origin(spell_clause) {
+                Ok(split) => split,
+                Err(unread) => return Some(unread_trigger(lower, unread)),
+            };
             def.spell_cast_origin = cast_origin;
-            // CR 700.2 + CR 723.3d: peel the same optional leading designation
-            // adjective ("modal ", "prepared ") as the "you cast a/an" branch, so
-            // "an opponent casts a prepared spell" narrows `valid_card` instead of
-            // dropping the adjective and firing on every spell. Each path below
-            // re-attaches it through `with_spell_designation` before owner scoping.
+            let (spell_clause, not_owned_by_caster) =
+                strip_spell_they_dont_own_qualifier(spell_clause);
+            // CR 700.2 + CR 723.3d: the same optional designation adjective as in the
+            // "you cast a/an" branch.
             let (spell_clause, designation) = opt(parse_spell_designation_adjective)
                 .parse(spell_clause)
                 .unwrap_or((spell_clause, None));
-            // Handle "with mana value [, power, or toughness] equal to the chosen number"
-            // (Talion, the Kindly Lord). CR 202.3 + CR 208.1: disjunctive match on
-            // mana value, power, or toughness against the source's chosen number.
-            if let Some(base_tf) = parse_spell_chosen_number_quality(spell_clause) {
-                let filter = with_spell_designation(TargetFilter::Typed(base_tf), designation);
-                let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(
-                        filter,
-                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
-                    )
-                } else {
-                    filter
-                };
-                def.valid_card = Some(filter);
-                return Some((TriggerMode::SpellCast, def));
+
+            let mut quality = parse_cast_spell_quality(spell_clause);
+            if let Some(designation) = designation {
+                quality = quality.with_property(designation);
             }
-            // Handle "multicolored" as a spell property (not a type phrase)
-            if scan_contains(spell_clause, "multicolored") {
-                let filter = with_spell_designation(
-                    TargetFilter::Typed(TypedFilter::default().properties(vec![
-                        FilterProp::ColorCount {
-                            comparator: Comparator::GE,
-                            count: 2,
-                        },
-                    ])),
-                    designation,
-                );
-                let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(
-                        filter,
-                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
-                    )
-                } else {
-                    filter
-                };
-                def.valid_card = Some(filter);
-            } else {
-                let (filter, rest) = parse_type_phrase_folding(spell_clause);
-                let chosen_color = parse_chosen_color_spell_modifier(rest);
-                let filter = with_spell_designation(filter, designation);
-                // A colour restriction is meaningful with no type restriction:
-                // "a spell of the chosen color" must not fire on every spell.
-                let is_meaningful = chosen_color.is_some()
-                    || match &filter {
-                        TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
-                        TargetFilter::Or { .. } => true,
-                        _ => false,
-                    };
-                let filter = match chosen_color {
-                    Some(prop) => conjoin_filter_property(filter, prop),
-                    None => filter,
-                };
-                let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(
-                        filter,
-                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
-                    )
-                } else {
-                    filter
-                };
-                if is_meaningful || spell_not_owned_by_caster {
+            if not_owned_by_caster {
+                // CR 108.3: the caster and the spell's owner are separate facts, so a
+                // caster the sentence already names stays.
+                def.valid_target = def.valid_target.or(Some(TargetFilter::TriggeringPlayer));
+                quality = quality.with_property(super::oracle_util::not_owned_by(
+                    ControllerRef::TriggeringPlayer,
+                ));
+            }
+            match quality {
+                CastSpellQuality::Unrestricted => {}
+                CastSpellQuality::Filtered(mut filter) => {
+                    bind_their_zone_to_caster(&mut filter);
                     def.valid_card = Some(filter);
                 }
+                CastSpellQuality::Unread(unread) => return Some(unread_trigger(lower, unread)),
             }
 
             return Some((TriggerMode::SpellCast, def));
@@ -25770,12 +25654,8 @@ fn try_parse_nth_spell_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefin
     if let Some(result) = try_parse_nth_spell_you(lower) {
         return Some(result);
     }
-    // Branch 2: "an opponent casts their <ordinal> [qualifier] spell each turn"
-    if let Some(result) = try_parse_nth_spell_opponent(lower) {
-        return Some(result);
-    }
-    // Branch 3: "a player casts their <ordinal> [qualifier] spell each turn"
-    if let Some(result) = try_parse_nth_spell_any_player(lower) {
+    // Branch 2: "[player] casts their <ordinal> [qualifier] spell each turn"
+    if let Some(result) = try_parse_nth_spell_they(lower) {
         return Some(result);
     }
     None
@@ -26076,24 +25956,6 @@ fn parse_timing_tail(i: &str) -> OracleResult<'_, NthEventTimingKind> {
     .parse(i)
 }
 
-/// Inspect the text after the nth-spell ordinal+qualifier payload to determine
-/// the timing clause kind. The timing clause terminates the string; the
-/// preceding qualifier text ("spell …") is skipped by scanning word boundaries
-/// for the first position where `parse_timing_tail` matches to end-of-input.
-/// Returns `None` when no recognized timing tail terminates the text.
-fn classify_nth_event_timing(rest: &str) -> Option<NthEventTimingKind> {
-    let mut remaining = rest.trim();
-    loop {
-        if let Ok((_, kind)) = parse_timing_tail(remaining) {
-            return Some(kind);
-        }
-        // allow-noncombinator: word-boundary scan to advance to the next
-        // candidate position — the timing tail is matched by parse_timing_tail.
-        let idx = remaining.find(' ')?;
-        remaining = remaining[idx + 1..].trim_start();
-    }
-}
-
 /// Parse the draw-trigger payload "card <timing>" into a timing kind.
 /// The literal "card" is consumed by a nom `tag()`, then the timing tail is
 /// dispatched via the shared `parse_timing_tail` combinator. Rejects the
@@ -26113,100 +25975,93 @@ fn classify_nth_draw_timing(rest: &str) -> Option<NthEventTimingKind> {
 /// "you cast your <ordinal> [qualifier] spell [post-spell modifier] each turn"
 /// Also handles "during each opponent's turn" variant (CR 601.2).
 fn try_parse_nth_spell_you(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
-    let prefix = "you cast your ";
-    let after = strip_after(lower, prefix)?;
+    let (_, (before_you, after)) = nom_primitives::split_once_on(lower, "you cast your ").ok()?;
     let (n, rest) = parse_ordinal(after)?;
-    let timing = classify_nth_event_timing(rest)?;
-    let filter = extract_spell_type_filter(rest);
-    let mut def = make_base();
-    def.mode = TriggerMode::SpellCast;
+    let (payload, timing) = split_off_timing_tail(rest)?;
+    // Other words before "you" belong to a caster phrase that is not "you".
+    if all_consuming(opt(alt((
+        tag::<_, _, OracleError<'_>>("whenever "),
+        tag("when "),
+    ))))
+    .parse(before_you)
+    .is_err()
+    {
+        return Some(unread_trigger(lower, before_you));
+    }
     // CR 603.2: Trigger event must match — gate on caster=you so opponent's
-    // Nth spell does not fire this trigger. Mirrors the `Opponent` branch below
-    // that sets `valid_target` for symmetric per-caster scoping.
-    def.valid_target = Some(TargetFilter::Typed(
-        TypedFilter::default().controller(ControllerRef::You),
-    ));
-    def.constraint = Some(TriggerConstraint::NthSpellThisTurn {
-        n,
-        comparator: Comparator::EQ,
-        filter,
-    });
-    def.condition = timing_condition(timing);
-    Some((TriggerMode::SpellCast, def))
+    // Nth spell does not fire this trigger.
+    let caster = TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
+    Some(nth_spell_trigger(lower, Some(caster), n, payload, timing))
 }
 
-/// "an opponent casts their <ordinal> [qualifier] spell [post-spell modifier] each turn"
-fn try_parse_nth_spell_opponent(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
-    let prefix = "an opponent casts their ";
-    let after = strip_after(lower, prefix)?;
+/// "[player] casts their <ordinal> [qualifier] spell [post-spell modifier] each turn".
+/// CR 603.2: [`parse_spell_caster`] reads the whole caster phrase, and words it does
+/// not know refuse the head. `NthSpellThisTurn` takes the caster from the SpellCast
+/// event, so it counts per player whoever the phrase names.
+fn try_parse_nth_spell_they(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
+    let (_, (who, after)) = nom_primitives::split_once_on(lower, " casts their ").ok()?;
     let (n, rest) = parse_ordinal(after)?;
-    // Opponents-path supports unrestricted timing and "during their turn" (the
-    // opponent's own turn). "during each opponent's turn" is redundant wording
-    // for an opponent-scoped trigger and is rejected.
-    let timing = classify_nth_event_timing(rest)?;
+    // Unrestricted timing and "during their turn" (The Council of Four) fit any
+    // caster. No printed card pairs these casters with "during each opponent's turn",
+    // so that timing is not supported here.
+    let (payload, timing) = split_off_timing_tail(rest)?;
     if timing == NthEventTimingKind::Restricted(PlayerFilter::Opponent) {
         return None;
     }
-    let filter = extract_spell_type_filter(rest);
+    let Ok((_, caster)) = parse_spell_caster(who) else {
+        return Some(unread_trigger(lower, who));
+    };
+    Some(nth_spell_trigger(lower, caster, n, payload, timing))
+}
+
+/// CR 601.2i + CR 603.2: the trigger of an nth-spell head whose `payload` is the
+/// qualifier between its ordinal and its timing clause.
+///
+/// The payload combines a type ("noncreature spell") with a post-spell modifier
+/// ("spell with {x} in its mana cost", CR 107.3 + CR 202.1) like any cast head's.
+/// The ordinal counts cast-history records, so a filter they can't answer would
+/// give a wrong count and is refused as unread.
+fn nth_spell_trigger(
+    lower: &str,
+    caster: Option<TargetFilter>,
+    n: u32,
+    payload: &str,
+    timing: NthEventTimingKind,
+) -> (TriggerMode, TriggerDefinition) {
+    let (quality, origin) = match split_cast_origin(payload) {
+        Ok((quality, origin)) => (parse_cast_spell_quality(quality), origin),
+        Err(unread) => return unread_trigger(lower, unread),
+    };
+    // CR 601.2a: the count needs the origin too, so it goes into the filter as the
+    // recorded cast origin. No printed nth-spell trigger excludes or lists zones.
+    let quality = match &origin {
+        OriginConstraint::Any => quality,
+        OriginConstraint::Equals(zone) => {
+            quality.with_property(FilterProp::CastFromZone { zone: *zone })
+        }
+        OriginConstraint::NotEquals(_) | OriginConstraint::OneOf(_) => {
+            return unread_trigger(lower, payload)
+        }
+    };
+    let filter = match quality {
+        CastSpellQuality::Unrestricted => None,
+        CastSpellQuality::Filtered(filter) if spell_history_filter_is_evaluable(&filter) => {
+            Some(filter)
+        }
+        CastSpellQuality::Filtered(_) => return unread_trigger(lower, payload),
+        CastSpellQuality::Unread(unread) => return unread_trigger(lower, unread),
+    };
     let mut def = make_base();
     def.mode = TriggerMode::SpellCast;
-    def.valid_target = Some(TargetFilter::Typed(
-        TypedFilter::default().controller(ControllerRef::Opponent),
-    ));
+    def.valid_target = caster;
+    def.spell_cast_origin = origin;
     def.constraint = Some(TriggerConstraint::NthSpellThisTurn {
         n,
         comparator: Comparator::EQ,
         filter,
     });
     def.condition = timing_condition(timing);
-    Some((TriggerMode::SpellCast, def))
-}
-
-/// "a player casts their <ordinal> [qualifier] spell [post-spell modifier] each turn"
-/// CR 603.2: No valid_target filter — fires for any player's spell.
-/// NthSpellThisTurn constraint extracts caster from the SpellCast event
-/// and checks per-player counts via spells_cast_this_turn_by_player.
-fn try_parse_nth_spell_any_player(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
-    let prefix = "a player casts their ";
-    let after = strip_after(lower, prefix)?;
-    let (n, rest) = parse_ordinal(after)?;
-    // "a player" can act on any turn — accept unrestricted timing and the
-    // "during their turn" restriction (The Council of Four). "during each
-    // opponent's turn" has no coherent meaning for an any-player subject.
-    let timing = classify_nth_event_timing(rest)?;
-    if timing == NthEventTimingKind::Restricted(PlayerFilter::Opponent) {
-        return None;
-    }
-    let filter = extract_spell_type_filter(rest);
-    let mut def = make_base();
-    def.mode = TriggerMode::SpellCast;
-    def.constraint = Some(TriggerConstraint::NthSpellThisTurn {
-        n,
-        comparator: Comparator::EQ,
-        filter,
-    });
-    def.condition = timing_condition(timing);
-    Some((TriggerMode::SpellCast, def))
-}
-
-/// Extract a spell filter from the qualifier between ordinal and the trailing
-/// "each turn" / "in a turn" / "during each opponent's turn" clause.
-///
-/// Handles three qualifier shapes, which may combine:
-/// 1. Pre-spell type qualifier: `"noncreature spell each turn"` → `TypeFilter::Non(Creature)`.
-/// 2. Post-spell X-in-cost qualifier: `"spell with {x} in its mana cost each turn"`
-///    → `FilterProp::HasXInManaCost` (CR 107.3 + CR 202.1).
-/// 3. Both combined: `"creature spell with {x} in its mana cost each turn"`.
-///
-/// Returns `None` when no meaningful qualifier is present — the caller treats
-/// that as an unrestricted spell filter.
-fn extract_spell_type_filter(after_ordinal: &str) -> Option<TargetFilter> {
-    let trimmed = after_ordinal.trim();
-    // Isolate the qualifier payload by word-boundary scanning for the position
-    // where `parse_timing_tail` matches to end-of-input; everything before that
-    // position is the qualifier. Returns `None` if no timing tail is present.
-    let qualifier = split_off_timing_tail(trimmed)?;
-    parse_spell_qualifier_payload(qualifier.trim())
+    (TriggerMode::SpellCast, def)
 }
 
 /// CR 105.2 + CR 601.2a: Parse a SpellCast `valid_card` filter from a
@@ -26216,10 +26071,8 @@ fn extract_spell_type_filter(after_ordinal: &str) -> Option<TargetFilter> {
 /// Delegates the relative clause to the shared `parse_that_clause_suffix`
 /// building block (the same combinator that powers target/search "that's …"
 /// clauses), so every relative-clause property it understands — color
-/// disjunctions, color-count, supertypes — is supported here for free. The
-/// payload is consumed on the FULL pre-truncation `"you cast a …"` remainder
-/// because a color disjunction spans commas the effect-boundary splitter would
-/// otherwise cut.
+/// disjunctions, color-count, supertypes — is supported here for free. A color
+/// list spans commas, and all of them belong to the payload.
 ///
 /// Returns `None` unless the payload is exactly `"spell that's …"` with the
 /// relative clause consuming the entire remainder, so type-only qualifiers and
@@ -26252,21 +26105,153 @@ fn parse_spell_that_clause_filter(payload: &str) -> Option<TargetFilter> {
 /// into a spell-quality disjunction.
 fn parse_spell_quality_disjunction(payload: &str) -> Option<TargetFilter> {
     let (left, rest) = parse_type_phrase_folding(payload);
-    if !target_filter_has_meaningful_content(&left) {
+    if !target_filter_has_meaningful_content(&left) || spell_subtype_reach_is_unclear(&left) {
         return None;
     }
     let (after_or, ()) = value((), tag::<_, _, OracleError<'_>>("or "))
         .parse(rest.trim_start())
         .ok()?;
+    let left = restrict_to_cast_noun(&payload[..payload.len() - rest.len()], left)?;
     let right = parse_spell_quality_leg(after_or)?;
     Some(merge_or_filters(left, right))
 }
 
-/// Parse one complete spell-quality leg for [`parse_spell_quality_disjunction`]:
-/// an article-led leg ("a spell that targets a creature you control", "a
-/// Dragon spell"), a post-spell-modifier leg ("with {X} in its mana cost"), or
-/// a bare type phrase ("Equipment spell"). Residual text declines so a partial
-/// leg cannot silently widen or narrow the disjunction.
+/// The noun a cast trigger watches: `None` for "spell", and for "card" the property
+/// that keeps cast copies out.
+///
+/// CR 108.2 + CR 707.12: a copy that is cast is a spell on the stack, but no card
+/// represents it (Eye of the Storm, whose rulings say so).
+fn parse_cast_noun(i: &str) -> OracleResult<'_, Option<FilterProp>> {
+    terminated(
+        alt((
+            value(None, tag("spell")),
+            value(Some(FilterProp::RepresentedByCard), tag("card")),
+        )),
+        not(satisfy(char::is_alphanumeric)),
+    )
+    .parse(i)
+}
+
+/// Apply the noun of a spell phrase to the filter read from it. The phrase's first
+/// noun is the spell's: a later one belongs to a qualifier ("a spell with the same
+/// name as a card in their graveyard"). `None` when the two sides of an "or" name
+/// different nouns ("an instant spell or sorcery card").
+fn restrict_to_cast_noun(phrase: &str, filter: TargetFilter) -> Option<TargetFilter> {
+    let Some((_, noun, rest)) =
+        nom_primitives::scan_at_word_boundaries_with_offset(phrase, parse_cast_noun)
+    else {
+        return Some(filter);
+    };
+    let other_side = tag::<_, _, OracleError<'_>>(" or ")
+        .parse(rest)
+        .ok()
+        .and_then(|(side, _)| nom_primitives::scan_at_word_boundaries(side, parse_cast_noun));
+    if other_side.is_some_and(|other| other != noun) {
+        return None;
+    }
+    Some(match noun {
+        Some(represented) => conjoin_filter_property(filter, represented),
+        None => filter,
+    })
+}
+
+/// CR 115.9a + CR 115.9c: whether the sides of an "or" in `filter` count targets
+/// differently ("an Equipment spell or a spell with a single target").
+///
+/// The engine's `single_target_count` finds one count in a filter and applies it to
+/// all of it, so it can't answer such a filter.
+fn target_count_differs_across_or(filter: &TargetFilter) -> bool {
+    let count = |side: &TargetFilter| {
+        filter_contains_filter_prop(side, &|prop| matches!(prop, FilterProp::HasSingleTarget)).then(
+            || {
+                filter_contains_filter_prop(side, &|prop| {
+                    matches!(prop, FilterProp::TargetsOnly { .. })
+                })
+            },
+        )
+    };
+    match filter {
+        TargetFilter::Or { filters } => {
+            filters
+                .windows(2)
+                .any(|sides| count(&sides[0]) != count(&sides[1]))
+                || filters.iter().any(target_count_differs_across_or)
+        }
+        TargetFilter::And { filters } => filters.iter().any(target_count_differs_across_or),
+        _ => false,
+    }
+}
+
+/// CR 205.3k: instants and sorceries share their subtypes, so in "Adventure instant
+/// or sorcery spell" (Lucky Clover) the spell type describes both. This reads only
+/// that plain form; [`spell_subtype_reach_is_unclear`] refuses the rest.
+pub(crate) fn parse_shared_spell_subtype(phrase: &str) -> Option<TargetFilter> {
+    let (subtype, consumed) = parse_subtype(phrase)?;
+    if noncreature_subtype_set(&subtype) != Some(SubtypeSet::Spell) {
+        return None;
+    }
+    let (_, types) = all_consuming(terminated(
+        alt((
+            value(
+                [TypeFilter::Instant, TypeFilter::Sorcery],
+                tag::<_, _, OracleError<'_>>(" instant or sorcery"),
+            ),
+            value(
+                [TypeFilter::Sorcery, TypeFilter::Instant],
+                tag(" sorcery or instant"),
+            ),
+        )),
+        tag(" spell"),
+    ))
+    .parse(&phrase[consumed..])
+    .ok()?;
+    Some(TargetFilter::Or {
+        filters: types
+            .map(|card_type| {
+                TargetFilter::Typed(TypedFilter::new(card_type).subtype(subtype.clone()))
+            })
+            .to_vec(),
+    })
+}
+
+/// CR 205.3k: whether one type phrase puts a spell type before an instant or sorcery
+/// that a later side of its "or" lacks ("Arcane instant or legendary sorcery spell").
+/// The phrase does not say whether the spell type describes that side too.
+pub(crate) fn spell_subtype_reach_is_unclear(filter: &TargetFilter) -> bool {
+    fn types(side: &TargetFilter) -> &[TypeFilter] {
+        match side {
+            TargetFilter::Typed(typed) => &typed.type_filters,
+            _ => &[],
+        }
+    }
+    let is_spell_subtype = |t: &TypeFilter| {
+        matches!(t, TypeFilter::Subtype(subtype)
+            if noncreature_subtype_set(subtype) == Some(SubtypeSet::Spell))
+    };
+    match filter {
+        TargetFilter::Or { filters } => {
+            filters.iter().enumerate().any(|(index, side)| {
+                types(side)
+                    .iter()
+                    .any(|t| matches!(t, TypeFilter::Instant | TypeFilter::Sorcery))
+                    && types(side).iter().any(|t| {
+                        is_spell_subtype(t)
+                            && filters[index + 1..]
+                                .iter()
+                                .any(|later| !types(later).contains(t))
+                    })
+            }) || filters.iter().any(spell_subtype_reach_is_unclear)
+        }
+        TargetFilter::And { filters } => filters.iter().any(spell_subtype_reach_is_unclear),
+        _ => false,
+    }
+}
+
+/// Parse one complete spell-quality leg for [`parse_spell_quality_disjunction`]
+/// and [`parse_cast_spell_quality`]: an article-led leg ("a spell that targets a
+/// creature you control", "a Dragon spell"), a post-spell-modifier leg ("with {X}
+/// in its mana cost"), or a bare type phrase ("Equipment spell"). Residual text
+/// declines so a partial leg cannot silently widen or narrow the disjunction.
 fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
     let leg = leg.trim();
     // A non-initial disjunct restates its indefinite article while the trigger
@@ -26274,45 +26259,125 @@ fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
     // the shared article combinator so the payload parsers see the canonical
     // spell phrase.
     let article_stripped = nom_primitives::parse_article(leg)
-        .map(|(rest, ())| rest.trim_start())
-        .unwrap_or(leg);
-    for candidate in [article_stripped, leg] {
-        if let Some(filter) = parse_spell_that_clause_filter(candidate) {
-            return Some(filter);
-        }
-        if let Some(filter) = parse_spell_qualifier_payload(candidate) {
-            return Some(filter);
-        }
-        let (filter, rest) = parse_type_phrase_folding(candidate);
-        if rest.trim().is_empty() && target_filter_has_meaningful_content(&filter) {
-            return Some(filter);
-        }
-    }
-    None
+        .ok()
+        .map(|(rest, ())| rest.trim_start());
+    article_stripped
+        .into_iter()
+        .chain([leg])
+        .find_map(|candidate| {
+            let filter = parse_shared_spell_subtype(candidate)
+                .or_else(|| parse_spell_that_clause_filter(candidate))
+                .or_else(|| parse_spell_qualifier_payload(candidate))
+                .or_else(|| {
+                    let (filter, rest) = parse_type_phrase_folding(candidate);
+                    (rest.trim().is_empty() && target_filter_has_meaningful_content(&filter))
+                        .then_some(filter)
+                })?;
+            if spell_subtype_reach_is_unclear(&filter) {
+                return None;
+            }
+            restrict_to_cast_noun(candidate, filter)
+        })
 }
 
-/// Word-boundary scan: return the text preceding the trailing timing clause,
-/// or `None` if `text` does not end with a `parse_timing_tail`-recognized
-/// clause. Used to isolate the qualifier payload from the timing tail.
-fn split_off_timing_tail(text: &str) -> Option<&str> {
-    let mut idx = 0;
-    loop {
-        if parse_timing_tail(text[idx..].trim_start()).is_ok() {
-            return Some(text[..idx].trim_end());
+/// What a cast trigger's "[quality] spell [qualifier]" payload says.
+///
+/// Every caller handles all three answers, so text the parser cannot read
+/// can't turn into "any spell".
+#[derive(Debug, PartialEq)]
+enum CastSpellQuality<'a> {
+    /// "a spell": no restriction is printed.
+    Unrestricted,
+    /// The whole payload was read.
+    Filtered(TargetFilter),
+    /// This text has no reading its caller can use.
+    Unread(&'a str),
+}
+
+impl CastSpellQuality<'_> {
+    /// Attach a property that was read apart from the payload.
+    fn with_property(self, prop: FilterProp) -> Self {
+        match self {
+            Self::Unrestricted => Self::Filtered(TargetFilter::Typed(
+                TypedFilter::card().properties(vec![prop]),
+            )),
+            Self::Filtered(filter) => Self::Filtered(conjoin_filter_property(filter, prop)),
+            Self::Unread(unread) => Self::Unread(unread),
         }
-        // allow-noncombinator: word-boundary scan to advance to the next
-        // candidate position — the timing tail is matched by parse_timing_tail.
-        let next = text[idx..].find(' ')?;
-        idx += next + 1;
     }
 }
 
-/// Parse the qualifier payload between the ordinal and the timing clause.
-/// The payload must contain the word "spell" at some position; text before
-/// "spell" is the type phrase, text after "spell" is a post-spell modifier.
+/// CR 601.2a + CR 603.2: read a cast trigger's whole "[quality] spell
+/// [qualifier]" payload, without its article, or say which text has no reading.
+/// The single authority for the cast heads and the nth-spell triggers. The "other
+/// than the first" triggers ([`parse_other_than_first_spell_trigger`]) read their
+/// qualifiers with `parse_spell_history_filter`.
+///
+/// To support another qualifier, add an arm to [`parse_post_spell_modifier`].
+fn parse_cast_spell_quality(payload: &str) -> CastSpellQuality<'_> {
+    if all_consuming(tag::<_, _, OracleError<'_>>("spell"))
+        .parse(payload)
+        .is_ok()
+    {
+        return CastSpellQuality::Unrestricted;
+    }
+    let filter =
+        parse_spell_quality_disjunction(payload).or_else(|| parse_spell_quality_leg(payload));
+    match filter {
+        Some(filter) if target_count_differs_across_or(&filter) => {
+            CastSpellQuality::Unread(payload)
+        }
+        Some(filter) => CastSpellQuality::Filtered(filter),
+        None => {
+            // The type phrase only locates the text it stopped at.
+            let (_, rest) = parse_type_phrase_folding(payload);
+            let rest = rest.trim();
+            CastSpellQuality::Unread(if rest.is_empty() { payload } else { rest })
+        }
+    }
+}
+
+/// CR 603.2: in "[player] casts ...", "their" names the player who cast the
+/// spell in the trigger event ("a card in their graveyard" — Dragonlord
+/// Kolaghan). The name-reference grammar has no event and leaves it scoped.
+fn bind_their_zone_to_caster(filter: &mut TargetFilter) {
+    rewrite_filter_props::<()>(
+        filter,
+        &mut |_, _, _| {},
+        &mut |prop| {
+            if let FilterProp::Owned {
+                controller: controller @ ControllerRef::ScopedPlayer,
+            } = prop
+            {
+                *controller = ControllerRef::TriggeringPlayer;
+            }
+        },
+        &mut |_| {},
+        &mut true,
+        false,
+        None,
+    );
+}
+
+/// Split an nth-spell head's text at the timing clause that ends it, into the
+/// qualifier payload and the timing. `None` when no `parse_timing_tail` clause ends
+/// the text.
+fn split_off_timing_tail(text: &str) -> Option<(&str, NthEventTimingKind)> {
+    let text = text.trim();
+    nom_primitives::scan_at_word_boundaries_with_offset(text, parse_timing_tail)
+        .map(|(offset, timing, _)| (text[..offset].trim_end(), timing))
+}
+
+/// Parse a cast head's "[type phrase] spell [modifier]" payload, without its
+/// article, caster, cast origin or timing clause. Text before "spell" is the type
+/// phrase, text after it is a post-spell modifier. Text without "spell" ("instant
+/// card") is read as a type phrase alone.
 fn parse_spell_qualifier_payload(qualifier: &str) -> Option<TargetFilter> {
     // Bare "spell" with no pre- or post-modifier means "no filter" (any spell).
-    if qualifier == "spell" {
+    if all_consuming(tag::<_, _, OracleError<'_>>("spell"))
+        .parse(qualifier)
+        .is_ok()
+    {
         return None;
     }
     // The payload is one of three shapes:
@@ -26321,32 +26386,39 @@ fn parse_spell_qualifier_payload(qualifier: &str) -> Option<TargetFilter> {
     //   (c) "<type-phrase> spell <post-modifier>" — both
     // Detect shape (b) by a leading "spell " literal before attempting the
     // " spell" word-boundary split (which only separates shape (a)/(c)).
-    let (pre_spell, post_spell) = if let Some(rest) = qualifier.strip_prefix("spell ") {
-        ("", rest.trim())
-    } else {
-        // Split on " spell" (word-boundary) to separate type phrase from post-spell modifier.
-        // Delegates to nom_primitives::split_once_on for word-boundary-safe splitting.
-        match crate::parser::oracle_nom::primitives::split_once_on(qualifier, " spell") {
-            Ok((_, (pre, post))) => (pre.trim(), post.trim()),
-            Err(_) => {
-                // No " spell" split — treat as a type-only qualifier.
-                return type_only_filter(qualifier);
+    let (pre_spell, post_spell) =
+        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("spell ").parse(qualifier) {
+            ("", rest.trim())
+        } else {
+            // Split on " spell" (word-boundary) to separate type phrase from post-spell modifier.
+            // Delegates to nom_primitives::split_once_on for word-boundary-safe splitting.
+            match crate::parser::oracle_nom::primitives::split_once_on(qualifier, " spell") {
+                Ok((_, (pre, post))) => (pre.trim(), post.trim()),
+                Err(_) => {
+                    // No " spell" split — treat as a type-only qualifier.
+                    return type_only_filter(qualifier);
+                }
             }
-        }
-    };
+        };
 
     let type_filter = if pre_spell.is_empty() {
         None
     } else {
-        type_only_filter(pre_spell)
+        // Words before "spell" that are not a type phrase ("frobbing") refuse the
+        // payload, like an unknown modifier after "spell" below.
+        Some(type_only_filter(pre_spell)?)
     };
     let post_filter = if post_spell.is_empty() {
         None
     } else {
         // Non-empty post-spell text that does NOT match a recognized modifier
-        // (e.g. "that targets only ~" — handled by the legacy `parse_type_phrase_folding`
-        // pathway). `?` propagates None so the caller can fall back.
-        Some(parse_post_spell_modifier(post_spell)?)
+        // (e.g. "that targets only ~" — `parse_spell_quality_leg` reads it as part
+        // of the type phrase). `?` propagates None so the caller can fall back.
+        Some(
+            parse_chosen_color_spell_modifier(post_spell)
+                .map(|prop| TargetFilter::Typed(TypedFilter::default().properties(vec![prop])))
+                .or_else(|| parse_post_spell_modifier(post_spell))?,
+        )
     };
 
     match (type_filter, post_filter) {
@@ -26493,6 +26565,45 @@ fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
     (parsed == slot && rest.trim().is_empty()).then(|| x_in_cost_filter(slot))
 }
 
+/// The post-spell qualifiers that compare a spell with a fixed fact: a value chosen
+/// or a card exiled for the source, or a count of the spell's own targets.
+///
+/// Must run before [`parse_search_name_reference_suffix`](super::oracle_effect::parse_search_name_reference_suffix),
+/// which reads "a card exiled with ~" as a card on the battlefield.
+fn parse_source_linked_spell_property(input: &str) -> OracleResult<'_, FilterProp> {
+    alt((
+        // CR 115.9a: the number of times a target was chosen (Spinerock Tyrant).
+        value(FilterProp::HasSingleTarget, tag("with a single target")),
+        // CR 202.3 + CR 208.1 + CR 607.2d: any of the three equals the number
+        // chosen for the source (Talion, the Kindly Lord).
+        map(
+            (
+                tag("with mana value, power, or toughness"),
+                tag(" equal to the chosen number"),
+            ),
+            |_| {
+                let mut props = vec![FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: QuantityExpr::Ref {
+                        qty: QuantityRef::ChosenNumber,
+                    },
+                }];
+                props.extend(chosen_number_pt_props());
+                FilterProp::AnyOf { props }
+            },
+        ),
+        // CR 201.2a: a card this source exiled (Circle of Confinement).
+        value(
+            FilterProp::SameNameAsExiledBySource,
+            preceded(
+                tag("with the same name as "),
+                alt((tag("a card exiled with ~"), tag("the exiled card"))),
+            ),
+        ),
+    ))
+    .parse(input)
+}
+
 /// Parse a post-spell modifier phrase (text between "spell" and the timing tail).
 ///
 /// Supports, among others:
@@ -26525,6 +26636,20 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
     {
         return Some(TargetFilter::Typed(
             TypedFilter::default().properties(vec![FilterProp::HasAdventure]),
+        ));
+    }
+
+    if all_consuming(tag::<_, _, OracleError<'_>>("with the chosen name"))
+        .parse(modifier)
+        .is_ok()
+    {
+        // CR 201.2a + CR 607.2d: the name chosen for the source (Silverquill
+        // Silencer, Double Stroke).
+        return Some(TargetFilter::HasChosenName);
+    }
+    if let Ok((_, prop)) = all_consuming(parse_source_linked_spell_property).parse(modifier) {
+        return Some(TargetFilter::Typed(
+            TypedFilter::default().properties(vec![prop]),
         ));
     }
 
@@ -27287,10 +27412,26 @@ where
     ))
 }
 
-/// CR 601.2a + CR 400.1: Parse a cast-origin zone phrase, including the
-/// possessive forms ("your graveyard", "their hand", "an opponent's library",
-/// "a player's graveyard"), bare possessive-less forms ("exile", "the command
-/// zone", "a library", "any library"), and the bare "anywhere" leaf.
+/// CR 601.2a: split the cast origin ("from exile") off a spell payload.
+/// `Err` holds origin text that has no reading.
+///
+/// The origin must not reach the quality reader: it would become a zone property
+/// of `valid_card`, but the spell is on the stack when the trigger is checked.
+fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint), &str> {
+    let Ok((_, (before, after))) = nom_primitives::split_once_on(payload, " from ") else {
+        return Ok((payload, OriginConstraint::Any));
+    };
+    let tail = format!("from {after}");
+    match parse_origin_constraint_tail(&tail, parse_cast_origin_zone) {
+        Ok((rest, constraint)) if rest.trim().is_empty() => Ok((before, constraint)),
+        _ => Err(after),
+    }
+}
+
+/// CR 601.2a + CR 400.1: Parse a cast-origin zone phrase: the acting player's own
+/// hand ("your hand", "their hand"), the graveyard and library possessives ("your
+/// graveyard", "an opponent's library", "any library"), the shared zones ("exile",
+/// "the command zone"), and the bare "anywhere" leaf.
 ///
 /// Returns `Some(Zone)` for a constrained zone, `None` for the bare
 /// "anywhere" leaf. The valid_card filter on the trigger (already narrowed by
@@ -27299,14 +27440,11 @@ fn parse_cast_origin_zone(input: &str) -> OracleResult<'_, Option<Zone>> {
     alt((
         // CR 603.6c: bare "anywhere" → no origin restriction.
         value(None, tag("anywhere")),
-        // Hand — every possessive form maps to Zone::Hand. CR 608.2c:
-        // "their" names the caster introduced by the condition; the possessive
-        // does not narrow the zone selection itself.
+        // Hand — the acting player's own. CR 608.2c: "their" names the caster
+        // introduced by the condition. `Zone::Hand` can't say another player's
+        // hand, so "an opponent's hand" has no reading here.
         value(Some(Zone::Hand), tag("your hand")),
         value(Some(Zone::Hand), tag("their hand")),
-        value(Some(Zone::Hand), tag("an opponent's hand")),
-        value(Some(Zone::Hand), tag("a player's hand")),
-        value(Some(Zone::Hand), tag("any hand")),
         // Graveyard — Snapcaster-class "from your graveyard"; flashback-payoff
         // forms; opponent-graveyard payoffs.
         value(Some(Zone::Graveyard), tag("your graveyard")),
@@ -29149,6 +29287,11 @@ fn parse_during_turn_spec(input: &str) -> OracleResult<'_, TriggerConstraint> {
             TriggerConstraint::OnlyDuringYourTurn,
             alt((tag("your turn"), tag("each of your turns"))),
         ),
+        // CR 505.1: the precombat and postcombat main phases.
+        value(
+            TriggerConstraint::OnlyDuringYourMainPhase,
+            tag("your main phase"),
+        ),
     ))
     .parse(input)
 }
@@ -29220,6 +29363,17 @@ fn turn_window_condition(constraint: TriggerConstraint) -> Option<TriggerConditi
         | TriggerConstraint::EventSourceControlledBy { .. } => return None,
     };
     Some(TriggerCondition::DuringPlayersTurn { player })
+}
+
+/// CR 102.1 + CR 603.2: a trailing "during <player's> turn" that has a
+/// trigger-condition form. It is part of the trigger event. A main-phase window has
+/// no such form, so it stays in the text.
+fn parse_trailing_turn_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
+    preceded(
+        tag("during "),
+        map_opt(parse_during_turn_spec, turn_window_condition),
+    )
+    .parse(input)
 }
 
 /// CR 603.2 + CR 500.1 + CR 506.1: the "during <window>" qualifier of an

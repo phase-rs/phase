@@ -1009,7 +1009,7 @@ fn ulalek_bulk_copy_restore_rejects_each_legacy_staged_equip_pin() {
         (pin, decode(legacy).err())
     });
     let unsupported = Some(PersistedRestoreError::UnsupportedStackObject(
-        "pending Equip is missing the Equipment or target creature incarnation",
+        "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation",
     ));
     assert_eq!(
         errors,
