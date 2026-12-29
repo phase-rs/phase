@@ -2758,6 +2758,10 @@ impl Keyword {
     /// [`Keyword::kind_identifies_ability`]). Morph and ninjutsu are also `None`:
     /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
     /// them with a kind of their own, which a test for one kind would leave out.
+    ///
+    /// Companion is the exception: its parameter is a deckbuilding condition that
+    /// never parses empty (CR 702.139a), so its bare name is answered before the
+    /// table lookup.
     pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
         if name.eq_ignore_ascii_case("companion") {
             return Some(KeywordKind::Companion);
