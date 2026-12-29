@@ -48443,6 +48443,107 @@ fn parse_teferis_protection_end_to_end() {
     );
 }
 
+/// CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: Flare of Fortitude's
+/// "Until end of turn, your life total can't change, and permanents you
+/// control gain hexproof and indestructible" splits into the complete life
+/// lock first, then the coordinated keyword grant, both carrying the shared
+/// until-end-of-turn window. Before the recovery fix the all-consuming
+/// life-lock parse rejected the whole body, so expansion declined and the
+/// fallback reading emitted only the keyword grant.
+#[test]
+fn flare_of_fortitude_leading_duration_keeps_life_lock_then_grant() {
+    let parsed = parse_oracle_text(
+        "You may sacrifice a nontoken white creature rather than pay this spell's mana cost.\n\
+         Until end of turn, your life total can't change, and permanents you control gain hexproof and indestructible.",
+        "Flare of Fortitude",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+    let nodes = chain_nodes(&parsed.abilities[0]);
+    assert!(
+        nodes
+            .iter()
+            .all(|node| !matches!(*node.effect, Effect::Unimplemented { .. })),
+        "{nodes:#?}"
+    );
+    let [life_lock, grant] = nodes.as_slice() else {
+        panic!("expected life lock then keyword grant, got {nodes:#?}");
+    };
+    assert_eq!(life_lock.duration, Some(Duration::UntilEndOfTurn));
+    let Effect::GenericEffect {
+        static_abilities: life_lock_statics,
+        duration: life_lock_embedded_duration,
+        target: life_lock_target,
+        ..
+    } = life_lock.effect.as_ref()
+    else {
+        panic!(
+            "expected life-lock GenericEffect, got {:?}",
+            life_lock.effect
+        );
+    };
+    assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+    assert_eq!(life_lock_embedded_duration, &Some(Duration::UntilEndOfTurn));
+    for expected_mode in [StaticMode::CantGainLife, StaticMode::CantLoseLife] {
+        let found = life_lock_statics.iter().any(|static_def| {
+            static_def.mode == expected_mode
+                && static_def.affected
+                    == Some(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::You),
+                    ))
+                && static_def.modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == expected_mode
+                    )
+                })
+        });
+        assert!(found, "missing {expected_mode:?} in {life_lock_statics:#?}");
+    }
+    assert_eq!(grant.duration, Some(Duration::UntilEndOfTurn));
+    let Effect::GenericEffect {
+        static_abilities: grant_statics,
+        duration: grant_embedded_duration,
+        ..
+    } = grant.effect.as_ref()
+    else {
+        panic!(
+            "expected keyword-grant GenericEffect, got {:?}",
+            grant.effect
+        );
+    };
+    assert_eq!(grant_embedded_duration, &Some(Duration::UntilEndOfTurn));
+    let expected_affected =
+        TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
+    let mut has_hexproof = false;
+    let mut has_indestructible = false;
+    for static_def in grant_statics {
+        assert_eq!(
+            static_def.affected,
+            Some(expected_affected.clone()),
+            "{static_def:#?}"
+        );
+        for modification in &static_def.modifications {
+            if let ContinuousModification::AddKeyword { keyword } = modification {
+                has_hexproof |= matches!(keyword, crate::types::keywords::Keyword::Hexproof);
+                has_indestructible |=
+                    matches!(keyword, crate::types::keywords::Keyword::Indestructible);
+            }
+        }
+    }
+    assert!(
+        has_hexproof && has_indestructible,
+        "expected Hexproof and Indestructible on Typed(Permanent, You), got {grant_statics:#?}"
+    );
+}
+
 /// Issue #514 + CR 608.2c: Liliana's Triumph's secondary clause
 /// ("each opponent also discards a card") must lower to a real
 /// `Effect::Discard` with `player_scope: Opponent` — not `Unimplemented`.

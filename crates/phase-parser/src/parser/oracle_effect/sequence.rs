@@ -5800,13 +5800,7 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         return None;
     }
     let whole = super::parse_effect_clause(body, &mut ctx.clone());
-    // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
-    // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
-    // so two different bodies reaching it compare EQUAL. "The parser did not understand
-    // the body" is not evidence of prefix consumption — decline.
-    if matches!(whole.effect, Effect::Unimplemented { .. }) {
-        return None;
-    }
+    let whole_is_unimplemented = matches!(whole.effect, Effect::Unimplemented { .. });
     (0..sub.len() - 1).find_map(|k| {
         let end = chunk_end_offset(body, sub, k)?;
         let head = body.get(..end)?;
@@ -5819,9 +5813,31 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         {
             return None; // CR 608.2c
         }
-        let pre = super::parse_effect_clause(head, &mut ctx.clone());
-        if !same_consumption(&pre, &whole) {
-            return None;
+        // CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: a complete life-lock head
+        // followed by separately chunked instructions (Flare of Fortitude:
+        // "your life total can't change, and permanents you control gain
+        // hexproof and indestructible") cannot rely on same_consumption: the
+        // all-consuming life-lock parser rejects the whole body, so its
+        // whole-body parse is a different fallback reading or Unimplemented.
+        // Recover the head only when the head itself is a complete life-lock
+        // clause; the recovered-conjunct guard below still requires every tail
+        // chunk to be a separately parseable instruction. Direct
+        // parse_effect_clause keeps rejecting trailing text ("their life total
+        // can't change and draw a card") because try_parse_life_lock_clause
+        // remains all-consuming.
+        let head_is_complete_life_lock = super::subject::is_complete_life_lock_clause(head, ctx);
+        if !head_is_complete_life_lock {
+            // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
+            // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
+            // so two different bodies reaching it compare EQUAL. "The parser did not
+            // understand the body" is not evidence of prefix consumption — decline.
+            if whole_is_unimplemented {
+                return None;
+            }
+            let pre = super::parse_effect_clause(head, &mut ctx.clone());
+            if !same_consumption(&pre, &whole) {
+                return None;
+            }
         }
         // G5 — same rule, recovered-conjunct side. LAST because it is the only guard
         // that costs a parse per conjunct: reached only where the boundary would

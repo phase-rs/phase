@@ -8877,6 +8877,15 @@ pub(super) fn starts_life_lock_clause(input: &str) -> bool {
     parse_life_lock_clause_head(input).is_ok()
 }
 
+/// CR 119.7 + CR 119.8 + CR 608.2c: True when `text` is exactly one complete
+/// "<possessor> life total(s) can't/cannot change" clause (optional trailing
+/// `.`). Backed by the same all-consuming parser as the clause path so a
+/// leading-duration body whose head is a complete life lock can be split
+/// without weakening the direct clause rejection of trailing instructions.
+pub(super) fn is_complete_life_lock_clause(text: &str, ctx: &ParseContext) -> bool {
+    try_parse_life_lock_clause(text, ctx).is_some()
+}
+
 /// CR 119.7 + CR 119.8 + CR 608.2c: "[possessor] life total(s) can't change" —
 /// bidirectional life-lock for the named player (Teferi's Protection: "your
 /// life total can't change"). The whole clause must be consumed (optional

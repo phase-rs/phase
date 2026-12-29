@@ -7032,7 +7032,15 @@ impl ResolutionStack {
 /// Version 34 records the ballot ledger and remaining result slots on a paused
 /// vote. Earlier readers would lose later results or refuse an aggregate slot's
 /// explicit null voter. Earlier individual ballots default both lists to empty.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
+/// Version 35 distinguishes scope-less `PhaseOut`/`PhaseIn` written by current
+/// readers (a `Single` event, omitted by serde) from version-34-and-earlier
+/// records, where the writer omitted `scope` for both `Single` and mass
+/// populations; older versions migrate mass filters to `All` before decoding.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 35;
+
+/// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
+/// single and mass populations.
+const LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
 
 /// The last writer whose vote frame carried only an individual ballot iteration.
 const LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
@@ -8628,6 +8636,7 @@ impl ResolutionStateWire {
             | 31
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8682,6 +8691,9 @@ impl ResolutionStateWire {
         }
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
+        if version <= LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION {
+            crate::types::game_state::migrate_legacy_phase_out_phase_in_scopes(&mut value);
+        }
         if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
             migrate_legacy_merge_reports(&mut value)?;
         }
@@ -16338,7 +16350,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 34);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 35);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16362,6 +16374,7 @@ mod tests {
             31,
             LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
