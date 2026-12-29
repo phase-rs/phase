@@ -374,7 +374,6 @@ export function useKeyboardShortcuts({
 
         case "Escape": {
           e.preventDefault();
-          if (e.repeat) break;
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
             void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);
@@ -472,14 +471,18 @@ export function useKeyboardShortcuts({
       // way: its own window listener closes it, and it can be pressed from the
       // search box, which `handler` ignores. Decided in the capture phase:
       // those window listeners may run first and close the dialog. A peeked
-      // viewer owns nothing. A FocusScope dialog (Settings, Troubleshooting) takes
-      // Escape in React and stops it before the window bubble, so its press is
-      // remembered here: its repeats outlive the dialog.
+      // viewer owns nothing. An open popover menu closes itself on Escape (a
+      // menu keeping activation keys also stops the event in capture), so its
+      // press and repeats are recorded here before the menu leaves. A FocusScope
+      // dialog (Settings, Troubleshooting) takes Escape in React and stops it
+      // before the window bubble, so its press is remembered here: its repeats
+      // outlive the dialog.
       if (
         e.key === "Escape"
         && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked)
           || ui.helpSheetOpen
-          || (target !== null && isInFocusScope(target)))
+          || (target !== null && isInFocusScope(target))
+          || document.querySelector('[data-popover-menu][data-state="open"]') !== null)
       ) {
         suppressedKeys.add(e.code || e.key);
       }
