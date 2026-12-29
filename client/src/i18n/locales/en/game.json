@@ -2759,7 +2759,9 @@
     "confirm": "Confirm ({{selected}}/{{count}})",
     "confirmBudget": "Confirm ({{spent}}/{{budget}} {P})",
     "clear": "Clear",
-    "alreadyChosen": "(already chosen)"
+    "alreadyChosen": "(already chosen)",
+    "noLegalTargets": "(no legal targets)",
+    "unavailable": "(unavailable)"
   },
   "namedChoice": {
     "title": {

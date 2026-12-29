@@ -3,7 +3,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{StackEntryKind, UnavailableMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -103,7 +103,7 @@ fn deal_combat_damage(
     panic!("combat did not reach the damage step");
 }
 
-fn unavailable_modes(runner: &GameRunner, parapet: ObjectId) -> &[usize] {
+fn unavailable_modes(runner: &GameRunner, parapet: ObjectId) -> &[UnavailableMode] {
     let WaitingFor::AbilityModeChoice {
         player: P0,
         source_id,
@@ -121,7 +121,10 @@ fn unavailable_modes(runner: &GameRunner, parapet: ObjectId) -> &[usize] {
 }
 
 fn select_mode(runner: &mut GameRunner, parapet: ObjectId, mode: usize) {
-    assert!(!unavailable_modes(runner, parapet).contains(&mode));
+    assert!(!UnavailableMode::contains_index(
+        unavailable_modes(runner, parapet),
+        mode
+    ));
     runner
         .act(GameAction::SelectModes {
             indices: vec![mode],
@@ -264,7 +267,10 @@ fn split_combat_announces_two_firings_and_reserves_the_destroy_mode() {
 
     // CR 603.3c + CR 700.2b: mode choice and targeting happen before either
     // firing resolves. Destroy is already chosen, even with its target intact.
-    assert!(unavailable_modes(&runner, parapet).contains(&DESTROY));
+    assert_eq!(
+        unavailable_modes(&runner, parapet),
+        &[UnavailableMode::already_chosen(DESTROY)]
+    );
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
     select_mode(&mut runner, parapet, BURN);
     assert_priority_with_stack(&runner, 2);
@@ -315,7 +321,10 @@ fn destroy_is_unavailable_when_only_the_undamaged_opponent_controls_an_artifact(
 
     deal_combat_damage(&mut runner, &[(parapet, AttackTarget::Player(P1))]);
     // CR 603.3c + CR 700.2b: a mode without a legal target can't be chosen.
-    assert!(unavailable_modes(&runner, parapet).contains(&DESTROY));
+    assert_eq!(
+        unavailable_modes(&runner, parapet),
+        &[UnavailableMode::no_legal_target(DESTROY)]
+    );
     let life = runner.life(P2);
     select_mode(&mut runner, parapet, BURN);
     assert_priority_with_stack(&runner, 1);
@@ -494,4 +503,96 @@ fn combat_damage_redirected_to_parapets_controller_does_not_create_an_opponent_f
     assert_priority_with_stack(&runner, 1);
     runner.resolve_top();
     assert_priority_with_stack(&runner, 0);
+}
+
+/// CR 700.2 + CR 700.2b: When Parapet Thrasher triggers twice in one combat —
+/// first choosing Burn, then prompting for an opponent with no artifact — the
+/// second prompt carries BOTH `NoLegalTarget` (Destroy) and `AlreadyChosen`
+/// (Burn) simultaneously, leaving Exile choosable.
+#[test]
+fn mixed_no_legal_target_and_already_chosen_reasons_in_one_prompt() {
+    let mut scenario = board();
+    let parapet = parapet(&mut scenario);
+    let shivan = shivan(&mut scenario);
+    // Neither P1 nor P2 controls an artifact, so Destroy has no legal target
+    // on either firing.
+    let mut runner = scenario.build();
+
+    deal_combat_damage(
+        &mut runner,
+        &[
+            (parapet, AttackTarget::Player(P1)),
+            (shivan, AttackTarget::Player(P2)),
+        ],
+    );
+    if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+        let order = (0..triggers.len()).collect();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("order Parapet triggers");
+    }
+
+    assert_eq!(
+        unavailable_modes(&runner, parapet),
+        &[UnavailableMode::no_legal_target(DESTROY)],
+        "first firing: only Destroy lacks a legal target"
+    );
+    select_mode(&mut runner, parapet, BURN);
+
+    assert_eq!(
+        unavailable_modes(&runner, parapet),
+        &[
+            UnavailableMode::no_legal_target(DESTROY),
+            UnavailableMode::already_chosen(BURN),
+        ],
+        "second firing: Destroy is NoLegalTarget and Burn is AlreadyChosen in the same prompt"
+    );
+    const EXILE: usize = 2;
+    select_mode(&mut runner, parapet, EXILE);
+    assert_priority_with_stack(&runner, 2);
+}
+
+/// CR 700.2: When a mode is BOTH previously chosen this turn AND lacks a legal
+/// target on the next firing, `AlreadyChosen` takes precedence over
+/// `NoLegalTarget`.
+#[test]
+fn already_chosen_takes_precedence_over_no_legal_target() {
+    let mut scenario = board();
+    let parapet = parapet(&mut scenario);
+    let shivan = shivan(&mut scenario);
+    // P1 controls two artifacts (so targeting prompts rather than auto-selecting);
+    // P2 controls none.
+    let p1_artifacts = spellbombs(&mut scenario);
+    let mut runner = scenario.build();
+
+    deal_combat_damage(
+        &mut runner,
+        &[
+            (parapet, AttackTarget::Player(P1)),
+            (shivan, AttackTarget::Player(P2)),
+        ],
+    );
+    if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+        assert_eq!(triggers.len(), 2);
+        // APNAP order puts P1's combat-damage trigger at index 0 and P2's at index 1.
+        runner
+            .act(GameAction::OrderTriggers { order: vec![0, 1] })
+            .expect("order P1 trigger first");
+    }
+
+    assert!(
+        unavailable_modes(&runner, parapet).is_empty(),
+        "P1 has an artifact, so all three modes are open"
+    );
+    select_mode(&mut runner, parapet, DESTROY);
+    select_artifact(&mut runner, parapet, &p1_artifacts);
+
+    // Now prompting for P2 (who has NO artifacts), after Destroy was already chosen.
+    assert_eq!(
+        unavailable_modes(&runner, parapet),
+        &[UnavailableMode::already_chosen(DESTROY)],
+        "CR 700.2: AlreadyChosen must take precedence over NoLegalTarget when both apply"
+    );
+    select_mode(&mut runner, parapet, BURN);
+    assert_priority_with_stack(&runner, 2);
 }

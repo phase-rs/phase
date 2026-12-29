@@ -2759,7 +2759,9 @@
     "confirm": "確認（{{selected}}/{{count}}）",
     "confirmBudget": "確認（{{spent}}/{{budget}} {P}）",
     "clear": "解除",
-    "alreadyChosen": "（選択済み）"
+    "alreadyChosen": "（選択済み）",
+    "noLegalTargets": "（適正な対象なし）",
+    "unavailable": "（選択不可）"
   },
   "namedChoice": {
     "title": {

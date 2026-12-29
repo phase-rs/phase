@@ -2715,7 +2715,9 @@
     "confirm": "Confirmer ({{selected}}/{{count}})",
     "confirmBudget": "Confirmer ({{spent}}/{{budget}} {P})",
     "clear": "Effacer",
-    "alreadyChosen": "(déjà choisi)"
+    "alreadyChosen": "(déjà choisi)",
+    "noLegalTargets": "(aucune cible légale)",
+    "unavailable": "(indisponible)"
   },
   "namedChoice": {
     "title": {
