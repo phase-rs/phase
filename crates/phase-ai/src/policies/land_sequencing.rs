@@ -282,7 +282,7 @@ fn land_face(obj: &GameObject) -> Option<LandFace<'_>> {
 
 /// Charge the elected face before inspecting even its first definition.
 /// Missing faces and exhausted budgets both decline timing for the root.
-pub(super) fn mandatory_return_face(obj: &GameObject, remaining: &mut usize) -> Option<bool> {
+pub(crate) fn mandatory_return_face(obj: &GameObject, remaining: &mut usize) -> Option<bool> {
     let triggers = land_face(obj)?.triggers;
     let count = match &triggers {
         TriggerDefs::Live(entries) => entries.len(),
@@ -506,7 +506,7 @@ fn leaves_play_at_once(state: &GameState, player: PlayerId, land: ObjectId) -> b
         })
 }
 
-pub(super) fn land_preference(
+pub(crate) fn land_preference(
     state: &GameState,
     player: PlayerId,
     analysis: &engine::ai_support::LandAnalysis,

@@ -3792,6 +3792,8 @@ struct RootScoringContext {
     deadline: Option<engine::util::Deadline>,
     land_selection: LandSelection,
     #[cfg(test)]
+    before_timing_publication: Option<engine::util::Deadline>,
+    #[cfg(test)]
     before_rung: Option<engine::util::Deadline>,
     #[cfg(test)]
     accepted_depths: Vec<Option<u32>>,
@@ -4356,11 +4358,21 @@ fn rank_root_payment_candidates(
         .iter()
         .map(|gated_candidate| {
             let direct = score_existing_root_candidate(sweep, gated_candidate, services);
-            let ranked = prepared
-                .iter()
-                .find(|prepared_candidate| {
-                    prepared_candidate.source_index == gated_candidate.source_index
-                })
+            let association = prepared.iter().find(|prepared_candidate| {
+                prepared_candidate.source_index == gated_candidate.source_index
+            });
+            #[cfg(test)]
+            TIMING_JOINS.with_borrow_mut(|rows| {
+                if let Some(rows) = rows {
+                    rows.push(TimingJoin {
+                        gated: gated_candidate.clone(),
+                        prepared: association
+                            .cloned()
+                            .expect("ranked occurrence was prepared"),
+                    });
+                }
+            });
+            let ranked = association
                 .and_then(|prepared_candidate| prepared_candidate.payment_successor.clone())
                 .map_or_else(
                     || RankedCandidate::new(gated_candidate.candidate.clone(), direct.weighted),
@@ -4710,7 +4722,22 @@ struct TimingWork {
 }
 
 #[cfg(test)]
+struct TimingJoin {
+    gated: crate::tactical_gate::GatedCandidate,
+    prepared: PreparedCandidate,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct PactTrace {
+    reservations: Vec<(usize, ObjectId, usize, Option<usize>)>,
+    calls: Vec<(usize, ObjectId, bool)>,
+}
+
+#[cfg(test)]
 thread_local! {
+    static TIMING_PACT_TRACE: std::cell::RefCell<Option<PactTrace>> = const {std::cell::RefCell::new(None)};
+    static TIMING_JOINS: std::cell::RefCell<Option<Vec<TimingJoin>>> = const {std::cell::RefCell::new(None)};
     static TIMING_WORK: std::cell::RefCell<TimingWork> = Default::default();
     static TIMING_BEAM: std::cell::RefCell<Option<Vec<GameAction>>> = const {std::cell::RefCell::new(None)};
     static TIMING_CHECKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
@@ -4808,14 +4835,30 @@ fn prospective_land_timing(
         if !owned(c) || obj.card_id != card_id {
             return None;
         }
-        let charge = pact_cast_work(&obj.abilities, remaining)?;
+        let reservation = pact_cast_work(&obj.abilities, remaining);
+        #[cfg(test)]
+        TIMING_PACT_TRACE.with_borrow_mut(|trace| {
+            if let Some(trace) = trace {
+                trace
+                    .reservations
+                    .push((index, object_id, remaining, reservation));
+            }
+        });
+        let charge = reservation?;
         remaining -= charge;
         #[cfg(test)]
         TIMING_PACT_WORK.set((
             TIMING_PACT_WORK.get().0 + 1,
             TIMING_PACT_WORK.get().1 + charge,
         ));
-        if !is_pact_payment_cast(state, &c.action) {
+        let pact = is_pact_payment_cast(state, &c.action);
+        #[cfg(test)]
+        TIMING_PACT_TRACE.with_borrow_mut(|trace| {
+            if let Some(trace) = trace {
+                trace.calls.push((index, object_id, pact));
+            }
+        });
+        if !pact {
             qualifying_cast = Some(index);
             evidence[index] = Some(TimingEvidence::Cast);
         }
@@ -4831,7 +4874,7 @@ impl ProspectiveTiming {
         services: &PlannerServices<'_>,
         session: &AiSession,
         ranking: LandAdmission,
-    ) -> HeldLands {
+    ) -> Option<(HeldLands, Option<crate::policies::context::LandPreference>)> {
         let actor = services.ai_player;
         let mut lands = HeldLands::default();
         let mut cast = None;
@@ -4860,14 +4903,12 @@ impl ProspectiveTiming {
             if ranking == LandAdmission::Search {
                 sweep.admit_land_preference(actor, services.config, services.deadline);
             }
-            return HeldLands::default();
+            return None;
         }
         if services.deadline.expired() {
-            return HeldLands::default();
+            return None;
         }
-        let Some(mut analysis) = sweep.land_analysis(actor, services.deadline) else {
-            return HeldLands::default();
-        };
+        let mut analysis = sweep.land_analysis(actor, services.deadline)?;
         #[cfg(test)]
         TIMING_WORK.with_borrow_mut(|w| w.joins += lands.0.len() * analysis.lands.len());
         lands.0.retain(|(id, _)| {
@@ -4878,24 +4919,27 @@ impl ProspectiveTiming {
             })
         });
         if services.deadline.expired() {
-            return HeldLands::default();
+            return None;
         }
-        if ranking == LandAdmission::Search && analysis.lands.len() >= lands.0.len() + 2 {
-            // Keep the complete-hand outlook, but never normalize or rank
-            // against a land that is no longer offered.
-            #[cfg(test)]
-            TIMING_WORK.with_borrow_mut(|w| w.ranking += lands.0.len() * analysis.lands.len());
-            for slot in &mut analysis.lands {
-                if slot
-                    .as_ref()
-                    .is_some_and(|f| lands.0.iter().any(|(id, _)| *id == f.land))
-                {
-                    *slot = None;
+        let preference =
+            if ranking == LandAdmission::Search && analysis.lands.len() >= lands.0.len() + 2 {
+                // Keep the complete-hand outlook, but never normalize or rank
+                // against a land that is no longer offered.
+                #[cfg(test)]
+                TIMING_WORK.with_borrow_mut(|w| w.ranking += lands.0.len() * analysis.lands.len());
+                for slot in &mut analysis.lands {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|f| lands.0.iter().any(|(id, _)| *id == f.land))
+                    {
+                        *slot = None;
+                    }
                 }
-            }
-            sweep.install_land_preference(actor, &analysis);
-        }
-        lands
+                crate::policies::context::land_preference(sweep.state, actor, &analysis)
+            } else {
+                None
+            };
+        Some((lands, preference))
     }
 }
 
@@ -5179,10 +5223,22 @@ fn score_candidates_core_for_root(
         })
         .collect();
     if root_scoring.held_lands.is_none() {
+        let pending = prospective
+            .and_then(|shape| shape.admit(&mut sweep, &gated, &services, session, ranking));
+        #[cfg(test)]
+        if let Some(deadline) = root_scoring.before_timing_publication.take() {
+            root_scoring.deadline = Some(deadline);
+            services.deadline = deadline;
+        }
+        // Normalizing the remaining lands can exhaust the shared budget.
+        // Publish the restriction and its preference together, or neither.
         root_scoring.held_lands = Some(
-            prospective
-                .map(|shape| shape.admit(&mut sweep, &gated, &services, session, ranking))
-                .unwrap_or_default(),
+            if let Some((held, preference)) = pending.filter(|_| !services.deadline.expired()) {
+                sweep.land_preference = preference;
+                held
+            } else {
+                HeldLands::default()
+            },
         );
     }
     if let Some(held) = root_scoring.held_lands.as_ref().filter(|h| !h.0.is_empty()) {
@@ -33876,6 +33932,68 @@ mod land_root_tests {
         ids
     }
 
+    // Retain original ordinals separately from the payload, even when two
+    // equal actions straddle a removed occurrence.
+    fn retained_ordinals(
+        issued: &[engine::ai_support::CandidateAction],
+        held: ObjectId,
+    ) -> (Vec<Option<usize>>, Vec<usize>) {
+        let mut forward = vec![None; issued.len()];
+        let mut reverse = vec![];
+        for (i, row) in issued.iter().enumerate() {
+            if !matches!(row.action, GameAction::PlayLand { object_id, .. } if object_id == held) {
+                forward[i] = Some(reverse.len());
+                reverse.push(i);
+            }
+        }
+        (forward, reverse)
+    }
+
+    fn association_matches(
+        reverse: &[usize],
+        compact: usize,
+        gated: usize,
+        prepared: usize,
+    ) -> bool {
+        reverse.get(compact) == Some(&gated) && gated == prepared
+    }
+
+    #[test]
+    fn timing_equal_payloads_keep_distinct_associations() {
+        let (st, lands, _) = setup(
+            &["Forest"],
+            &[CHAMBER],
+            &[ELVES],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let issued = AiDecisionContract::issue(&st, P0);
+        let cast = issued
+            .candidates
+            .iter()
+            .find(|row| matches!(row.action, GameAction::CastSpell { .. }))
+            .unwrap();
+        let land = issued
+            .candidates
+            .iter()
+            .find(|row| matches!(row.action, GameAction::PlayLand { .. }))
+            .unwrap();
+        // Structural map control only. Never submit this as a gameplay decision.
+        let rows = [land.clone(), cast.clone(), land.clone(), cast.clone()];
+        let (forward, reverse) = retained_ordinals(&rows, lands[0]);
+        assert_eq!(forward, [None, Some(0), None, Some(1)]);
+        assert_eq!(reverse, [1, 3]);
+        assert_eq!(rows[1].action, rows[3].action);
+        let matches = |markers: [usize; 2]| {
+            markers
+                .into_iter()
+                .enumerate()
+                .all(|(j, marker)| association_matches(&reverse, j, reverse[j], marker))
+        };
+        assert!(matches([1, 3]));
+        assert!(!matches([3, 1]));
+    }
+
     #[test]
     fn timing_ordinary_gate_and_occurrence_reference() {
         let cfg =
@@ -33901,12 +34019,10 @@ mod land_root_tests {
                 waiting_for: st.waiting_for.clone(),
                 candidates: vec![],
             };
-            let mut reverse = vec![];
-            for (i, row) in original.candidates.iter().enumerate() {
-                if !matches!(row.action, GameAction::PlayLand{object_id,..} if object_id==land) {
-                    reverse.push(i);
-                    compact.candidates.push(row.clone());
-                }
+            let (forward, reverse) = retained_ordinals(&original.candidates, land);
+            for (j, &i) in reverse.iter().enumerate() {
+                assert_eq!(forward[i], Some(j));
+                compact.candidates.push(original.candidates[i].clone());
             }
             let services = PlannerServices::with_deadline(
                 P0,
@@ -33966,6 +34082,47 @@ mod land_root_tests {
                 .any(|g| matches!(g.candidate.action, GameAction::CastSpell { .. }));
             eprintln!("{spell} validated, survives={survives}, ordinal map={reverse:?}");
             assert_eq!(survives, spell != "Giant Growth");
+            if survives {
+                TIMING_JOINS.set(Some(Vec::new()));
+                let scores = score_candidates(st, P0, &cfg);
+                let mut joins = TIMING_JOINS.take().unwrap();
+                assert!(!scores.is_empty());
+                joins.sort_by_key(|row| row.gated.source_index);
+                assert_eq!(joins.len(), reduced.len());
+                for (actual, expected) in joins.iter().zip(&reduced) {
+                    let j = expected.source_index;
+                    assert!(association_matches(
+                        &reverse,
+                        j,
+                        actual.gated.source_index,
+                        actual.prepared.source_index
+                    ));
+                    assert_eq!(actual.gated.penalty, expected.penalty);
+                    let prepared = &actual.prepared;
+                    assert!(
+                        prepared.payment_successor.is_none()
+                            && prepared.payment_step.is_none()
+                            && prepared.payment_trace.is_none()
+                    );
+                    for row in [&actual.gated.candidate, &prepared.candidate] {
+                        assert_eq!(row.action, expected.candidate.action);
+                        let left = &row.metadata;
+                        let right = &expected.candidate.metadata;
+                        assert_eq!(
+                            (left.actor, left.semantic_owner, left.tactical_class),
+                            (right.actor, right.semantic_owner, right.tactical_class)
+                        );
+                    }
+                    if spell == ELVES
+                        && matches!(expected.candidate.action, GameAction::CastSpell { .. })
+                    {
+                        assert_eq!(
+                            (j, actual.gated.source_index, prepared.source_index),
+                            (1, 2, 2)
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -34209,19 +34366,88 @@ mod land_root_tests {
             mandatory_return_face(&st.objects[&ids[2]], &mut 128),
             Some(false)
         );
+        use engine::types::ability::{AbilityCost, AbilityKind, Effect};
+        let elves = &st.objects[&spells[0]].abilities;
+        assert_eq!(elves.len(), 1);
+        assert_eq!(elves[0].kind, AbilityKind::Activated);
+        assert_eq!(pact_cast_work(elves, 1), Some(1));
+
         let titan = &st.objects[&spells[1]].abilities;
-        let charge = pact_cast_work(titan, 128).unwrap();
-        assert!(charge > titan.len() + 2);
-        assert_eq!(pact_cast_work(titan, charge), Some(charge));
-        for budget in 0..charge {
-            assert_eq!(pact_cast_work(titan, budget), None);
-        }
-        let mut rows = AiDecisionContract::issue(&st, P0).candidates;
-        let pact = rows
+        assert_eq!(titan.len(), 2);
+        assert!(titan
             .iter()
-            .find(|row| is_pact_payment_cast(&st, &row.action))
-            .unwrap()
-            .clone();
+            .all(|a| a.kind == AbilityKind::Spell && a.sub_ability.is_none()));
+        assert!(matches!(titan[0].effect.as_ref(), Effect::Token { .. }));
+        let Effect::CreateDelayedTrigger {
+            effect: payment, ..
+        } = titan[1].effect.as_ref()
+        else {
+            panic!("missing delayed payment")
+        };
+        let Effect::PayCost {
+            cost:
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost { shards, .. },
+                },
+            ..
+        } = payment.effect.as_ref()
+        else {
+            panic!("missing mana cost")
+        };
+        assert_eq!(shards.len(), 1);
+        let failure = payment.sub_ability.as_deref().unwrap();
+        assert!(matches!(
+            failure.effect.as_ref(),
+            Effect::LoseTheGame { .. }
+        ));
+        // Two top-level records and two spell nodes precede the payment,
+        // its failure instruction and the single red shard.
+        let before_payment = 2 + 2;
+        let before_failure = before_payment + 1;
+        let before_shard = before_failure + 1;
+        let charge = before_shard + 1;
+        assert_eq!(pact_cast_work(titan, 128), Some(7));
+        assert_eq!(pact_cast_work(titan, charge), Some(charge));
+        for budget in [0, 1, 2, 3, before_payment, before_failure, before_shard] {
+            assert_eq!(pact_cast_work(titan, budget), None, "Titan budget {budget}");
+        }
+
+        let (fortune, _, ids) = setup(
+            &["Mountain", "Mountain"],
+            &[CHAMBER],
+            &["Final Fortune"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let sequence = &fortune.objects[&ids[0]].abilities;
+        assert_eq!(sequence.len(), 1);
+        assert_eq!(sequence[0].kind, AbilityKind::Spell);
+        assert!(matches!(
+            sequence[0].effect.as_ref(),
+            Effect::ExtraTurn { .. }
+        ));
+        let next = sequence[0].sub_ability.as_deref().unwrap();
+        let Effect::CreateDelayedTrigger { effect: loss, .. } = next.effect.as_ref() else {
+            panic!("missing delayed loss")
+        };
+        assert!(matches!(loss.effect.as_ref(), Effect::LoseTheGame { .. }));
+        // Record, root, sequential link, child and nested delayed loss.
+        let before_link = 1 + 1;
+        let before_child = before_link + 1;
+        let before_loss = before_child + 1;
+        for budget in [before_link, before_child, before_loss] {
+            assert_eq!(
+                pact_cast_work(sequence, budget),
+                None,
+                "sequential budget {budget}"
+            );
+        }
+        assert_eq!(pact_cast_work(sequence, before_loss + 1), Some(5));
+        let issued = AiDecisionContract::issue(&fortune, P0);
+        let action = issued.candidates.iter().find(|c| matches!(c.action, GameAction::CastSpell {object_id, ..} if object_id == ids[0])).unwrap();
+        assert!(!is_pact_payment_cast(&fortune, &action.action));
+        assert!(prospective_land_timing(&fortune, P0, &issued.candidates).is_some());
+        let mut rows = AiDecisionContract::issue(&st, P0).candidates;
         let pass = rows
             .iter()
             .find(|row| row.action == GameAction::PassPriority)
@@ -34231,28 +34457,136 @@ mod land_root_tests {
         TIMING_PACT_WORK.set((0, 0));
         assert!(prospective_land_timing(&st, P0, &rows).is_some());
         let reserved = TIMING_PACT_WORK.get();
-        assert_eq!(
-            reserved,
-            (
-                2,
-                charge + pact_cast_work(&st.objects[&spells[0]].abilities, 128).unwrap()
-            )
-        );
+        assert_eq!(reserved, (2, charge + 1));
         rows.push(pass);
         assert!(prospective_land_timing(&st, P0, &rows).is_none());
         assert_eq!(TIMING_PACT_WORK.get(), reserved);
-        // Structural aggregate overflow: repeat a real issued payload.
-        rows.truncate(64);
-        for row in rows
-            .iter_mut()
-            .filter(|row| row.action == GameAction::PassPriority)
-        {
-            *row = pact.clone();
+    }
+
+    #[test]
+    fn timing_pact_overflow_discards_earlier_evidence() {
+        let (st, lands, spells) = setup(
+            &["Forest"],
+            &[CHAMBER],
+            &[ELVES, "Pact of the Titan"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut contract = AiDecisionContract::issue(&st, P0);
+        let pact = contract
+            .candidates
+            .iter()
+            .find(|c| is_pact_payment_cast(&st, &c.action))
+            .unwrap()
+            .clone();
+        let run = |contract: &AiDecisionContract| {
+            LAND_ANALYSES.set(0);
+            TIMING_PACT_TRACE.set(Some(PactTrace::default()));
+            let mut root = RootScoringContext::default();
+            let scores = score_candidates_core_for_root(
+                &RootPriorityDomain::new(&st, P0),
+                &hard(),
+                &AiSession::arc_from_game(&st),
+                None,
+                &mut root,
+                RootReuse::FromChooser {
+                    contract,
+                    priority_shortcut: RootPriorityShortcut::Recompute,
+                },
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+            );
+            let trace = TIMING_PACT_TRACE.take().unwrap();
+            let held = root.held_lands.unwrap();
+            (scores, held, trace)
+        };
+        let (_, held, trace) = run(&contract);
+        assert_eq!(held.0, [(lands[0], st.objects[&lands[0]].card_id)]);
+        assert_eq!(LAND_ANALYSES.get(), 1);
+        let casts: Vec<_> = contract
+            .candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let GameAction::CastSpell { object_id, .. } = c.action else {
+                    return None;
+                };
+                Some((i, object_id, object_id == spells[1]))
+            })
+            .collect();
+        assert_eq!(casts.len(), 2);
+        assert!(casts.iter().any(|&(_, id, _)| id == spells[0]));
+        assert_eq!(trace.calls, casts);
+
+        // Structural overflow at the supplied domain seam. The original two
+        // casts cost 1 + 7. Another 17 Titans fit, leaving one unit for the
+        // next occurrence. It must never reach the semantic predicate.
+        let first_repeat = contract.candidates.len();
+        contract.candidates.extend(std::iter::repeat_n(pact, 18));
+        let (scores, held, trace) = run(&contract);
+        let mut expected = casts;
+        expected.extend((first_repeat..first_repeat + 17).map(|i| (i, spells[1], true)));
+        assert_eq!(trace.calls, expected);
+        assert_eq!(trace.reservations.len(), expected.len() + 1);
+        let mut left = 128;
+        for (&(i, id, pact), &reservation) in expected.iter().zip(&trace.reservations) {
+            let charge = if pact { 7 } else { 1 };
+            assert_eq!(reservation, (i, id, left, Some(charge)));
+            left -= charge;
         }
-        TIMING_PACT_WORK.set((0, 0));
-        assert!(prospective_land_timing(&st, P0, &rows).is_none());
-        let (calls, total) = TIMING_PACT_WORK.get();
-        assert!(calls > 2 && total <= 128 && total + charge > 128);
+        assert_eq!(left, 1);
+        assert_eq!(
+            trace.reservations.last(),
+            Some(&(first_repeat + 17, spells[1], 1, None))
+        );
+        assert_eq!(LAND_ANALYSES.get(), 0);
+        assert!(held.0.is_empty());
+        assert!(scores.iter().any(
+            |(a, _)| matches!(a, GameAction::PlayLand { object_id, .. } if *object_id == lands[0])
+        ));
+    }
+
+    #[test]
+    fn timing_expiry_before_publication_discards_both_results() {
+        use crate::policies::context::NORMALIZED_LANDS;
+        let (st, lands, _) = setup(
+            &["Forest", "Forest"],
+            &[CHAMBER, "Island", "Mountain"],
+            &[ELVES, "Divination"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut root = RootScoringContext {
+            before_timing_publication: Some(Deadline::after(0)),
+            ..Default::default()
+        };
+        NORMALIZED_LANDS.with_borrow_mut(Vec::clear);
+        LAND_ANALYSES.set(0);
+        TIMING_BEAM.set(Some(Vec::new()));
+        let scores = score_candidates_core_for_root(
+            &RootPriorityDomain::new(&st, P0),
+            &hard(),
+            &AiSession::arc_from_game(&st),
+            None,
+            &mut root,
+            RootReuse::Fresh,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+        );
+        assert_eq!(LAND_ANALYSES.get(), 1);
+        NORMALIZED_LANDS.with_borrow(|keys| {
+            assert_eq!(
+                keys.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                lands[1..]
+            );
+        });
+        assert!(root.before_timing_publication.is_none());
+        assert!(root.shared().unwrap().expired());
+        assert!(root.held_lands.as_ref().unwrap().0.is_empty());
+        // A published preference would force a second, ordinary scoring pass.
+        assert_eq!(root.accepted_depths, [None]);
+        assert_eq!(root.land_selection, LandSelection::Ordinary);
+        assert!(!scores.is_empty());
+        // Inspect the offer before the four-seat beam can truncate a legal land.
+        assert_eq!(land_ids(&TIMING_BEAM.take().unwrap()), lands);
     }
 
     #[test]
@@ -34282,6 +34616,7 @@ mod land_root_tests {
                 LAND_ANALYSES.set(0);
                 TIMING_CHECKS.set(0);
                 TIMING_PACT_WORK.set((0, 0));
+                TIMING_PACT_TRACE.set(Some(PactTrace::default()));
                 NORMALIZED_LANDS.with_borrow_mut(Vec::clear);
                 let scores = score_candidates_core_for_root(
                     &RootPriorityDomain::new(st, P0),
@@ -34295,6 +34630,7 @@ mod land_root_tests {
                 assert_eq!(LAND_ANALYSES.get(), 1);
                 assert_eq!(TIMING_CHECKS.get(), 1);
                 assert_eq!(TIMING_PACT_WORK.get().0, 1);
+                assert_eq!(TIMING_PACT_TRACE.take().unwrap().calls.len(), 1);
                 assert_eq!(
                     root.held_lands.as_ref().unwrap().0,
                     [(held, st.objects[&held].card_id)]

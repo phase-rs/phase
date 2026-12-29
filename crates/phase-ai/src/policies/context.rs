@@ -32,9 +32,7 @@ pub(crate) const LAND_LIMITS: LandAnalysisLimits = LandAnalysisLimits {
     max_spell_sources: 16,
 };
 
-pub(crate) fn mandatory_return_face(obj: &GameObject, remaining: &mut usize) -> Option<bool> {
-    super::land_sequencing::mandatory_return_face(obj, remaining)
-}
+pub(crate) use super::land_sequencing::{land_preference, mandatory_return_face};
 
 /// Position of the node being scored within the current AI decision's search
 /// tree. `Root` is the node the AI will actually commit an action at

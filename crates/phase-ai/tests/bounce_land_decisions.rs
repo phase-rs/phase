@@ -1585,30 +1585,48 @@ mod timing {
 
     #[test]
     fn printed_admission_matrix() {
-        let mut mismatches = vec![];
-        for (field, spell) in [
-            (vec![F], ELVES),
-            (vec![F, F], "Garruk's Companion"),
-            (vec![F], DRAGON),
-            (vec![M, M], FORTUNE),
-            (vec![M, M, M], "Stone Rain"),
-            (vec![F, "Grizzly Bears"], "Giant Growth"),
-            (vec![ELVES, ISLAND], ELVES),
-            (vec![F], THOPTER),
-            (vec![F, "Omniscience"], "Grizzly Bears"),
-            (vec!["Ancient Ziggurat", "Wastes", "Wastes"], "Divination"),
-            (vec![ISLAND, "Wastes", "Wastes"], "Divination"),
-            (vec!["Ancient Ziggurat", "Wastes", "Wastes"], ELVES),
-            (vec![ISLAND, ISLAND], "Gush"),
-            (vec![], "Walking Ballista"),
-            (vec![F, F], "Walking Ballista"),
-            (vec![F], "Elvish Spirit Guide"),
-            (vec![F, "Zaffai and the Tempests"], "Divination"),
-            (vec![F, "Lotus Cobra"], ELVES),
-            (vec![F, "Amulet of Vigor"], ELVES),
-            (vec![F, "Akoum Hellhound"], ELVES),
-            (vec![F, "Soul Warden"], ELVES),
-            (vec![F, "Elvish Visionary"], ELVES),
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Case {
+            NoCast,
+            CastWithLand,
+            CastWithoutLand,
+        }
+        use Case::{CastWithLand, CastWithoutLand, NoCast};
+        for (field, spell, expected) in [
+            (vec![F], ELVES, CastWithoutLand),
+            (vec![F, F], "Garruk's Companion", CastWithoutLand),
+            (vec![F], DRAGON, NoCast),
+            (vec![M, M], FORTUNE, CastWithoutLand),
+            (vec![M, M, M], "Stone Rain", CastWithoutLand),
+            (vec![F, "Grizzly Bears"], "Giant Growth", CastWithLand),
+            (vec![ELVES, ISLAND], ELVES, CastWithoutLand),
+            (vec![F], THOPTER, CastWithoutLand),
+            (vec![F, "Omniscience"], "Grizzly Bears", CastWithoutLand),
+            (
+                vec!["Ancient Ziggurat", "Wastes", "Wastes"],
+                "Divination",
+                NoCast,
+            ),
+            (
+                vec![ISLAND, "Wastes", "Wastes"],
+                "Divination",
+                CastWithoutLand,
+            ),
+            (
+                vec!["Ancient Ziggurat", "Wastes", "Wastes"],
+                ELVES,
+                CastWithoutLand,
+            ),
+            (vec![ISLAND, ISLAND], "Gush", CastWithoutLand),
+            (vec![], "Walking Ballista", CastWithoutLand),
+            (vec![F, F], "Walking Ballista", CastWithoutLand),
+            (vec![F], "Elvish Spirit Guide", NoCast),
+            (vec![F, "Zaffai and the Tempests"], "Divination", NoCast),
+            (vec![F, "Lotus Cobra"], ELVES, CastWithLand),
+            (vec![F, "Amulet of Vigor"], ELVES, CastWithLand),
+            (vec![F, "Akoum Hellhound"], ELVES, CastWithLand),
+            (vec![F, "Soul Warden"], ELVES, CastWithoutLand),
+            (vec![F, "Elvish Visionary"], ELVES, CastWithoutLand),
         ] {
             let (mut s, _, h) = setup(&field, &[CHAMBER, spell]);
             add(&mut s, P0, F, Library);
@@ -1621,16 +1639,37 @@ mod timing {
             let scores = score_candidates(st, P0, &config());
             let retained = scores.iter().any(|(a, _)| a == &land(st, h[0]));
             eprintln!("{field:?} {spell} cast={announced} {facts:?} scores={scores:?}");
-            let expected = announced
-                && spell != "Giant Growth"
-                && !field
-                    .iter()
-                    .any(|n| matches!(*n, "Lotus Cobra" | "Amulet of Vigor" | "Akoum Hellhound"));
-            if retained == expected {
-                mismatches.push((field, spell));
-            }
+            assert_eq!(announced, expected != NoCast, "issuance: {field:?} {spell}");
+            assert!(!scores.is_empty());
+            assert_eq!(
+                retained,
+                expected != CastWithoutLand,
+                "offer: {field:?} {spell}"
+            );
         }
-        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn newly_cast_elves_cannot_fund_another_copy() {
+        let (s, sources, hand) = setup(&[F, ISLAND], &[CHAMBER, ELVES, ELVES]);
+        let mut r = s.build();
+        assert!(cast(r.state(), hand[2]).is_some());
+        r.cast(hand[1]).resolve();
+        done(&r);
+        let st = r.state();
+        // CR 302.6: the untapped creature just entered and cannot pay its tap cost.
+        let payer = &st.objects[&hand[1]];
+        assert_eq!(payer.zone, Battlefield);
+        assert!(payer.summoning_sick && !payer.tapped);
+        assert!(st.objects[&sources[0]].tapped && !st.objects[&sources[1]].tapped);
+        assert_eq!(st.objects[&hand[2]].zone, Hand);
+        assert!(cast(st, hand[2]).is_none());
+        let play = land(st, hand[0]);
+        assert!(issued(st).contains_action(st, &play));
+        assert!(score_candidates(st, P0, &config())
+            .iter()
+            .any(|(a, _)| a == &play));
+        assert_eq!(first(st), play);
     }
 
     #[test]
@@ -1745,6 +1784,33 @@ mod timing {
             assert_eq!(scores.is_empty(), width == 0);
             if width == 5 {
                 assert!(scores.iter().any(|(a, _)| a == &land(st, h[0])));
+            }
+            if width == 1 {
+                assert_eq!(scores.len(), 1);
+                assert_eq!(Some(scores[0].0.clone()), cast(st, h[2]));
+                let contract = issued(st);
+                assert!(contract.contains_action(st, &land(st, h[0])));
+                for diagnostics in [false, true] {
+                    let session = AiSession::arc_from_game(st);
+                    let mut rng = SmallRng::seed_from_u64(42);
+                    let mut untouched = rng.clone();
+                    let selection = select_from_worker_scores(
+                        st,
+                        &session,
+                        &contract,
+                        scores.clone(),
+                        cfg.temperature,
+                        &mut rng,
+                        diagnostics,
+                    );
+                    assert!(selection.action.is_none() && selection.receipt.is_none());
+                    assert_eq!(rng.clone().next_u64(), untouched.clone().next_u64());
+                    let recovered =
+                        choose_action_with_issued_contract(st, &cfg, &mut rng, &session, &contract);
+                    assert!(recovered.is_some());
+                    assert_eq!(recovered, choose_action(st, P0, &cfg, &mut untouched));
+                    assert_eq!(rng.next_u64(), untouched.next_u64());
+                }
             }
         }
     }
@@ -2302,6 +2368,13 @@ mod timing {
                 }
                 enter(&mut r, id);
             } else {
+                let expired = expiry.state();
+                let play = land(expired, h[1]);
+                assert!(issued(expired).contains_action(expired, &play));
+                assert!(score_candidates(expired, P0, &config())
+                    .iter()
+                    .any(|(a, _)| a == &play));
+                assert_eq!(first(expired), play);
                 let before = r.state().clone();
                 r.act(cast(&before, id).unwrap()).unwrap();
                 assert!(r.state().objects[&b[2]].tapped);
@@ -2381,6 +2454,26 @@ mod timing {
                 assert!(cast(r.state(), copy).is_none());
             }
             if special == "Amazing Spider-Girl" {
+                // CR 702.188a: mana alone does not supply a tapped creature.
+                let st = r.state();
+                assert!(b.iter().all(|id| !st.objects[id].tapped));
+                assert!(cast(st, h[1]).is_none());
+                let contract = issued(st);
+                assert!(
+                    !contract.candidates.iter().any(|row| matches!(row.action,
+                    GameAction::CastSpellAsWebSlinging { hand_object, .. } if hand_object == h[1]))
+                );
+                let play = land(st, h[0]);
+                assert!(contract.contains_action(st, &play));
+                if let Some(id) = witness {
+                    assert!(cast(st, id).is_some());
+                    held(st, h[0]);
+                } else {
+                    assert!(score_candidates(st, P0, &config())
+                        .iter()
+                        .any(|(a, _)| a == &play));
+                    assert_eq!(first(st), play);
+                }
                 for &id in &b[3..] {
                     place_existing(&mut r, id, true);
                 }
