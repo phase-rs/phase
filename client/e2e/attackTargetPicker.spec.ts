@@ -568,22 +568,72 @@ for (const height of [375, 240]) {
   });
 }
 
+function cleanupDiscardState() {
+  const game = attackState(2, 0);
+  const hand = Array.from({ length: 8 }, (_, i) => boardObject("mountain", 200 + i, 0, { zone: "Hand" }));
+  const ids = hand.map(({ id }) => id);
+  return {
+    ...game,
+    phase: "Cleanup",
+    players: game.players.map((p) => p.id === 0 ? { ...p, hand: ids } : p),
+    objects: { ...game.objects, ...Object.fromEntries(hand.map((card) => [card.id, card])) },
+    waiting_for: { type: "DiscardToHandSize", data: { player: 0, count: 1, cards: ids } },
+    un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] },
+  };
+}
+
+test("an arriving discard prompt takes the pointer over open Log options", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = cleanupDiscardState();
+  const { deliver } = await openOnlineFixture(page, {
+    ...state, waiting_for: { type: "Priority", data: { player: 1 } },
+  }, { database, playerCount: 2, preferences: { logPanelLastChoice: "open" } });
+  const options = page.getByRole("button", { name: "Log options", exact: true });
+  const menu = page.getByRole("dialog", { name: "Log options", exact: true });
+  await options.click();
+  const box = (await menu.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  deliver(state, []);
+  await expect(page.getByLabel("Move dialog out of the way")).toBeVisible();
+  expect(await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest("[data-popover-menu]")), point)).toBe(false);
+  await page.mouse.click(point.x, point.y);
+  await expect(menu).toHaveCount(0);
+  await expect(options).not.toBeFocused();
+});
+
+test("Restore aligns to the stacked log at 1100px with a 20px browser font", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openOnlineFixture(page, cleanupDiscardState(), {
+    database, playerCount: 2, preferences: { logPanelLastChoice: "open" },
+  });
+  await page.getByLabel("Move dialog out of the way").click();
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Page.enable");
+  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 20 } });
+  await page.setViewportSize({ width: 1100, height: 700 });
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  const view = log.getByRole("button", { name: "Timeline", exact: true });
+  const restore = page.getByLabel("Restore dialog");
+  await expect(view).toBeVisible();
+  await expect(restore).toHaveAttribute("data-peek-tab", "square");
+  await expect.poll(async () => {
+    const [tab, button] = await Promise.all([restore.boundingBox(), view.boundingBox()]);
+    return tab && button ? tab.y + tab.height / 2 - button.y : null;
+  }).toBeCloseTo(22, 0);
+  expect(await log.evaluate((el) => getComputedStyle(el).getPropertyValue("--game-log-width").trim())).toBe("0px");
+
+  await restore.click();
+  await expect(page.getByLabel("Move dialog out of the way")).toBeVisible();
+});
+
 test.describe("short log behind a connection banner", () => {
   test.use({ hasTouch: true });
   for (const [height, top, bottom] of [[160, 0, 0], [212, 32, 21]] as const)
   test(`Un-actions and Restore keep separate touch targets under the banner at 568x${height}`, async ({ page }) => {
     await page.setViewportSize({ width: 568, height: 320 });
-    const game = attackState(2, 0);
-    const hand = Array.from({ length: 8 }, (_, i) => boardObject("mountain", 200 + i, 0, { zone: "Hand" }));
-    const ids = hand.map(({ id }) => id);
-    const { sockets } = await openOnlineFixture(page, {
-      ...game,
-      phase: "Cleanup",
-      players: game.players.map((p) => p.id === 0 ? { ...p, hand: ids } : p),
-      objects: { ...game.objects, ...Object.fromEntries(hand.map((card) => [card.id, card])) },
-      waiting_for: { type: "DiscardToHandSize", data: { player: 0, count: 1, cards: ids } },
-      un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] },
-    }, { database, playerCount: 2 });
+    const { sockets } = await openOnlineFixture(page, cleanupDiscardState(), { database, playerCount: 2 });
     await page.getByLabel("Move dialog out of the way").tap();
     await page.getByRole("button", { name: "Game menu", exact: true }).tap();
     await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
@@ -607,6 +657,9 @@ test.describe("short log behind a connection banner", () => {
     // still take their own taps beside the fixed launcher and Restore.
     const log = page.getByRole("region", { name: "Game log panel", exact: true });
     const timeline = log.getByRole("button", { name: "Timeline", exact: true });
+    const entries = log.getByRole("region", { name: "Game log", exact: true });
+    expect((await entries.boundingBox())!.x, "entries and views clear the same lane, without stacking the left reservations")
+      .toBeCloseTo((await timeline.boundingBox())!.x, 0);
     await log.getByRole("button", { name: "Details", exact: true }).tap();
     await expect(timeline).toHaveAttribute("aria-pressed", "false");
     await log.evaluate((panel) => { panel.scrollTop = 61; });

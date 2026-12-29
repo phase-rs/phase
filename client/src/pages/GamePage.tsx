@@ -2074,8 +2074,7 @@ function GamePageContent({
   return (
     <div
       // The desktop hand fan and docked preview both need the log column's width (lg:w-80).
-      style={{ "--game-log-width": !isMobile && logPanelOpen ? "20rem" : "0px" } as CSSProperties}
-      className={`game-no-select flex h-[100dvh] w-full flex-col bg-gray-950 lg:flex-row${showDebugBounds ? " debug-bounds" : ""}`}
+      className={`game-no-select flex h-[100dvh] w-full flex-col bg-gray-950 [--game-log-width:0px] lg:flex-row${logPanelOpen ? " lg:[--game-log-width:20rem]" : ""}${showDebugBounds ? " debug-bounds" : ""}`}
     >
       <div
         ref={containerRef}

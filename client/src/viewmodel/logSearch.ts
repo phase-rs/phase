@@ -1,6 +1,10 @@
 import type { GameLogEntry, LogCategory, LogSegment } from "../adapter/types";
+import { shownPlayerName } from "./playerNames.ts";
 
-export function segmentsToPlainText(segments: LogSegment[]): string {
+export function segmentsToPlainText(
+  segments: LogSegment[],
+  boardNames?: ReadonlyMap<number, string>,
+): string {
   return segments
     .map((segment) => {
       switch (segment.type) {
@@ -9,7 +13,7 @@ export function segmentsToPlainText(segments: LogSegment[]): string {
         case "CardName":
           return segment.value.name;
         case "PlayerName":
-          return segment.value.name;
+          return shownPlayerName(boardNames, segment.value);
         case "Number":
           return String(segment.value);
         case "Mana":
@@ -29,6 +33,8 @@ export function filterLogEntries(
     query: string;
     categories: Set<LogCategory> | null;
     turn: number | null;
+    /** Names as the log shows them, so a search finds what the reader sees. */
+    boardNames?: ReadonlyMap<number, string>;
   },
 ): GameLogEntry[] {
   const q = opts.query.trim().toLowerCase();
@@ -42,7 +48,7 @@ export function filterLogEntries(
   if (!q) return entries.filter(matchesScope);
 
   const matchesQuery = (entry: GameLogEntry) => {
-    const haystack = `${entry.category} ${segmentsToPlainText(entry.segments)}`.toLowerCase();
+    const haystack = `${entry.category} ${segmentsToPlainText(entry.segments, opts.boardNames)}`.toLowerCase();
     return haystack.includes(q);
   };
   const filtered: GameLogEntry[] = [];

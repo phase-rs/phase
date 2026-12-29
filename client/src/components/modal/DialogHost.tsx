@@ -11,7 +11,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { isClickThroughDialog, isDialogVisibleFor } from "../../viewmodel/dialogPrompts.ts";
-import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { GAME_Z_LAYER, STACKED_GAME_LOG_QUERY } from "../../constants/ui.ts";
 import { DialogPeekCtx, PromptDialogCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
 import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
@@ -225,7 +225,7 @@ export function PeekRestoreTab({
 }) {
   const { t } = useTranslation("game");
   const logOpen = useUiStore((s) => s.logPanelOpen);
-  const stacked = useMediaQuery("(width < 64rem)");
+  const stacked = useMediaQuery(STACKED_GAME_LOG_QUERY);
   const [slotCenter, setSlotCenter] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!stacked || !logOpen) return;
@@ -239,6 +239,10 @@ export function PeekRestoreTab({
     // starts 6px lower than the compact one. Measure at the panel's resting
     // scroll position so scrolling to an event can't move the fixed tab.
     const measure = () => {
+      if (views.hidden) {
+        setSlotCenter(null);
+        return;
+      }
       const bounds = panel.getBoundingClientRect();
       const safeBottom = bounds.bottom - parseFloat(getComputedStyle(panel).paddingBottom);
       const slotTop = firstView.getBoundingClientRect().top + panel.scrollTop;

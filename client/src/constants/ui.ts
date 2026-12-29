@@ -80,3 +80,6 @@ export const GAME_Z_LAYER = {
  * a narrow desktop sliver, does not match. Read it with `useMediaQuery`.
  */
 export const SHORT_LANDSCAPE_QUERY = "(max-height: 500px) and (orientation: landscape)";
+
+/** The game log stacks below the board at Tailwind's `max-lg` boundary. */
+export const STACKED_GAME_LOG_QUERY = "(width < 64rem)";

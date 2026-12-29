@@ -61,7 +61,7 @@ export function ResolutionProgressOverlay() {
             {presentation.logEntries.length > 0 && (
               <div className="mt-3 max-h-36 overflow-y-auto rounded border border-white/10 bg-slate-950/60 px-2 py-1">
                 {presentation.logEntries.map((entry, index) => (
-                  <LogEntry key={`${entry.seq}-${index}`} entry={entry} />
+                  <LogEntry key={`${entry.seq}-${index}`} entry={entry} surface="resolution" />
                 ))}
               </div>
             )}

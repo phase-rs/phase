@@ -1159,6 +1159,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/menu/MyDecks.tsx": 1,
       "components/menu/home/HomeDashboard.tsx": 1, "pages/GameSetupPage.tsx": 1,
       "hooks/usePlayerAvatarImage.ts": 1,
+      // A log row's art comes from the name alone. Following the live object would change an
+      // old row when its card goes to a hidden zone and back, telling one copy from another.
+      // A click on the name opens the card in the owner's printing.
+      "components/log/LogArt.tsx": 1,
     };
     const draftHooks = { "components/draft/DraftCardFace.tsx": 1 };
     const expectedDraftCarriers = {
@@ -1318,7 +1322,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(30);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(31);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(20);
     expect(images).toEqual(expectedImages);

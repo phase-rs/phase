@@ -876,6 +876,22 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
+  it("undoes from the focused ability chooser while the docked log is open", async () => {
+    seedChooser();
+    render(gamePageElement());
+    act(() => useUiStore.getState().setLogPanelOpen(true));
+    expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
+    const option = await focusedChooserOption();
+    vi.mocked(undoLastAction).mockImplementationOnce(async () => {
+      useGameStore.setState({ legalActionsByObject: {} });
+    });
+
+    fireEvent.keyDown(option, { key: "z" });
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
+  });
+
   it("returns focus to the page fallback when undo (Z) on Restore drops the chooser", async () => {
     seedChooser();
     render(gamePageElement());

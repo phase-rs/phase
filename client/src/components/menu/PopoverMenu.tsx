@@ -52,6 +52,10 @@ interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
+  /** Let page shortcuts through from the dialog and its buttons, except activation and Escape. */
+  allowDialogShortcuts?: boolean;
+  /** Keep the popover in its host's stacking context instead of above page dialogs. */
+  portalContainer?: RefObject<HTMLElement | null>;
   /** Keep activation of the default trigger and of focused board-menu options
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
@@ -98,6 +102,8 @@ interface PopoverMenuProps {
 export function PopoverMenu({
   ariaLabel,
   variant = "menu",
+  allowDialogShortcuts = false,
+  portalContainer,
   ownsActivationKeys = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
@@ -400,7 +406,11 @@ export function PopoverMenu({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={variant === "dialog" ? (event) => {
-              // Keep dialog controls' native defaults without invoking game shortcuts.
+              if (allowDialogShortcuts && event.key !== "Escape" &&
+                (event.target === event.currentTarget || (event.target instanceof Element && event.target.closest("button")))) {
+                keepActivationKeys(event);
+                return;
+              }
               event.stopPropagation();
               if (event.key === "Escape") close();
             } : ownsActivationKeys ? keepActivationKeys : undefined}
@@ -420,7 +430,7 @@ export function PopoverMenu({
               </div>
             ) : children(closeFromMenu, focusTrigger)}
           </div>,
-          document.body,
+          portalContainer?.current ?? document.body,
         )}
     </>
   );

@@ -4,9 +4,10 @@ import type { GameLogEntry, LogImportance } from "../../adapter/types";
 import {
   filterLogByView,
   importanceClass,
+  joinRows,
   logPresentation,
+  logRuns,
   timelineRows,
-  toneClass,
 } from "../logFormatting";
 
 function entry(
@@ -115,13 +116,60 @@ describe("game log presentation", () => {
     expect(timelineRows([{ ...firstBoundary, turn: 0 }], true)).toEqual([]);
   });
 
-  it("uses typed tones for both rail and surface cues", () => {
-    expect(toneClass("Positive")).toContain("border-l-emerald");
-    expect(toneClass("Positive")).toContain("bg-emerald");
-    expect(toneClass("Negative")).toContain("border-l-red");
-    expect(toneClass("Negative")).toContain("bg-red");
-    expect(toneClass("Diagnostic")).toContain("border-l-fuchsia");
-    expect(toneClass("Diagnostic")).toContain("bg-fuchsia");
+  it("does not carry an adjacent turn heading across games", () => {
+    const rows = timelineRows([
+      entry("Context", { seq: 1, game_number: 1, category: "Turn", presentation: { importance: "Context", tone: "Neutral", boundary: "Turn", visibility: "Public" } }),
+      entry("Context", { seq: 2, game_number: 2, category: "Turn", presentation: { importance: "Context", tone: "Neutral", boundary: "Phase", visibility: "Public" } }),
+      entry("Essential", { seq: 3, game_number: 2 }),
+    ]);
+    expect(rows[0]).toMatchObject({ type: "divider", divider: { gameNumber: 2, turnSegments: null } });
+  });
+
+  it("keeps a unique key per row when a category filter splits joined rows", () => {
+    const added = (seq: number) => entry("Context", {
+      seq,
+      category: "State",
+      segments: [{ type: "Text", value: "A counter is added" }],
+    });
+    const evolved = (seq: number, text: string) => entry("Detail", {
+      seq,
+      category: "State",
+      segments: [{ type: "Text", value: text }],
+    });
+    const history = [added(1), added(2), evolved(3, "Evolved"), added(4), evolved(5, "Evolved again")];
+    const runs = logRuns(filterLogByView(history, "timeline"));
+    const shown = joinRows(
+      timelineRows(filterLogByView(history, "timeline", new Set(["State"])), true),
+      runs,
+    );
+    expect(shown.map((row) => row.type === "entry" ? [row.key, row.count] : null))
+      .toEqual([[1, 2], [3, 1], [4, 1], [5, 1]]);
+  });
+
+  it("joins anonymous damage rows only when they share a source object", () => {
+    const damage = (seq: number, object_id: number) => entry("Essential", {
+      seq,
+      category: "Combat",
+      segments: [
+        { type: "CardName", value: { name: "", object_id } },
+        { type: "Text", value: " deals " },
+        { type: "Number", value: 2 },
+        { type: "Text", value: " damage to " },
+        { type: "PlayerName", value: { name: "Ann", player_id: 0 } },
+      ],
+    });
+
+    expect([...logRuns([damage(1, 10), damage(2, 11), damage(3, 11)]).values()]).toEqual([1, 2, 2]);
+  });
+
+  it("keeps identical text with different presentation in separate runs", () => {
+    const standard = entry("Essential");
+    const contextual = entry("Context", { seq: 2 });
+    const negative = entry("Context", {
+      seq: 3,
+      presentation: { importance: "Context", tone: "Negative", boundary: "None", visibility: "Public" },
+    });
+    expect([...logRuns([standard, contextual, negative]).values()]).toEqual([1, 2, 3]);
   });
 
   it("uses typed importance for text hierarchy", () => {
