@@ -6232,7 +6232,9 @@ fn mill_for_mana_cost(
 /// An `EffectCost` that puts chosen cards into the library is excluded too: it
 /// needs the payer's choice, and CR 605.1a likewise disqualifies its ability.
 ///
-/// The put-counter `EffectCost` stays admitted because Wall of Roots pays
+/// So is one that puts counters on a permanent the payer chooses.
+///
+/// The self put-counter `EffectCost` stays admitted because Wall of Roots pays
 /// through it, but it does not yet meet that contract: a CR 616.1 replacement
 /// choice on its counter placement pauses without a `Cast` root.
 fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
@@ -6240,6 +6242,7 @@ fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
         AbilityCost::EffectCost { effect } => {
             !matches!(effect.as_ref(), Effect::Draw { .. })
                 && cost.chosen_cards_to_library_cost().is_none()
+                && cost.counters_on_chosen_permanent_cost().is_none()
         }
         AbilityCost::Untap
         | AbilityCost::Exert

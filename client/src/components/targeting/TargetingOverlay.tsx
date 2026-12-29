@@ -20,6 +20,7 @@ import {
   isBoardChoiceImmediate,
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
+import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { renderDescription } from "../../utils/description.ts";
 import {
   HIDDEN_CARD_NAME,
@@ -1163,6 +1164,12 @@ function boardChoicePrompt(
   if (choice.blightCounters !== undefined) {
     return t("boardChoice.prompt.blightCounters", { count: choice.blightCounters });
   }
+  if (choice.putCounters !== undefined) {
+    return t("boardChoice.prompt.putCounters", {
+      count: choice.putCounters.count,
+      counter: formatCounterType(choice.putCounters.counterType),
+    });
+  }
   const action = t(`boardChoice.actions.${choice.intent}`);
   switch (choice.selection.type) {
     case "single":
@@ -1262,6 +1269,7 @@ function boardChoiceConfirmClass(choice: BoardChoiceView): string {
     case "untap":
       return "bg-emerald-700 hover:bg-emerald-600";
     case "blight":
+    case "putCounters":
       return "bg-purple-700 hover:bg-purple-600";
     case "ringBearer":
       return "bg-amber-700 hover:bg-amber-600";

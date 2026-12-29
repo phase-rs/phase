@@ -2036,7 +2036,7 @@ pub(super) fn maybe_replace_card_types(
     body_lower: &str,
 ) -> Vec<ContinuousModification> {
     if nom_primitives::scan_contains(body_lower, "in addition to")
-        || nom_primitives::scan_contains(body_lower, "still a")
+        || super::grammar::split_type_retention_clause(body_lower).is_some()
     {
         return modifications;
     }
@@ -3091,16 +3091,14 @@ pub(crate) fn parse_compound_all_subjects_type_replacement(
     )?;
     let modifications =
         super::oracle_effect::animation::animation_modifications_with_replacement(&spec, false);
-    if modifications.is_empty()
-        || !modifications.iter().any(|modification| {
-            matches!(
-                modification,
-                ContinuousModification::AddType {
-                    core_type: CoreType::Creature
-                }
-            )
-        })
-    {
+    let grants_creature = modifications.iter().any(|modification| match modification {
+        ContinuousModification::AddType { core_type } => *core_type == CoreType::Creature,
+        ContinuousModification::SetCardTypes { core_types } => {
+            core_types.contains(&CoreType::Creature)
+        }
+        _ => false,
+    });
+    if !grants_creature {
         return None;
     }
 
