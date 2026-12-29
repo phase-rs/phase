@@ -936,17 +936,35 @@ pub fn check_fizzle(original_targets: &[TargetRef], legal_targets: &[TargetRef])
     legal_targets.is_empty()
 }
 
-/// CR 608.2h + CR 400.7: Restore only the departed spell in a private view.
-/// The battlefield still supplies the current candidates.
+/// CR 608.2h + CR 400.7: Give the departed spell its own id in the view.
+/// The card at its old id may now be a legal target or a different spell.
 fn departed_spell_view(state: &GameState, record: &DepartedStackSpell) -> Box<GameState> {
     let mut view = Box::new(state.clone());
-    let id = record.entry.id;
-    // A recast card can be on the stack again under the same id.
-    if let Some(live) = view.stack.iter().position(|entry| entry.id == id) {
-        view.stack.remove(live);
+    let id = ObjectId(view.next_object_id);
+    view.next_object_id += 1;
+    let mut object = (*record.object).clone();
+    object.id = id;
+    let mut entry = record.entry.clone();
+    if entry.source_id == entry.id {
+        entry.source_id = id;
     }
-    view.objects.insert(id, (*record.object).clone());
-    view.stack.push_back(record.entry.clone());
+    entry.id = id;
+    if let Some(ability) = entry.ability_mut() {
+        super::effects::copy_spell::set_resolved_source_recursive(ability, id);
+    }
+    // Let the whole scan find this entry on the stack. Otherwise each
+    // candidate finds the departed record and clones the state again.
+    if let Some(GameEvent::SpellCast {
+        object_id,
+        cast_incarnation,
+        ..
+    }) = &mut view.current_trigger_event
+    {
+        *object_id = id;
+        *cast_incarnation = Some(object.incarnation);
+    }
+    view.objects.insert(id, object);
+    view.stack.push_back(entry);
     view
 }
 
@@ -973,7 +991,8 @@ pub(crate) fn with_triggering_spell_entry<T>(
     match triggering_spell(state)? {
         TriggeringSpell::OnStack(entry) => Some(read(state, entry)),
         TriggeringSpell::Departed(record) => {
-            Some(read(&departed_spell_view(state, record), &record.entry))
+            let view = departed_spell_view(state, record);
+            Some(read(&view, view.stack.back()?))
         }
         TriggeringSpell::Gone => None,
     }

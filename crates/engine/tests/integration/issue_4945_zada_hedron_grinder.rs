@@ -166,6 +166,48 @@ fn counter_original(r: &mut GameRunner, source: ObjectId, original: ObjectId, co
     trigger(r, source);
 }
 
+// CR 400.7 + CR 707.10d: The returned creature can receive a copy of its Adventure.
+#[test]
+fn zada_copies_countered_adventure_onto_returned_creature() {
+    let db = shared_card_db().unwrap();
+    let (mut s, zada) = board();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let faerie = s.add_real_card(P0, "Faerie Guidemother", Zone::Hand, db);
+    let counter = s.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    let grave = s.add_real_card(P0, "Shallow Grave", Zone::Hand, db);
+    let mut r = s.build();
+
+    r.cast(faerie)
+        .adventure_face(false)
+        .target_object(zada)
+        .commit();
+    counter_original(&mut r, zada, faerie, counter);
+    r.cast(grave).commit();
+    r.resolve_top();
+    let returned = &r.state().objects[&faerie];
+    assert_eq!(returned.zone, Zone::Battlefield);
+    assert_eq!(returned.controller, P0);
+    assert_eq!(returned.power(Reader::Outside), Some(1));
+    assert_eq!(r.state().stack.len(), 1);
+
+    copies(&mut r, zada, 2);
+    for target in [bears, faerie] {
+        assert!(
+            r.state().stack.iter().any(|entry| {
+                declared_targets_in_chain(entry.ability().unwrap()) == [TargetRef::Object(target)]
+            }),
+            "missing copy for {target:?}"
+        );
+    }
+    finish(&mut r);
+    for (id, power, toughness) in [(faerie, 3, 2), (bears, 4, 3)] {
+        let creature = &r.state().objects[&id];
+        assert_eq!(creature.power(Reader::Outside), Some(power));
+        assert_eq!(creature.toughness(Reader::Outside), Some(toughness));
+        assert!(creature.has_keyword(&Keyword::Flying));
+    }
+}
+
 // CR 707.10d: Both positions must accept the same creature.
 #[test]
 fn wing_puncture_needs_a_flyer_for_the_second_position() {
