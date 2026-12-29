@@ -1,4 +1,4 @@
-//! Meld (CR 701.42 / CR 712.4) — parser combinators for the meld instigator's
+//! Meld (CR 701.42 / CR 713.1) — parser combinators for the meld instigator's
 //! own/control gate and `exile-them-then-meld` effect clause.
 //!
 //! A meld instigator's ability is a triggered (Gisela / Graf Rats) or activated

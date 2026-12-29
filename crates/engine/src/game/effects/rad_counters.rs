@@ -10,7 +10,7 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::ResolvedPlayerEdit;
 use crate::types::zones::Zone;
 
-/// CR 728.1: Resolve the inherent rad counter triggered ability.
+/// CR 729.1: Resolve the inherent rad counter triggered ability.
 /// Mill cards equal to rad counter count, then for each nonland card milled,
 /// lose 1 life and remove one rad counter.
 pub fn resolve(
@@ -20,7 +20,7 @@ pub fn resolve(
 ) -> Result<(), EffectError> {
     let player_id = ability.controller;
 
-    // CR 728.1 intervening-if re-check: if rad counters were removed
+    // CR 729.1 intervening-if re-check: if rad counters were removed
     // between trigger creation and resolution, do nothing.
     let rad_count = state
         .players
@@ -41,7 +41,7 @@ pub fn resolve(
         .map(|p| state.library_of(p.id).iter().copied().collect::<Vec<_>>())
         .unwrap_or_default();
 
-    // CR 728.1: Mill cards equal to rad counter count.
+    // CR 729.1: Mill cards equal to rad counter count.
     // Route through the replacement pipeline for compatibility with
     // replacement effects that modify mill (e.g., "if you would mill, exile instead").
     let proposed = ProposedEvent::Mill {
@@ -59,7 +59,7 @@ pub fn resolve(
                 ProposedEvent::Mill { count, .. } => (*count as usize).min(library_before.len()),
                 _ => 0,
             };
-            // CR 728.1: `milled_ids` is fixed by the post-replacement count
+            // CR 729.1: `milled_ids` is fixed by the post-replacement count
             // against the pre-mill library snapshot (`library_before`), so it
             // identifies the correct top-N cards regardless of where delivery
             // ultimately routes them. The life-loss loop below reads each card's
@@ -71,7 +71,7 @@ pub fn resolve(
             // like `mill::resolve` does: continuing into the life-loss loop
             // would propose `LifeLoss` replacement events while the parked
             // choice is pending and could overwrite `pending_replacement`,
-            // ghosting the paused milled card. The CR 728.1 life-loss /
+            // ghosting the paused milled card. The CR 729.1 life-loss /
             // rad-removal tail is dropped on this parked path — reachable only
             // with two simultaneous graveyard redirects active while rad
             // counters trigger; accepted and documented rather than threaded
@@ -97,7 +97,7 @@ pub fn resolve(
         }
     };
 
-    // CR 728.1: For each nonland card milled this way, lose 1 life and
+    // CR 729.1: For each nonland card milled this way, lose 1 life and
     // remove one rad counter.
     let mut nonland_count = 0u32;
     for obj_id in &milled_ids {
@@ -109,7 +109,7 @@ pub fn resolve(
     }
 
     if nonland_count > 0 {
-        // CR 728.1: Life loss routed through the replacement pipeline for
+        // CR 729.1: Life loss routed through the replacement pipeline for
         // compatibility with "can't lose life" and life-loss replacement effects.
         if !crate::game::static_abilities::player_has_cant_lose_life(state, player_id) {
             let proposed = ProposedEvent::LifeLoss {
@@ -142,12 +142,12 @@ pub fn resolve(
                         crate::game::replacement::replacement_choice_waiting_for(player, state),
                     );
                     // Counter removal still happens below — life loss is
-                    // independent from counter removal per CR 728.1.
+                    // independent from counter removal per CR 729.1.
                 }
             }
         }
 
-        // CR 728.1: Remove one rad counter per nonland card milled.
+        // CR 729.1: Remove one rad counter per nonland card milled.
         // This happens regardless of whether life loss was prevented or
         // deferred to a replacement choice.
         let current_rad = state

@@ -374,7 +374,7 @@ pub fn root_may_yield_adverse_exchange(state: &GameState, action: &GameAction) -
         .base_abilities
         .iter()
         .chain(source.abilities.iter())
-        // CR 712.11b / CR 715.3a / CR 720.3a: a cast-time face election replaces
+        // CR 712.8b / CR 716.3a / CR 721.3a: a cast-time face election replaces
         // `abilities` AND `base_abilities` with the alternative face's list
         // (`casting::swap_to_alternative_spell_face` ->
         // `printed_cards::apply_back_face_to_object`) while the reducer is still
@@ -2091,7 +2091,7 @@ mod tests {
 
     /// H9 — hostile second-face authority. The front lists carry no shape; the
     /// back face does. Both live cast-time face-election routes install from
-    /// exactly this field (CR 712.11b / CR 715.3a / CR 720.3a), and Fuse reads it
+    /// exactly this field (CR 712.8b / CR 716.3a / CR 721.3a), and Fuse reads it
     /// without installing at all.
     #[test]
     fn alternative_face_only_shape_still_admits() {

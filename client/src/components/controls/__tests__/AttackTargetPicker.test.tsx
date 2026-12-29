@@ -4,6 +4,7 @@ import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import german from "../../../i18n/locales/de/game.json";
 import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -14,7 +15,8 @@ import {
   buildObjectMap,
   gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -214,6 +216,59 @@ describe("AttackTargetPicker", () => {
     ]);
   });
 
+  it("renders the target name in the German singular Attack All label", async () => {
+    const oldLanguage = usePreferencesStore.getState().language;
+    i18n.addResourceBundle("de", "game", german, true, true);
+    try {
+      await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
+      useMultiplayerStore.setState({ playerNames: new Map([[1, "Marlene"]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={[ATTACKERS[0]]}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", {
+        name: "Marlene (Spieler — 20 Leben) mit 1 Kreatur angreifen",
+      })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await act(async () => { usePreferencesStore.getState().setLanguage(oldLanguage); });
+    }
+  });
+
+  it.each(["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"])(
+    "renders %s literally for both player and card targets in Attack All",
+    (name) => {
+      const attackers = ATTACKERS.map((id) =>
+        gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).withId(id).named("Goblin").build(),
+      );
+      const walker = gameObjectFactory.planeswalker().onBattlefield().controlledBy(1).withId(201).named(name).build();
+      setGameStoreForTest({
+        gameState: gameStateFactory.withPlayers(0, 1, 2).withObjects(...attackers, walker).build(),
+      });
+      useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={[P1, { type: "Planeswalker", data: walker.id }]}
+          selectedAttackers={ATTACKERS}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", { name: /Attack .* \(Player/ }).textContent).toBe(
+        `Attack ${name} (Player — 20 life) with 3 creatures`,
+      );
+      expect(screen.getByRole("button", { name: /Attack .* \(Planeswalker/ }).textContent).toBe(
+        `Attack ${name} (Planeswalker) with 3 creatures`,
+      );
+    },
+  );
+
   it("updates player names after mount while preserving the live life total", () => {
     const planeswalker = buildGameObjectWithCoreTypes(["Planeswalker"], {
       id: 201,
@@ -241,9 +296,11 @@ describe("AttackTargetPicker", () => {
     );
 
     expect(screen.getByRole("button", { name: /Opp 2 \(Player — 37 life\)/ })).toBeInTheDocument();
+    const walkerLabel = screen.getByText("Jace (Planeswalker)");
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Jace"]]) });
     });
+    expect(screen.getByText("Jace (Planeswalker)")).toBe(walkerLabel);
     expect(screen.getByRole("button", { name: /Jace \(Player — 37 life\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Planeswalker\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Battle\)/ })).toBeInTheDocument();
@@ -294,7 +351,7 @@ describe("AttackTargetPicker", () => {
     ]);
   });
 
-  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 732.2a)", () => {
+  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 733.2a)", () => {
     // Two same-size, distinct-name groups; only pile membership differs, so the
     // badge (∞ vs ×2) is decided solely by derived.unbounded_pile. Dropping the
     // combat.ts thread OR the StackLabel ternary regresses ∞ → ×2 and this fails.
@@ -388,7 +445,7 @@ describe("AttackTargetPicker", () => {
     expect(screen.queryAllByText("stun x2")).toHaveLength(0);
   });
 
-  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 732.2a)", () => {
+  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 733.2a)", () => {
     // The MED regression: `groupKey` splits these two attackers because their engine counter
     // rows differ, but with a raw-map-fed StackLabel both stacks render an IDENTICAL name and
     // an IDENTICAL `charge x1` chip — a split with no visible cause. The counters maps are

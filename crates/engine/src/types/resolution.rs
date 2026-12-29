@@ -931,7 +931,7 @@ pub struct PendingProliferateActions {
     pub remaining: u32,
 }
 
-/// CR 702.140c + CR 730.2a: Context stored when a mutating creature spell
+/// CR 702.140c + CR 731.2a: Context stored when a mutating creature spell
 /// resolves with a legal target. Resolution pauses until the spell's controller
 /// chooses top or bottom via `GameAction::ChooseMutateMergeSide`; the typed
 /// frame remains the sole authority until `merge::handle_mutate_merge_choice`
@@ -939,10 +939,10 @@ pub struct PendingProliferateActions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingMutateMerge {
     /// The resolving mutate spell object (the card/token being merged onto the
-    /// target). Retains its original owner so CR 730.3 can route it correctly.
+    /// target). Retains its original owner so CR 731.3 can route it correctly.
     pub merging_id: ObjectId,
     /// The surviving battlefield creature. The merged permanent keeps THIS
-    /// object's `ObjectId` (CR 730.2c continuity).
+    /// object's `ObjectId` (CR 731.2c continuity).
     pub target_id: ObjectId,
     /// The mutate spell's controller — the player who chooses top/bottom
     /// (CR 702.140c).
@@ -2941,7 +2941,7 @@ impl ResolutionStack {
 
     /// The logical zone-change owner a frame carries, with its current pause:
     /// a `BatchDelivery` or a paused `ChangeZone` iteration. These are the two
-    /// owners that can announce a merged permanent's departure (CR 730.3).
+    /// owners that can announce a merged permanent's departure (CR 731.3).
     fn zone_change_owner(
         frame: &ResolutionFrame,
     ) -> Option<(&LogicalZoneChangeGroup, Option<&PendingZoneChangeDelivery>)> {
@@ -2960,7 +2960,7 @@ impl ResolutionStack {
         }
     }
 
-    /// CR 730.3 + CR 800.4a: a component child's link names its immediate
+    /// CR 731.3 + CR 800.4a: a component child's link names its immediate
     /// announcing owner. That owner either still awaits the delegated member
     /// (its pause captures the link's exact key) or already retired the member
     /// because its player left the game, in which case the link remains the
@@ -3025,7 +3025,7 @@ impl ResolutionStack {
         }
     }
 
-    /// CR 730.3 + CR 800.4a: the active batch holds undelivered objects,
+    /// CR 731.3 + CR 800.4a: the active batch holds undelivered objects,
     /// including absorbed components that are in no zone list until delivered.
     pub(crate) fn active_batch_held_objects(&self) -> Vec<ObjectId> {
         let Some(batch) = self.active_batch_delivery().or_else(|| {
@@ -3124,7 +3124,7 @@ impl ResolutionStack {
         self.last().and_then(Self::zone_change_owner).is_some()
     }
 
-    /// CR 616.1 + CR 730.3: the active logical zone-change owner (a batch
+    /// CR 616.1 + CR 731.3: the active logical zone-change owner (a batch
     /// delivery or a paused `ChangeZone` iteration) whose current pause is this
     /// exact member and event — the owner a resumed delivery belongs to.
     pub(crate) fn active_owner_parking(
@@ -3140,7 +3140,7 @@ impl ResolutionStack {
             .then_some(group.logical_group_id)
     }
 
-    /// CR 730.3: the group of the announcing owner a settled component child
+    /// CR 731.3: the group of the announcing owner a settled component child
     /// hands its departure back to — the frame now on top of the stack.
     pub(crate) fn component_owner_group_mut(
         &mut self,
@@ -3856,6 +3856,17 @@ impl ResolutionStack {
             Some(ResolutionFrame::CounterAdditions(frame)) => Some(frame),
             Some(_) | None => None,
         }
+    }
+
+    /// Every parked counter-additions queue, for load migrations that repair a
+    /// legacy post-action payload in place.
+    pub(crate) fn counter_additions_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut PendingCounterAdditionQueue> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::CounterAdditions(frame) => Some(frame),
+            _ => None,
+        })
     }
 
     /// Mutable top-only access to the active CounterAdditions queue.
@@ -6077,7 +6088,7 @@ impl ResolutionStack {
 
     /// Install an outer continuation below the active operation.
     ///
-    /// CR 730.3 + CR 608.2c: a merged permanent's component child and the
+    /// CR 731.3 + CR 608.2c: a merged permanent's component child and the
     /// owner immediately beneath it that announced the departure are one
     /// operation, so an outer continuation goes below that owner; the owner's
     /// own instruction completes before the next instruction begins.
@@ -6326,7 +6337,7 @@ impl ResolutionStack {
             .expect("checked resolution child must be present"))
     }
 
-    /// CR 616.1 + CR 730.3d: a staged-absent batch delivery paused on a
+    /// CR 616.1 + CR 731.3d: a staged-absent batch delivery paused on a
     /// member, with no terminal for it, while a second batch delivery that is
     /// not linked to it holds the same member paused. Answering the prompt
     /// settles only the frame that owns it; nothing in the payload relates the
@@ -7043,7 +7054,13 @@ impl ResolutionStack {
 /// Version 33 keys an activated ability's resolution count by its announced usage key;
 /// an earlier writer's slot-keyed count that an activated ability could read is refused
 /// (`refuse_legacy_slot_keyed_activated_resolution_counts`).
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
+/// Version 34 records the ballot ledger and remaining result slots on a paused
+/// vote. Earlier readers would lose later results or refuse an aggregate slot's
+/// explicit null voter. Earlier individual ballots default both lists to empty.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
+
+/// The last writer whose vote frame carried only an individual ballot iteration.
+const LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
 
 /// The last writer that kept every ability's resolution count under its source and slot.
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 32;
@@ -7058,6 +7075,11 @@ const LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
 /// member at a time, deciding each member's entry replacements after the previous
 /// member had entered.
 const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+
+/// The last wire version with a writer that did not record a triggered ability
+/// leaving the stack without resolving. v0.133.0 and v0.134.0 both write it, and
+/// only the later one keeps that record, so it says nothing about which wrote it.
+const LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION: u64 = 16;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -7795,7 +7817,7 @@ fn reject_ambiguous_legacy_paused_draw_result(value: &Value, version: u64) -> Re
     });
     if has_related_post_replacement_continuation {
         return Err(format!(
-            "legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
+            "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
         ));
     }
     Ok(())
@@ -8288,7 +8310,7 @@ pub(crate) fn declare_raw_resolution_wire(value: &mut Value) -> Result<(), Strin
         .flatten();
     if crate::types::game_state::contains_ambiguous_serialized_exploited_trigger_definition(value) {
         return Err(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
                 .to_string(),
         );
     }
@@ -8613,7 +8635,7 @@ impl ResolutionStateWire {
             | LEGACY_UNSTAGED_COPY_ENTRY_RESOLUTION_STATE_WIRE_VERSION
             | 14
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
-            | 16
+            | LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
             | 17
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
@@ -8630,6 +8652,7 @@ impl ResolutionStateWire {
             | LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION
             | 31
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -9025,7 +9048,7 @@ impl ResolutionStateWire {
                 })?;
                 if has_removed_batched_repeated_optional_payment(frames_value) {
                     return Err(
-                        "v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
+                        "RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT: v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
                             .to_string(),
                     );
                 }
@@ -9120,6 +9143,15 @@ impl ResolutionStateWire {
                     && !terminal
                 {
                     refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
+                }
+                if version <= LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
+                    && !terminal
+                {
+                    wire.state
+                        .refuse_unproven_legacy_targeting_events(
+                            crate::types::game_state::DepartureHistory::Partial,
+                        )
+                        .map_err(|error| error.to_string())?;
                 }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
@@ -10290,7 +10322,7 @@ impl LegacyReplacementTailsWire {
                 Some(DrainStatus::Paused)
             ) {
                 return Err(
-                    "legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
+                    "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
                         .to_string(),
                 );
             }
@@ -10827,7 +10859,7 @@ mod tests {
                 .to_string();
             assert!(
                 error.contains(
-                    "CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
+                    "RESTORE_INCOMPATIBLE_EXPLOIT_EVIDENCE: CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
                 ),
                 "{error}"
             );
@@ -10852,6 +10884,23 @@ mod tests {
                 "data": { "pending": { "batched": false } }
             }])
         ));
+    }
+
+    #[test]
+    fn removed_batched_repeated_payment_snapshot_is_refused_as_an_earlier_versions() {
+        let state = GameState::new_two_player(80);
+        let mut wire = serde_json::to_value(ResolutionStateWire::from_game_state(state)).unwrap();
+        wire["resolution_frames"]["frames"] = serde_json::json!([{
+            "type": "RepeatedOptionalPayment",
+            "data": { "pending": { "batched": true } }
+        }]);
+        let error = serde_json::from_value::<ResolutionStateWire>(wire)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -14719,6 +14768,8 @@ mod tests {
                     Effect::NoOp,
                 )),
                 current_voter: Some(PlayerId(0)),
+                ballots: Default::default(),
+                remaining_slots: Vec::new(),
                 remaining_voters: Vec::new(),
                 source_id: ObjectId(132),
                 controller: PlayerId(0),
@@ -16312,7 +16363,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 33);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 34);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16335,6 +16386,7 @@ mod tests {
             LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION,
             31,
             LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16822,9 +16874,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [
-            17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-        ] {
+        for version in 17..=33 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16848,6 +16898,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(31, 30).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(32, 31).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(33, 32).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

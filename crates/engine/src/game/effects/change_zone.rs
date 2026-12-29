@@ -448,7 +448,7 @@ pub fn shuffle_library(state: &mut GameState, player: PlayerId, events: &mut Vec
 /// — so a `ChangeZone` selecting "from among" such a set must scan the
 /// members' actual zones, not the battlefield default.
 ///
-/// CR 730.3c: the reader scans the zones of what its membership predicate
+/// CR 731.3c: the reader scans the zones of what its membership predicate
 /// accepts, so the components of a merged permanent the producer moved are
 /// scanned too ([`crate::game::merge::tracked_set_found_objects`]); `reader`
 /// carries the D7 provenance. A `None` reader scans raw members only.
@@ -494,7 +494,7 @@ pub(crate) fn change_zone_all_origin_zones(
 }
 
 /// [`change_zone_all_origin_zones`] for the resolving `reader`, which carries the
-/// CR 730.3c provenance that lets a merged permanent's components be scanned.
+/// CR 731.3c provenance that lets a merged permanent's components be scanned.
 pub(crate) fn change_zone_all_origin_zones_for_reader(
     state: &GameState,
     origin: Option<Zone>,
@@ -556,7 +556,7 @@ pub(crate) fn change_zone_all_player_scope_member_matches(
 ) -> bool {
     origin_zones.contains(&object.zone)
         // CR 108.2 + CR 109.1: a player-scoped mass move ("all cards you own
-        // in exile") ranges over cards; the CR 722.3c retained prepare copy is
+        // in exile") ranges over cards; the CR 723.3c retained prepare copy is
         // not one. Battlefield tokens stay members (CR 110.1, CR 111.1).
         && object.is_card_population_member()
         && if object.zone == Zone::Battlefield {
@@ -841,9 +841,9 @@ fn resolution_zone_candidates(
             scan_zones.contains(&object.zone)
                 && !object.is_emblem
                 // CR 108.2 + CR 109.1: a zone scan chooses among the cards in
-                // the zone; the CR 722.3c retained prepare copy is not one.
+                // the zone; the CR 723.3c retained prepare copy is not one.
                 && object.is_card_population_member()
-                // CR 730.2: a merged component is part of one permanent, not a
+                // CR 731.2: a merged component is part of one permanent, not a
                 // permanent the player can choose by itself.
                 // Applied to the move component of a terminal shuffle, whose
                 // chosen merged permanent this branch delivers whole; every
@@ -858,7 +858,7 @@ fn resolution_zone_candidates(
                         && records.iter().any(|record| {
                             record.object_id == **id
                                 && (record.from_zone == Some(Zone::Battlefield)
-                                    // CR 730.3c: an absorbed component arrives
+                                    // CR 731.3c: an absorbed component arrives
                                     // without a separate battlefield departure.
                                     || (record.from_zone.is_none()
                                         && object.split_from_merge_survivor.is_some()))
@@ -1268,7 +1268,7 @@ pub(crate) fn bound_move_members(
         }
         _ => targeted_objects,
     };
-    // CR 730.3c: when this effect references the object that just left the
+    // CR 731.3c: when this effect references the object that just left the
     // battlefield (a flicker/blink's "return it") and that object was a merged
     // permanent's survivor, act on the component cards it split into as well, so
     // the whole pile is moved — not just the survivor. Only a referent whose own
@@ -1371,7 +1371,7 @@ pub(crate) fn optional_triggering_source_move_is_infeasible(
     ability: &ResolvedAbility,
     origin: Option<Zone>,
 ) -> bool {
-    // CR 730.3c: a merged permanent's other cards stay movable after its top card
+    // CR 731.3c: a merged permanent's other cards stay movable after its top card
     // became a new object, so the member list decides before findability does.
     let (members, expected_origin) =
         referent_move_members(state, ability, origin, &TargetFilter::TriggeringSource);
@@ -3096,7 +3096,7 @@ pub(crate) fn count_selected_zone_arrivals(
         .count()
 }
 
-/// CR 614.12 + CR 110.2a + CR 712.14a: how a moved object will enter — the
+/// CR 614.12 + CR 110.2a + CR 712.11a: how a moved object will enter — the
 /// inputs an effect-carried entry gate needs to read it as it would exist on
 /// the battlefield.
 #[derive(Clone, Copy, Debug)]
@@ -3367,7 +3367,7 @@ pub(crate) struct ChangeZoneIterationCtx {
     /// CR 401.4 + CR 701.24a: When `Some`, suppresses auto-shuffle and places
     /// each object at the specified library position.
     pub library_placement: Option<LibraryPosition>,
-    /// CR 701.24a + CR 730.3: `TerminalShuffle` when `library_placement` is the
+    /// CR 701.24a + CR 731.3: `TerminalShuffle` when `library_placement` is the
     /// transient position of a "shuffle [set] into [library]" move.
     pub library_shuffle: LibraryShuffleMode,
     /// CR 303.4f: Pre-resolved Aura host for search/tutor "enters attached" wiring.
@@ -3435,7 +3435,7 @@ pub(crate) fn process_one_zone_move(
     .into_zone_move_result()
 }
 
-/// CR 730.3 + CR 603.10a: the announcing owner of one ChangeZone-family
+/// CR 731.3 + CR 603.10a: the announcing owner of one ChangeZone-family
 /// member's move — the iteration's logical group and the member's pre-move
 /// incarnation. A merged member's component batch links to it.
 pub(crate) fn change_zone_member_owner(
@@ -3766,12 +3766,12 @@ fn mass_library_order_effect_zone_choice(
     }
 }
 
-/// CR 730.2: a merged permanent is represented by its nonempty physical pile.
+/// CR 731.2: a merged permanent is represented by its nonempty physical pile.
 fn merged_components_of(object: &GameObject) -> Option<&[ObjectId]> {
     (!object.merged_components.is_empty()).then_some(object.merged_components.as_slice())
 }
 
-/// CR 730.2 + CR 730.3a: all physical components share the permanent's
+/// CR 731.2 + CR 731.3a: all physical components share the permanent's
 /// pre-departure identity, regardless of which card represents it.
 fn merged_departure_of(state: &GameState, id: ObjectId) -> Option<ObjectIncarnationRef> {
     state.battlefield.iter().find_map(|permanent_id| {
@@ -3952,7 +3952,7 @@ pub(crate) fn submit_owner_library_order(
     OwnerLibraryOrderProgress::NextOwner(open_next_owner_library_order(state, pending))
 }
 
-/// CR 730.3a: order departures by the first occurrence of each represented
+/// CR 731.3a: order departures by the first occurrence of each represented
 /// permanent, before applying the instruction's insertion-direction reversal.
 pub(crate) fn fold_physical_order_to_departures(
     batches: &[MassLibraryOrderBatch],
@@ -3970,7 +3970,7 @@ pub(crate) fn fold_physical_order_to_departures(
     departures
 }
 
-/// CR 400.7 + CR 730.3a: only a complete, still-current physical population
+/// CR 400.7 + CR 731.3a: only a complete, still-current physical population
 /// supplies component ranks. A logical permanent selection does not rank its
 /// unselected components, and must not be expanded after submission.
 pub(crate) fn submitted_owner_order_is_physical(
@@ -4012,7 +4012,7 @@ pub(crate) fn submitted_owner_order_is_physical(
     })
 }
 
-/// CR 401.4 + CR 730.3a: the submitted physical order remains the one order
+/// CR 401.4 + CR 731.3a: the submitted physical order remains the one order
 /// authority while the folded permanent and its component child are delivered.
 pub(crate) fn submitted_owner_arrangements(
     batches: Vec<MassLibraryOrderBatch>,
@@ -4075,7 +4075,7 @@ pub(crate) fn open_owner_library_arrangement(
     track_exiled_by_source: bool,
     duration: Option<Duration>,
 ) {
-    // CR 401.4 + CR 730.3a: owners arrange physical cards, not the
+    // CR 401.4 + CR 731.3a: owners arrange physical cards, not the
     // permanents that represented them on the battlefield.
     let owner_batches = if library_position.is_owner_arrangeable() {
         let physical: Vec<ObjectId> = owner_batches
@@ -4537,7 +4537,7 @@ fn reconcile_emptied_owner_batch(
     }
 }
 
-/// CR 608.2b-c + CR 730.3c: the objects the selected-object owner-library move
+/// CR 608.2b-c + CR 731.3c: the objects the selected-object owner-library move
 /// acts on (`effects::is_selected_owner_library_shuffle_operation`): its bound
 /// selection, with a merged permanent's recorded successors. `Ok(None)` when
 /// the node is not that operation, or its binding names the library's player
@@ -4602,7 +4602,7 @@ pub(crate) fn selected_owner_move_objects(
                     target_filter,
                 )
             };
-            // CR 730.3c: expand merged components only after binding the
+            // CR 731.3c: expand merged components only after binding the
             // actual referent; absent selections never fall back to source,
             // and a fresh selection (Riftsweeper) is not a departure.
             Ok(Some(crate::game::merge::expand_returned_merge_components(
@@ -4913,7 +4913,7 @@ pub(super) fn resolve_all_with_arrivals(
             .filter(|(&id, obj)| {
                 origin_zones.contains(&obj.zone)
                     // CR 108.2 + CR 109.1: a mass move out of exile moves
-                    // cards; the CR 722.3c retained prepare copy is not one.
+                    // cards; the CR 723.3c retained prepare copy is not one.
                     && obj.is_card_population_member()
                     && (if tracked_members_name_parent_object {
                         if delayed_exile_return {
@@ -4941,10 +4941,10 @@ pub(super) fn resolve_all_with_arrivals(
     if !selected_object_population {
         sort_mass_move_members(state, &mut matching);
     }
-    // CR 730.2: absorbed cards represent one permanent, not additional
+    // CR 731.2: absorbed cards represent one permanent, not additional
     // permanents that a battlefield-origin mass instruction can select.
     matching.retain(|id| !state.is_absorbed_merge_component(*id));
-    // CR 607.2a + CR 603.7c + CR 730.3c: a linked return, or a delayed return of
+    // CR 607.2a + CR 603.7c + CR 731.3c: a linked return, or a delayed return of
     // the set an earlier instruction moved ("exile ~ … return it"), finds every
     // object an exiled merged permanent became.
     let matching = match &target_filter {
@@ -5098,7 +5098,7 @@ pub(super) fn resolve_all_with_arrivals(
     let mut entrants =
         crate::game::zone_pipeline::SimultaneousEntrants::of(&logical_zone_change_group);
     let logical_group_event_start = events.len();
-    // CR 608.2c + CR 730.3a: multiple objects, or the physical components of
+    // CR 608.2c + CR 731.3a: multiple objects, or the physical components of
     // one merged permanent, need staged ownership through a component pause.
     if (matching.len() >= 2
         || matching.iter().any(|id| {
@@ -11725,7 +11725,7 @@ mod tests {
             "Hand B".to_string(),
             Zone::Hand,
         );
-        // CR 712.14a: only a double-faced card can be put onto the battlefield transformed.
+        // CR 712.11a: only a double-faced card can be put onto the battlefield transformed.
         for id in [a, b] {
             state.objects.get_mut(&id).unwrap().back_face =
                 Some(crate::game::game_object::BackFaceData::default());
@@ -19401,9 +19401,9 @@ mod tests {
     }
 }
 
-/// CR 108.2 + CR 109.1 + CR 722.3c: zone scans that choose or move CARDS out of
+/// CR 108.2 + CR 109.1 + CR 723.3c: zone scans that choose or move CARDS out of
 /// exile range over the card population. Each row puts one real Instant card
-/// and one non-card copy of a card (the CR 722.3c retained prepare copy's
+/// and one non-card copy of a card (the CR 723.3c retained prepare copy's
 /// shape: `is_copy`, not a token, an Instant owned by P0) in P0's exile.
 #[cfg(test)]
 mod exile_card_population_tests {
@@ -19581,7 +19581,7 @@ mod exile_card_population_tests {
         }
     }
 
-    /// CR 730.2: the origin scan selects the merged permanent once, not the
+    /// CR 731.2: the origin scan selects the merged permanent once, not the
     /// absorbed rider as another creature.
     #[test]
     fn resolve_all_scan_skips_absorbed_merge_components() {
@@ -19618,7 +19618,7 @@ mod exile_card_population_tests {
         );
     }
 
-    /// CR 730.3c + CR 111.8 + CR 704.5d (U3, the B3 routed-zone row): the zone
+    /// CR 731.3c + CR 111.8 + CR 704.5d (U3, the B3 routed-zone row): the zone
     /// projection scans the zones of what the reader's predicate accepts. The
     /// token-topped survivor was sacrificed and ceased (state-based action), so
     /// the one member of the set no longer exists; its component sits in the

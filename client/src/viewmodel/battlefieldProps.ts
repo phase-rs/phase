@@ -31,7 +31,7 @@ function groupKey(
 ): string {
   const kw = obj.keywords.map((k) => typeof k === "string" ? k : JSON.stringify(k)).sort().join(",");
   const colors = [...obj.color].sort().join("");
-  // CR 122.1 + CR 732.2a: the group identity for counters is the engine's RENDERED rows, not the
+  // CR 122.1 + CR 733.2a: the group identity for counters is the engine's RENDERED rows, not the
   // raw map — two permanents that render different pills must not collapse into one representative,
   // and an `∞`-marked member must never hide behind an unmarked one. The engine already orders the
   // rows deterministically (`∞` first, then CounterType order), so this is a straight join, never a
@@ -78,7 +78,7 @@ export interface GroupedPermanent {
   count: number;
   representative: CardViewProps;
   /**
-   * CR 732.2a: every member of this group is part of an accepted object-growth
+   * CR 733.2a: every member of this group is part of an accepted object-growth
    * loop's engine-authored "∞ pile", so the group renders `∞` instead of `×N`.
    */
   isUnboundedPile: boolean;

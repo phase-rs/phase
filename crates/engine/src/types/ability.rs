@@ -125,9 +125,10 @@ pub enum ChosenAttribute {
     Counter(CounterType),
     /// CR 607.2d: The chosen seat direction (left/right) for a directional
     /// "choose left or right" ability linked to a "the [last] chosen direction"
-    /// static (Pramikon, Sky Rampart; Mystic Barrier; Teyo, Geometric
-    /// Tactician). Stored on the source's `chosen_attributes` and read by
-    /// `GameObject::chosen_direction()` during the CR 508.1c attacker gate.
+    /// static (Pramikon, Sky Rampart; Mystic Barrier). Stored on the source's
+    /// `chosen_attributes` and read by `GameObject::chosen_direction()` during
+    /// the CR 508.1c attacker gate. A resolved grant (Teyo, Geometric
+    /// Tactician) reads `TransientContinuousEffect::chosen_direction` instead.
     /// Replace-on-rechoose: the {Left,Right} hijack in `choose.rs` removes any
     /// prior `Direction` before pushing, so only the "last chosen" survives.
     Direction(SeatDirection),
@@ -1008,6 +1009,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -2612,6 +2617,17 @@ pub struct SpellContext {
     /// the copy uses that same information").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_removed_counter_amount: Option<u32>,
+    /// CR 107.1c + CR 601.2b + CR 608.2h: the permanents chosen for this spell's
+    /// "tap any number of untapped creatures you control" cost, as they were when
+    /// chosen. "The number of creatures tapped this way" (Burn at the Stake) and
+    /// "costs {1} less to cast for each creature tapped this way" (Explosive
+    /// Singularity) count them, so the number stays the one paid even if a tapped
+    /// creature leaves the battlefield or another effect taps permanents before
+    /// the spell resolves. `None` = no such cost; `Some` of nothing = none tapped.
+    /// CR 707.10: a copy copies the choices made for the original's costs, so it
+    /// keeps the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_tapped_permanents: Option<Vec<CostPaidObjectSnapshot>>,
     /// CR 606.4 + CR 602.2b: loyalty counters actually removed for this
     /// activation's cost, separate from the all-counter result above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2639,6 +2655,9 @@ pub struct SpellContext {
     /// frame, so inline it widened every recursive frame by its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_discard_result: Option<Box<DiscardedCardResult>>,
+    /// CR 603.2g: Token named by the attachment instruction before replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructed_token_name: Option<Box<str>>,
     /// CR 608.2c + CR 614.9: The result of the immediately preceding damage
     /// instruction — what a slotless "if a [type] is dealt damage this way"
     /// rider reads. Stamped only by a damage instruction;
@@ -2757,7 +2776,7 @@ pub struct SpellContext {
     /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
     /// also clears the copies stamped on the chain's branches) to record
     /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
-    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 734.1: an
     /// announcement that is undone records and narrates nothing). A copy of a spell is created
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
@@ -2836,7 +2855,7 @@ pub struct SpellContext {
     /// into runtime resolution for keyword-specific events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_tag: Option<AbilityTag>,
-    /// CR 701.27f: The source permanent's transformation generation captured
+    /// CR 701.27g: The source permanent's transformation generation captured
     /// when an activated or triggered ability was put onto the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_transformation_count: Option<u32>,
@@ -4587,6 +4606,9 @@ pub struct ResolvedAbility {
     /// accidentally bind to an amass-specific referent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amassed_army_object: Option<CostPaidObjectSnapshot>,
+    /// CR 603.12 + CR 608.2i: The permanent sacrificed to create this reflexive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sacrificed_object: Option<CostPaidObjectSnapshot>,
     /// CR 608.2c: Index of the printed ability this resolution came from on the
     /// source object's ability list; an ability without one has no
     /// `AbilityCondition::AbilityUseCountThisTurn` count (CR 603.4 does not apply:
@@ -4878,6 +4900,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: a_cost_paid_objects,
             effect_context_object: a_effect_context_object,
             amassed_army_object: a_amassed_army_object,
+            sacrificed_object: a_sacrificed_object,
             ability_index: a_ability_index,
             may_trigger_origin: a_may_trigger_origin,
             target_selection_mode: a_target_selection_mode,
@@ -4967,6 +4990,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: b_cost_paid_objects,
             effect_context_object: b_effect_context_object,
             amassed_army_object: b_amassed_army_object,
+            sacrificed_object: b_sacrificed_object,
             ability_index: b_ability_index,
             may_trigger_origin: b_may_trigger_origin,
             target_selection_mode: b_target_selection_mode,
@@ -5066,6 +5090,7 @@ impl PartialEq for ResolvedAbility {
             }
             && a_effect_context_object == b_effect_context_object
             && a_amassed_army_object == b_amassed_army_object
+            && a_sacrificed_object == b_sacrificed_object
             && a_ability_index == b_ability_index
             && a_may_trigger_origin == b_may_trigger_origin
             && a_target_selection_mode == b_target_selection_mode
@@ -5649,6 +5674,7 @@ impl ResolvedAbility {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: TargetSelectionMode::Chosen,
@@ -6295,6 +6321,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -6332,6 +6359,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -6592,7 +6620,7 @@ impl ResolvedAbility {
         self.set_trigger_source_recursive(context);
     }
 
-    /// CR 701.27f: Propagate the source's captured transformation generation
+    /// CR 701.27g: Propagate the source's captured transformation generation
     /// through every branch of an activated or triggered ability.
     pub fn set_source_transformation_count_recursive(&mut self, count: Option<u32>) {
         self.context.source_transformation_count = count;
@@ -7468,6 +7496,30 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.clear_prior_effect_result_recursive();
         }
+    }
+
+    /// CR 603.12: Repeated creation markers belong to the same reflexive
+    /// body. A later sacrifice starts its own history.
+    pub(crate) fn set_sacrificed_object_recursive(
+        &mut self,
+        snapshot: Option<&CostPaidObjectSnapshot>,
+    ) {
+        self.sacrificed_object = snapshot.cloned();
+        let inherited = if matches!(self.effect, Effect::Sacrifice { .. }) {
+            None
+        } else {
+            snapshot
+        };
+        for (_, child) in self.child_links_mut() {
+            child.set_sacrificed_object_recursive(inherited);
+        }
+    }
+
+    /// CR 608.2i: A reflexive reads its own sacrifice before any inherited payment.
+    pub(crate) fn sacrificed_or_cost_paid_object(&self) -> Option<&CostPaidObjectSnapshot> {
+        self.sacrificed_object
+            .as_ref()
+            .or(self.cost_paid_object.as_ref())
     }
 
     /// CR 701.47c + CR 608.2c: Stamp the Army chosen by an amass instruction

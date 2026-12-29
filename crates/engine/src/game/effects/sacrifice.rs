@@ -259,7 +259,7 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
-    // CR 614.13a/b: restrict to objects present before the devourer co-entry
+    // CR 614.13a: restrict to objects present before the devourer co-entry
     // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
     // General replacement sacrifices such as Land Equilibrium ("puts that land
     // onto the battlefield then sacrifices a land", CR 701.21a) must still see
@@ -695,6 +695,15 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_occurrence(state, ability, events, &mut None)
+}
+
+pub(super) fn resolve_with_occurrence(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    occurrence: &mut Option<super::SacrificeOccurrence>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
     let completed_result = |count| {
         Some(EffectResolutionResult {
             cause: ThisWayCause::Sacrificed,
@@ -1067,6 +1076,18 @@ pub fn resolve(
         });
     }
 
+    let mut finish = |outcome| match outcome {
+        super::PlayerScopeSacrificePerformOutcome::Completed {
+            sacrificed_count,
+            occurrence: completed,
+            ..
+        } => {
+            *occurrence = completed;
+            completed_result(sacrificed_count)
+        }
+        super::PlayerScopeSacrificePerformOutcome::PausedForReplacement => None,
+    };
+
     if let Some((count, up_to)) = counted.filter(|_| targeted_objects.is_empty()) {
         // CR 701.21a: Derive the player(s) whose permanents are in scope from
         // the target filter's ControllerRef. Defaults to `[ability.controller]`
@@ -1129,21 +1150,14 @@ pub fn resolve(
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
-            let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+            let outcome = super::perform_player_scope_sacrifices(
                 state,
-                ability.source_id,
-                ability.controller,
+                ability,
                 vec![(chooser, eligible)],
-                completion,
+                Some(completion),
                 events,
             )?;
-            return Ok(match outcome {
-                super::PendingPlayerScopeSacrificeOutcome::Completed {
-                    sacrificed_count, ..
-                } => completed_result(sacrificed_count),
-                super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-                | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-            });
+            return Ok(finish(outcome));
         }
 
         // CR 701.21a: "Sacrifice N permanents" — the affected player picks
@@ -1287,22 +1301,15 @@ pub fn resolve(
         effect_kind: Some(EffectKind::from(&ability.effect)),
         ..Default::default()
     };
-    let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+    let outcome = super::perform_player_scope_sacrifices(
         state,
-        ability.source_id,
-        ability.controller,
+        ability,
         selections,
-        completion,
+        Some(completion),
         events,
     )?;
 
-    Ok(match outcome {
-        super::PendingPlayerScopeSacrificeOutcome::Completed {
-            sacrificed_count, ..
-        } => completed_result(sacrificed_count),
-        super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-        | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-    })
+    Ok(finish(outcome))
 }
 
 #[cfg(test)]

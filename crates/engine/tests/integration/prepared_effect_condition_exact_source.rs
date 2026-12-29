@@ -1,4 +1,4 @@
-//! CR 608.2h + CR 113.7a + CR 603.4 + CR 722.3a: effect-level "if this creature
+//! CR 608.2h + CR 113.7a + CR 603.4 + CR 723.3a: effect-level "if this creature
 //! is[n't] prepared" conditions must read the source subject through the same
 //! exact-source authority as the trigger intervening-if recheck — the captured
 //! incarnation's live-or-exit state — never a raw live lookup of
@@ -146,7 +146,7 @@ fn setup(oracle: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     }
     let mut runner = scenario.build();
 
-    // The Biblioplex gate (`has_prepare_face`, CR 722.3a reminder) no-ops
+    // The Biblioplex gate (`has_prepare_face`, CR 723.3a reminder) no-ops
     // `prepare_object` on creatures without a Prepare back face, so stage one
     // exactly like the Woodwork Prodigy suite.
     runner
@@ -250,7 +250,7 @@ fn setup_activation(oracle: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) 
     }
     let mut runner = scenario.build();
 
-    // The Biblioplex gate (`has_prepare_face`, CR 722.3a reminder) no-ops
+    // The Biblioplex gate (`has_prepare_face`, CR 723.3a reminder) no-ops
     // `prepare_object` on creatures without a Prepare back face, so stage one
     // exactly like the trigger cohort.
     runner
@@ -462,7 +462,7 @@ fn negated_prepared_source_condition_suppresses_for_live_prepared_source() {
     assert_eq!(cards_drawn_for(&events, P0), 0);
 }
 
-/// CR 608.2h + CR 722.3a: a designation gained before departure survives the
+/// CR 608.2h + CR 723.3a: a designation gained before departure survives the
 /// source's death through the exit last-known information. The live graveyard
 /// card is unprepared, so a raw live read would suppress — the draw proves the
 /// exit read.
@@ -810,7 +810,7 @@ fn negated_prepared_activation_suppresses_for_live_prepared_source() {
     assert_eq!(cards_drawn_for(&events, P0), 0);
 }
 
-/// CR 608.2h + CR 113.7a + CR 722.3a: the activation captured the source
+/// CR 608.2h + CR 113.7a + CR 723.3a: the activation captured the source
 /// incarnation when it reached the stack; destroying the source in response
 /// must still read that incarnation's exit last-known information. The live
 /// graveyard card is unprepared, so a raw live read of `ability.source_id`

@@ -2319,7 +2319,7 @@ mod tests {
             );
             assert_eq!(
                 PersistedSession::decode_row(&payload, &detached).unwrap_err(),
-                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
             );
             assert_eq!(column::<String>(&db, "session_state_json", &code), payload);
             assert_eq!(column::<String>(&db, "deck_pools_json", &code), detached);
@@ -2431,7 +2431,7 @@ mod tests {
         code
     }
 
-    /// CR 732.2c: a row whose save still owes an accepted shortcut's
+    /// CR 733.2c: a row whose save still owes an accepted shortcut's
     /// repetitions is refused at boot; the same game saved after they were
     /// performed restores.
     #[test]

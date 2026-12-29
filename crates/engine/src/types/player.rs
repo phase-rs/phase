@@ -105,7 +105,7 @@ pub struct Player {
     pub library: im::Vector<ObjectId>,
     pub hand: im::Vector<ObjectId>,
     pub graveyard: im::Vector<ObjectId>,
-    /// CR 717.2: Supplementary Attraction deck (command zone), top at front.
+    /// CR 718.2: Supplementary Attraction deck (command zone), top at front.
     #[serde(default)]
     pub attraction_deck: im::Vector<ObjectId>,
     /// Unstable Contraptions: supplementary Contraption deck (command zone),

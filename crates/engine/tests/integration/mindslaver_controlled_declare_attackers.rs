@@ -1,4 +1,4 @@
-//! CR 723.5 + CR 805.10b: on a controlled turn the controller declares
+//! CR 724.5 + CR 805.10b: on a controlled turn the controller declares
 //! attackers through the normal boundaries, and the share is staged under
 //! the controlled seat — in a two-player game and in Two-Headed Giant.
 //!
@@ -137,9 +137,9 @@ fn mindslaver_controller_declares_through_both_boundaries() {
         .expect("bear exists")
         .summoning_sick = false;
     advance_to_main(&mut runner, 3, P1);
-    // CR 723: P0 controls P1's turn, installed once the controlled turn has
+    // CR 724: P0 controls P1's turn, installed once the controlled turn has
     // begun — a turn boundary retires the latch.
-    // CR 723.3: the controlled player (P1) is still the active player.
+    // CR 724.3: the controlled player (P1) is still the active player.
     runner.state_mut().turn_decision_controller = Some(P0);
     drive_controlled_to_declare_attackers(&mut runner, P1);
     assert!(
@@ -363,7 +363,7 @@ fn submit_attack_as(
     .map_err(|error| format!("{error:?}"))
 }
 
-/// CR 723 + CR 805.8 + CR 805.10b: the printed Mindslaver ("You control
+/// CR 724 + CR 805.8 + CR 805.10b: the printed Mindslaver ("You control
 /// target player during that player's next turn") is activated, the game
 /// advances to the controlled team's combat through public actions, and the
 /// controller submits each head's share through the controller's own issued

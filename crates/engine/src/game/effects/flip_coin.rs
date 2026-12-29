@@ -1560,7 +1560,7 @@ mod tests {
     use crate::types::zones::Zone;
 
     /// Build Ral, Monsoon Mage as a battlefield permanent with a back face so
-    /// `enter_transformed` has a face to flip to (CR 712.8e).
+    /// `enter_transformed` has a face to flip to (CR 712.6d).
     fn setup_ral(state: &mut GameState) -> ObjectId {
         let id = create_object(
             state,
@@ -1728,7 +1728,7 @@ mod tests {
         .expect("DecideOptionalEffect should succeed");
 
         // Ral was exiled, then the `IfYouDo` sub-ability returned him to the
-        // battlefield transformed (CR 712.8e — back face up).
+        // battlefield transformed (CR 712.6d — back face up).
         let obj = state
             .objects
             .get(&ral)
