@@ -1135,11 +1135,13 @@ export type TapCreaturesAggregate = {
 // externally-tagged representation: unit variants are bare strings, the
 // newtype variant is `{ "Aggregate": <payload> }`). `Fixed`/`VariableX` are
 // the count-bounded forms (existing `confirmedCountSelection` mapping
-// applies); `Aggregate` is the Crew/Saddle/Teamwork "total power N or
+// applies), as is `AnyNumber` (Burn at the Stake: any subset, including none);
+// `Aggregate` is the Crew/Saddle/Teamwork "total power N or
 // greater" shape and must gate confirmation on summed power, not count.
 export type TapCreaturesSelectionMode =
   | "Fixed"
   | "VariableX"
+  | "AnyNumber"
   | { Aggregate: TapCreaturesAggregate };
 
 // CR 701.26a + CR 701.26b: mirrors `crate::types::ability::TapStateChange`
@@ -1162,6 +1164,9 @@ export type PayCostKind =
   // the top or bottom of their library. The `SelectCards` order is the owner's
   // arrangement: the first card ends up nearest the top.
   | { type: "PutIntoLibrary"; zone: ExileCostSourceZone; position: LibraryPosition }
+  // CR 118.3 + CR 122.1: `count` counters go on the one chosen permanent (Lethal
+  // Sting). `PayCost.count` is the number of permanents, always 1.
+  | { type: "PutCounters"; counter_type: CounterType; count: number }
   // CR 702.167a/b: Craft materials exile across the battlefield/graveyard union.
   // `materials` is the engine-side `TargetFilter` the choices were drawn from;
   // the modal only renders `choices`, so it is opaque pass-through here.
@@ -1175,7 +1180,7 @@ export type PayCostKind =
   | { type: "ExileFromManaZone"; zone: Zone }
   | { type: "RemoveCounter"; counter_type: CounterMatch; count: number; selection: CounterCostSelection }
   // CR 601.2b + CR 107.3a + CR 208.1: `mode` is the single authority for
-  // which of the three `TapCreaturesRequirement` selection semantics this
+  // which of the `TapCreaturesRequirement` selection semantics this
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
   | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }
@@ -2937,12 +2942,12 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
-  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
-  // after the mana-ability window. Absent when none.
+  // CR 601.2b + CR 601.2h: pitch cards defining X or held exiles from older saves.
   deferred_exiled_objects?: {
     object_ids: ObjectId[];
     source_zone: string;
     filter?: TargetFilter;
+    // Saved forage payments from v0.151.0. New casts leave this unset.
     completed_action?: PlayerActionKind;
     origin?: AdditionalCostOrigin;
   }[];
@@ -4480,6 +4485,7 @@ export type GameEvent =
   // trigger data.
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number; stack_entry?: ObjectId } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
+  | { type: "ControllerChanged"; data: { object_id: ObjectId; old_controller: PlayerId; new_controller: PlayerId } }
   // `from` is null for an object that enters from no zone (a created token).
   | {
       type: "ZoneChanged";
@@ -4798,7 +4804,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
@@ -6721,6 +6728,12 @@ export const AdapterErrorCode = {
    * finish or leave the other game first.
    */
   ENGINE_OCCUPIED: "ENGINE_OCCUPIED",
+  /**
+   * The engine refused to restore a save because an earlier version of the game
+   * wrote it and this one cannot continue it. The save itself is intact: keep
+   * it and its checkpoints, and show the player the engine's message.
+   */
+  RESTORE_INCOMPATIBLE: "RESTORE_INCOMPATIBLE",
   /**
    * The engine's actor-authorization guards (`check_actor_authorization` /
    * priority checks, CR 117 priority / CR 500 turn structure) rejected the

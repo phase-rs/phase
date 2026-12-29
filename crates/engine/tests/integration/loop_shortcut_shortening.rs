@@ -1574,7 +1574,7 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
             .get(&P0)
             .is_some_and(|axes| axes
                 .iter()
-                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(_)))),
+                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(..)))),
         "control: an accepted mana engine marks an unbounded Mana axis"
     );
 
@@ -1587,7 +1587,7 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
         assert!(
             state.unbounded_resources.get(&P0).is_none_or(|axes| !axes
                 .iter()
-                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(_)))),
+                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(..)))),
             "a shortened advance is finite, so NO unbounded Mana axis may be marked at {periods} \
              periods"
         );

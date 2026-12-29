@@ -13,9 +13,9 @@ use engine::types::ability::TapCreaturesSelectionMode::{Fixed, VariableX};
 use engine::types::actions::GameAction;
 use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::game_state::{
-    ActivationResidual, CastPaymentMode, CostResume, ManaChoice, PayCostKind, PayableResource,
-    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind,
-    WaitingFor,
+    is_incompatible_save_refusal, ActivationResidual, CastPaymentMode, CostResume, ManaChoice,
+    PayCostKind, PayableResource, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -725,4 +725,64 @@ fn minsc_zero_x_target_settlement_restores_uncommitted_and_cancellable() {
     assert_eq!(restored.state().stack, uninterrupted.state().stack);
     assert!(restored.state().stack.is_empty());
     assert_eq!(restored.state().objects[&minsc].zone, Zone::Battlefield);
+}
+
+/// Rewrites every current tap-X requirement as v0.136.0 and earlier wrote it: a fixed count
+/// of `u32::MAX`. Returns whether any was rewritten.
+fn downgrade_tap_x_to_legacy_writer(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            if let Some(requirement) = map.get_mut("requirement") {
+                if *requirement == json!({"requirement": "announced_x"})
+                    || *requirement == json!({"requirement": "resolution_x"})
+                {
+                    *requirement = json!({"requirement": "count", "count": u32::MAX});
+                    changed = true;
+                }
+            }
+            for child in map.values_mut() {
+                changed |= downgrade_tap_x_to_legacy_writer(child);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= downgrade_tap_x_to_legacy_writer(item);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Aryel's X is in an activation cost, Myr Battlesphere's in a cost paid on resolution. A save
+/// with either from before the two were told apart is refused as an older version's save, so
+/// the client keeps it.
+#[test]
+fn a_legacy_tap_x_count_is_refused_as_an_incompatible_save() {
+    for card in ["Aryel, Knight of Windgrace", "Myr Battlesphere"] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, card, Zone::Battlefield, fixtures());
+        let runner = scenario.build();
+        let current =
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+        assert!(
+            serde_json::from_value::<PersistedGameState>(current.clone()).is_ok(),
+            "{card}: the current form must decode"
+        );
+
+        let mut legacy = current;
+        assert!(downgrade_tap_x_to_legacy_writer(&mut legacy), "{card}");
+        let error = serde_json::from_value::<PersistedGameState>(legacy)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            is_incompatible_save_refusal(&error) && error.contains("TAP_X_COUNT"),
+            "{card}: {error}"
+        );
+    }
 }

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameEvent::BecomesTarget's ability targeter is {kind, stack_entry}, naming the stack entry that targeted, instead of a bare ability kind; an older reader cannot decode it"
+}

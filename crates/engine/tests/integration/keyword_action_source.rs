@@ -943,7 +943,7 @@ fn check_payer_restore(activation: Activation) {
             assert_eq!(
                 restore(wire).err(),
                 Some(PersistedRestoreError::UnsupportedStackObject(
-                    "active Crew or Saddle event is missing its recipient evidence",
+                    "RESTORE_INCOMPATIBLE_PAYER_EVENT: active Crew or Saddle event is missing its recipient evidence",
                 ))
             );
         }
@@ -1397,10 +1397,10 @@ fn saddle_saved_after_its_payer_blinked_restores_with_the_payer_recorded() {
 }
 
 const MISSING_SOURCE: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
-    "pending Crew, Saddle or Station is missing its source incarnation",
+    "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Crew, Saddle or Station is missing its source incarnation",
 );
 const UNRECORDED_SADDLERS: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
-    "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it",
+    "RESTORE_INCOMPATIBLE_SADDLE_PAYERS: a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it",
 );
 
 fn restore(wire: Value) -> Result<engine::types::game_state::GameState, PersistedRestoreError> {

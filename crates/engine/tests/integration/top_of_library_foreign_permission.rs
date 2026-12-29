@@ -2,7 +2,6 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::casting::spell_objects_available_to_cast;
-use engine::game::printed_cards::snapshot_object_base_face;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
@@ -11,11 +10,10 @@ use engine::types::ability::{
     TargetFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::card::LayoutKind;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{CastFrequency, StaticMode};
@@ -330,35 +328,21 @@ fn library_cast_prohibition_rejects_announcement_before_face_choice() {
     assert!(runner.state().stack.is_empty());
 }
 
+/// CR 702.127a: the aftermath half can't be cast from a library, so casting Dusk from there
+/// asks for no half.
 #[test]
 fn library_cast_excludes_aftermath_half() {
     let db = crate::support::shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Future Sight", Zone::Battlefield, db);
-    let dusk = scenario
-        .add_spell_to_library_top(P0, "Dusk", false)
-        .with_mana_cost(parse_mtgjson_mana_cost("{2}{W}{W}"))
-        .from_oracle_text("Destroy all creatures with power 3 or greater.")
-        .id();
-    // The parsed card export does not contain the Dawn face. Stage both printed
-    // Oracle faces and attach Dawn as the unchosen split face.
-    let mut face_fixture = GameScenario::new();
-    let dawn = face_fixture
-        .add_spell_to_hand(P0, "Dawn", false)
-        .with_mana_cost(parse_mtgjson_mana_cost("{3}{W}{W}"))
-        .from_oracle_text_with_keywords(
-            &["Aftermath"],
-            "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nReturn all creature cards with power 2 or less from your graveyard to your hand.",
-        )
-        .id();
-    let mut back_face = snapshot_object_base_face(&face_fixture.build().state().objects[&dawn]);
-    back_face.layout_kind = Some(LayoutKind::Split);
-    back_face.is_swap_snapshot = false;
+    let dusk = scenario.add_real_card(P0, "Dusk", Zone::Library, db);
     let mut runner = scenario.build();
-    runner.state_mut().objects.get_mut(&dusk).unwrap().back_face = Some(back_face);
     add_mana(runner.state_mut(), P0, ManaType::White, 2);
     add_mana(runner.state_mut(), P0, ManaType::Red, 3);
+    let back = runner.state().objects[&dusk].back_face.as_ref();
+    assert_eq!(back.expect("the Dawn half is loaded").name, "Dawn");
+
     let announce = GameAction::CastSpell {
         object_id: dusk,
         card_id: runner.state().objects[&dusk].card_id,
@@ -366,24 +350,12 @@ fn library_cast_excludes_aftermath_half() {
         payment_mode: CastPaymentMode::Auto,
     };
     assert!(legal_actions(runner.state()).contains(&announce));
+    let announced = runner.act(announce).expect("cast Dusk from the library");
     assert!(matches!(
-        runner.act(announce).expect("announce Dusk from the library").waiting_for,
-        WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == dusk
+        announced.waiting_for,
+        WaitingFor::Priority { player: P0 }
     ));
-    let choose_dusk = GameAction::ChooseModalFace { back_face: false };
-    let choose_dawn = GameAction::ChooseModalFace { back_face: true };
-    let actions = legal_actions(runner.state());
-    assert!(actions.contains(&choose_dusk));
-    assert!(
-        !actions.contains(&choose_dawn),
-        "Aftermath is graveyard-only"
-    );
-    assert!(runner.act(choose_dawn).is_err());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == dusk
-    ));
-    runner.act(choose_dusk).expect("cast Dusk");
     let spell = runner.state().stack.back().expect("Dusk on the stack");
-    assert_eq!(runner.state().objects[&spell.id].name, "Dusk");
+    assert_eq!(spell.id, dusk);
+    assert_eq!(runner.state().objects[&dusk].name, "Dusk");
 }

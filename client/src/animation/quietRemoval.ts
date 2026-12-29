@@ -51,6 +51,27 @@ export function pairBattlefieldDepartures(events: readonly AnimationEvent[]): Re
   return pairs;
 }
 
+/** Departures of a card that had left and come back earlier in the same batch.
+ * The board still draws only the card that left first. */
+export function repeatDepartures(events: readonly AnimationEvent[]): ReadonlySet<AnimationEvent> {
+  const left = new Set<number>();
+  const returned = new Set<number>();
+  const repeats = new Set<AnimationEvent>();
+  for (const event of events) {
+    const move = event.type === "ZoneChanged" ? event.data : undefined;
+    if (move?.to === "Battlefield") {
+      if (left.has(move.object_id)) returned.add(move.object_id);
+    } else if (move?.from === "Battlefield") {
+      if (returned.has(move.object_id)) repeats.add(event);
+      left.add(move.object_id);
+    } else if ((event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed")
+      && returned.has(event.data.object_id)) {
+      repeats.add(event);
+    }
+  }
+  return repeats;
+}
+
 export function classifyQuietRemovals(
   events: readonly AnimationEvent[],
   batchPairs?: ReadonlyMap<AnimationEvent, DeparturePair>,

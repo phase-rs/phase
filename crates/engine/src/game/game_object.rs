@@ -5895,7 +5895,7 @@ impl GameObject {
 
     /// CR 607.2d + CR 508.1c: Look up the persisted chosen seat direction
     /// (left/right) for a directional attack-restriction source (Pramikon,
-    /// Sky Rampart; Mystic Barrier; Teyo, Geometric Tactician). Returns `None`
+    /// Sky Rampart; Mystic Barrier; a Teyo grant from an old save). Returns `None`
     /// until a direction has been chosen, in which case the restriction is
     /// inert. Read by the CR 508.1c attacker-declaration gate in `combat.rs`.
     pub fn chosen_direction(&self) -> Option<SeatDirection> {
@@ -6129,7 +6129,7 @@ fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
 }
 
-pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "RESTORE_INCOMPATIBLE_SADDLED_BY: this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
 
 /// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
 /// is refused.
