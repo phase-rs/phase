@@ -12069,7 +12069,8 @@ pub(crate) fn player_count_matching_ids(
                 defenders
                     .iter()
                     .copied()
-                    .filter(|pid| *pid != controller)
+                    // CR 102.3: exclude teammates even when reading combat history.
+                    .filter(|&pid| crate::game::players::is_opponent(state, controller, pid))
                     .collect()
             })
             .unwrap_or_default();
@@ -12085,7 +12086,10 @@ pub(crate) fn player_count_matching_ids(
             (!p.is_eliminated || player_filter_reads_life_history(filter))
                 && match filter {
                     PlayerFilter::Controller => p.id == controller,
-                    PlayerFilter::Opponent => p.id != controller,
+                    // CR 102.3: only players on other teams are opponents.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -12118,9 +12122,9 @@ pub(crate) fn player_count_matching_ids(
                     PlayerFilter::OpponentDealtDamage { .. } => {
                         opponent_dealt_damage_matches(state, p.id, controller, filter, source_id)
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 102.3 + CR 508.6: opponent the subject attacked within scope.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != controller
+                        crate::game::players::is_opponent(state, controller, p.id)
                             && state
                                 .opponent_attacked(*subject, *scope, controller, source_id, p.id)
                     }
@@ -33111,6 +33115,32 @@ mod player_count_list_tests {
             2,
             "the count is the list's length"
         );
+    }
+
+    /// CR 102.3: a teammate is not an opponent, so "each opponent you attacked"
+    /// skips one that an attack was declared against, in either window.
+    /// Revert-probe: compare with `!= controller` in either path ⇒ P1 is listed.
+    #[test]
+    fn an_attacked_teammate_is_not_an_attacked_opponent() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 1);
+        let attacked: HashSet<PlayerId> = [P1, P2].into_iter().collect();
+        let mut combat = CombatState::default();
+        combat
+            .attacked_defenders_this_combat
+            .insert(P0, attacked.clone());
+        state.combat = Some(combat);
+        state.attacked_defenders_this_turn.insert(P0, attacked);
+        for scope in [CombatHistoryScope::ThisCombat, CombatHistoryScope::ThisTurn] {
+            let filter = PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope,
+            };
+            assert_eq!(
+                player_count_matching_ids(&state, &filter, P0, ctx()),
+                vec![P2],
+                "{scope:?}"
+            );
+        }
     }
 
     fn draw_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility {

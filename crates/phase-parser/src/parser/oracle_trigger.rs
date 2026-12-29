@@ -8875,6 +8875,9 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         // trigger's `condition`.
         StaticCondition::SourceIsHarnessed => Some(TriggerCondition::SourceIsHarnessed),
 
+        // CR 702.169c + CR 720.3b: the solved designation, 1:1 bridge.
+        StaticCondition::SourceIsSolved => Some(TriggerCondition::SourceIsSolved),
+
         // CR 103.1: Starting-player status — 1:1 bridge. Radiant Smite's
         // Cycling trigger reads "if you weren't the starting player".
         StaticCondition::WasStartingPlayer { controller } => {
@@ -9131,9 +9134,6 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         | StaticCondition::SourceIsBlocked
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceIsMonstrous
-        // CR 702.169b: the solved gate of a static ability. The triggered form
-        // (CR 702.169c) has its own rule and is not bridged from here.
-        | StaticCondition::SourceIsSolved
         // CR 110.5b + CR 611.2b: `IsTapped { scope }` is a duration-only
         // target-relative tap condition (Zygon Infiltrator's copy duration). It
         // is never produced as an intervening-if, so there is no
@@ -17252,6 +17252,8 @@ fn condition_names_source(condition: &TriggerCondition) -> bool {
         | TriggerCondition::EchoDue
         | TriggerCondition::MinCoAttackers { .. }
         | TriggerCondition::SolveConditionMet
+        // CR 702.169c: the gate the "Solved" keyword adds; the printed trigger condition names no source.
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }

@@ -12791,12 +12791,18 @@ fn combat_relation_source_ref(
 /// triggered source is named by the identity its trigger captured — for a
 /// leaves-the-battlefield trigger, the incarnation that left (CR 603.10a). An
 /// activated ability carries no trigger identity, so it falls to the
-/// incarnation stamped onto it when it reached the stack
-/// (CR 113.7a's "last known information" for a source that has since left the
-/// zone it was expected to be in). Only when neither is available does this
-/// fall to the live object at the referenced id; an object that left and
-/// returned is a new object (CR 400.7) and finds nothing its predecessor
-/// recorded.
+/// incarnation captured at its announcement (CR 602.2a), before any cost that
+/// moves the source was paid (CR 601.2h): a source sacrificed to pay is still
+/// the object the ability names, read through its last known information
+/// (CR 608.2h + CR 113.7a). An ability with no announcement capture falls to
+/// the incarnation stamped onto it when it reached the stack. Only when none of
+/// these is available does this fall to the live object at the referenced id;
+/// an object that left and returned is a new object (CR 400.7) and finds
+/// nothing its predecessor recorded.
+///
+/// The announced-before-stamped precedence is the one
+/// `GameState::transient_effect_begins`, `GameState::transient_display_source`
+/// and `quantity::ability_source_incarnation_counters` use.
 pub(crate) fn ability_source_incarnation(
     state: &GameState,
     trigger_source: Option<&TriggerSourceContext>,
@@ -12810,7 +12816,10 @@ pub(crate) fn ability_source_incarnation(
         .or_else(|| {
             ability
                 .filter(|ability| ability.source_id == id)
-                .and_then(|ability| ability.source_ref(state))
+                .and_then(|ability| match ability.announced_source_incarnation {
+                    Some(incarnation) => Some(ObjectIncarnationRef::of(id, incarnation)),
+                    None => ability.source_ref(state),
+                })
         })
         .or_else(|| live_incarnation(state, id))
 }
@@ -13069,8 +13078,9 @@ fn current_block_pair_holds(
 /// `candidate` incarnation with the filter source's incarnation in the
 /// direction `relation` names? The source resolves through the same authority
 /// as a combat-relation `Source` subject (trigger capture, then the ability's
-/// stamped source incarnation, then the live object), so a source that left and
-/// returned is a new object and finds nothing its predecessor crewed.
+/// announced source incarnation, then its stack-stamped one, then the live
+/// object), so a source that left and returned is a new object and finds
+/// nothing its predecessor crewed.
 fn matches_crew_relation(
     state: &GameState,
     candidate: ObjectIncarnationRef,
@@ -18482,6 +18492,7 @@ mod tests {
         );
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -32729,6 +32740,7 @@ mod tests {
         } = &mut event
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -35044,6 +35056,7 @@ mod entry_projection_tests {
                     Entrant::Printed => humans,
                     Entrant::Copy => {
                         *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                            required_attack: None,
                             blocking_attacker: None,
                             blocking_choice: Default::default(),
                             values: Box::new(intrinsic_copiable_values(&state.objects[&copied])),
