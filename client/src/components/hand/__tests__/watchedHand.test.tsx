@@ -177,7 +177,6 @@ function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate"
       return {
         waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
           min: 0, max: viewer === 1 ? 5 : 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
-          has_pending_cast: true,
         }).build(),
         permanents: [candelabra, ...lands],
       };
@@ -212,6 +211,7 @@ function deliverPrompt(
       ...s.gameState,
       ...extras,
       waiting_for: waitingFor,
+      has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
       active_player: 1,
       priority_player: 1,
       turn_number: 10,
