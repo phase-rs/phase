@@ -444,10 +444,9 @@ fn kaerveks_spite_with_an_empty_hand_still_resolves() {
     assert_eq!(outcome.life_delta(P1), -5);
 }
 
-/// A chosen-count discard ("discard a card") is still selected before the mana
-/// window; a different card can then be discarded to Skirge Familiar in it.
+/// CR 601.2g–h: the Familiar discards first. The spell then chooses among the remaining cards.
 #[test]
-fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
+fn ruthless_disposal_discard_is_chosen_after_the_mana_window() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
@@ -463,6 +462,7 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
         .collect();
     let a = scenario.add_card_to_hand(P0, "A");
     let b = scenario.add_card_to_hand(P0, "B");
+    let spare = scenario.add_card_to_hand(P0, "Spare");
     let bear = scenario.add_vanilla(P0, 2, 2);
     let targets = [
         scenario.add_vanilla(P1, 2, 2),
@@ -484,6 +484,23 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
             targets: targets.iter().map(|&t| TargetRef::Object(t)).collect(),
         })
         .expect("two P1 creatures are legal targets");
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .expect("the bear is sacrificed for the cost");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    discard_to_familiar(&mut runner, familiar, a);
+    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
+    for &swamp in &swamps {
+        activate(&mut runner, swamp);
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing finishes the payment");
+
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -498,25 +515,7 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
     runner
         .act(GameAction::SelectCards { cards: vec![b] })
         .expect("B is discarded for the cost");
-    runner
-        .act(GameAction::SelectCards { cards: vec![bear] })
-        .expect("the bear is sacrificed for the cost");
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "{:?}",
-        runner.state().waiting_for
-    );
-    // CR 701.9b + CR 400.2: A is now the whole hand, so Skirge Familiar's
-    // discard is paid without a prompt.
-    activate(&mut runner, familiar);
-    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
-    for &swamp in &swamps {
-        activate(&mut runner, swamp);
-    }
-    runner
-        .act(GameAction::PassPriority)
-        .expect("passing finishes the payment");
-
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Hand);
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.stack.back().map(|e| e.id), Some(spell));

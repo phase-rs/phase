@@ -70,7 +70,10 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming};
+    use crate::types::ability::{CopyTargetReferent, Effect, TargetChoiceTiming};
+    if chain.effect.specified_copy_target() == Some(CopyTargetReferent::LastCreated) {
+        return false;
+    }
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -491,6 +494,13 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
 pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
+    has_direct_execution_with_trigger(node, node.triggered_definition())
+}
+
+pub(super) fn has_direct_execution_with_trigger(
+    node: &ResolvedAbility,
+    trigger: Option<&crate::types::ability::TriggerDefinition>,
+) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -509,7 +519,7 @@ pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
         && node.reads_chosen_group.is_none()
         && node.declares_return_result.is_none()
         && node.reads_return_result.is_none()
-        && super::triggers::indicated_action_limit(node).is_none()
+        && !trigger.is_some_and(super::triggers::has_indicated_action_limit)
 }
 
 /// CR 608.2h: the saved stack root predates resolution-time referent binding.
@@ -1181,7 +1191,9 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     // nothing. CR 800.4g does not apply: the instruction asks its controller,
     // who is still in the game.
     let reverted_to = effects::rebind_open_resolution_object_choice_to_live_controller(state);
-    let Some(current) = effects::open_resolution_object_choice_candidates(state) else {
+    let Some(current) = effects::open_resolution_object_choice_candidates(state)
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
         return settle_copy_chosen_selection_after_departure(state, events);
     };
     let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
@@ -1248,16 +1260,36 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     let WaitingFor::EntryAttackTargetChoice {
         player,
         object_id,
-        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        purpose,
         ..
     } = state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    match purpose {
+        crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
+            return Ok(DepartureSettlement::NotSettled)
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+            // CR 800.4a + CR 608.2d + CR 608.2m: the spell still finishes, even if
+            // it left with its owner. The cursor skips vanished tokens and rechecks
+            // each remaining token's controller and defenders.
+            set_priority(state, super::engine::living_priority_seat(state));
+            resume_instructions_after_departure(state, events)?;
+            return Ok(match state.waiting_for {
+                WaitingFor::EntryAttackTargetChoice {
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
+                    ..
+                } => DepartureSettlement::NotSettled,
+                _ => DepartureSettlement::Settled,
+            });
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
+    }
+
     if !super::players::is_alive(state, player) {
         return Ok(DepartureSettlement::NotSettled);
     }
-
     let controller = state
         .objects
         .get(&object_id)
@@ -4559,6 +4591,15 @@ pub(super) fn handle_resolution_choice(
             }
             state.set_waiting_for(WaitingFor::Priority { player });
             let reprompted = match purpose {
+                crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+                    let crate::game::combat::AttackTarget::Player(defender) = target else {
+                        return Err(EngineError::InvalidAction(
+                            "expected a named player".to_string(),
+                        ));
+                    };
+                    effects::token::answer_required_attack(state, object_id, defender);
+                    false
+                }
                 crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {
                     if let Some(defending_player) =
                         crate::game::combat::entry_attack_target_defender(state, player, target)
@@ -5989,14 +6030,23 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
+            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
+            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
+            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
+            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
+            let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+                object_id,
+                destination,
+                object_id,
+            );
+            let request = if destination == Zone::Library {
+                request.at_library_position(position)
+            } else {
+                request
+            };
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
-                vec![crate::game::zone_pipeline::ZoneMoveRequest::effect(
-                    object_id,
-                    Zone::Library,
-                    object_id,
-                )
-                .at_library_position(position)],
+                vec![request],
                 Some(crate::types::game_state::BatchCompletion::TopOrBottomComplete { player }),
                 events,
             );
@@ -8474,7 +8524,9 @@ pub(super) fn handle_resolution_choice(
             // CR 608.2d: a resolution-time object choice is validated against the
             // objects eligible now, not only the candidates stored when the
             // prompt was raised (a player can't choose an illegal option).
-            if let Some(current) = effects::open_resolution_object_choice_candidates(state) {
+            if let Some(current) = effects::open_resolution_object_choice_candidates(state)
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+            {
                 if chosen.iter().any(|id| !current.contains(id)) {
                     return Err(EngineError::InvalidAction(
                         "Selected object is no longer eligible for this choice".to_string(),
@@ -8708,7 +8760,16 @@ pub(super) fn handle_resolution_choice(
                 .then(|| Box::new(ForwardedResultContext::from_object_ids(state, &cards)));
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
                 let cont = &mut frame.pending;
-                if let Some((id, pin)) = sticker_recipient {
+                if cont.chain.effect.specified_copy_target()
+                    == Some(crate::types::ability::CopyTargetReferent::LastCreated)
+                {
+                    let [id] = chosen.as_slice() else {
+                        return Err(EngineError::InvalidAction(
+                            "Expected one copy destination".into(),
+                        ));
+                    };
+                    effects::bind_copy_destination(&mut cont.chain, *id);
+                } else if let Some((id, pin)) = sticker_recipient {
                     effects::stickers::bind_recipient(&mut cont.chain, id, pin);
                 } else if let Some(snapshot) = counter_kind_choice {
                     if let crate::types::ability::Effect::ChooseCounterKind { target, .. } =
@@ -10410,7 +10471,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                                    triggers::DelayedDepartureHandoff::PinnedOnly,
+                                    triggers::DelayedDepartureHandoff::AllButEntries,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -10709,7 +10770,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                            triggers::DelayedDepartureHandoff::PinnedOnly,
+                            triggers::DelayedDepartureHandoff::AllButEntries,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -11236,7 +11297,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                        triggers::DelayedDepartureHandoff::PinnedOnly,
+                        triggers::DelayedDepartureHandoff::AllButEntries,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
@@ -13760,7 +13821,9 @@ pub(crate) fn paused_payment_x_announcement(
             ..
         } => match mode {
             TapCreaturesSelectionMode::VariableX => Some(ContinuationXAnnouncement::TappedCount),
-            TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::Aggregate(_) => None,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::AnyNumber
+            | TapCreaturesSelectionMode::Aggregate(_) => None,
         },
         WaitingFor::PayAmountChoice {
             resource,
@@ -13996,10 +14059,9 @@ pub(crate) fn run_batch_completion(
             source_id,
             final_cast,
         } => {
-            // CR 702.60a + CR 603.3b: The final accepted Ripple cast has not yet emitted SpellCast: this
-            // batch completion runs inside its pre-finalization cleanup. Mark the
-            // terminal settlement now, but leave both the resolver LKI and parked
-            // triggers intact until that spell finishes announcement.
+            // CR 702.60a + CR 603.3b: keep the resolver and parked triggers
+            // until the post-action pipeline collects the final cast with
+            // earlier hits, even when bottom ordering paused placement.
             let matches_resolving_ripple =
                 state.resolving_stack_entry.as_ref().is_some_and(|entry| {
                     entry.source_id == source_id
@@ -19617,7 +19679,6 @@ mod tests {
 
         // A kind that names no "<verb>ed this way" action records nothing.
         for kind in [
-            EffectKind::Tap,
             EffectKind::Untap,
             EffectKind::PutAtLibraryPosition,
             EffectKind::CastFromZone,
@@ -19639,6 +19700,12 @@ mod tests {
             causes.is_empty(),
             "a library destination names no \"this way\" action"
         );
+
+        // CR 701.26a: a tap names its own action without a destination (Devout
+        // Invocation's "for each creature tapped this way").
+        let (members, causes) = publish(EffectKind::Tap, None);
+        assert_eq!(members.len(), 1, "a tap must publish its selection");
+        assert_eq!(causes, vec![ThisWayCause::Tapped]);
 
         // CR 701.13a: the same call with a destination whose action exists
         // records it — the live control, so no leg above can pass by the

@@ -981,7 +981,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
-            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
+            FilterProp::CastFromZone { zone, owner } => {
+                parts.push(match owner {
+                    Some(owner) => format!("cast from {zone:?} ({})", fmt_controller(owner)),
+                    None => format!("cast from {zone:?}"),
+                });
+            }
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -1382,6 +1387,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             },
             FilterProp::BlockedThisTurn => parts.push("blocked this turn".into()),
             FilterProp::FoughtThisTurn => parts.push("fought this turn".into()),
+            FilterProp::HadToAttackThisCombat => parts.push("had to attack this combat".into()),
             FilterProp::AttackedOrBlockedThisTurn => {
                 parts.push("attacked or blocked this turn".into());
             }
@@ -3434,6 +3440,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::Single,
             target,
         }
+        | Effect::RemoveFromCombat {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3502,6 +3512,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -3607,13 +3621,25 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             tapped,
             attack_destination,
+            attack_requirement,
             attach_to,
             enters_blocking,
             additional_members,
             ..
         } => {
             let mut desc = String::new();
-            if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+            if let Some(req) = attack_requirement {
+                desc.push_str(&format!(
+                    "{} for {} — ",
+                    fmt_quantity(count),
+                    fmt_player_filter(&req.defenders)
+                ));
+                let window = match &req.duration {
+                    Duration::Permanent => "each combat".to_owned(),
+                    other => fmt_duration(other),
+                };
+                d.push(("must attack".into(), format!("that player if able ({window})")));
+            } else if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
                 desc.push_str(&format!("{}× ", fmt_quantity(count)));
             }
             // CR 208.1: only creature tokens have power/toughness; suppress the
@@ -4981,9 +5007,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("target".into(), fmt_target(target)));
             d.push(("to".into(), fmt_target(recipient)));
         }
-        Effect::RemoveFromCombat { target } => {
-            d.push(("target".into(), fmt_target(target)));
-        }
         Effect::CopyTokenOf {
             target,
             enters_attacking,
@@ -5682,6 +5705,7 @@ fn fmt_trigger_condition(
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
+        TC::SourceIsSolved => "source is solved".into(),
         TC::AttractionVisitRoll { min, max } => format!("attraction roll {min}-{max}"),
         TC::WasCast { zone, .. } => match zone {
             Some(z) => format!("cast from {}", fmt_zone(z)),
@@ -12645,6 +12669,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -12916,7 +12941,16 @@ fn extract_effect_quantity_features(
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
         Effect::PutCounterAll { count, .. } => extract_quantity_features(count, features),
-        Effect::Token { count, .. } => extract_quantity_features(count, features),
+        Effect::Token {
+            count,
+            attack_requirement,
+            ..
+        } => {
+            extract_quantity_features(count, features);
+            if let Some(req) = attack_requirement {
+                extract_quantity_features(&req.player_count(), features);
+            }
+        }
         Effect::Pump {
             power, toughness, ..
         } => {
@@ -13828,10 +13862,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;
@@ -17005,6 +17047,24 @@ mod tests {
     }
 
     #[test]
+    fn remove_from_combat_details_distinguish_filter_from_target() {
+        let target = TargetFilter::Typed(TypedFilter::creature());
+        for (scope, label) in [
+            (EffectScope::Single, "target"),
+            (EffectScope::All, "filter"),
+        ] {
+            let effect = Effect::RemoveFromCombat {
+                target: target.clone(),
+                scope,
+            };
+            assert_eq!(
+                effect_details(&effect),
+                [(label.to_owned(), fmt_target(&target))]
+            );
+        }
+    }
+
+    #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {
             count: QuantityExpr::Fixed { value: 5 },
@@ -19993,6 +20053,7 @@ mod tests {
         };
 
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -20080,6 +20141,7 @@ mod tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let token = |attack_destination| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
@@ -20125,6 +20187,7 @@ mod tests {
         use crate::types::ability::{TokenAttackDestination, TokenCreationMember};
 
         let token = |name: &str| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -23318,6 +23381,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Coverage Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -24220,6 +24284,22 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             Some(4),
             "reach-guard: all four rows attach to the [0] roll: {:#?}",
             face.abilities
+        );
+        assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+    }
+
+    /// Jhoira, Weatherlight Corsair (FRC): the reveal-until-then-put-and-lose
+    /// compound now lowers without a swallow warning, so the production coverage
+    /// predicate records the card as supported with zero gaps.
+    #[test]
+    fn jhoira_weatherlight_corsair_reads_supported_through_the_production_coverage_predicate() {
+        let (face, coverage) = exported_coverage(
+            "Jhoira, Weatherlight Corsair",
+            "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+            &["Creature"],
+            &["Human", "Pirate"],
         );
         assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
         assert!(coverage.supported, "{:?}", coverage.gap_details);
@@ -29095,6 +29175,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Rat".to_string(),
                     power: PtValue::Fixed(1),
@@ -29140,6 +29221,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Fractal".to_string(),
                     power: PtValue::Fixed(0),

@@ -943,8 +943,8 @@ mod tests {
                 })
                 .unwrap();
         }
-        // CR 701.9b: the Cadet is the whole hand, so the discard is paid
-        // without a selection prompt; only the sacrifice asks.
+        // CR 601.2h + CR 701.9b: select the sacrifice before committing
+        // the forced discard. Only the sacrifice needs a prompt.
         assert!(
             matches!(
                 &runner.state().waiting_for,
@@ -954,13 +954,14 @@ mod tests {
             "{:?}",
             runner.state().waiting_for
         );
-        assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&discard].zone, Zone::Hand);
         runner
             .act(GameAction::SelectCards {
                 cards: vec![fodder],
             })
             .unwrap();
         assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
         runner.advance_until_stack_empty();
 
         let state = runner.state();

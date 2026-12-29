@@ -926,6 +926,13 @@ fn bind_transient_effect(
         Some(TargetFilter::LastCreated)
     ) {
         for obj_id in state.last_created_token_ids.clone() {
+            // CR 111.8 + CR 611.2c: a token that already left (its controller
+            // conceded mid-creation) can't come back, so nothing affects it.
+            if !state.objects.get(&obj_id).is_some_and(|object| {
+                !object.is_token || object.zone == crate::types::zones::Zone::Battlefield
+            }) {
+                continue;
+            }
             install_transient(
                 state,
                 end_permission,
@@ -997,6 +1004,23 @@ fn bind_transient_effect(
             .is_some_and(crate::types::ability::filter_references_target_player);
     let forwarded_parent_target = ability.context.forwarded_result_context.is_some()
         && application_filter.is_some_and(crate::types::ability::filter_refs_parent_target);
+    // CR 608.2c: "it" names the object an earlier instruction chose. When none
+    // was chosen (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing,
+    // and a player the ability also targeted does not take its place (Jon
+    // Irenicus: "It's goaded for the rest of the game"). A restriction on a
+    // player names that player instead (Screaming Nemesis: "they can't gain life
+    // for the rest of the game"), and an effect with its own target slot binds
+    // what that slot chose (Pardic Miner: "Target player can't play lands this
+    // turn").
+    let parent_target_names_an_object =
+        matches!(application_filter, Some(TargetFilter::ParentTarget))
+            && matches!(target_filter, None | Some(TargetFilter::ParentTarget))
+            && !modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode { mode } if mode.is_player_restriction()
+                )
+            });
     let inherited_object_target = (static_def
         .affected
         .as_ref()
@@ -1007,7 +1031,8 @@ fn bind_transient_effect(
             .targets
             .iter()
             .any(|target| matches!(target, TargetRef::Object(_)))
-            || forwarded_parent_target);
+            || forwarded_parent_target
+            || parent_target_names_an_object);
     // CR 608.2b + CR 608.2c: a `DeclaredPlayer` application filter names one
     // declared slot of the resolving chain, so it binds through
     // `transient_bound_filters` (zero or one player) and never through the
@@ -1673,8 +1698,8 @@ fn transient_bound_filters(
     }
 
     // CR 608.2c: the slot anaphor resolves independently of
-    // `inherited_object_target`. That flag requires an object target (or a
-    // forwarded result), so a player-only chain referencing a `ParentTargetSlot`
+    // `inherited_object_target`. For a slot that flag requires an object target
+    // (or a forwarded result), so a player-only chain referencing a `ParentTargetSlot`
     // would otherwise fall through to the positional live-target fan-out below
     // and bind EVERY target instead of the one named slot — mirroring
     // `ability_utils::collect_player_targets`, which resolves the player slot at
@@ -1813,6 +1838,23 @@ pub fn bind_block_restriction_source(
         }
         _ => None,
     }
+}
+
+/// CR 608.2d + CR 608.2h: a granted static mode that reads "that color", with
+/// the colour fixed. `None` when the mode reads no chosen colour or none was chosen.
+fn latch_chosen_color_static_mode(
+    state: &GameState,
+    source_id: ObjectId,
+    mode: &StaticMode,
+) -> Option<StaticMode> {
+    if !crate::game::layers::static_mode_uses_chosen_color(mode) {
+        return None;
+    }
+    let color = crate::game::effects::choose::resolution_chosen_color(state, source_id)?;
+    Some(crate::game::layers::resolve_static_mode_chosen_color(
+        mode,
+        Some(color),
+    ))
 }
 
 /// CR 608.2h + CR 611.2d: the modifications a resolution-created transient effect
@@ -2038,12 +2080,8 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::ProtectionTarget::Color(color),
                     ),
                 },
-                // CR 609.3 + follow-up F1: no colour was chosen, because a
-                // PRINTED `Choose a color.` still lowers `persist: false` in the
-                // in-chain imperative route. Measured: a minority of the seam-reaching
-                // pool cards take this arm (census `<SP>/census-base.out`). Leave the
-                // payload untouched so `game/layers.rs`'s existing unresolved handling
-                // stays byte-identical. This is what keeps F1 out of scope.
+                // CR 609.3: neither this resolution nor the source's linked ability
+                // chose a colour; leave the payload for the live layer read.
                 None => modification.clone(),
             },
             ContinuousModification::AddKeyword {
@@ -2060,15 +2098,19 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::HexproofFilter::Color(color),
                     ),
                 },
-                // Symmetric with the Protection arm above: CR 609.3 + F1.
+                // CR 609.3: as in the Protection arm above.
                 None => modification.clone(),
             },
             // CR 113.7 + CR 608.2h: "can't block this creature" names this ability's
             // source, fixed before the mode is grafted onto the blocker. The
             // incarnation captured at activation answers for a source that has left.
+            // CR 608.2d + CR 608.2h: "can't be blocked by creatures of that color"
+            // (Skrelv, Defector Mite; Sungold Sentinel) fixes the colour this
+            // resolution announced, exactly as the keyword arms above do.
             ContinuousModification::AddStaticMode { mode } => ability
                 .effect_source_ref(state)
                 .and_then(|source| bind_block_restriction_source(mode, source))
+                .or_else(|| latch_chosen_color_static_mode(state, ability.source_id, mode))
                 .map_or_else(
                     || modification.clone(),
                     |mode| ContinuousModification::AddStaticMode { mode },
@@ -2459,6 +2501,53 @@ mod tests {
         ] {
             assert_eq!(bind_block_restriction_source(&mode, source), None);
         }
+    }
+
+    /// CR 608.2d + CR 608.2h: every grant that reads "that color" is fixed to the
+    /// color this resolution named; with no color anywhere it is left unchanged
+    /// (CR 609.3), and a mode that reads no chosen color is never touched.
+    #[test]
+    fn chosen_color_grants_latch_the_color_this_resolution_named() {
+        use crate::types::ability::FilterProp;
+        use crate::types::keywords::HexproofFilter;
+        use crate::types::mana::ManaColor;
+
+        let keyword = |keyword| ContinuousModification::AddKeyword { keyword };
+        let unblockable_by = |properties: Vec<FilterProp>| ContinuousModification::AddStaticMode {
+            mode: StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature().properties(properties)),
+            },
+        };
+        let unresolved = [
+            keyword(Keyword::Protection(ProtectionTarget::ChosenColor)),
+            keyword(Keyword::HexproofFrom(HexproofFilter::ChosenColor)),
+            unblockable_by(vec![FilterProp::CHOSEN_COLOR]),
+            unblockable_by(vec![]),
+        ];
+        let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+
+        let mut state = GameState::new_two_player(42);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            unresolved
+        );
+
+        state.named_color_this_resolution = Some(ManaColor::Blue);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            [
+                keyword(Keyword::Protection(ProtectionTarget::Color(
+                    ManaColor::Blue
+                ))),
+                keyword(Keyword::HexproofFrom(HexproofFilter::Color(
+                    ManaColor::Blue
+                ))),
+                unblockable_by(vec![FilterProp::HasColor {
+                    color: ManaColor::Blue
+                }]),
+                unblockable_by(vec![]),
+            ]
+        );
     }
 
     /// CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -4448,6 +4537,107 @@ mod tests {
                 id: target_creature
             }
         );
+    }
+
+    /// CR 608.2c: "it" names the object an earlier instruction chose. When none was chosen
+    /// (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing, and a player the ability
+    /// also targeted does not take its place.
+    #[test]
+    fn inherited_object_reference_does_not_bind_a_sibling_player_target() {
+        use crate::types::statics::StaticMode;
+
+        let mut board = GameState::new_two_player(42);
+        let source = create_object(
+            &mut board,
+            CardId(1),
+            PlayerId(0),
+            "Rider Source".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut board,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let opponent = TargetRef::Player(PlayerId(1));
+
+        let riders = [
+            // Jon Irenicus, Shattered One: "It's goaded for the rest of the game and it gains
+            // 'This creature can't be sacrificed.'"
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                },
+                Duration::Permanent,
+            ),
+            (
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(
+                        StaticDefinition::new(StaticMode::Other("CantBeSacrificed".to_string()))
+                            .affected(TargetFilter::SelfRef),
+                    ),
+                },
+                Duration::Permanent,
+            ),
+            // Chandra, Pyromaster: "That creature can't block this turn."
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBlock,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+            // Reins of Power: "Those creatures gain haste until end of turn."
+            (
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+        ];
+        // The rows that store something although only the player was inherited.
+        let mut misbound = Vec::new();
+        // The parser leaves the target of such a step empty (Chandra, Pyromaster; Reins of Power)
+        // or writes the inherited target there (Jon Irenicus).
+        for own_target in [None, Some(TargetFilter::ParentTarget)] {
+            for (rider, duration) in &riders {
+                let stored_on = |targets: Vec<TargetRef>| -> Vec<TargetFilter> {
+                    let mut state = board.clone();
+                    let ability = ResolvedAbility::new(
+                        Effect::GenericEffect {
+                            static_abilities: vec![StaticDefinition::continuous()
+                                .affected(TargetFilter::ParentTarget)
+                                .modifications(vec![rider.clone()])],
+                            duration: Some(duration.clone()),
+                            target: own_target.clone(),
+                            end_cost: None,
+                        },
+                        targets,
+                        source,
+                        PlayerId(0),
+                    )
+                    .duration(duration.clone());
+                    resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                    state
+                        .transient_continuous_effects
+                        .iter()
+                        .map(|effect| effect.affected.clone())
+                        .collect()
+                };
+
+                assert_eq!(
+                    stored_on(vec![opponent.clone(), TargetRef::Object(creature)]),
+                    vec![TargetFilter::SpecificObject { id: creature }],
+                    "{rider:?}, own target {own_target:?}: stored on the creature alone"
+                );
+                let without_a_creature = stored_on(vec![opponent.clone()]);
+                if !without_a_creature.is_empty() {
+                    misbound.push((own_target.clone(), rider, without_a_creature));
+                }
+            }
+        }
+        assert!(misbound.is_empty(), "{misbound:#?}");
     }
 
     #[test]

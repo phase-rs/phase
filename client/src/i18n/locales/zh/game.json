@@ -238,8 +238,8 @@
     "assignRemaining_other": "再分配{{count}}个",
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
-    "attackWith_one": "以{{count}}个生物攻击<name>{{label}}</name>",
-    "attackWith_other": "以{{count}}个生物攻击<name>{{label}}</name>",
+    "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
     "confirmDistribute_one": "宣告{{count}}个攻击者",
@@ -449,6 +449,7 @@
   "boardChoice": {
     "actions": {
       "blight": "衰萎",
+      "putCounters": "放置指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",
@@ -472,6 +473,8 @@
       "protectedObject": "支付以保护{{object}}",
       "blightCounters_one": "在一个由你操控的生物上放置一个-1/-1指示物",
       "blightCounters_other": "在一个由你操控的生物上放置{{count}}个-1/-1指示物",
+      "putCounters_one": "在一个由你操控的永久物上放置一个{{counter}}指示物",
+      "putCounters_other": "在一个由你操控的永久物上放置{{count}}个{{counter}}指示物",
       "rangeCount_one": "{{action}}{{min}}-{{count}}个永久物",
       "rangeCount_other": "{{action}}{{min}}-{{count}}个永久物",
       "single": "{{action}}一个永久物",
@@ -2381,6 +2384,7 @@
         "twoLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌"
       }
     },
+    "tapAnyNumberOfCreatures": "横置任意数量未横置的生物",
     "offspring": {
       "question": "支付繁衍费用{{cost}}？",
       "pay": "支付繁衍费用",
@@ -2496,6 +2500,21 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "将{{card}}移回你手上",
+      "handQuestion": "将{{card}}移回你手上吗？",
+      "handPlayer": "将{{card}}移回{{player}}手上",
+      "handPlayerQuestion": "将{{card}}移回{{player}}手上吗？",
+      "field": "将{{card}}移回战场",
+      "fieldQuestion": "将{{card}}移回战场吗？",
+      "fieldPlayer": "将{{card}}在{{player}}的操控下移回战场",
+      "fieldPlayerQuestion": "将{{card}}在{{player}}的操控下移回战场吗？",
+      "putYouQuestion": "将{{card}}在你的操控下放进战场吗？",
+      "putPlayerQuestion": "将{{card}}在{{player}}的操控下放进战场吗？",
+      "put": "将{{card}}放进战场",
+      "leave": "将{{card}}留在你的坟墓场中",
+      "leavePlayer": "将{{card}}留在{{player}}的坟墓场中"
+    },
     "payDrawQuestion_one": "支付{{cost}}来抓一张牌？",
     "payDrawQuestion_few": "支付{{cost}}来抓{{count}}张牌？",
     "payDrawQuestion_many": "支付{{cost}}来抓{{count}}张牌？",
@@ -2647,6 +2666,7 @@
     "blockingWith": "以{{name}}阻挡",
     "boardChoiceBadges": {
       "blight": "-1/-1",
+      "putCounters": "指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",
@@ -3159,8 +3179,8 @@
       "respondingToStack": "响应中",
       "thinking": "思考中"
     },
-    "waitingFor": "等待<player>{{player}}</player>",
-    "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
+    "waitingFor": "等待<player/>",
+    "waitingForReason": "等待<player/> —— {{reason}}",
     "chooseAttackers": "选择攻击者",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"

@@ -413,6 +413,14 @@ describe("locale parity", () => {
     }
   });
 
+  it.each([SOURCE, ...locales])("%s keeps the game name slots", (locale) => {
+    const game = load(locale, "game.json");
+    expect(game["status.waitingFor"]).toContain("<player/>");
+    expect(game["status.waitingForReason"]).toContain("<player/>");
+    expect(game["attackTargetPicker.attackWith_one"]).toContain("<name/>");
+    expect(game["attackTargetPicker.attackWith_other"]).toContain("<name/>");
+  });
+
   describe.each(locales)("%s", (locale) => {
     it.each(namespaces)("%s has exactly the English key set", (ns) => {
       const source = load(SOURCE, ns);

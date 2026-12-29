@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use engine::ai_support::{
     activates_mana_ability, build_decision_context, classify_payment_continuation,
-    witness_payment_continuations, AiDecisionContext, CandidateAction,
+    settling_spell_costs, witness_payment_continuations, AiDecisionContext, CandidateAction,
     PaymentContinuationBatchStatus, PaymentContinuationState, PaymentContinuationStep,
     TacticalClass, WitnessedStepTrace,
 };
@@ -286,8 +286,9 @@ fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
 /// The action that finishes the payment in progress at `state` as it stands:
 /// an action that activates no mana ability (at `ManaPayment`, the pass that
 /// pays the total cost, CR 601.2h) and that the payment witness proves
-/// finalizes the root in its own step. `None` when `state` is not a payment
-/// the witness owns, or no such action is among `actions`.
+/// finalizes the root or leaves only its prepaid spell costs. `None` when
+/// `state` is not a payment the witness owns, or no such action is among
+/// `actions`.
 ///
 /// CR 118.3c: activating mana abilities is never mandatory, so finishing the
 /// payment now is always one way to continue it. Quiescence and rollouts use it
@@ -296,12 +297,9 @@ fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
 /// CR 602.2b), so such a position is not a quiet leaf. Further activations stay
 /// selectable as search edges (see `search_value_at` for their depth).
 fn finalizing_payment_action(state: &GameState, actions: &[GameAction]) -> Option<GameAction> {
-    if !matches!(
-        classify_payment_continuation(state),
-        PaymentContinuationState::Affiliated(_)
-    ) {
+    let PaymentContinuationState::Affiliated(root) = classify_payment_continuation(state) else {
         return None;
-    }
+    };
     let finishers: Vec<_> = actions
         .iter()
         .filter(|action| {
@@ -318,7 +316,7 @@ fn finalizing_payment_action(state: &GameState, actions: &[GameAction]) -> Optio
         .flatten()
         .find(|accepted| match accepted.step {
             PaymentContinuationStep::Finalizes => true,
-            PaymentContinuationStep::Continues => false,
+            PaymentContinuationStep::Continues => settling_spell_costs(&accepted.state, &root),
         })
         .map(|accepted| accepted.action)
 }
@@ -2505,12 +2503,16 @@ impl BeamContinuationPlanner {
         // alike. Prompts nested in a mana ability's activation (its cost, its
         // color) belong to that one activation (CR 605.3a). The node budget
         // bounds the payment chain.
-        let payment_can_finish_now = candidates.iter().any(|prepared| {
-            prepared.payment_step == Some(PaymentContinuationStep::Finalizes)
-                && !activates_mana_ability(state, &prepared.candidate.action)
-        });
         let free_payment_step = match classify_payment_continuation(state) {
-            PaymentContinuationState::Affiliated(_) => {
+            PaymentContinuationState::Affiliated(root) => {
+                let payment_can_finish_now = candidates.iter().any(|prepared| {
+                    (prepared.payment_step == Some(PaymentContinuationStep::Finalizes)
+                        || prepared
+                            .payment_successor
+                            .as_ref()
+                            .is_some_and(|next| settling_spell_costs(next, &root)))
+                        && !activates_mana_ability(state, &prepared.candidate.action)
+                });
                 payment_can_finish_now
                     || !matches!(state.waiting_for, WaitingFor::ManaPayment { .. })
             }
@@ -5000,9 +5002,12 @@ pub(crate) mod tests {
     const CR_205_3M_CREATURE_TYPES: &[&str] = &[
         "Time Lord",
         "Advisor",
+        "Aenar",
         "Aetherborn",
         "Alien",
         "Ally",
+        "Andorian",
+        "Android",
         "Angel",
         "Antelope",
         "Ape",
@@ -5019,6 +5024,7 @@ pub(crate) mod tests {
         "Avatar",
         "Azra",
         "Badger",
+        "Bajoran",
         "Balloon",
         "Barbarian",
         "Bard",
@@ -5030,15 +5036,21 @@ pub(crate) mod tests {
         "Beeble",
         "Beholder",
         "Berserker",
+        "Betazoid",
         "Bird",
         "Bison",
         "Blinkmoth",
         "Boar",
+        "Bolian",
+        "Borg",
+        "Brikar",
         "Bringer",
         "Brushwagg",
+        "Caitian",
         "Camarid",
         "Camel",
         "Capybara",
+        "Cardassian",
         "Caribou",
         "Carrier",
         "Cat",
@@ -5062,6 +5074,7 @@ pub(crate) mod tests {
         "Dauthi",
         "Demigod",
         "Demon",
+        "Denobulan",
         "Deserter",
         "Detective",
         "Devil",
@@ -5078,8 +5091,10 @@ pub(crate) mod tests {
         "Dryad",
         "Dwarf",
         "Echidna",
+        "Edosian",
         "Efreet",
         "Egg",
+        "El-Aurian",
         "Elder",
         "Eldrazi",
         "Elemental",
@@ -5088,8 +5103,10 @@ pub(crate) mod tests {
         "Elk",
         "Employee",
         "Eternal",
+        "Excalbian",
         "Eye",
         "Faerie",
+        "Ferengi",
         "Ferret",
         "Fish",
         "Flagbearer",
@@ -5112,6 +5129,7 @@ pub(crate) mod tests {
         "God",
         "Golem",
         "Gorgon",
+        "Gorn",
         "Graveborn",
         "Gremlin",
         "Griffin",
@@ -5125,6 +5143,7 @@ pub(crate) mod tests {
         "Hero",
         "Hippo",
         "Hippogriff",
+        "Hirogen",
         "Homarid",
         "Homunculus",
         "Horror",
@@ -5133,6 +5152,7 @@ pub(crate) mod tests {
         "Hydra",
         "Hyena",
         "Illusion",
+        "Illyrian",
         "Imp",
         "Incarnation",
         "Inhuman",
@@ -5141,19 +5161,24 @@ pub(crate) mod tests {
         "Insect",
         "Jackal",
         "Jellyfish",
+        "Jem’Hadar",
         "Juggernaut",
         "Kangaroo",
         "Kavu",
+        "Kelpien",
         "Kirin",
         "Kithkin",
+        "Klingon",
         "Knight",
         "Kobold",
         "Kor",
         "Kraken",
         "Kree",
+        "Kwejian",
         "Llama",
         "Lamia",
         "Lammasu",
+        "Lanthanite",
         "Leech",
         "Lemur",
         "Leviathan",
@@ -5163,6 +5188,8 @@ pub(crate) mod tests {
         "Lobster",
         "Manticore",
         "Masticore",
+        "Medusan",
+        "Melkotian",
         "Mercenary",
         "Merfolk",
         "Metathran",
@@ -5181,6 +5208,7 @@ pub(crate) mod tests {
         "Mutant",
         "Myr",
         "Mystic",
+        "Na’kuhl",
         "Nautilus",
         "Necron",
         "Nephilim",
@@ -5191,12 +5219,15 @@ pub(crate) mod tests {
         "Noggle",
         "Nomad",
         "Nymph",
+        "Ocampa",
         "Octopus",
+        "Officer",
         "Ogre",
         "Ooze",
         "Orb",
         "Orc",
         "Orgg",
+        "Orion",
         "Otter",
         "Ouphe",
         "Ox",
@@ -5221,6 +5252,7 @@ pub(crate) mod tests {
         "Primarch",
         "Prism",
         "Processor",
+        "Q",
         "Qu",
         "Rabbit",
         "Raccoon",
@@ -5232,6 +5264,7 @@ pub(crate) mod tests {
         "Rigger",
         "Robot",
         "Rogue",
+        "Romulan",
         "Sable",
         "Salamander",
         "Samurai",
@@ -5284,14 +5317,22 @@ pub(crate) mod tests {
         "Survivor",
         "Symbiote",
         "Synth",
+        "Talaxian",
+        "Talosian",
+        "Tamarian",
+        "Tellarite",
         "Tentacle",
         "Tetravite",
         "Thalakos",
+        "Tholian",
         "Thopter",
         "Thrull",
         "Tiefling",
+        "Tosk",
         "Toy",
         "Treefolk",
+        "Tribble",
+        "Trill",
         "Trilobite",
         "Triskelavite",
         "Troll",
@@ -5301,9 +5342,12 @@ pub(crate) mod tests {
         "Utrom",
         "Vampire",
         "Varmint",
+        "Vau-N’Akat",
         "Vedalken",
         "Villain",
         "Volver",
+        "Vorta",
+        "Vulcan",
         "Wall",
         "Walrus",
         "Warlock",
@@ -5319,6 +5363,7 @@ pub(crate) mod tests {
         "Worm",
         "Wraith",
         "Wurm",
+        "Xindi",
         "Yeti",
         "Zombie",
         "Zubera",
@@ -5917,25 +5962,25 @@ pub(crate) mod tests {
 
     /// Production path where the root beam holds an answer both a policy and the
     /// engine reject: Energy Rain (`ENERGY_RAIN_ORACLE`) for a P0 at
-    /// `u32::MAX - 1` energy controlling one Ally, decided by a Medium seat whose
+    /// `u32::MAX - 1` energy controlling one Alien, decided by a Medium seat whose
     /// only policy rejects every creature type. Every type then scores −∞, so the
     /// root beam is the first five types in the stable action order (Advisor,
-    /// Aetherborn, Alien, Ally, Angel). Ally's apply fails: 2 more energy is
+    /// Aenar, Aetherborn, Alien, Ally). Alien's apply fails: 2 more energy is
     /// outside the engine's range (CR 107.14 + CR 122.1: each {E} is an energy
     /// counter on the player, and the rules set no maximum). The root search's
     /// first rung simulates the admitted answers in its beam in order although a
-    /// policy rejects them, stops at Ally, which it finds
+    /// policy rejects them, stops at Alien, which it finds
     /// rejected, and the decision is scored again with every type simulated before
     /// anything is selected. That
-    /// gate's beam (Advisor, Aetherborn, Alien, Angel, Antelope) is all −∞, so its
+    /// gate's beam (Advisor, Aenar, Aetherborn, Ally, Andorian) is all −∞, so its
     /// selection takes no draw and falls back to the last row in the stable order,
-    /// Antelope, which the driver simulates once more before submitting it.
+    /// Andorian, which the driver simulates once more before submitting it.
     ///
     /// Fails if the first rung skips a rejected admitted answer: the AI then
-    /// selects Angel from the beam that holds Ally, after one state copy.
+    /// selects Ally from the beam that holds Alien, after one state copy.
     #[test]
     fn ai_driver_scores_again_when_a_policy_rejected_beam_type_fails() {
-        const CONTROLLED: [&str; 1] = ["Ally"];
+        const CONTROLLED: [&str; 1] = ["Alien"];
         let rejects_every_type = RejectsNamedChoices { except: &[] };
         let prompt = energy_rain_prompt_rejecting(&CONTROLLED);
         let offered = named_options(&prompt).len() as u64;
@@ -5966,13 +6011,13 @@ pub(crate) mod tests {
         );
         assert_eq!(
             reference.action,
-            choose("Antelope"),
+            choose("Andorian"),
             "reach guard: that gate's beam is the first five accepted types in the stable order, and its selection falls back to the last"
         );
         assert_eq!(
             decision.clones,
             offered + 1,
-            "the first rung simulates the policy-rejected Ally in the beam and finds it rejected, every offered type is then simulated, and the submitted one once more"
+            "the first rung simulates the policy-rejected Alien in the beam and finds it rejected, every offered type is then simulated, and the submitted one once more"
         );
         assert_eq!(
             decision.action, reference.action,

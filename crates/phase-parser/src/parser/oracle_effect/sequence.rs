@@ -681,7 +681,10 @@ pub(super) fn parse_rest_cards_reference(
 /// CR 701.20a: "onto the battlefield" / "into your <zone>" / "into <zone>" kept-zone phrase.
 fn parse_reveal_until_kept_zone_phrase(i: &str) -> OracleResult<'_, Zone> {
     let (i, zone) = preceded(
-        alt((tag("onto the "), tag("into your "), tag("into "))),
+        alt((
+            value((), tag("onto the ")),
+            value((), (tag("into "), opt(parse_partition_owner_possessive))),
+        )),
         crate::parser::oracle_target::parse_zone_word,
     )
     .parse(i)?;
@@ -806,6 +809,97 @@ fn parse_reveal_until_all_to_zone_continuation(input: &str) -> OracleResult<'_, 
         parse_reveal_until_all_to_zone_that_player,
     ))
     .parse(input)
+}
+
+// CR 608.2c + CR 701.20a: both inline and separate instructions refine the same reveal.
+pub(super) fn apply_reveal_until_kept(effect: &mut Effect, continuation: ContinuationAst) {
+    let ContinuationAst::RevealUntilKept {
+        destination,
+        enter_tapped: tapped,
+        enters_attacking: attacking,
+        any_number,
+        rest_destination: rest_dest,
+        rest_order: rest_ord,
+        enters_under,
+        optional_decline,
+    } = continuation
+    else {
+        unreachable!("only a kept-card continuation refines the reveal")
+    };
+    if let Effect::RevealUntil {
+        kept_destination,
+        enter_tapped,
+        enters_attacking,
+        rest_destination,
+        rest_order,
+        kept_optional_to,
+        matched_disposition,
+        enters_under: effect_enters_under,
+        ..
+    } = effect
+    {
+        if any_number {
+            *matched_disposition = RevealUntilDisposition::ChooseAnyNumber;
+        }
+        // A later decline instruction can refine the destination of an earlier optional keep.
+        *kept_destination = match optional_decline {
+            Some(decline) if !any_number => {
+                *kept_optional_to = Some(destination);
+                decline
+            }
+            Some(_) | None => destination,
+        };
+        if destination == Zone::Battlefield {
+            *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
+            *enters_attacking = attacking;
+        }
+        if let Some(rest) = rest_dest {
+            *rest_destination = rest;
+        }
+        *rest_order = rest_ord;
+        *effect_enters_under = enters_under;
+    }
+}
+
+pub(super) fn parse_inline_reveal_until_kept(input: &str) -> OracleResult<'_, ContinuationAst> {
+    let (input, _) = (
+        tag(", "),
+        opt(tag("then ")),
+        parse_reveal_until_put_verb,
+        tag("that card "),
+    )
+        .parse(input)?;
+    let (input, destination) = parse_reveal_until_kept_zone_phrase(input)?;
+    let (input, _) = (tag(", then "), parse_reveal_until_put_verb).parse(input)?;
+    let (input, (rest, order)) = terminated(
+        alt((
+            map(parse_rest_on_bottom, |order| (Zone::Library, order)),
+            map(
+                preceded(tag("the rest"), parse_reveal_until_graveyard_destination),
+                |zone| (zone, DigRestOrder::Preserve),
+            ),
+        )),
+        dig_clause_end,
+    )
+    .parse(input)?;
+    // CR 401.4: the owner orders a library pile unless the spell randomizes it.
+    let rest_order = match (rest, order) {
+        (Zone::Library, DigRestOrder::Preserve) => DigRestOrder::PlayerChoice,
+        (_, order) => order,
+    };
+    Ok((
+        input,
+        ContinuationAst::RevealUntilKept {
+            destination,
+            enter_tapped: false,
+            enters_attacking: false,
+            any_number: false,
+            rest_destination: Some(rest),
+            rest_order,
+            enters_under: None,
+            optional_decline: None,
+        },
+    ))
 }
 
 fn parse_reveal_until_put_verb(input: &str) -> OracleResult<'_, &str> {
@@ -5036,12 +5130,18 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // the previous pump clause and must NOT split (Heron's Grace, Sorin
     // Solemn Visitor, Soul of Theros, Jeskai Charm, ~14 cards). Discriminator:
     // the token after the verb must be a count expression (digits or "X"
-    // followed by a word boundary), not a keyword name.
+    // followed by a word boundary) or the dynamic "life equal to " phrase
+    // (CR 119.3), not a keyword name.
     if let Ok((rest, _)) = alt((tag::<_, _, OracleError<'_>>("gain "), tag("lose "))).parse(s) {
         // Reject conjugated "gains"/"loses" (handled separately above).
         let conjugated = tag::<_, _, OracleError<'_>>("gains ").parse(s).is_ok()
             || tag::<_, _, OracleError<'_>>("loses ").parse(s).is_ok();
-        if !conjugated && next_token_is_count(rest) {
+        if !conjugated
+            && (next_token_is_count(rest)
+                || tag::<_, _, OracleError<'_>>("life equal to ")
+                    .parse(rest)
+                    .is_ok())
+        {
             return true;
         }
     }
@@ -6127,7 +6227,13 @@ fn parse_specified_copy_target(input: &str) -> OracleResult<'_, CopyTargetRefere
     all_consuming(preceded(
         (tag("the copy "), tag("targets ")),
         terminated(
-            value(CopyTargetReferent::SourcePermanent, tag("~")),
+            alt((
+                value(CopyTargetReferent::SourcePermanent, tag("~")),
+                value(
+                    CopyTargetReferent::LastCreated,
+                    (tag("that "), tag("token")),
+                ),
+            )),
             opt(tag(".")),
         ),
     ))
@@ -8216,82 +8322,9 @@ pub(super) fn apply_clause_continuation(
                 *recipient = CopyRecipient::Exchange;
             }
         }
-        ContinuationAst::RevealUntilKept {
-            destination,
-            enter_tapped: tapped,
-            enters_attacking: attacking,
-            any_number,
-            rest_destination: rest_dest,
-            rest_order: rest_ord,
-            enters_under,
-            optional_decline,
-        } => {
-            let Some(previous) = defs.last_mut() else {
-                return;
-            };
-            if let Effect::RevealUntil {
-                kept_destination,
-                enter_tapped,
-                enters_attacking,
-                rest_destination,
-                rest_order,
-                kept_optional_to,
-                matched_disposition,
-                enters_under: effect_enters_under,
-                ..
-            } = &mut *previous.effect
-            {
-                // CR 701.20a + CR 608.2c: "put any number of those [filter] cards
-                // onto [destination]" dispenses the *matched set* through a
-                // controller choice (Aurora Awakener). Set the disposition and the
-                // kept/rest destinations directly — the single-hit optional/decline
-                // refinement below does not apply to a set selection.
-                if any_number {
-                    *matched_disposition = RevealUntilDisposition::ChooseAnyNumber;
-                    *kept_destination = destination;
-                    if destination == Zone::Battlefield {
-                        *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                        *enters_attacking = attacking;
-                    }
-                    if let Some(rest) = rest_dest {
-                        *rest_destination = rest;
-                    }
-                    *rest_order = rest_ord;
-                    *effect_enters_under = enters_under;
-                    return;
-                }
-                match optional_decline {
-                    // CR 701.20a + CR 608.2c: optional kept clause ("you may put
-                    // that card onto the battlefield"). `destination` is the
-                    // accept zone, `decline` the decline zone. `enter_tapped`
-                    // applies to the accept zone (always Battlefield).
-                    Some(decline) => {
-                        *kept_optional_to = Some(destination);
-                        *kept_destination = decline;
-                        *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                        // CR 508.4: accept zone is the battlefield here.
-                        *enters_attacking = attacking;
-                    }
-                    // Mandatory kept clause. Refine `kept_destination` without
-                    // clobbering a `kept_optional_to` set by a prior chunk (the
-                    // GAP-1 fix: Songbirds' Blessing's "If you don't, put it into
-                    // your hand" sentence refines the decline zone to Hand).
-                    None => {
-                        *kept_destination = destination;
-                        if destination == Zone::Battlefield {
-                            *enter_tapped =
-                                crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                            // CR 508.4: "put that card onto the battlefield
-                            // tapped and attacking" (Raph & Mikey, Fireflux Squad).
-                            *enters_attacking = attacking;
-                        }
-                    }
-                }
-                if let Some(rest) = rest_dest {
-                    *rest_destination = rest;
-                }
-                *rest_order = rest_ord;
-                *effect_enters_under = enters_under;
+        kept @ ContinuationAst::RevealUntilKept { .. } => {
+            if let Some(previous) = defs.last_mut() {
+                apply_reveal_until_kept(&mut previous.effect, kept);
             }
         }
         ContinuationAst::GrantExtraTurnAfterControlledTurn => {
@@ -11111,7 +11144,7 @@ pub(super) fn parse_followup_continuation_ast(
     previous_effect: &Effect,
     ctx: &mut ParseContext,
 ) -> Option<ContinuationAst> {
-    parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
+    parse_followup_continuation_ast_with_provenance(text, previous_effect, ctx, false, None)
 }
 
 /// CR 608.2c: an admitted discard-scoped search can restate its delivery
@@ -11141,15 +11174,14 @@ pub(super) fn parse_discard_scoped_search_hand_restatement(
     .then_some(ContinuationAst::SearchResultClauseHandled)
 }
 
-/// Variant used by the effect-chain assembler when the effective previous
-/// effect was produced by a structural `SearchDestination` continuation. The
-/// provenance is needed because multi-zone searches deliberately lower their
-/// move with `origin: None`.
-pub(super) fn parse_followup_continuation_ast_with_search_destination(
+/// The assembler supplies provenance lost from the effective previous effect:
+/// a search destination or the instruction immediately before a copy.
+pub(super) fn parse_followup_continuation_ast_with_provenance(
     text: &str,
     previous_effect: &Effect,
     ctx: &mut ParseContext,
     previous_is_search_destination_exile: bool,
+    copy_producer: Option<&Effect>,
 ) -> Option<ContinuationAst> {
     let lower = text.to_lowercase();
     let face_down_profile_spec =
@@ -11361,6 +11393,11 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             retarget: CopyRetargetPermission::KeepOriginalTargets,
             ..
         } if let Ok((_, referent)) = parse_specified_copy_target(&lower) => {
+            if referent == CopyTargetReferent::LastCreated
+                && !matches!(copy_producer, Some(Effect::Token { .. }))
+            {
+                return None;
+            }
             Some(ContinuationAst::CopyRetarget {
                 permission: CopyRetargetPermission::Specified { referent },
                 all_copies: false,
@@ -15002,6 +15039,21 @@ mod tests {
     }
 
     #[test]
+    fn bare_and_splits_put_and_lose_life_equal_to_dynamic_amount() {
+        let chunks = clause_texts(
+            "You put that card onto the battlefield under your control and lose life \
+             equal to that permanent's mana value",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "You put that card onto the battlefield under your control",
+                "lose life equal to that permanent's mana value",
+            ]
+        );
+    }
+
+    #[test]
     fn bare_and_preserves_tilde_possessive_controller_draw() {
         let chunks = clause_texts("~'s controller sacrifices it and draws a card");
         assert_eq!(
@@ -15845,6 +15897,7 @@ mod tests {
     #[test]
     fn tokens_goaded_continuation_after_create_token() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -15881,6 +15934,7 @@ mod tests {
     #[test]
     fn tokens_goaded_continuation_after_create_token_while_host_on_battlefield() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -15915,6 +15969,7 @@ mod tests {
     #[test]
     fn token_goaded_continuation_after_create_token() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

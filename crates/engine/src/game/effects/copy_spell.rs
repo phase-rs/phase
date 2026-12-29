@@ -215,6 +215,112 @@ fn prepare(
     ability: &ResolvedAbility,
     pending: Option<&StackEntry>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
+    let context =
+        pending.map(|entry| crate::game::targeting::StackTriggerContext::for_entry(state, entry));
+    let event = crate::game::targeting::bound_or_current_trigger_event(state, context);
+    let Some(mut copy) = stage_copy(state, ability, event)? else {
+        return Ok(None);
+    };
+    if let Some(referent) = ability.effect.specified_copy_target() {
+        // CR 400.7: Require the original battlefield incarnation.
+        let required = match referent {
+            CopyTargetReferent::SourcePermanent => ability
+                .trigger_source
+                .as_ref()
+                .filter(|source| {
+                    source.identity.expected_zone == Zone::Battlefield
+                        && source.source_read(state).is_exact_live()
+                })
+                .map(|source| source.identity.reference.object_id),
+            CopyTargetReferent::LastCreated => {
+                match created_destinations(state, ability).as_slice() {
+                    [id] => Some(*id),
+                    _ => None,
+                }
+            }
+        };
+        let Some(required) = required else {
+            return Ok(None);
+        };
+        let Some(view) = specified_copy_preview(state, &copy) else {
+            return Ok(None);
+        };
+        let Some(assigned) = specified_assignment(&view, &copy.entry, required)? else {
+            return Ok(None);
+        };
+        *copy.entry.ability_mut().expect("validated copy ability") = assigned;
+    }
+    Ok(Some(copy))
+}
+
+// CR 400.7: Only live members of this creation can receive the copy.
+fn created_destinations(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
+    let Some(result) = ability.context.forwarded_result_context.as_deref() else {
+        return Vec::new();
+    };
+    result
+        .object_incarnations
+        .iter()
+        .filter(|pin| {
+            result.targets.contains(&TargetRef::Object(pin.object_id))
+                && pin.is_current(state)
+                && state
+                    .objects
+                    .get(&pin.object_id)
+                    .is_some_and(|obj| obj.zone == Zone::Battlefield)
+        })
+        .map(|pin| pin.object_id)
+        .collect()
+}
+
+// CR 707.10e: The choice is among legal assignments, including added tokens.
+pub(super) fn created_copy_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> Result<Vec<ObjectId>, EffectError> {
+    let Some(copy) = stage_copy(state, ability, event)? else {
+        return Ok(Vec::new());
+    };
+    let Some(view) = specified_copy_preview(state, &copy) else {
+        return Ok(Vec::new());
+    };
+    let mut legal = Vec::new();
+    for id in created_destinations(state, ability) {
+        if specified_assignment(&view, &copy.entry, id)?.is_some() {
+            legal.push(id);
+        }
+    }
+    Ok(legal)
+}
+
+// CR 707.10e: Check every destination against the same prospective copy.
+fn specified_copy_preview(state: &GameState, copy: &StagedSpellCopy) -> Option<GameState> {
+    let candidate = copy.object.as_deref()?;
+    let mut view = state.clone();
+    view.objects.insert(copy.entry.id, candidate.clone());
+    view.stack.push_back(copy.entry.clone());
+    crate::game::layers::refresh_spell_copy_preview(&mut view, copy.entry.id);
+    Some(view)
+}
+
+fn specified_assignment(
+    view: &GameState,
+    entry: &StackEntry,
+    required: ObjectId,
+) -> Result<Option<ResolvedAbility>, EffectError> {
+    match crate::game::engine::mandatory_object_assignment(view, entry, required) {
+        Ok(assigned) => Ok(Some(assigned)),
+        Err(crate::game::engine::EngineError::InvalidAction(_)) => Ok(None),
+        Err(error) => Err(EffectError::InvalidParam(error.to_string())),
+    }
+}
+
+fn stage_copy(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> Result<Option<StagedSpellCopy>, EffectError> {
     // CR 400.7 + CR 603.7c: a delayed copy whose pinned referent became a new
     // object copies nothing. The trigger DID fire and DID resolve (CR 603.7b) —
     // it simply affected nothing — so the game log, event observers and the
@@ -239,9 +345,7 @@ fn prepare(
     // wrong), and untargeted fallback (top of stack).
     // CR 608.2h: Only the cast event identifies the spell, even after it leaves.
     let source = if ability.effect.specified_copy_target().is_some() {
-        let context = pending
-            .map(|entry| crate::game::targeting::StackTriggerContext::for_entry(state, entry));
-        let Some(spell) = crate::game::targeting::bound_or_current_trigger_event(state, context)
+        let Some(spell) = event
             .and_then(|event| crate::game::targeting::triggering_spell_for_event(state, event))
         else {
             return Ok(None);
@@ -534,34 +638,7 @@ fn prepare_from_source(
         kind: copy_kind,
     };
 
-    if let Some(referent) = ability.effect.specified_copy_target() {
-        // CR 400.7: Use the trigger's original battlefield incarnation.
-        let required = match referent {
-            CopyTargetReferent::SourcePermanent => ability
-                .trigger_source
-                .as_ref()
-                .filter(|source| {
-                    source.identity.expected_zone == Zone::Battlefield
-                        && source.source_read(state).is_exact_live()
-                })
-                .map(|source| source.identity.reference.object_id),
-        };
-        let (Some(required), Some(candidate)) = (required, object.as_deref()) else {
-            return Ok(None);
-        };
-        // CR 707.10e: Check protection and keyword targets against the copy.
-        let mut view = state.clone();
-        view.objects.insert(copy_id, candidate.clone());
-        view.stack.push_back(entry.clone());
-        crate::game::layers::refresh_spell_copy_preview(&mut view, copy_id);
-        let assigned =
-            match crate::game::engine::mandatory_object_assignment(&view, &entry, required) {
-                Ok(assigned) => assigned,
-                Err(crate::game::engine::EngineError::InvalidAction(_)) => return Ok(None),
-                Err(error) => return Err(EffectError::InvalidParam(error.to_string())),
-            };
-        *entry.ability_mut().expect("validated copy ability") = assigned;
-    } else if matches!(
+    if matches!(
         ability.effect,
         Effect::CopySpell {
             retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
@@ -3167,6 +3244,7 @@ mod tests {
         // Push an intermediate triggered ability (e.g. Monastery Mentor token trigger)
         let mentor_ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Monk".to_string(),
                 power: crate::types::ability::PtValue::Fixed(1),

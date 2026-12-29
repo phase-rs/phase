@@ -182,7 +182,7 @@ fn mana_abilities_alone(state: &GameState) -> bool {
                     .delta
                     .unbounded_axes_for(offer.proposer)
                     .iter()
-                    .all(|axis| matches!(axis, ResourceAxis::Mana(_)))
+                    .all(|axis| matches!(axis, ResourceAxis::Mana(..)))
             })
 }
 

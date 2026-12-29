@@ -589,7 +589,7 @@ pub(crate) fn refuse_unproven_copy_triggers(
         if !source.face_down && copied_from(ability).is_some() && lacks_book(ability) {
             refused.get_or_insert_with(|| {
                 PersistedRestoreError::RehydrationFailed(format!(
-                    "the spellbook of {} can't be determined from this older save, so the game can't be loaded",
+                    "RESTORE_INCOMPATIBLE_SPELLBOOK_LIST: the spellbook of {} can't be determined from this older save, so the game can't be loaded",
                     source.lki.name,
                 ))
             });

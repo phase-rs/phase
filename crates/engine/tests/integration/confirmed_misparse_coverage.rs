@@ -15,7 +15,7 @@ use engine::game::deck_validation::{
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
 use engine::types::ability::{
     is_loyalty_ability_cost, AbilityCost, AbilityTag, ContinuousModification, CostCategory, Effect,
-    FilterProp, TargetChoiceTiming, TargetFilter,
+    FilterProp, StaticCondition, TargetChoiceTiming, TargetFilter, TriggerConstraint,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -23,6 +23,7 @@ use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::format::{GameFormat, SelectedFormat};
 use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -1072,39 +1073,18 @@ fn radha_heart_of_keld_census_row_is_retired() {
 }
 
 /// Case of the Locked Hothouse and Case of the Lost Witness print the same sentence
-/// behind "Solved — ". Both permissions now parse, gated on the Case being solved
-/// (CR 702.169b), so the dropped conjunct their rows cited is gone. Each keeps a
-/// census row, restated to its "To solve" sentence: CR 720.3a reads "At the
-/// beginning of your end step, ...", and the synthesized solve trigger is not
-/// limited to its controller's end step. Coverage therefore keeps both faces
-/// unsupported, under that row and nothing else. Runtime witnesses for the Solved
-/// line: `top_of_library_look_and_play_permission.rs`
+/// behind "Solved — ". Both permissions parse, gated on the Case being solved
+/// (CR 702.169b), and the "To solve" trigger is limited to its controller's end
+/// step (CR 720.3a), so the rows that cited each clause are gone. Runtime
+/// witnesses: `case_solves_only_on_your_end_step.rs` for the "To solve" line, and
+/// `top_of_library_look_and_play_permission.rs`
 /// (`case_of_the_locked_hothouse_grants_library_plays_only_once_solved`,
-/// `case_of_the_lost_witness_grants_library_plays_only_once_solved`).
+/// `case_of_the_lost_witness_grants_library_plays_only_once_solved`) for the
+/// Solved line.
 #[test]
-fn solved_look_and_permission_cases_keep_their_to_solve_rows() {
-    use engine::types::ability::StaticCondition;
-
-    for (card, to_solve) in [
-        (
-            &CASE_OF_THE_LOCKED_HOTHOUSE,
-            "To solve — You control seven or more lands.",
-        ),
-        (
-            &CASE_OF_THE_LOST_WITNESS,
-            "To solve — You control a legendary Homunculus.",
-        ),
-    ] {
-        let key = card.name.to_lowercase();
-        let key = key.as_str();
+fn solved_look_and_permission_case_rows_are_retired() {
+    for card in [&CASE_OF_THE_LOCKED_HOTHOUSE, &CASE_OF_THE_LOST_WITNESS] {
         let face = printed_face(card);
-        // Reach guard: the Solved line lowers to both permissions, and the printed
-        // gate is on both.
-        assert!(
-            has_look_and_library_permission(&face),
-            "{key}: {:?}",
-            face.static_abilities
-        );
         for static_ability in &face.static_abilities {
             if matches!(
                 static_ability.mode,
@@ -1114,48 +1094,31 @@ fn solved_look_and_permission_cases_keep_their_to_solve_rows() {
                 assert_eq!(
                     static_ability.condition,
                     Some(StaticCondition::SourceIsSolved),
-                    "{key}: {static_ability:?}"
+                    "{}: {static_ability:?}",
+                    card.name
                 );
             }
         }
 
-        // The row stays, citing the printed "To solve" clause.
-        let row = ConfirmedMisparses::committed()
-            .get(key)
-            .unwrap_or_else(|| panic!("{key}: the census row stays"));
-        assert_eq!(row.class, MisparseClass::TriggerWrong, "{key}");
-        assert_eq!(row.clauses, [to_solve], "{key}");
-        assert!(
-            card.text.contains(to_solve),
-            "{key}: the cited clause is printed Oracle text"
-        );
-
-        let raw: Map<String, Value> = [(key.to_string(), serde_json::to_value(face).unwrap())]
-            .into_iter()
-            .collect();
-
-        // Unmarked, the face has no gap: the Solved line leaves none of its own.
-        let unmarked = report(&database(&stamped_export(
-            &raw,
-            &ConfirmedMisparses::empty(),
-        )));
-        assert!(
-            unmarked[key].supported,
-            "{key}: {:?}",
-            unmarked[key].gap_details
-        );
-        assert!(unmarked[key].gap_details.is_empty(), "{key}");
-
-        // Under the committed registry the face is unsupported, by that row alone.
-        let committed = stamped_export(&raw, ConfirmedMisparses::committed());
-        let after = report(&database(&committed));
-        assert!(!after[key].supported, "{key}");
-        assert_eq!(handlers(&after[key]), ["Misparse:trigger_wrong"], "{key}");
+        let solve = face
+            .triggers
+            .iter()
+            .find(|trigger| {
+                trigger
+                    .execute
+                    .as_deref()
+                    .is_some_and(|ability| matches!(*ability.effect, Effect::SolveCase))
+            })
+            .unwrap_or_else(|| panic!("{}: no solve trigger", card.name));
+        assert_eq!(solve.phase, Some(Phase::End), "{}", card.name);
         assert_eq!(
-            after[key].gap_details[0].source_text.as_deref(),
-            Some(to_solve),
-            "{key}: the gap names the row's clause"
+            solve.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn),
+            "{}",
+            card.name
         );
+
+        assert_look_and_permission_row_retired(card);
     }
 }
 
@@ -1620,6 +1583,11 @@ fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     assert_eq!(stamped_export(&marked, committed), raw, "{key}");
 }
 
+#[test]
+fn chaos_mutation_census_row_is_retired() {
+    assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
@@ -1637,6 +1605,25 @@ fn counter_card_census_rows_are_retired() {
         ("syncopate", MisparseClass::WrongZone),
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_hand_token_cards.rs`.
+#[test]
+fn hand_token_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bandit's talent", MisparseClass::WrongPlayer),
+        ("borrowed knowledge", MisparseClass::TargetWrong),
+        ("eruth, tormented prophet", MisparseClass::DroppedQualifier),
+        ("flamehold grappler", MisparseClass::WrongDuration),
+        ("gerrard capashen", MisparseClass::TargetWrong),
+        ("kami of bamboo groves", MisparseClass::CostWrong),
+        ("krang, master mind", MisparseClass::WrongCount),
+        ("peel out", MisparseClass::TargetWrong),
+        ("roving actuator", MisparseClass::MissingEffect),
+        ("spyglass siren", MisparseClass::ExtraEffect),
     ] {
         assert_released_census_row_retired(key, class);
     }

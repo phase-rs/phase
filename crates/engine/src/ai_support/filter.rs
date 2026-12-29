@@ -799,10 +799,11 @@ struct ObjectFingerprint {
     /// `cs.is_solved` alone. That
     /// is a faithful projection FOR LEGALITY (not for general equality), so the
     /// fingerprint captures just the `is_solved` bool rather than the whole
-    /// struct. The other `case_state` reader, `TriggerCondition::SolveConditionMet`
-    /// (`game::triggers`), is a resolution-time TRIGGER condition — it does not
-    /// gate the `apply().is_ok()` legality verdict, and `solve_condition` is
-    /// card-identical across same-fingerprint objects regardless. If a future
+    /// struct. The other `case_state` readers, `TriggerCondition::SourceIsSolved`
+    /// and `TriggerCondition::SolveConditionMet` (`game::triggers`), are TRIGGER
+    /// conditions — they do not gate the `apply().is_ok()` legality verdict,
+    /// and `solve_condition` is card-identical across same-fingerprint objects
+    /// regardless. If a future
     /// edit makes `solve_condition` gate activation/target/combat legality, this
     /// proxy becomes unsound and must capture the full state.
     case_solved: Option<bool>,
@@ -1166,6 +1167,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::Another
@@ -3036,6 +3038,7 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::CastFromZone {
                 zone: crate::types::zones::Zone::Graveyard,
+                owner: None,
             }
         ));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));

@@ -714,6 +714,7 @@ fn finish_simultaneous_token_clause(state: &mut GameState, events: &mut Vec<Game
     // linked-exile batch).
     let template = ResolvedAbility::new(
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: String::new(),
             power: PtValue::Fixed(0),
@@ -1260,7 +1261,18 @@ pub(crate) fn settle_replacement_after_departure(
         effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
             .map(|()| replacement_departure_settlement(state))
     } else if let Some(interrupted) = interrupted {
-        settle_replacement_after_departure_inner(state, interrupted, &mut resumed)
+        // CR 601.2h + CR 734.1: a cast whose sacrifices can't go on after the departure is
+        // reversed by the caller. Until then the payment stays paused where it was.
+        let paused = state.clone();
+        let lifecycle = super::lifecycle::enter_action_frame();
+        let settled = settle_replacement_after_departure_inner(state, interrupted, &mut resumed);
+        if matches!(settled, Err(EngineError::SpellCastReversed { .. })) {
+            lifecycle.discard();
+            *state = paused;
+            return settled;
+        }
+        lifecycle.commit_into_parent();
+        settled
     } else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -2285,7 +2297,7 @@ fn finish_replacement_execute_epilogue(
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
         && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
-        // CR 800.4a + CR 701.68a + CR 734.1: losing the recipient abandons
+        // CR 800.4a + CR 734.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
         if matches!(
             cost_boundary,
@@ -2461,7 +2473,6 @@ fn handle_replacement_choice_inner(
             ProposedEvent::AddCounter {
                 placement: crate::types::proposed_event::CounterPlacement::Object {
                     object_id,
-                    counter_type: crate::types::counter::CounterType::Minus1Minus1,
                     ..
                 },
                 ..
@@ -4496,7 +4507,7 @@ fn handle_replacement_choice_inner(
                     return Ok(wf);
                 }
             }
-            // CR 601.2h: a prevented Blight placement leaves this casting cost unpaid.
+            // CR 601.2h: a prevented counter placement leaves this casting cost unpaid.
             if pending_cast_blight.is_some() {
                 let cast = state
                     .pending_cast
@@ -4971,6 +4982,7 @@ fn handle_entry_copy_choice(
     pending.pin_delivery_boundary();
     if let Some((values, display, donor)) = resolved_copy {
         let copy = crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
@@ -6134,6 +6146,7 @@ fn apply_copy_target_choice(
                     EngineError::InvalidAction("Copy target has no copiable values".into())
                 })?;
             let copy = crate::types::proposed_event::CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -12690,6 +12703,7 @@ mod tests {
         install_optional_replacement(&mut state, ReplacementEvent::CreateToken);
 
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -12787,6 +12801,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),
@@ -12828,6 +12843,7 @@ mod tests {
         state.battlefield.push_back(replacement_source);
 
         let treasure_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -12957,6 +12973,7 @@ mod tests {
         let branch = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Cat".to_string(),
                 power: PtValue::Fixed(2),
@@ -12998,6 +13015,7 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -13082,6 +13100,7 @@ mod tests {
         let instruction = |source_id| {
             ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Soldier".to_string(),
                     power: PtValue::Fixed(1),
@@ -15075,6 +15094,7 @@ mod tests {
         let continuation = PendingCounterPostAction::ContinueCopyTokenCreation {
             owner: PlayerId(0),
             copy: Box::new(CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -15752,6 +15772,7 @@ mod tests {
         state.liminal_entries.insert(
             liminal_id,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(

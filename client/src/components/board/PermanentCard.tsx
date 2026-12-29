@@ -326,6 +326,7 @@ function selectedBoardChoiceGlowClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "ring-2 ring-cyan-300 shadow-[0_0_14px_4px_rgba(103,232,249,0.55),inset_0_0_18px_5px_rgba(103,232,249,0.3)]";
     case "blight":
+    case "putCounters":
       return "ring-2 ring-purple-400 shadow-[0_0_14px_4px_rgba(192,132,252,0.55),inset_0_0_18px_5px_rgba(192,132,252,0.3)]";
     case "ringBearer":
       return "ring-2 ring-amber-300 shadow-[0_0_14px_4px_rgba(252,211,77,0.55),inset_0_0_18px_5px_rgba(252,211,77,0.3)]";
@@ -348,6 +349,7 @@ function availableBoardChoiceGlowClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "ring-2 ring-cyan-300/80 shadow-[0_0_10px_3px_rgba(103,232,249,0.4)]";
     case "blight":
+    case "putCounters":
       return "ring-2 ring-purple-300/80 shadow-[0_0_10px_3px_rgba(216,180,254,0.35)]";
     case "ringBearer":
       return "ring-2 ring-amber-300/80 shadow-[0_0_10px_3px_rgba(252,211,77,0.35)]";
@@ -370,6 +372,7 @@ function boardChoiceBadgeClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "bg-cyan-400 text-cyan-950";
     case "blight":
+    case "putCounters":
       return "bg-purple-500 text-white";
     case "ringBearer":
       return "bg-amber-400 text-amber-950";

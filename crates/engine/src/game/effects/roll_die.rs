@@ -1278,6 +1278,7 @@ mod tests {
         state.liminal_entries.insert(
             roller,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(

@@ -130,7 +130,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+/// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
+/// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
+/// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
+pub const REPLAY_FORMAT_VERSION: u32 = SOLVED_TRIGGER_FORMAT_VERSION;
+
+/// First format version in which a "Solved" triggered ability needs its Case to be solved.
+pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;
