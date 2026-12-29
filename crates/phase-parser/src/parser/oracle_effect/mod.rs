@@ -52797,9 +52797,11 @@ enum RepeatProcessOutcome {
 /// This is the controller's own untargeted, fixed-minimum exile, the shape
 /// `optional_zone_pick_is_infeasible` judges before offering (Insatiable Frugivore:
 /// "you may exile three cards from your graveyard"). A targeted exile, a
-/// zero-minimum pick and a battlefield entry (refusable, CR 303.4g) are not
-/// admitted. Another player's "may" and an "until"-bounded exile are not
-/// distinguished here; no printed card pairs either with this directive.
+/// zero-minimum pick, a battlefield entry (refusable, CR 303.4g) and an exile of
+/// a fixed object ("this card") are not admitted. "Exile up to N" is rejected by
+/// its zero minimum; `up_to: false` only guards against a producer that marks it
+/// on the effect instead. Another player's "may" and an "until"-bounded exile are
+/// not distinguished here; no printed card pairs either with this directive.
 fn is_performed_gate_antecedent_for_repeat(clause: &ClauseIr) -> bool {
     (clause.is_optional || clause.parsed.optional)
         && matches!(

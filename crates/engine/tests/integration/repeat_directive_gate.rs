@@ -785,12 +785,12 @@ fn cast_until_etb_is_on_the_stack(runner: &mut GameRunner, source: ObjectId) {
     assert_eq!(runner.state().stack.last().unwrap().source_id, source);
 }
 
-fn cast_colossus_etb(runner: &mut GameRunner, source: ObjectId) {
+fn cast_and_resolve_etb(runner: &mut GameRunner, source: ObjectId) {
     cast_until_etb_is_on_the_stack(runner, source);
     runner.resolve_top();
 }
 
-fn colossus_prompt_key(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoChoiceKey {
+fn may_trigger_prompt_key(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoChoiceKey {
     match &runner.state().waiting_for {
         WaitingFor::OptionalEffectChoice {
             player,
@@ -803,7 +803,7 @@ fn colossus_prompt_key(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoC
             assert!(matches!(key.origin, MayTriggerOrigin::Definition { .. }));
             key.clone()
         }
-        other => panic!("expected the live Colossus optional prompt, got {other:?}"),
+        other => panic!("expected the live optional prompt, got {other:?}"),
     }
 }
 
@@ -827,8 +827,8 @@ fn colossus_real_etb_remembered_accept_26_puts() {
     let (scenario, source, hand, library) = colossus_scenario(1, &names);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), shared_card_db().unwrap());
-    cast_colossus_etb(&mut runner, source);
-    colossus_prompt_key(&runner, source);
+    cast_and_resolve_etb(&mut runner, source);
+    may_trigger_prompt_key(&runner, source);
     assert_eq!(
         runner.state().players[0]
             .hand
@@ -881,7 +881,7 @@ fn colossus_real_etb_prompted_inner_pause_and_decline() {
             colossus_scenario(lands, &["Forest", "Forest", "Shock"]);
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), shared_card_db().unwrap());
-        cast_colossus_etb(&mut runner, source);
+        cast_and_resolve_etb(&mut runner, source);
         if lands == 0 {
             assert!(
                 runner.state().players[0].hand.is_empty(),
@@ -889,7 +889,7 @@ fn colossus_real_etb_prompted_inner_pause_and_decline() {
             );
         }
         for answer in answers.chars() {
-            colossus_prompt_key(&runner, source);
+            may_trigger_prompt_key(&runner, source);
             runner
                 .act(GameAction::DecideOptionalEffect {
                     accept: answer == 'A',
@@ -952,8 +952,8 @@ fn colossus_real_etb_exact_instance_decline_reprompts_after_reentry() {
     let sibling = scenario.add_real_card(P0, "Cultivator Colossus", Zone::Hand, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    cast_colossus_etb(&mut runner, source);
-    let saved = colossus_prompt_key(&runner, source);
+    cast_and_resolve_etb(&mut runner, source);
+    let saved = may_trigger_prompt_key(&runner, source);
     runner
         .act(GameAction::DecideOptionalEffectAndRemember {
             choice: AutoMayChoice::Decline,
@@ -963,8 +963,8 @@ fn colossus_real_etb_exact_instance_decline_reprompts_after_reentry() {
     assert_repeat_idle(&runner);
     runner.cast(capsize).target_object(source).resolve();
     assert_eq!(runner.state().objects[&source].zone, Zone::Hand);
-    cast_colossus_etb(&mut runner, source);
-    let reentered = colossus_prompt_key(&runner, source);
+    cast_and_resolve_etb(&mut runner, source);
+    let reentered = may_trigger_prompt_key(&runner, source);
     // CR 400.7 + CR 603.5: reentry produces a new trigger-source occurrence.
     assert_ne!(reentered.origin, saved.origin);
     assert_eq!(reentered.source_id, saved.source_id);
@@ -972,8 +972,8 @@ fn colossus_real_etb_exact_instance_decline_reprompts_after_reentry() {
         .act(GameAction::DecideOptionalEffect { accept: false })
         .unwrap();
     assert_repeat_idle(&runner);
-    cast_colossus_etb(&mut runner, sibling);
-    let sibling_key = colossus_prompt_key(&runner, sibling);
+    cast_and_resolve_etb(&mut runner, sibling);
+    let sibling_key = may_trigger_prompt_key(&runner, sibling);
     assert_ne!(sibling_key.source_id, saved.source_id);
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
@@ -1262,8 +1262,8 @@ fn legacy_optional_repeat_carriers_restore_and_resume() {
     let (scenario, source, hand, library) = colossus_scenario(2, &["Shock", "Lightning Bolt"]);
     let mut original = scenario.build();
     engine::game::rehydrate_game_from_card_db(original.state_mut(), shared_card_db().unwrap());
-    cast_colossus_etb(&mut original, source);
-    let origin = colossus_prompt_key(&original, source);
+    cast_and_resolve_etb(&mut original, source);
+    let origin = may_trigger_prompt_key(&original, source);
     assert!(matches!(
         original.state().resolution_stack.last(),
         Some(ResolutionFrame::OptionalEffect(_))
@@ -1291,7 +1291,7 @@ fn legacy_optional_repeat_carriers_restore_and_resume() {
             // retain the live engine-issued source origin and object targets.
             carrier["repeat_until"] = template["repeat_until"].clone();
             let mut restored = restore_repeat_state(value);
-            assert_eq!(colossus_prompt_key(&restored, source), origin);
+            assert_eq!(may_trigger_prompt_key(&restored, source), origin);
             restored
                 .act(GameAction::DecideOptionalEffect { accept })
                 .unwrap();
@@ -1310,7 +1310,7 @@ fn legacy_optional_repeat_carriers_restore_and_resume() {
                         cards: vec![hand[0]],
                     })
                     .unwrap();
-                assert_eq!(colossus_prompt_key(&restored, source), origin);
+                assert_eq!(may_trigger_prompt_key(&restored, source), origin);
                 restored
                     .act(GameAction::DecideOptionalEffect { accept: false })
                     .unwrap();
@@ -1349,8 +1349,8 @@ fn colossus_resumed_pass_without_a_land_in_hand_makes_no_offer() {
         let (scenario, source, hand, library) = colossus_scenario(1, &library);
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-        cast_colossus_etb(&mut runner, source);
-        colossus_prompt_key(&runner, source);
+        cast_and_resolve_etb(&mut runner, source);
+        may_trigger_prompt_key(&runner, source);
         runner
             .act(GameAction::DecideOptionalEffect { accept: true })
             .unwrap();
@@ -1362,7 +1362,7 @@ fn colossus_resumed_pass_without_a_land_in_hand_makes_no_offer() {
         assert_eq!(runner.state().objects[&library[0]].zone, Zone::Hand);
         assert_eq!(runner.state().players[0].cards_drawn_this_turn, 1);
         if offered_again {
-            colossus_prompt_key(&runner, source);
+            may_trigger_prompt_key(&runner, source);
         } else {
             assert_repeat_idle(&runner);
         }
@@ -1432,24 +1432,12 @@ fn exiled(state: &GameState, cards: &[ObjectId]) -> usize {
 
 /// The live "you may exile three cards" offer of Frugivore's enters trigger. The
 /// offer is the effect's own choice, with nothing put on the stack meanwhile.
-fn assert_frugivore_offer(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoChoiceKey {
+fn assert_frugivore_offer(runner: &GameRunner, source: ObjectId) {
     assert!(
         runner.state().stack.is_empty(),
         "nothing waits on the stack"
     );
-    match &runner.state().waiting_for {
-        WaitingFor::OptionalEffectChoice {
-            player,
-            source_id,
-            may_trigger_key: Some(key),
-            ..
-        } => {
-            assert_eq!((*player, *source_id), (P0, source));
-            assert_eq!((key.player, key.source_id), (P0, source));
-            key.clone()
-        }
-        other => panic!("expected Frugivore's optional offer, got {other:?}"),
-    }
+    may_trigger_prompt_key(runner, source);
 }
 
 /// The live "exile three cards from your graveyard" choice, and the cards it lists.
@@ -1518,7 +1506,7 @@ fn frugivore_makes_no_offer_with_fewer_than_three_graveyard_cards() {
     for cards in 0..3 {
         let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, cards, 0);
         let mut runner = scenario.build();
-        cast_colossus_etb(&mut runner, source);
+        cast_and_resolve_etb(&mut runner, source);
         assert_repeat_idle(&runner);
         assert_eq!(p0_tokens(runner.state(), "Food").len(), 1, "{cards} cards");
         assert_eq!(runner.state().players[0].graveyard.len(), cards);
@@ -1532,7 +1520,7 @@ fn frugivore_makes_no_offer_with_fewer_than_three_graveyard_cards() {
 fn frugivore_repeats_once_with_exactly_three_graveyard_cards() {
     let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 0);
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     assert_eq!(p0_tokens(runner.state(), "Food").len(), 1);
     accept_and_exile_three(&mut runner, source);
     assert_repeat_idle(&runner);
@@ -1547,7 +1535,7 @@ fn frugivore_repeats_once_with_exactly_three_graveyard_cards() {
 fn frugivore_repeats_until_fewer_than_three_cards_are_left() {
     let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 7, 0);
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     assert_frugivore_offer(&runner, source);
     decide(&mut runner, true);
 
@@ -1581,7 +1569,7 @@ fn frugivore_decline_ends_the_process_on_any_pass() {
     for accepted in [0, 1] {
         let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 6, 0);
         let mut runner = scenario.build();
-        cast_colossus_etb(&mut runner, source);
+        cast_and_resolve_etb(&mut runner, source);
         for _ in 0..accepted {
             accept_and_exile_three(&mut runner, source);
         }
@@ -1601,7 +1589,7 @@ fn frugivore_remembered_answer_applies_to_every_pass() {
     for choice in [AutoMayChoice::Accept, AutoMayChoice::Decline] {
         let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 7, 0);
         let mut runner = scenario.build();
-        cast_colossus_etb(&mut runner, source);
+        cast_and_resolve_etb(&mut runner, source);
         assert_frugivore_offer(&runner, source);
         runner
             .act(GameAction::DecideOptionalEffectAndRemember {
@@ -1628,13 +1616,13 @@ fn frugivore_remembered_answer_applies_to_every_pass() {
 fn frugivore_reads_only_its_controllers_graveyard() {
     let (scenario, source, _) = frugivore_scenario(Phase::PreCombatMain, 2, 3);
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     assert_repeat_idle(&runner);
     assert_eq!(p0_tokens(runner.state(), "Food").len(), 1);
 
     let (scenario, source, mut graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 3);
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     assert_frugivore_offer(&runner, source);
     decide(&mut runner, true);
     let mut listed = frugivore_exile_choice(&runner, source);
@@ -1658,7 +1646,7 @@ fn frugivore_food_triggers_wait_for_the_whole_process() {
         shared_card_db().unwrap(),
     );
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     accept_and_exile_three(&mut runner, source);
     assert_frugivore_offer(&runner, source);
     assert_eq!(p0_tokens(runner.state(), "Food").len(), 2);
@@ -1686,7 +1674,7 @@ fn frugivore_graveyard_departure_triggers_wait_for_the_whole_process() {
         shared_card_db().unwrap(),
     );
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     accept_and_exile_three(&mut runner, source);
     assert_frugivore_offer(&runner, source);
     assert_eq!(exiled(runner.state(), &graveyard), 3);
@@ -1710,7 +1698,7 @@ fn frugivore_process_survives_save_and_restore() {
     for trusted in [false, true] {
         let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 0);
         let mut original = scenario.build();
-        cast_colossus_etb(&mut original, source);
+        cast_and_resolve_etb(&mut original, source);
         assert_frugivore_offer(&original, source);
         decide(&mut original, true);
         let listed = frugivore_exile_choice(&original, source);
@@ -1801,8 +1789,10 @@ fn sacrifice_x_choices(runner: &GameRunner) -> Vec<ObjectId> {
     }
 }
 
-/// Pay with `foods` and resolve the ability.
-fn sacrifice_foods_and_resolve(runner: &mut GameRunner, foods: &[ObjectId]) {
+/// Pay with `foods`. CR 701.21a: they leave the battlefield as the cost is paid, with
+/// the ability still on the stack.
+fn sacrifice_foods(runner: &mut GameRunner, foods: &[ObjectId]) {
+    let stack = runner.state().stack.len();
     runner
         .act(GameAction::SelectCards {
             cards: foods.to_vec(),
@@ -1816,7 +1806,22 @@ fn sacrifice_foods_and_resolve(runner: &mut GameRunner, foods: &[ObjectId]) {
         "{:?}",
         runner.state().waiting_for
     );
-    assert_eq!(runner.state().stack.len(), 1, "the ability is on the stack");
+    assert_eq!(
+        runner.state().stack.len(),
+        stack + 1,
+        "the ability is on the stack"
+    );
+    assert!(
+        foods
+            .iter()
+            .all(|id| !runner.state().battlefield.contains(id)),
+        "the chosen Foods left the battlefield at payment"
+    );
+}
+
+/// Pay with `foods` and resolve the ability.
+fn sacrifice_foods_and_resolve(runner: &mut GameRunner, foods: &[ObjectId]) {
+    sacrifice_foods(runner, foods);
     runner.resolve_top();
     assert_repeat_idle(runner);
 }
@@ -1842,7 +1847,7 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
         let ally = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
         let enemy = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
         let mut runner = scenario.build();
-        cast_colossus_etb(&mut runner, source);
+        cast_and_resolve_etb(&mut runner, source);
         accept_and_exile_three(&mut runner, source);
         accept_and_exile_three(&mut runner, source);
         assert_repeat_idle(&runner);
@@ -1880,6 +1885,69 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
     }
 }
 
+/// CR 701.21a (ruling: "You can't sacrifice a Food to pay multiple costs."): with the
+/// earlier abilities still on the stack, a Food spent on its own "{2}, {T}, Sacrifice
+/// this token: You gain 3 life." or on Frugivore's ability is not offered for the next
+/// activation. Each {3}{B} takes four mana, and each ability keeps its own X.
+#[test]
+fn frugivore_food_spent_on_one_cost_cannot_pay_another() {
+    let (scenario, source, _) = frugivore_scenario(Phase::PostCombatMain, 9, 0);
+    let mut runner = scenario.build();
+    cast_and_resolve_etb(&mut runner, source);
+    for _ in 0..3 {
+        accept_and_exile_three(&mut runner, source);
+    }
+    assert_repeat_idle(&runner);
+    let foods = p0_tokens(runner.state(), "Food");
+    let [own, first, second, unspent] = foods[..] else {
+        panic!("reach guard: four Foods, got {foods:?}");
+    };
+    let mana = |runner: &GameRunner| runner.state().players[0].mana_pool.total();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: own,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Food's own ability is activated");
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let before = mana(&runner);
+    let mut offered = activate_sacrifice_x_foods(&mut runner, source);
+    offered.sort();
+    let mut expected = vec![first, second, unspent];
+    expected.sort();
+    assert_eq!(offered, expected, "not the Food its own ability spent");
+    sacrifice_foods(&mut runner, &[first, second]);
+    assert_eq!(before - mana(&runner), 4, "{{3}}{{B}}");
+
+    let before = mana(&runner);
+    assert_eq!(
+        activate_sacrifice_x_foods(&mut runner, source),
+        vec![unspent],
+        "only the unspent Food"
+    );
+    match runner.act(GameAction::SelectCards { cards: vec![first] }) {
+        Err(EngineError::InvalidAction(message)) => {
+            assert_eq!(message, "Selected permanent not eligible for sacrifice");
+        }
+        other => panic!("a spent Food can't pay again: {other:?}"),
+    }
+    sacrifice_foods(&mut runner, &[unspent]);
+    assert_eq!(before - mana(&runner), 4, "{{3}}{{B}}");
+
+    assert_eq!(runner.state().stack.len(), 3);
+    runner.resolve_top();
+    assert_eq!(pt_and_menace(&runner, source), (Some(3), Some(4), true));
+    runner.resolve_top();
+    assert_eq!(pt_and_menace(&runner, source), (Some(5), Some(4), true));
+    assert_eq!(runner.state().players[0].life, 20);
+    runner.resolve_top();
+    assert_eq!(runner.state().players[0].life, 23, "the Food's own ability");
+    assert_repeat_idle(&runner);
+}
+
 /// The X=0 ruling with no Food at all: the cost is payable and grants menace only.
 #[test]
 fn frugivore_sacrifice_zero_foods_without_a_food() {
@@ -1897,10 +1965,10 @@ fn frugivore_sacrifice_zero_foods_without_a_food() {
     assert_eq!(pt_and_menace(&runner, source), (Some(2), Some(4), true));
 }
 
-/// CR 701.21a (rulings: "If an effect refers to a Food, it means any Food artifact, not
-/// just a Food artifact token." and "You can't sacrifice a Food to pay multiple
-/// costs."): Gingerbrute (Artifact Creature, Food Golem) is a Food; an opponent's
-/// Gingerbrute and a non-Food artifact are not offered; one Food counts once.
+/// CR 701.21a (ruling: "If an effect refers to a Food, it means any Food artifact, not
+/// just a Food artifact token."): Gingerbrute (Artifact Creature, Food Golem) is a
+/// Food; an opponent's Gingerbrute and a non-Food artifact are not offered; one Food
+/// counts once.
 #[test]
 fn frugivore_sacrifices_any_food_artifact_its_controller_controls_once_each() {
     let db = shared_card_db().unwrap();
@@ -1909,7 +1977,7 @@ fn frugivore_sacrifices_any_food_artifact_its_controller_controls_once_each() {
     let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
     let theirs = scenario.add_real_card(P1, "Gingerbrute", Zone::Battlefield, db);
     let mut runner = scenario.build();
-    cast_colossus_etb(&mut runner, source);
+    cast_and_resolve_etb(&mut runner, source);
     assert_repeat_idle(&runner);
     let tokens = p0_tokens(runner.state(), "Food");
     assert_eq!(tokens.len(), 1, "reach guard: the enters trigger's Food");

@@ -3474,10 +3474,11 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
 /// the same values for the first pass). `None` when no carrier holds the ability,
 /// when the carrier is not a triggered ability, or when it recorded no event.
 ///
-/// CR 706.4: a die result published earlier in this same action wins over the one
-/// the trigger carried. A die rolled before an earlier prompt is not carried into
-/// the next pass: `apply()` clears the scalar, and a continuation's replay is not
-/// a publication. No supported loop card rolls a die.
+/// A die result published earlier in this same action wins over the one the trigger
+/// carried (engine bookkeeping: the later roll is the one the ability's next
+/// instruction reads, CR 608.2c). A die rolled before an earlier prompt is not
+/// carried into the next pass: `apply()` clears the scalar, and a continuation's
+/// replay is not a publication. No supported loop card rolls a die.
 fn carried_trigger_context(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -3521,8 +3522,8 @@ fn carried_trigger_context(
 /// CR 608.2d: an impossible option can't be chosen, and
 /// `change_zone::optional_zone_pick_is_infeasible` can judge a triggered ability's
 /// offer only while its event is bound.
-/// CR 706.4: as in `drain_pending_continuation`, a die result published inside
-/// `run` survives the restoration, and a failed `run` discards its publication.
+/// As in `drain_pending_continuation`, a die result published inside `run` survives
+/// the restoration, and a failed `run` discards its publication.
 fn with_carried_trigger_context(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -44686,7 +44687,7 @@ mod tests {
             assert_eq!(context.damage_total, Some(6));
             assert_eq!(context.die_result, Some(5), "the die the trigger carried");
 
-            // CR 706.4: a die published earlier in this action wins.
+            // A die published earlier in this action wins.
             state.die_result_this_resolution = Some(9);
             let context = carried_trigger_context(&state, &ability).expect("a triggered carrier");
             assert_eq!(context.die_result, Some(9));
@@ -44749,7 +44750,7 @@ mod tests {
         }
     }
 
-    /// CR 608.2c + CR 706.4: the wrapper binds the carried context only for its
+    /// CR 608.2c: the wrapper binds the carried context only for its
     /// closure. The caller's fields come back exactly, a die rolled inside survives,
     /// and a failed closure's publication does not.
     #[test]

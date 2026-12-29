@@ -109111,7 +109111,8 @@ fn repeat_process_directive_unconditional_cap_is_a_counted_repeat() {
 /// `Bare` outcome (CR 608.2c: reached through its clause's gate); the uncapped "if
 /// you do" form is `IfYouDo` (the directive carries that gate); "any number of times"
 /// and the capped "if you do" form stay consume-only; "you may" stays the
-/// controller's choice.
+/// controller's choice. The capped "if you do, repeat this process once" is synthetic
+/// (nearest printed card: Claim Jumper, "... repeat this process once").
 #[test]
 fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
     let mut ctx = ParseContext::default();
@@ -109442,6 +109443,18 @@ fn self_gated_repeat_directive_needs_an_optional_parent_and_the_tail() {
         "{ungated:?}"
     );
 
+    // Nor is any other condition on the directive the optional parent's "if you do".
+    let mut other_condition =
+        optional_step().sub_ability(directive().condition(AbilityCondition::IsYourTurn));
+    assert!(!bind_repeat_directives(&mut other_condition));
+    let chain = collect_chain_effects(&other_condition);
+    assert_eq!(chain.len(), 2, "{other_condition:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{other_condition:?}"
+    );
+
     let mut mid = optional_step().sub_ability(directive().sub_ability(step()));
     assert!(!bind_repeat_directives(&mut mid));
     let chain = collect_chain_effects(&mid);
@@ -109528,7 +109541,9 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
 /// printed card: Insatiable Frugivore). Each differs from the admitted control ("You
 /// may exile a card from your graveyard.") in one of these conjuncts of
 /// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
-/// is made on resolution, and its minimum is not zero.
+/// is made on resolution, its minimum is not zero ("any number of", "up to three"), it
+/// moves the card to exile, and it picks by a type phrase. "Up to three" has the shape
+/// `up_to: false` with a zero minimum, so the `up_to` conjunct has no row of its own.
 #[test]
 fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
     type Antecedent = fn(&AbilityDefinition) -> bool;
@@ -109569,7 +109584,7 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
         "{control:?}"
     );
 
-    let rows: [(&str, usize, Antecedent); 4] = [
+    let rows: [(&str, usize, Antecedent); 7] = [
         (
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             1,
@@ -109604,6 +109619,52 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
                     TargetChoiceTiming::Resolution,
                     Some(QuantityExpr::Fixed { value: 0 }),
                 )
+            },
+        ),
+        (
+            "You may exile up to three cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may put a card from your graveyard onto the battlefield. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        up_to: false,
+                        target: TargetFilter::Typed(_),
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
+            },
+        ),
+        (
+            "You may exile this card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        up_to: false,
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
             },
         ),
     ];
