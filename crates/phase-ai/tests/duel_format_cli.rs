@@ -42,6 +42,8 @@ fn card(name: &str, supertype: &str, core_type: &str, subtype: &str) -> serde_js
 /// eleven-card decks (Test Commander + ten basic lands).
 fn data_root(tag: &str, decks: usize) -> PathBuf {
     let root = std::env::temp_dir().join(format!("duel_format_cli_{tag}_{}", std::process::id()));
+    // A root left by an earlier run with the same pid could hold a stale report.
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("feeds")).expect("create data root");
     let db = serde_json::json!({
         "test commander": card("Test Commander", "Legendary", "Creature", "Human"),
