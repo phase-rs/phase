@@ -348,7 +348,7 @@ fn forgers_foundry_window_casts_during_resolution() {
     runner
         .act(GameAction::ActivateAbility {
             source_id: foundry,
-            ability_index: ability_index,
+            ability_index,
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate the window ability");
@@ -1232,8 +1232,8 @@ fn smugglers_buggy_decline_casts_nothing_and_stays() {
 /// land fails the Cast request (probe suppression), not because P0 can't
 /// see it: the reach-guard asserts the look link admits P0 structurally.
 ///
-/// Seeding mirrors `HideawayConceal`'s production outcome (face-down flip
-/// + look link) in the single-push form, since the upgrade path is
+/// Seeding mirrors `HideawayConceal`'s production outcome (face-down flip +
+/// look link) in the single-push form, since the upgrade path is
 /// `pub(crate)`-only.
 #[test]
 fn smugglers_buggy_hidden_land_opens_no_offer() {
@@ -1658,8 +1658,8 @@ fn accept_lore_sacrifice(runner: &mut GameRunner, lore: ObjectId) {
 
 /// N9f: Lore hits, the sacrifice is accepted (Lore dies), the cast offer
 /// OPENS with decline, Bolt is picked and cast during resolution.
-/// Post-resolution P1 sits at 16 (Lore 1 via the live CDA on exiled MV 1
-/// + Bolt 3) and Lore sits in P0's graveyard. The board forces a full
+/// Post-resolution P1 sits at 16 (Lore 1 via the live CDA on exiled MV 1 +
+/// Bolt 3) and Lore sits in P0's graveyard. The board forces a full
 /// layer evaluation after pushing the seed link so the CDA re-reads it
 /// (without it the stored P/T is a stale 0/0 and SBA kills her before
 /// combat).
