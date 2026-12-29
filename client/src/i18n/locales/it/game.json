@@ -2808,7 +2808,9 @@
     "confirm": "Conferma ({{selected}}/{{count}})",
     "confirmBudget": "Conferma ({{spent}}/{{budget}} {P})",
     "clear": "Cancella",
-    "alreadyChosen": "(già scelta)"
+    "alreadyChosen": "(già scelta)",
+    "noLegalTargets": "(nessun bersaglio legale)",
+    "unavailable": "(non disponibile)"
   },
   "namedChoice": {
     "title": {
