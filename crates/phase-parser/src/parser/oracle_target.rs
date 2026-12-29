@@ -13654,11 +13654,15 @@ fn parse_targets_only_type_or_player(text: &str) -> (TargetFilter, usize) {
         match after.chars().next() {
             None | Some(',' | '.' | ' ') => {
                 let type_part = tp.split_at(or_pos).0.original;
-                let (type_filter, _) = parse_type_phrase_folding(type_part);
-                let combined = TargetFilter::Or {
-                    filters: vec![type_filter, TargetFilter::Player],
-                };
-                return (combined, end);
+                let (type_filter, unread) = parse_type_phrase_folding(type_part);
+                // "a creature with frob or player": the words before "or player" are
+                // not one type phrase, so report only what the phrase below reads.
+                if unread.trim().is_empty() {
+                    let combined = TargetFilter::Or {
+                        filters: vec![type_filter, TargetFilter::Player],
+                    };
+                    return (combined, end);
+                }
             }
             _ => {}
         }

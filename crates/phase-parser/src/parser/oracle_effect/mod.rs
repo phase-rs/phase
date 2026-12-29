@@ -50282,14 +50282,16 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
         )
     };
 
-    // CR 608.2c + CR 701.24a: An ordinary all-player wheel lowers each private
-    // origin as a consecutive terminal-shuffle-suppressed move. Validate the
-    // complete marked chain before changing any target so an unrelated library
-    // move or concrete/anaphoric player target cannot be partially rebound.
+    // CR 608.2c + CR 701.24a + CR 701.24d: An ordinary all-player wheel lowers
+    // each named origin (hand, graveyard, or both) as a consecutive
+    // terminal-shuffle-suppressed move, and every player's library is shuffled
+    // even if that player had no cards there. Validate the complete marked chain
+    // before changing any target so an unrelated library move or
+    // concrete/anaphoric player target cannot be partially rebound.
     if !matches!(
         def.effect.as_ref(),
         Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
+            origin: Some(_),
             destination: Zone::Library,
             target,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50336,12 +50338,20 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
                     *target = TargetFilter::ScopedPlayer;
                 }
                 if let Some(draw) = current.sub_ability.as_deref_mut() {
+                    // CR 608.2c + CR 109.5: "then draws" carries the "each player"
+                    // scope. "then you draw" is a step without it, so it stays the
+                    // controller's. A separate sentence resolves once after the loop,
+                    // so either target gives the controller the draw.
+                    let rebinds_draw = draw.player_scope == Some(PlayerFilter::All)
+                        || draw.sub_link == SubAbilityLink::SequentialSibling;
                     if let Effect::Draw {
                         count: QuantityExpr::Fixed { .. },
                         target,
                     } = draw.effect.as_mut()
                     {
-                        if matches!(target, TargetFilter::Controller | TargetFilter::Any) {
+                        if rebinds_draw
+                            && matches!(target, TargetFilter::Controller | TargetFilter::Any)
+                        {
                             *target = TargetFilter::ScopedPlayer;
                         }
                     }
