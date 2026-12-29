@@ -8049,8 +8049,8 @@ pub(crate) fn certify_object_growth_frames(
 }
 
 /// CR 111.1 + CR 733.2a: the classes `after` minted since `before`, in the form the covers compare
-/// objects in. `compared` is `after` as the covers compare it, without the cards the period casts;
-/// it decides whether a damage mark is read.
+/// objects in. `compared` is `after` as the covers compare it; it decides whether a damage mark is
+/// read.
 fn compared_fodder_classes(
     before: &GameState,
     after: &GameState,
