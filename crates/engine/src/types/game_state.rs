@@ -2604,6 +2604,9 @@ pub struct SpellCastRecord {
         deserialize_with = "deserialize_spell_cast_record_from_zone"
     )]
     pub from_zone: Zone,
+    /// The single player whose zone the cast began in, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_zone_owner: Option<PlayerId>,
     /// CR 601.2a + CR 707.13 + CR 400.11: the spell was cast from OUTSIDE the game
     /// (the copy Garth One-Eye creates), so `from_zone` holds only its staging
     /// zone and every "cast from [zone]" predicate over this record must be false.
@@ -2682,6 +2685,7 @@ impl Default for SpellCastRecord {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             from_outside_game: false,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
@@ -14399,12 +14403,26 @@ pub struct PositionedTokenIds {
     pub ids: Vec<ObjectId>,
 }
 
+/// CR 508.1d + CR 614.6: a batch whose tokens' controller chooses which named
+/// player each of them must attack, once the whole event has entered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTokenAttackChoice {
+    /// The batch's position in the event.
+    pub position: u32,
+    pub requirement: crate::types::token_spec::RequiredTokenAttack,
+    /// How many of the batch's tokens, in creation order, have their player.
+    pub settled: usize,
+}
+
 /// CR 614.1a + CR 616.1f + CR 608.2c: the rest of one compound CreateToken
 /// event's delivery after one of its batches paused. All of it is the one
 /// modified event, so its created referent ("that token", "those tokens") is
 /// published once, in event order, when the last batch lands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingTokenEventDelivery {
+    /// The choices still owed once every batch has been delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attack_choices: Vec<PendingTokenAttackChoice>,
     /// Batches not yet delivered, in delivery order.
     pub remaining: Vec<PositionedTokenBatch>,
     /// Ids of the batches delivered so far.
@@ -14412,7 +14430,8 @@ pub struct PendingTokenEventDelivery {
     /// The paused batch whose own remainder runs just before this action — a
     /// plain batch's `FinalizeTokenEntry` + `ContinueTokenCreation`, or a copy
     /// batch's resumed entry; its ids are in `last_created_token_ids` when this
-    /// runs. Set whenever the cursor is stashed; `None` before the first pause.
+    /// runs. Set whenever a batch's pause stashes the cursor; `None` before the
+    /// first pause and at an `attack_choices` prompt, which follows every batch.
     pub resumed: Option<u32>,
     /// Ids the caller placed ahead of the event (`initial_created_ids`).
     pub prefix: Vec<ObjectId>,
@@ -14526,6 +14545,8 @@ pub enum PendingCounterPostAction {
         object_id: ObjectId,
     },
     FinalizeTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         attach_to: Option<AttachTarget>,
@@ -14562,6 +14583,8 @@ pub enum PendingCounterPostAction {
         delivery: Box<PendingTokenEventDelivery>,
     },
     FinalizeCopyTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14586,6 +14609,8 @@ pub enum PendingCounterPostAction {
         remaining_count: u32,
     },
     ApplyCopyTokenModificationsAndFinalize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14640,6 +14665,8 @@ pub enum PendingCounterPostAction {
         tail: Box<CopyTokenEntryTail>,
     },
     FinalizeCommittedLiminalTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         source_id: ObjectId,
@@ -17265,6 +17292,12 @@ impl GameState {
             ZoneScope::Shared => Some(self.canonical_seat()),
             ZoneScope::PerPlayer => None,
         }
+    }
+
+    /// CR 400.1 + CR 400.3: The owner of a per-player zone, if the format
+    /// doesn't share that zone.
+    pub(crate) fn sole_zone_owner(&self, zone: Zone, owner: Option<PlayerId>) -> Option<PlayerId> {
+        owner.filter(|_| zone.is_per_player() && self.shared_zone_holder(zone).is_none())
     }
 
     /// CR 400.1 + CR 400.3: the seat whose container stores `seat`'s `zone`
@@ -27347,6 +27380,7 @@ impl GameState {
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
+        self.solved_trigger_rules = SolvedTriggerRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -31383,8 +31417,8 @@ impl CastOpponentChoicePurpose {
     }
 }
 
-/// CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks for a
-/// destination; the purpose decides how the answer is consumed.
+/// CR 508.1d + CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks
+/// for a destination; the purpose decides how the answer is consumed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum AttackTargetChoicePurpose {
@@ -31395,6 +31429,9 @@ pub enum AttackTargetChoicePurpose {
     /// CR 508.7: an attacking creature whose attacked player or permanent is
     /// reselected; the creature stays attacking.
     Reselect,
+    /// CR 508.1d: the player a token added to the creation must attack if able,
+    /// among those the creating instruction names; it isn't attacking yet.
+    MustAttack,
 }
 
 impl AttackTargetChoicePurpose {
@@ -31497,7 +31534,8 @@ pub enum WaitingFor {
     },
     /// CR 508.4 / CR 508.7: choose a defending player, planeswalker, or battle
     /// for a creature that entered the battlefield attacking during resolution,
-    /// or that is having its attacked player or permanent reselected (`purpose`).
+    /// or that is having its attacked player or permanent reselected; CR 508.1d:
+    /// or the player an entered token must attack if able (`purpose`).
     EntryAttackTargetChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -38667,6 +38705,8 @@ pub struct TokenCopySettlement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiminalEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub object: LiminalEntrant,
     pub name: String,
     pub source_id: ObjectId,
@@ -39852,6 +39892,17 @@ pub enum StoredFaceCleanupRules {
     /// As games were played before the stored-face clean-up format: such an effect stayed in
     /// the stored face and came back with the next object that turned that face over.
     StaysInStoredFace,
+}
+
+/// Whether a "Solved" triggered ability of an unsolved Case triggers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SolvedTriggerRules {
+    /// CR 702.169c: such an ability triggers only if its Case is solved.
+    #[default]
+    OnlyWhileSolved,
+    /// As games were played before replay format version 22: it triggers whether or not its Case
+    /// is solved.
+    AlsoWhileUnsolved,
 }
 
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
@@ -42391,6 +42442,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub stored_face_cleanup_rules: StoredFaceCleanupRules,
+    /// Whether a "Solved" triggered ability of an unsolved Case triggers. Fixed when the game is
+    /// set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub solved_trigger_rules: SolvedTriggerRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -54694,6 +54749,7 @@ impl GameState {
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
+            solved_trigger_rules: SolvedTriggerRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -59618,6 +59674,7 @@ impl GameState {
             card_identity_rules: _,
             copied_card_data: _,
             stored_face_cleanup_rules: _,
+            solved_trigger_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61147,6 +61204,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_identity_rules: _,
         copied_card_data: _,
         stored_face_cleanup_rules: _,
+        solved_trigger_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -63833,6 +63891,7 @@ mod tests {
         let projection = TokenProjection::materialize(state.objects[&object_id].clone());
         check(
             |attack_destination| LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(projection.clone()),
@@ -63855,6 +63914,7 @@ mod tests {
             |entry| entry.attack_destination.clone(),
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -63889,6 +63949,7 @@ mod tests {
         );
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 object_id,
@@ -63909,6 +63970,7 @@ mod tests {
 
     fn squirrel_spec() -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -63944,6 +64006,7 @@ mod tests {
         let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
+                attack_choices: Vec::new(),
                 remaining: vec![PositionedTokenBatch {
                     position: 1,
                     batch: TokenBatch {
@@ -63993,6 +64056,7 @@ mod tests {
         // (`PlayerId(1)`) and floating-shield source (`ObjectId(0)`), distinct
         // from `squirrel_spec()`'s `PlayerId(0)` and `ObjectId(3)`.
         let base_copy = || CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: TokenBlockingChoice::Pinned,
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -64083,6 +64147,7 @@ mod tests {
                 obj,
                 vec![PendingCounterPostAction::ContinueTokenEventDelivery {
                     delivery: Box::new(PendingTokenEventDelivery {
+                        attack_choices: Vec::new(),
                         remaining: vec![PositionedTokenBatch {
                             position: 1,
                             batch: TokenBatch {
@@ -64479,6 +64544,7 @@ mod tests {
                     owner: PlayerId(0),
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),
@@ -90065,6 +90131,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Graveyard,
+            from_zone_owner: None,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,

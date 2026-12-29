@@ -495,6 +495,13 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
 pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
+    has_direct_execution_with_trigger(node, node.triggered_definition())
+}
+
+pub(super) fn has_direct_execution_with_trigger(
+    node: &ResolvedAbility,
+    trigger: Option<&crate::types::ability::TriggerDefinition>,
+) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -513,7 +520,7 @@ pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
         && node.reads_chosen_group.is_none()
         && node.declares_return_result.is_none()
         && node.reads_return_result.is_none()
-        && super::triggers::indicated_action_limit(node).is_none()
+        && !trigger.is_some_and(super::triggers::has_indicated_action_limit)
 }
 
 /// CR 608.2h: the saved stack root predates resolution-time referent binding.
@@ -1254,16 +1261,36 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     let WaitingFor::EntryAttackTargetChoice {
         player,
         object_id,
-        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        purpose,
         ..
     } = state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    match purpose {
+        crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
+            return Ok(DepartureSettlement::NotSettled)
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+            // CR 800.4a + CR 608.2d + CR 608.2m: the spell still finishes, even if
+            // it left with its owner. The cursor skips vanished tokens and rechecks
+            // each remaining token's controller and defenders.
+            set_priority(state, super::engine::living_priority_seat(state));
+            resume_instructions_after_departure(state, events)?;
+            return Ok(match state.waiting_for {
+                WaitingFor::EntryAttackTargetChoice {
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
+                    ..
+                } => DepartureSettlement::NotSettled,
+                _ => DepartureSettlement::Settled,
+            });
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
+    }
+
     if !super::players::is_alive(state, player) {
         return Ok(DepartureSettlement::NotSettled);
     }
-
     let controller = state
         .objects
         .get(&object_id)
@@ -4606,6 +4633,15 @@ pub(super) fn handle_resolution_choice(
             }
             state.set_waiting_for(WaitingFor::Priority { player });
             let reprompted = match purpose {
+                crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+                    let crate::game::combat::AttackTarget::Player(defender) = target else {
+                        return Err(EngineError::InvalidAction(
+                            "expected a named player".to_string(),
+                        ));
+                    };
+                    effects::token::answer_required_attack(state, object_id, defender);
+                    false
+                }
                 crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {
                     if let Some(defending_player) =
                         crate::game::combat::entry_attack_target_defender(state, player, target)

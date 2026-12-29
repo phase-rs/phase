@@ -3618,7 +3618,10 @@ fn detect_dynamic_qty(
     if evidence.any_effect(|e| {
         matches!(
             e,
-            Effect::EachDealsDamageEqualToPower { .. }
+            Effect::Token {
+                attack_requirement: Some(_),
+                ..
+            } | Effect::EachDealsDamageEqualToPower { .. }
                 | Effect::ProliferateTarget { .. }
                 | Effect::EachPlayerCopyChosen { .. }
                 | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -5688,6 +5691,10 @@ fn detect_condition_if(
                 | Effect::RollDie { .. }
                 | Effect::ForceBlock { .. }
                 | Effect::ForceAttack { .. }
+                | Effect::Token {
+                    attack_requirement: Some(_),
+                    ..
+                }
         )
     }) {
         return;

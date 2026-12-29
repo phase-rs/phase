@@ -4294,6 +4294,28 @@ type MultiZonePlayerExileParse<'a> = (&'a str, (Vec<TypeFilter>, ControllerRef, 
 type DefenderBoundAttackParse<'a> =
     Result<(&'a str, (TargetFilter, Option<Duration>)), nom::Err<OracleError<'a>>>;
 
+/// CR 508.1d + CR 611.2a: the window of an "attack ... if able" requirement.
+///
+/// Unbounded "each combat" is not "this combat": a resolution-installed
+/// requirement with no end ("Each of those creatures attacks its owner each
+/// combat if able", The Dead Shall Serve) persists every future combat. An
+/// enclosing span ("until the end of your next turn", Silver Surfer) wins over
+/// it at resolution through `ability.duration`.
+pub(super) fn attack_requirement_window(input: &str) -> OracleResult<'_, Duration> {
+    terminated(
+        alt((
+            value(Duration::UntilEndOfTurn, tag("this turn")),
+            value(
+                Duration::UntilEndOfCombat,
+                alt((tag("this combat"), tag("that combat"))),
+            ),
+            value(Duration::Permanent, tag("each combat")),
+        )),
+        tag(" if able"),
+    )
+    .parse(input)
+}
+
 /// CR 400.1 + CR 608.2c: true when a mass-exile operand names an anaphoric
 /// player's zone as its source ("… from that player's hand", "… from that
 /// opponent's graveyard") but the parsed `target` binds no player on any leg —
@@ -5169,9 +5191,11 @@ pub(super) fn parse_search_and_creation_ast(
                 enters_attacking,
                 attack_destination,
                 enters_blocking,
+                attack_requirement,
                 ..
             }) => Some(SearchCreationImperativeAst::Token {
                 token: Box::new(TokenDescription {
+                    attack_requirement,
                     name,
                     power: Some(power),
                     toughness: Some(toughness),
@@ -5501,6 +5525,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             additional_modifications,
         },
         SearchCreationImperativeAst::Token { token } => Effect::Token {
+            attack_requirement: token.attack_requirement,
             name: token.name,
             power: token.power.unwrap_or(PtValue::Fixed(0)),
             toughness: token.toughness.unwrap_or(PtValue::Fixed(0)),
@@ -20618,6 +20643,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             let token = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     name: "Human Soldier".to_string(),
                     power: PtValue::Fixed(1),
                     toughness: PtValue::Fixed(1),
@@ -23022,22 +23048,7 @@ pub(super) fn try_parse_attack_if_able(
         preceded(
             tag(" "),
             alt((
-                value(Some(Duration::UntilEndOfTurn), tag("this turn if able")),
-                value(
-                    Some(Duration::UntilEndOfCombat),
-                    alt((tag("this combat if able"), tag("that combat if able"))),
-                ),
-                // CR 508.1d + CR 611.2a: unbounded "each combat" is not "this
-                // combat" — a resolution-installed requirement with no end
-                // ("Each of those creatures attacks its owner each combat if
-                // able", The Dead Shall Serve) persists every future combat,
-                // like an intrinsic token grant. The only prior consumer of
-                // this arm (Silver Surfer's "attacks that player each combat",
-                // whose enclosing "until the end of your next turn" wins over
-                // the field at resolve via `ability.duration` precedence) is
-                // behaviorally unchanged — pinned by
-                // `silver_surfer_effective_duration_uses_enclosing_span`.
-                value(Some(Duration::Permanent), tag("each combat if able")),
+                attack_requirement_window.map(Some),
                 value(None, tag("if able")),
             )),
         ),

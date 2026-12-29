@@ -1109,6 +1109,8 @@ pub struct ParseContext {
     /// The chain loop supplies its composed scope before parsing the body so a
     /// bare choose cannot mistake another player's choice for the controller's.
     pub clause_player_scope: Option<PlayerFilter>,
+    /// Players named by this chunk's "for each" prefix, independent of its actor.
+    pub clause_player_iteration: Option<PlayerFilter>,
     /// First-accept-wins optional scope peeled from this chunk ("any ... may").
     /// Like `clause_player_scope`, it prevents a controller-only bare-choice prompt.
     pub clause_opponent_may_scope: Option<OpponentMayScope>,
@@ -1921,6 +1923,7 @@ impl ParseContext {
     /// and therefore keeps that authority (see [`TriggerZoneChangeProvenance`]).
     pub fn clone_for_independent_body(&self) -> Self {
         Self {
+            clause_player_iteration: None,
             instructed_entry_controller: None,
             life_gain_player: None,
             trigger_zone_change: TriggerZoneChangeProvenance::none(),
@@ -1958,6 +1961,7 @@ impl ParseContext {
     /// is relabelled, not cleared: a damage clause must see both that "it" is not
     /// the ability's source and that the body's own event does not name it.
     pub fn enter_delayed_trigger_body(&mut self) {
+        self.clause_player_iteration = None;
         self.instructed_entry_controller = None;
         self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;

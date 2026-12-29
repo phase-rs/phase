@@ -2839,6 +2839,21 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Return {{card}} to your hand",
+      "handQuestion": "Return {{card}} to your hand?",
+      "handPlayer": "Return {{card}} to {{player}}'s hand",
+      "handPlayerQuestion": "Return {{card}} to {{player}}'s hand?",
+      "field": "Return {{card}} to the battlefield",
+      "fieldQuestion": "Return {{card}} to the battlefield?",
+      "fieldPlayer": "Return {{card}} to the battlefield under {{player}}'s control",
+      "fieldPlayerQuestion": "Return {{card}} to the battlefield under {{player}}'s control?",
+      "putYouQuestion": "Put {{card}} onto the battlefield under your control?",
+      "putPlayerQuestion": "Put {{card}} onto the battlefield under {{player}}'s control?",
+      "put": "Put {{card}} onto the battlefield",
+      "leave": "Leave {{card}} in your graveyard",
+      "leavePlayer": "Leave {{card}} in {{player}}'s graveyard"
+    },
     "payDrawQuestion_one": "Pay {{cost}} to draw a card?",
     "payDrawQuestion_few": "Pay {{cost}} to draw {{count}} cards?",
     "payDrawQuestion_many": "Pay {{cost}} to draw {{count}} cards?",

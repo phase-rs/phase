@@ -2839,6 +2839,21 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "{{card}}をあなたの手札に戻す",
+      "handQuestion": "{{card}}をあなたの手札に戻しますか？",
+      "handPlayer": "{{card}}を{{player}}の手札に戻す",
+      "handPlayerQuestion": "{{card}}を{{player}}の手札に戻しますか？",
+      "field": "{{card}}を戦場に戻す",
+      "fieldQuestion": "{{card}}を戦場に戻しますか？",
+      "fieldPlayer": "{{card}}を{{player}}のコントロール下で戦場に戻す",
+      "fieldPlayerQuestion": "{{card}}を{{player}}のコントロール下で戦場に戻しますか？",
+      "putYouQuestion": "{{card}}をあなたのコントロール下で戦場に出しますか？",
+      "putPlayerQuestion": "{{card}}を{{player}}のコントロール下で戦場に出しますか？",
+      "put": "{{card}}を戦場に出す",
+      "leave": "{{card}}をあなたの墓地に残す",
+      "leavePlayer": "{{card}}を{{player}}の墓地に残す"
+    },
     "payDrawQuestion_one": "{{cost}}を支払ってカードを１枚引きますか？",
     "payDrawQuestion_few": "{{cost}}を支払ってカードを{{count}}枚引きますか？",
     "payDrawQuestion_many": "{{cost}}を支払ってカードを{{count}}枚引きますか？",

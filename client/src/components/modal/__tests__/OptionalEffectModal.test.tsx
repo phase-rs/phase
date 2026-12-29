@@ -289,9 +289,8 @@ describe("OptionalEffectModalContent", () => {
 
     renderModal(waitingFor, { [solemn.id]: solemn });
 
-    expect(
-      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 }).nextElementSibling)
+      .toHaveTextContent("When Solemn Simulacrum dies, you may draw a card.");
   });
 
   it("names the captured trigger source when the live object reverted to its printed name", () => {
@@ -314,9 +313,8 @@ describe("OptionalEffectModalContent", () => {
     expect(
       screen.getByRole("dialog", { name: "Solemn Simulacrum - Optional Effect" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 }).nextElementSibling)
+      .toHaveTextContent("When Solemn Simulacrum dies, you may draw a card.");
     // Legacy prompts without a presentation still use the raw source ID.
     expect(screen.getByRole("img", { name: "Clone" })).toBeInTheDocument();
   });
@@ -565,7 +563,7 @@ describe("choice presentation", () => {
       const source = gameObjectFactory.named("Ponder").withId(100).build();
       const subject = gameObjectFactory.named("Forest").withId(44).build();
       const waitingFor = optionalEffectChoiceWaitingForFactory
-        .withData({ source_id: source.id, decision_subject_id: subject.id }).build();
+        .withData({ source_id: source.id, source_display_name: source.name, decision_subject_id: subject.id }).build();
       const rules_text = { before: "Look {U}.\n".repeat(20), highlighted: "You may shuffle.", after: "\nDraw." };
       const { container } = render(<OptionalEffectModalContent
         presentation={{ ...ponder, rules_text }} waitingFor={waitingFor}
@@ -607,7 +605,8 @@ describe("choice presentation", () => {
       interaction_id: capturedDraw.interaction_id as InteractionId,
     } as ChoicePresentation;
     const prompt = (view: ChoicePresentation) => (
-      <OptionalEffectModalContent presentation={view} waitingFor={keyed()} dispatch={dispatch} />
+      <OptionalEffectModalContent presentation={view} waitingFor={optionalEffectChoiceWaitingForFactory
+        .withData({ ...keyed().data, source_id: capturedDraw.source.object_id, source_display_name: capturedDraw.source.name }).build()} dispatch={dispatch} />
     );
     const localized = vi.mocked(useLocalizedCardContent);
     const translation = "カード１枚を引いてもよい。";
@@ -767,7 +766,8 @@ describe("choice presentation", () => {
 
   it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {
     const dispatch = vi.fn();
-    render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalWaitingFor()} dispatch={dispatch} />);
+    render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalEffectChoiceWaitingForFactory
+      .withData({ ...optionalWaitingFor().data, source_display_name: "Ponder" }).build()} dispatch={dispatch} />);
     expect(screen.getByRole("dialog", { name: "Shuffle your library?" })).toBeInTheDocument();
     expect(screen.getByText("Ponder")).toBeInTheDocument();
     const keep = screen.getByRole("button", { name: "Keep this order" });

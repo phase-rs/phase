@@ -1774,6 +1774,7 @@ mod tests {
         );
         let create_treasures = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),

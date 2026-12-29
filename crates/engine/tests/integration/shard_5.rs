@@ -442,6 +442,7 @@ mod titan_of_littjara_shares_quality;
 mod tobita_master_of_winds_flying_grant;
 mod token_abilities_from_creating_effect;
 mod token_art_descriptor;
+mod token_attack_requirement;
 mod token_card_tracked_set_consumers;
 mod token_equip_replay_released_writer;
 mod token_head_keeps_printed_name;
