@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::Path;
 
@@ -316,6 +316,89 @@ fn regroup_meld_cards(data: &mut HashMap<String, Vec<AtomicCard>>) {
     }
 }
 
+/// Internal layout classification from MTGJSON layout strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutKind {
+    Single,
+    Split,
+    Flip,
+    Transform,
+    Meld,
+    Adventure,
+    Modal,
+    /// CR 723.1 + CR 723.2a: a preparation card's frame, whose inset frame is a "prepare
+    /// spell". Adventure-family two-face layout.
+    Prepare,
+    /// Digital-only Specialize (Alchemy Horizons: Baldur's Gate).
+    Specialize,
+}
+
+pub fn map_layout(layout_str: &str) -> LayoutKind {
+    match layout_str {
+        "normal" | "saga" | "class" | "case" | "leveler" => LayoutKind::Single,
+        // CR 702.127a: aftermath is found on split cards.
+        "split" | "aftermath" => LayoutKind::Split,
+        "flip" => LayoutKind::Flip,
+        "transform" => LayoutKind::Transform,
+        "meld" => LayoutKind::Meld,
+        "adventure" => LayoutKind::Adventure,
+        "modal_dfc" => LayoutKind::Modal,
+        // CR 723.1 + CR 723.2a: a preparation card, as two faces whose face `b` is the
+        // "prepare spell" of the inset frame.
+        "prepare" => LayoutKind::Prepare,
+        "specialize" => LayoutKind::Specialize,
+        _ => LayoutKind::Single,
+    }
+}
+
+/// MTGJSON sometimes groups unrelated single-faced cards that share a printed
+/// name under one atomic key (homonyms). Example: MKM's *Pick Your Poison*
+/// and a Mystery Booster playtest card with the same name. These are not true
+/// multi-face cards — each face has `layout: normal` and, when MTGJSON provides
+/// IDs, no duplicate oracle id. Missing oracle IDs stay on this conservative
+/// all-single path rather than being reconstructed as a bogus multi-face card.
+pub fn is_homonym_atomic_group(faces: &[AtomicCard]) -> bool {
+    if faces.len() < 2 {
+        return false;
+    }
+    if !faces
+        .iter()
+        .all(|face| map_layout(&face.layout) == LayoutKind::Single)
+    {
+        return false;
+    }
+    let mut oracle_ids = HashSet::new();
+    for face in faces {
+        let Some(oracle_id) = face.identifiers.scryfall_oracle_id.as_ref() else {
+            continue;
+        };
+        if !oracle_ids.insert(oracle_id) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a group holds the faces of one multi-face card. Its faces are parsed without
+/// MTGJSON's keywords, which MTGJSON repeats on every face.
+pub fn is_multi_face_group(faces: &[AtomicCard]) -> bool {
+    faces.len() >= 2 && !is_homonym_atomic_group(faces)
+}
+
+/// The layout the export records for a group's faces, or `None` when it exports standalone
+/// cards: every face of a homonym group, and only the first face of any other group. A
+/// standalone card outranks a face with a layout for a shared name.
+pub fn export_layout(faces: &[AtomicCard]) -> Option<&str> {
+    (is_multi_face_group(faces) && map_layout(&faces[0].layout) != LayoutKind::Single)
+        .then(|| faces[0].layout.as_str())
+}
+
+/// The export key of a face that has a layout but lost its lowercase name, `key`, to another
+/// card. `oracle_id` is the one the export gives every face of the group, its first face's.
+pub fn hidden_face_key(key: &str, oracle_id: &str) -> String {
+    format!("{key} [{oracle_id}]")
+}
+
 /// Load and deserialize a CardTypes.json file.
 pub fn load_card_types(path: &Path) -> Result<CardTypesFile, Box<dyn Error>> {
     let contents = std::fs::read_to_string(path)?;
@@ -335,7 +418,7 @@ mod tests {
     use super::*;
     use crate::types::mana::{ManaCost, ManaCostShard};
 
-    const TEST_FIXTURE: &str = include_str!("../../../../data/mtgjson/test_fixture.json");
+    const TEST_FIXTURE: &str = include_str!("../../../data/mtgjson/test_fixture.json");
 
     fn load_fixture() -> AtomicCardsFile {
         serde_json::from_str(TEST_FIXTURE).expect("Test fixture should deserialize")
@@ -448,7 +531,7 @@ mod tests {
 
     /// MTGJSON's published meld shape: two single-face fronts naming one
     /// shared combined back, which is its own single-face group.
-    fn meld_atomic_data() -> HashMap<String, Vec<AtomicCard>> {
+    fn meld_atomic_json() -> serde_json::Value {
         let face = |name: &str, face_name: &str, side: &str, oracle: &str| {
             serde_json::json!({
                 "name": name,
@@ -473,7 +556,7 @@ mod tests {
                 "identifiers": { "scryfallOracleId": "delver-oracle" }
             })
         };
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "Gisela, the Broken Blade // Brisela, Voice of Nightmares": [face(
                 "Gisela, the Broken Blade // Brisela, Voice of Nightmares",
                 "Gisela, the Broken Blade",
@@ -502,12 +585,66 @@ mod tests {
                 dfc("Delver of Secrets", "a"),
                 dfc("Insectile Aberration", "b"),
             ],
-        }))
-        .expect("meld fixture should deserialize")
+        })
+    }
+
+    fn meld_atomic_data() -> HashMap<String, Vec<AtomicCard>> {
+        serde_json::from_value(meld_atomic_json()).expect("meld fixture should deserialize")
     }
 
     fn face_names(faces: &[AtomicCard]) -> Vec<Option<&str>> {
         faces.iter().map(|face| face.face_name.as_deref()).collect()
+    }
+
+    fn group_face(name: &str, layout: &str, oracle_id: &str) -> AtomicCard {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "layout": layout,
+            "colors": [],
+            "colorIdentity": [],
+            "manaValue": 0.0,
+            "identifiers": { "scryfallOracleId": oracle_id }
+        }))
+        .expect("face should deserialize")
+    }
+
+    #[test]
+    fn is_multi_face_group_separates_multi_face_cards_from_homonyms() {
+        // Both faces share an oracle id, which the layout can't show: `map_layout` reads
+        // `reversible_card` as `LayoutKind::Single`.
+        let bloomvine_regent =
+            ["Bloomvine Regent", "Claim Territory"].map(|face_name| AtomicCard {
+                face_name: Some(face_name.to_string()),
+                ..group_face(
+                    "Bloomvine Regent // Claim Territory // Bloomvine Regent // Claim Territory",
+                    "reversible_card",
+                    "da1e019c-2ffb-412d-90d7-f2e5e5c44c4b",
+                )
+            });
+        assert!(is_multi_face_group(&bloomvine_regent));
+
+        // Two unrelated cards that share a printed name.
+        let pick_your_poison = [
+            "9af4a832-d634-47aa-91ed-79d44fe08864",
+            "191634b4-42e5-499f-a1a8-1d0407626be8",
+        ]
+        .map(|oracle_id| group_face("Pick Your Poison", "normal", oracle_id));
+        assert!(!is_multi_face_group(&pick_your_poison));
+        assert!(!is_multi_face_group(&bloomvine_regent[..1]));
+    }
+
+    #[test]
+    fn loading_atomic_cards_regroups_meld_cards() {
+        let bytes = serde_json::to_vec(&serde_json::json!({ "data": meld_atomic_json() }))
+            .expect("serialize meld fixture");
+        let atomic = load_atomic_cards_from_bytes(&bytes).expect("meld fixture should load");
+
+        let gisela = &atomic.data["Gisela, the Broken Blade // Brisela, Voice of Nightmares"];
+        assert_eq!(gisela.len(), 2);
+        assert!(is_multi_face_group(gisela));
+        assert!(!is_multi_face_group(
+            &atomic.data["Brisela, Voice of Nightmares"]
+        ));
     }
 
     /// CR 713.1: every meld front carries its combined back face, exactly as a

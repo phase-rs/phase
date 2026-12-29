@@ -7172,6 +7172,23 @@ fn resolve_ref_exact(
                     ),
                 ));
             }
+            // CR 601.2h + CR 608.2h: "the number of creatures tapped this way" on a
+            // spell whose cost tapped them (Burn at the Stake) counts that payment,
+            // never a set some other tap published since.
+            if let Some(tapped) = ability
+                .filter(|_| {
+                    *caused_by == Some(crate::types::ability::ThisWayCause::Tapped)
+                        && destination.is_none()
+                })
+                .and_then(|ability| ability.context.cost_tapped_permanents.as_deref())
+            {
+                return i64::from(crate::game::filter::count_cost_paid_snapshots(
+                    state,
+                    tapped,
+                    filter,
+                    &filter_ctx,
+                ));
+            }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
                     state

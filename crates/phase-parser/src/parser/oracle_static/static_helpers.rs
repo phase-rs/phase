@@ -661,20 +661,21 @@ pub(crate) fn try_parse_cost_modification(
         None
     };
 
-    let nth_qualified_spell = match parse_nth_qualified_spell_filter(lower) {
-        // CR 601.2f: A recognized "the first … spell <timing> costs …" subject
-        // whose qualifier/timing can't be lowered to a filter + once-per-turn
-        // gate (e.g. "the first kicked spell you cast each turn costs {1} less").
-        // Declining here is mandatory — falling through to the generic
-        // cost-modifier path would emit a filterless, conditionless reducer that
-        // drops both the printed "first … each turn" restriction and the
-        // qualifier, reducing every spell the controller casts.
+    // The subject ends at the cost verb; the reader refuses text it can't read.
+    let cost_subject =
+        nom_primitives::split_once_on(lower, " costs ").map_or(lower, |(_, (subject, _))| subject);
+    let nth_qualified_spell = match parse_nth_qualified_spell_filter(cost_subject) {
+        // CR 601.2f: an ordinal subject the reader refuses (Head of the Class's
+        // "that targets a creature") gives no static. The generic cost-modifier
+        // path would drop the ordinal and the qualifier and reduce every spell the
+        // controller casts.
         NthQualifiedSpell::UnsupportedQualifier => return None,
         NthQualifiedSpell::NotApplicable => None,
         NthQualifiedSpell::Supported {
             filter,
             timing,
             ordinal,
+            ..
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
@@ -693,6 +694,10 @@ pub(crate) fn try_parse_cost_modification(
         let Some(cost_idx) = lower.find(" cost") else {
             break 'origin None;
         };
+        // The ordinal reader has already put its subject's origin in the filter.
+        if nth_qualified_spell.is_some() {
+            break 'origin None;
+        }
         // Use the first " from " to capture compound patterns like
         // "from graveyards or from exile".
         let Ok((from_text, _)) =

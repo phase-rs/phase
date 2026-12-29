@@ -2443,6 +2443,67 @@ fn arm_on_resolution_hooks(
     })
 }
 
+/// Finds a spell's casting variant while it is on the stack or resolving.
+///
+/// Resolving spells leave `GameState::stack` before their chained instructions
+/// run, so the resolution carrier is also an authoritative source.
+pub(crate) fn stack_spell_casting_variant(
+    state: &GameState,
+    obj_id: ObjectId,
+) -> Option<CastingVariant> {
+    // CR 608.2m + CR 608.2n: resolving spells are popped from the live stack before
+    // their effect chain runs, but their casting variant stays authoritative in the
+    // resolution carrier until the chain completes.
+    state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.as_ref())
+        .filter(|entry| entry.id == obj_id)
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::Spell {
+                casting_variant, ..
+            } => Some(*casting_variant),
+            StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::TriggeredAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
+        })
+}
+
+/// Whether the spell's own static ability exiles it instead of putting it anywhere
+/// else any time it would leave the stack: CR 702.34a, CR 702.127a, CR 702.133a,
+/// CR 702.180a.
+pub fn spell_is_exiled_on_leaving_stack(
+    state: &GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+) -> bool {
+    casting_variant.exiles_when_leaving_stack_for_any_reason()
+        || super::casting::aftermath_spell_cast_from_graveyard(state, object_id)
+}
+
+/// Where an effect that moves `object_id` to `destination` puts it, given
+/// [`spell_is_exiled_on_leaving_stack`]. Anything that isn't a spell on the stack keeps
+/// `destination`.
+pub(crate) fn destination_from_stack(
+    state: &GameState,
+    object_id: ObjectId,
+    destination: Zone,
+) -> Zone {
+    let on_stack = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|object| object.zone == Zone::Stack);
+    let exiled = on_stack
+        && stack_spell_casting_variant(state, object_id)
+            .is_some_and(|variant| spell_is_exiled_on_leaving_stack(state, object_id, variant));
+    if exiled {
+        Zone::Exile
+    } else {
+        destination
+    }
+}
+
 /// The zone a resolving spell leaves the stack for once its instructions are
 /// done: the battlefield for a permanent spell (CR 608.3), its owner's
 /// graveyard for an instant or sorcery (CR 608.2n), or wherever a keyword,
@@ -2480,10 +2541,13 @@ fn resolved_spell_destination(
         } else {
             Zone::Exile
         }
-    } else if casting_variant == CastingVariant::Aftermath {
+    } else if casting_variant == CastingVariant::Aftermath
+        || super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
+    {
         // CR 702.127a: If an aftermath spell was cast from a graveyard,
         // exile it instead of putting it anywhere else any time it would
-        // leave the stack.
+        // leave the stack. Another effect may have allowed the cast
+        // (Memory Plunder, Underworld Breach's escape).
         Zone::Exile
     } else if casting_variant == CastingVariant::Flashback {
         // CR 702.34a: If the flashback cost was paid, exile this card
@@ -3349,23 +3413,25 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             if fizzle_applies && targeting::check_fizzle(&original_targets, &legal_targets) {
                 // CR 608.2b: no legal targets means no resolution.
                 let delivery_start = events.len();
+                // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
+                // Aftermath, and Harmonize exile when leaving the stack
+                // for any reason, including fizzle ("exile it instead",
+                // CR 614.1a). The engine picks that destination here, before
+                // the spell's face or zone changes. Escape
+                // (CR 702.138) has no such clause — escaped spells go to
+                // graveyard normally. The Invoke Calamity free-cast rider is
+                // NOT applied here: it is a self-scoped `Moved` replacement
+                // on the spell, consulted by the pipeline below, so it never
+                // double-applies with this static exile (its Graveyard-scoped
+                // def does not match a stack→Exile move).
+                let dest = if casting_variant.replaces_stack_to_graveyard_with_exile()
+                    || spell_is_exiled_on_leaving_stack(state, entry.id, casting_variant)
+                {
+                    Zone::Exile
+                } else {
+                    Zone::Graveyard
+                };
                 let move_pending = if is_spell {
-                    // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
-                    // Aftermath, and Harmonize exile when leaving the stack
-                    // for any reason, including fizzle. This is a STATIC
-                    // destination rule (the spell exiles instead of going to
-                    // any zone), not a replacement — it is selected here. Escape
-                    // (CR 702.138) has no such clause — escaped spells go to
-                    // graveyard normally. The Invoke Calamity free-cast rider is
-                    // NOT applied here: it is a self-scoped `Moved` replacement
-                    // on the spell, consulted by the pipeline below, so it never
-                    // double-applies with this static exile (its Graveyard-scoped
-                    // def does not match a stack→Exile move).
-                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
-                        Zone::Exile
-                    } else {
-                        Zone::Graveyard
-                    };
                     if casting_variant.restores_front_face_after_stack_exit() {
                         restore_alternative_spell_face_before_zone_delivery(
                             state,
@@ -3390,11 +3456,6 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // same cross-resolution boundary as the batched subject count.
                 state.die_result_this_resolution = None;
                 if move_pending {
-                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
-                        Zone::Exile
-                    } else {
-                        Zone::Graveyard
-                    };
                     owe_spell_delivery(state, dest, StackResolutionOutcome::AllTargetsIllegal);
                     publish_delivered_stack_report(state, events, delivery_start);
                     return 1;

@@ -2031,17 +2031,19 @@ fn graveyard_spell_objects_available_to_cast(
         // CR 702.34 / CR 702.81 / CR 702.127 / CR 702.138 / CR 702.180:
         // Cards in graveyard with graveyard-cast keywords. Escape and Retrace
         // must have enough eligible non-mana additional-cost material available.
-        if has_effective_graveyard_cast_keyword(state, player, obj_id, obj)
-            && (has_harmonize_keyword(state, obj_id)
-                || has_flashback_keyword(state, obj_id)
-                || has_aftermath_keyword(state, obj_id)
-                || has_disturb_keyword(state, obj_id)
-                || retrace_has_discardable_land(state, player, obj_id)
-                || jumpstart_has_discardable_card(state, player, obj_id)
-                || can_pay_escape_additional_cost(state, player, obj_id)
-                // CR 702.187b: Mayhem is eligible only while the card was
-                // discarded this turn.
-                || mayhem_castable_from_graveyard(state, player, obj_id))
+        // A split card's aftermath is on its other half, so it has its own test.
+        if graveyard_aftermath_half_offered(state, obj, player)
+            || (has_effective_graveyard_cast_keyword(state, player, obj_id, obj)
+                && (has_harmonize_keyword(state, obj_id)
+                    || has_flashback_keyword(state, obj_id)
+                    || has_aftermath_keyword(state, obj_id)
+                    || has_disturb_keyword(state, obj_id)
+                    || retrace_has_discardable_land(state, player, obj_id)
+                    || jumpstart_has_discardable_card(state, player, obj_id)
+                    || can_pay_escape_additional_cost(state, player, obj_id)
+                    // CR 702.187b: Mayhem is eligible only while the card was
+                    // discarded this turn.
+                    || mayhem_castable_from_graveyard(state, player, obj_id)))
         {
             keyword_objects.push(obj_id);
         }
@@ -2178,6 +2180,14 @@ fn has_aftermath_keyword(state: &GameState, object_id: ObjectId) -> bool {
 /// CR 702.127a: Check the effective keyword of the proposed spell face.
 fn aftermath_prohibits_cast_from_zone(state: &GameState, object_id: ObjectId, zone: Zone) -> bool {
     zone != Zone::Graveyard && has_aftermath_keyword(state, object_id)
+}
+
+/// CR 702.127a: "If this spell was cast from a graveyard, exile it instead of
+/// putting it anywhere else any time it would leave the stack." The rule reads
+/// where the spell was cast from, whatever permission allowed the cast.
+pub(super) fn aftermath_spell_cast_from_graveyard(state: &GameState, object_id: ObjectId) -> bool {
+    spell_cast_origin(state, object_id) == Some(Zone::Graveyard)
+        && has_aftermath_keyword(state, object_id)
 }
 
 /// CR 702.133: Check if an object has the Jump-start keyword.
@@ -3071,6 +3081,26 @@ pub(crate) fn spell_cast_provenance(
     } else {
         CastProvenance::Zone(spell_cast_origin_zone(state, obj))
     })
+}
+
+/// CR 601.2a: the origin that `OriginConstraint::matches_cast_origin` compares when
+/// `caster` casts `object_id` from `zone`. "Your hand" and "their hand" are the
+/// caster's own, and a hand holds only its owner's cards (CR 400.1 + CR 400.3), so a
+/// card cast from another player's hand is cast from somewhere else: `None`, as for a
+/// copy created outside the game (CR 707.13 + CR 400.11).
+pub fn cast_origin_for_caster(
+    state: &GameState,
+    object_id: ObjectId,
+    caster: PlayerId,
+    zone: Zone,
+) -> Option<Zone> {
+    state
+        .objects
+        .get(&object_id)
+        .is_none_or(|object| {
+            !object.created_outside_game && (zone != Zone::Hand || object.owner == caster)
+        })
+        .then_some(zone)
 }
 
 /// CR 118.9a + CR 601.2b: a spell may elect its printed alternative cost only
@@ -15392,8 +15422,13 @@ pub(super) fn build_choose_x_cost_previews(
             // CR 601.2f: when X is how many permanents to sacrifice, they aren't
             // chosen yet, so the total above doesn't count them.
             if let Some(chosen) = sacrifices.get(..x as usize).filter(|_| x > 0) {
-                casting_costs::discount_total_for_sacrifices(
-                    state, player, pending, chosen, &mut total,
+                casting_costs::discount_total_for_chosen(
+                    state,
+                    player,
+                    pending,
+                    chosen,
+                    crate::types::ability::ThisWayCause::Sacrificed,
+                    &mut total,
                 );
             }
             (x, total)
@@ -16139,6 +16174,13 @@ fn collect_self_spell_cost_modifiers(
                     ..
                 },
             ) => casting_costs::chosen_sacrifices_this_way(state, spell_id, quantity),
+            // CR 601.2f: "tapped this way" is likewise what this cast has chosen to
+            // tap for its cost (Explosive Singularity).
+            Some(QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(crate::types::ability::ThisWayCause::Tapped),
+                destination: None,
+            }) => casting_costs::chosen_taps_this_way(state, spell_id, filter),
             Some(quantity) => {
                 let qty_expr = crate::types::ability::QuantityExpr::Ref {
                     qty: quantity.clone(),
@@ -20686,7 +20728,8 @@ pub(crate) fn take_resolution_cast_cleanup(
     Ok(Some(cleanup))
 }
 
-/// Validate the indexed cleanup receipt without consuming its permission.
+/// Validate the indexed cleanup receipt without consuming its permission. Once the mana value
+/// limit of an offer was checked (CR 702.85a, CR 701.57a), its permission has no limit anymore.
 pub(super) fn resolution_cast_cleanup(
     state: &GameState,
     player: PlayerId,
@@ -20710,7 +20753,11 @@ pub(super) fn resolution_cast_cleanup(
             constraint,
             resolution_cleanup: Some(cleanup),
             ..
-        } if *grantee == player && *constraint == cleanup.face_policy.constraint => cleanup,
+        } if *grantee == player
+            && (constraint.is_none() || *constraint == cleanup.face_policy.constraint) =>
+        {
+            cleanup
+        }
         _ => return Ok(None),
     };
     super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, cleanup)?;
@@ -20798,6 +20845,22 @@ fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player:
         && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
 }
 
+/// CR 702.127a: whether the half of a split card that isn't showing has aftermath.
+fn back_half_has_aftermath(obj: &GameObject) -> bool {
+    obj.back_face.as_ref().is_some_and(|back| {
+        // allow-raw-authority: the half that isn't showing is a printed face, not a live object
+        back.layout_kind == Some(LayoutKind::Split) && back.keywords.contains(&Keyword::Aftermath)
+    })
+}
+
+/// CR 702.127a + CR 109.5: "You may cast this half of this split card from your
+/// graveyard."
+fn graveyard_aftermath_half_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    graveyard_keyword_routes_open(state, obj, player)
+        && cast_spell_face_choice_available(obj)
+        && back_half_has_aftermath(obj)
+}
+
 /// CR 702.185a + CR 716.3 / CR 721.3: a warped card in exile may be cast by its owner
 /// on a later turn, and that permission doesn't name a face, so the owner may cast it
 /// as its Adventure or Omen. The permission an Adventure grants as it resolves never
@@ -20855,13 +20918,19 @@ fn adventure_face_choice_offered_from_zone(
 /// CR 709.3 + CR 712.8b: Spell//spell split cards and spell//spell MDFCs need a
 /// cast-time face choice from any zone that permits casting the card, not only
 /// hand or command (#3987 — Life // Death from graveyard via Jace, Telepath
-/// Unbound).
+/// Unbound). Outside a graveyard a card with an aftermath half has only its other
+/// half to cast, so it offers no choice (CR 702.127a).
 fn cast_spell_face_choice_offered_from_zone(
     state: &GameState,
     player: PlayerId,
     obj: &crate::game::game_object::GameObject,
 ) -> bool {
     if !cast_spell_face_choice_available(obj) {
+        return false;
+    }
+    if back_half_has_aftermath(obj)
+        && crate::game::game_object::CastOrigin::effective(obj).zone != Zone::Graveyard
+    {
         return false;
     }
     cast_face_choice_offered_from_zone(state, obj)
@@ -20899,8 +20968,9 @@ fn library_spell_face_is_granted(
 /// CR 709.3a + CR 712.8c: Only the chosen face of a split card or spell//spell
 /// MDFC is evaluated to see whether it can be cast. A library cast must also be
 /// admitted by a top-of-library grant for that face. The single authority for
-/// the face election's gate in every zone, and for a library election's
-/// offered faces and `ChooseModalFace` answer.
+/// the face election's gate in every zone, and for the offered faces and
+/// `ChooseModalFace` answer of an election that
+/// [`spell_face_choice_is_filtered`] covers.
 pub(crate) fn spell_face_is_castable(
     state: &GameState,
     player: PlayerId,
@@ -20912,11 +20982,14 @@ pub(crate) fn spell_face_is_castable(
     }) && can_cast_modal_face_now(state, player, object_id, face == ModalCardFace::Back)
 }
 
-pub(crate) fn library_spell_face_choice(state: &GameState, object_id: ObjectId) -> bool {
-    state
-        .objects
-        .get(&object_id)
-        .is_some_and(|obj| obj.zone == Zone::Library && cast_spell_face_choice_available(obj))
+/// CR 709.3a: whether the face prompt for `object_id` lists, and accepts, only the
+/// faces castable now. From a library or a graveyard the permission can cover one
+/// face and not the other: a top-of-library grant's filter, or an aftermath half's
+/// own graveyard permission (CR 702.127a).
+pub(crate) fn spell_face_choice_is_filtered(state: &GameState, object_id: ObjectId) -> bool {
+    state.objects.get(&object_id).is_some_and(|obj| {
+        matches!(obj.zone, Zone::Library | Zone::Graveyard) && cast_spell_face_choice_available(obj)
+    })
 }
 
 fn casting_variant_for_alternative_spell(layout: LayoutKind) -> CastingVariant {
@@ -28161,7 +28234,7 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
-        || optional_sacrifice_makes_prepared_payable(state, player, prepared)
+        || optional_variable_cost_makes_prepared_payable(state, player, prepared)
         // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
         // (Terror of the Peaks), can have a required cost. The checks of such a cost count
         // the mana for every symbol, so they would refuse the cast after the offer.
@@ -28177,18 +28250,19 @@ fn prepared_price_is_payable(
             .is_some())
 }
 
-/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice for
-/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker).
-fn optional_sacrifice_makes_prepared_payable(
+/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice or tap for
+/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker;
+/// Explosive Singularity).
+fn optional_variable_cost_makes_prepared_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
-    let Some(target) = state
+    let Some(choice) = state
         .objects
         .get(&prepared.object_id)
         .and_then(|spell| spell.additional_cost.as_ref())
-        .and_then(casting_costs::optional_variable_sacrifice_target)
+        .and_then(casting_costs::VariableCostChoice::of_optional)
     else {
         return false;
     };
@@ -28203,11 +28277,11 @@ fn optional_sacrifice_makes_prepared_payable(
             ..CastPricing::OFFER
         },
     );
-    casting_costs::optional_sacrifice_reduction_makes_payable(
+    casting_costs::variable_cost_reduction_makes_payable(
         state,
         player,
         &prepared_declaration_pending(prepared, player),
-        target,
+        choice,
         &totals,
         PaymentReservation::NONE,
         &|cost, reserved| {
@@ -36358,7 +36432,7 @@ fn is_sacrifice_cost_candidate(
         )
 }
 
-fn may_sacrifice_for_cost(
+pub(super) fn may_sacrifice_for_cost(
     state: &GameState,
     player: PlayerId,
     id: ObjectId,

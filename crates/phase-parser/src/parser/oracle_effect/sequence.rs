@@ -6133,7 +6133,13 @@ fn parse_specified_copy_target(input: &str) -> OracleResult<'_, CopyTargetRefere
     all_consuming(preceded(
         (tag("the copy "), tag("targets ")),
         terminated(
-            value(CopyTargetReferent::SourcePermanent, tag("~")),
+            alt((
+                value(CopyTargetReferent::SourcePermanent, tag("~")),
+                value(
+                    CopyTargetReferent::LastCreated,
+                    (tag("that "), tag("token")),
+                ),
+            )),
             opt(tag(".")),
         ),
     ))
@@ -11117,7 +11123,7 @@ pub(super) fn parse_followup_continuation_ast(
     previous_effect: &Effect,
     ctx: &mut ParseContext,
 ) -> Option<ContinuationAst> {
-    parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
+    parse_followup_continuation_ast_with_provenance(text, previous_effect, ctx, false, None)
 }
 
 /// CR 608.2c: an admitted discard-scoped search can restate its delivery
@@ -11147,15 +11153,14 @@ pub(super) fn parse_discard_scoped_search_hand_restatement(
     .then_some(ContinuationAst::SearchResultClauseHandled)
 }
 
-/// Variant used by the effect-chain assembler when the effective previous
-/// effect was produced by a structural `SearchDestination` continuation. The
-/// provenance is needed because multi-zone searches deliberately lower their
-/// move with `origin: None`.
-pub(super) fn parse_followup_continuation_ast_with_search_destination(
+/// The assembler supplies provenance lost from the effective previous effect:
+/// a search destination or the instruction immediately before a copy.
+pub(super) fn parse_followup_continuation_ast_with_provenance(
     text: &str,
     previous_effect: &Effect,
     ctx: &mut ParseContext,
     previous_is_search_destination_exile: bool,
+    copy_producer: Option<&Effect>,
 ) -> Option<ContinuationAst> {
     let lower = text.to_lowercase();
     let face_down_profile_spec =
@@ -11367,6 +11372,11 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             retarget: CopyRetargetPermission::KeepOriginalTargets,
             ..
         } if let Ok((_, referent)) = parse_specified_copy_target(&lower) => {
+            if referent == CopyTargetReferent::LastCreated
+                && !matches!(copy_producer, Some(Effect::Token { .. }))
+            {
+                return None;
+            }
             Some(ContinuationAst::CopyRetarget {
                 permission: CopyRetargetPermission::Specified { referent },
                 all_copies: false,

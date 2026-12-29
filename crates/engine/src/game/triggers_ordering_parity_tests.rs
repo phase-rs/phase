@@ -254,16 +254,12 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     "elvish soultiller",
     // ---- parse-blocked commutes (underneath the mis-parse, the structure
     // commutes) ----
-    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate. It parses
-    // "it becomes ..." as a GenericEffect Continuous grant with
-    // affected=TriggeringSource, so the grant lands on the shared spell instead
-    // of the source. The parser holds it there on purpose: the animation is
-    // sized by the spell's mana value, and on a kept enchantment type every
-    // later cast would re-size it (CR 205.1a type replacement, issue #9648).
-    // UNDERNEATH it, the structure commutes: each copy's SourceMatchesFilter
-    // gate reads its OWN type, both grants are byte-identical modification
-    // lists applied to the same object, and the EventSource-MV P/T is a frozen
-    // event read no sibling writes. The prompt is conservative.
+    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate. "It becomes
+    // ..." is a GenericEffect Continuous grant with affected=SelfRef, sized by
+    // the cast spell's mana value. Each copy's SourceMatchesFilter gate reads
+    // its own type and each grant writes its own source; the EventSource-MV P/T
+    // is a frozen event read no sibling writes. The structure commutes, so the
+    // prompt is conservative.
     "veiled sentry",
     // Tactical Officer: YouAttack + EventTime(PropertyAggregate power GE 8)
     // fire-time gate (evaluated at trigger time; the GE quantity is monotone

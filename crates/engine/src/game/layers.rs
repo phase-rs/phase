@@ -16967,6 +16967,13 @@ fn compute_copiable_values_where(
 #[cfg(test)]
 mod tests {
 
+    /// CR 205.3g + CR 205.3j: Communicator is an artifact type and Sifa is a planeswalker type.
+    #[test]
+    fn new_artifact_and_planeswalker_types_own_their_subtype_sets() {
+        assert_eq!(subtype_set_of("Communicator"), SubtypeSet::Artifact);
+        assert_eq!(subtype_set_of("Sifa"), SubtypeSet::Planeswalker);
+    }
+
     /// CR 500.8 + CR 506.1 + CR 506.2 + CR 611.3a (structural review round 4):
     /// the static "As long as it's the first combat phase of your turn" gate
     /// admits its effect only while that phase is in progress — the phase-start
@@ -29277,6 +29284,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -29316,6 +29324,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -29367,6 +29376,7 @@ mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: String::new(),
                     public_source_name: Default::default(),
                     bound_actor: None,

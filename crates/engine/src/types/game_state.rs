@@ -15364,6 +15364,11 @@ pub(crate) struct SpellCastReversal {
     pub cost_mutations: bool,
     #[serde(default)]
     pub library_undo_forbidden: bool,
+    /// CR 616.1 + CR 734.1: undoing the cast takes back every payment for it. Not so if the inverse
+    /// begins while a payment waits for a choice, or after one that went on as a player left the
+    /// game. An older save doesn't say.
+    #[serde(default)]
+    pub undoes_every_payment: bool,
 }
 
 impl SpellCastReversal {
@@ -15378,6 +15383,7 @@ impl SpellCastReversal {
             comparison_undo: Some(Vec::new()),
             cost_mutations: false,
             library_undo_forbidden: false,
+            undoes_every_payment: true,
         }
     }
 }
@@ -15397,12 +15403,14 @@ impl PartialEq for SpellCastReversal {
             comparison_undo,
             cost_mutations,
             library_undo_forbidden,
+            undoes_every_payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
             && *journal_start == other.journal_start
             && *cost_mutations == other.cost_mutations
             && *library_undo_forbidden == other.library_undo_forbidden
+            && *undoes_every_payment == other.undoes_every_payment
             && match (comparison_undo, &other.comparison_undo) {
                 (Some(mine), Some(theirs)) => mine == theirs,
                 (None, None) => *undo == other.undo,
@@ -15794,7 +15802,9 @@ pub struct PendingCast {
     /// rollback-able announcement choice.
     #[serde(default)]
     pub activation_cost_committed: bool,
-    /// The exact recipient of a Blight payment staged for replacement.
+    /// The exact recipient of a counter-placement payment staged for
+    /// replacement: a Blight cost, or a cost that puts counters on a chosen
+    /// permanent (`PayCostKind::PutCounters`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blight_in_flight: Option<ObjectIncarnationRef>,
     /// CR 118.9 + CR 601.2b: When this cast is offered a once-per-turn
@@ -20974,6 +20984,15 @@ pub enum PayCostKind {
     PutIntoLibrary {
         zone: ExileCostSourceZone,
         position: LibraryPosition,
+    },
+    /// CR 118.3 + CR 122.1: Put `count` `counter_type` counters on the one
+    /// permanent the payer chooses (Lethal Sting's "put a -1/-1 counter on a
+    /// creature you control"). `WaitingFor::PayCost.count` stays 1, the number of
+    /// permanents chosen. Separate from `WaitingFor::BlightChoice`: paying this
+    /// cost is not blighting (CR 701.68a).
+    PutCounters {
+        counter_type: CounterType,
+        count: u32,
     },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
@@ -27713,13 +27732,17 @@ impl GameState {
                             placement: super::proposed_event::CounterPlacement::Object {
                                 actor,
                                 object_id,
-                                counter_type: CounterType::Minus1Minus1,
+                                ref counter_type,
                                 ..
                             },
                             count,
                             ref applied,
                         } if actor == payer
                             && object_id == recipient.object_id
+                            // A cast or activation can pay with other counters
+                            // (`PayCostKind::PutCounters`); an unless Blight can't.
+                            && (expected_count.is_none()
+                                || *counter_type == CounterType::Minus1Minus1)
                             && (!applied.is_empty() || expected_count.is_none_or(|expected| expected == count))
                     )
                 })
@@ -27731,7 +27754,7 @@ impl GameState {
         if cast_in_flight
             .is_some_and(|(payer, recipient)| !in_flight_placement_matches(payer, recipient, None))
         {
-            return Err("parked cast Blight does not own its counter placement".to_string());
+            return Err("parked cast counter cost does not own its counter placement".to_string());
         }
         if let WaitingFor::UnlessBlightChoice {
             player,
@@ -30010,7 +30033,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Discard | PayCostKind::Reveal { .. } => &[Zone::Hand],
         // CR 701.21a + CR 701.26a: sacrificed and tapped permanents (and the
         // returned, exiled and unattached ones, and those counters are removed
-        // from) are on the battlefield. Eligibility beyond the zone (an untapped
+        // from or put on) are on the battlefield. Eligibility beyond the zone (an untapped
         // creature, a matching filter) is fixed by the cost authority when it
         // builds the prompt; a departure, the one action that can change it
         // while the prompt is parked, drops the checkpoint instead
@@ -30020,6 +30043,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. } => &[Zone::Battlefield],
         // CR 701.4a: a card in hand or a permanent on the battlefield.
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
@@ -46613,6 +46637,12 @@ pub struct TransientContinuousEffect {
     /// CR 611.2a + CR 400.7: the source context a `Duration::UntilEvent` effect's event is matched against, captured when the effect is created (as a `WhenNextEvent` delayed trigger carries one). Where the installer passes the creating ability — today only `effect.rs::install_transient`, the GenericEffect installer — it is captured from that ability's own source (`ResolvedAbility::effect_source_ref`): the live object while it is that incarnation, else its last known information, from its departure record this turn, else the source context the ability itself carries (CR 113.7a + CR 603.7d / CR 603.7e); a newer object at the same id never stands in, and it is `None` (the deadline never matches) only when none of these exists. Every other install passes no creating ability: the three public `add_transient_continuous_effect*` wrappers and `add_simultaneous_transient_continuous_effects`, and through them the other ability-driven effect handlers. For other installs it is captured from the live source, else its terminal battlefield departure record. `None` for every other duration. Rides inside the journaled `ResolvedContinuousEffectCommand`, so replay installs it verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_event_source: Option<Box<TriggerSourceContext>>,
+    /// CR 608.2h + CR 607.2d: the "last chosen direction" of a resolution that
+    /// grants `StaticMode::AttackOnlyNeighbor`, latched at installation so the
+    /// restriction does not depend on the source afterwards. `None` for every
+    /// other effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_direction: Option<crate::types::ability::SeatDirection>,
     /// CR 116.2c: see [`EndEffectPermission`]. `None` for every effect with no
     /// printed termination permission. Set inside the single construction
     /// authority (`add_transient_continuous_effect_inner`), so it
@@ -55544,6 +55574,19 @@ impl GameState {
         } else {
             None
         };
+        let chosen_direction = creating_ability
+            .filter(|_| {
+                modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::GrantStaticAbility { definition }
+                            if definition.mode == crate::types::statics::StaticMode::AttackOnlyNeighbor
+                    )
+                })
+            })
+            .and_then(|_| {
+                crate::game::effects::choose::resolution_chosen_direction(self)
+            });
         let display_source = self.transient_display_source(source_id, creating_ability);
         let public_source_name = DisplayOnly::new(display_source.and_then(|source| {
             // CR 400.2: a public zone proves a name only for a face-up object.
@@ -55579,6 +55622,7 @@ impl GameState {
                 condition,
                 duration_subject: bindings.duration_subject,
                 duration_event_source,
+                chosen_direction,
                 end_permission,
                 granting_object: bindings.granting_object,
                 source_name,
@@ -66305,6 +66349,7 @@ mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: String::new(),
             public_source_name: DisplayOnly::default(),
             bound_actor: None,
@@ -85147,6 +85192,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
+            kind: PayCostKind::PutCounters {
+                counter_type: CounterType::Minus1Minus1,
+                count: 1,
+            },
+            choices: vec![ObjectId(1)],
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell {
+                spell: dummy_pending(),
+            },
+        }));
+        variants.push(Box::new(WaitingFor::PayCost {
+            player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
             choices: vec![ObjectId(1)],
             count: 1,
@@ -85258,7 +85316,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 45);
+        assert_eq!(variants.len(), 46);
     }
 
     #[test]

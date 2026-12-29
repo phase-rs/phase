@@ -13196,7 +13196,7 @@ pub(super) fn parse_shuffle_ast(
     }) {
         let (target, _) = parse_target(&target_phrase);
         if !matches!(target, TargetFilter::Any) {
-            // CR 701.24c + CR 400.6: a leading "each"/"all" quantifier names a
+            // CR 701.24d + CR 400.6: a leading "each"/"all" quantifier names a
             // mass population, not one target object. Route it through the
             // ChangeZoneAll lowering so every eligible object moves and the
             // tracked prospective-owner terminal settles each owner's library.
@@ -13206,7 +13206,7 @@ pub(super) fn parse_shuffle_ast(
             )
             .parse(lower)
             .is_ok();
-            // CR 701.24c + CR 400.6: a quantified phrase is a population. It is
+            // CR 701.24d + CR 400.6: a quantified phrase is a population. It is
             // movable only when its "they control" names a player an earlier
             // clause announced (Teferi, Temporal Pilgrim -12). Otherwise park
             // the clause rather than widen it to a battlefield-wide move.
