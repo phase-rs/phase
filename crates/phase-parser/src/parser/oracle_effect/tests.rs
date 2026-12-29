@@ -30174,6 +30174,54 @@ fn strip_temporal_suffix_their_next_step_names_owner_antecedent() {
     }
 }
 
+#[test]
+fn that_combat_duration_requires_a_sentence_boundary() {
+    assert!(names_that_combat_duration(
+        "attacks that combat if able. Draw a card."
+    ));
+    assert!(names_that_combat_duration("can't attack you that combat"));
+    assert!(!names_that_combat_duration("prevent that combat damage."));
+    assert!(!names_that_combat_duration("during that combat phase."));
+    assert!(!names_that_combat_duration("attacks this combat if able."));
+}
+
+// Synthetic: Illusionist's Gambit is the nearest printed removal, but has
+// no preceding publisher. A union of two sets cannot identify just the latter.
+#[test]
+fn earlier_publisher_prevents_mass_removal_tap_rebinding() {
+    let mut head = parse_effect_chain("Exile target creature.", AbilityKind::Spell);
+    assert!(publishes_tracked_set_from_resolution(&head.effect));
+    let mut remove = parse_effect_chain(
+        "Remove all attacking creatures from combat.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        remove.effect.as_ref(),
+        Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            ..
+        }
+    ));
+    remove.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        },
+    )));
+    head.sub_ability = Some(Box::new(remove));
+    lower::patch_population_head_tap_anaphor(&mut head);
+    let removal = head.sub_ability.as_deref().unwrap();
+    assert!(matches!(
+        removal.sub_ability.as_ref().unwrap().effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+}
+
 /// CR 506.1 + CR 608.2c: Noctis's "that combat" rider rides the delayed
 /// declare-attackers return; "this combat" names the current combat and stays
 /// a sibling.

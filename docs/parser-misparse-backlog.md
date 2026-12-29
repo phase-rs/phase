@@ -1761,7 +1761,6 @@ per-player target announcement.
 - Hunter's Bow
 - Ignition Team
 - Ignorant Bliss
-- Illusionist's Gambit
 - Immovable Rod
 - Impulsivity
 - Incriminating Impetus

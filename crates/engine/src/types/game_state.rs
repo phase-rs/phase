@@ -41014,6 +41014,11 @@ declare_game_state! {
     #[serde(default)]
     pub turn_direction: TurnDirection,
 
+    /// CR 500.8 + CR 611.2a: the added combat that has actually begun.
+    /// Selecting a schedule entry can still lead to a replacement or skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_added_combat: Option<ExtraPhaseId>,
+
     /// CR 508.1c + CR 506.1: When the current combat phase was scheduled with an
     /// attacker restriction (Last Night Together / Bumi), only creatures matching
     /// this filter may be declared as attackers. Set on entering that
@@ -54599,6 +54604,7 @@ impl GameState {
             last_granted_extra_turn_ids: Vec::new(),
             current_extra_turn: None,
             turn_direction: TurnDirection::Normal,
+            current_added_combat: None,
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
@@ -56766,6 +56772,12 @@ impl GameState {
                     ExtraPhaseId(index as u64 + 1)
                 })
         };
+        clone.current_added_combat = clone.current_added_combat.map(canonical);
+        for effect in clone.transient_continuous_effects.iter_mut() {
+            if let Duration::UntilEndOfAddedCombat { entry: Some(entry) } = &mut effect.duration {
+                *entry = canonical(*entry);
+            }
+        }
         for scheduled in clone.extra_phases.iter_mut() {
             scheduled.id = canonical(scheduled.id);
         }
@@ -59555,6 +59567,7 @@ impl GameState {
             last_granted_extra_turn_ids: _,
             current_extra_turn: _,
             turn_direction: _,
+            current_added_combat: _,
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
@@ -60546,7 +60559,26 @@ pub(crate) fn projected_states_equal(a: &GameState, b: &GameState) -> bool {
 /// `objects.len()` and omits the floating shields, so object content and the
 /// live shields are compared here.
 pub(crate) fn same_position(a: &GameState, b: &GameState) -> bool {
+    // CR 104.4b: PartialEq omits transient effects, but which combat
+    // carries a requirement or restriction changes the legal declarations.
+    fn combat_grants(state: &GameState) -> impl Iterator<Item = impl PartialEq + '_> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| matches!(effect.duration, Duration::UntilEndOfAddedCombat { .. }))
+            .map(|effect| {
+                (
+                    effect.controller,
+                    &effect.duration,
+                    &effect.affected,
+                    &effect.affected_recipient,
+                    &effect.modifications,
+                    &effect.condition,
+                )
+            })
+    }
     a == b
+        && combat_grants(a).eq(combat_grants(b))
         && a.stack_trigger_firings == b.stack_trigger_firings
         && objects_content_eq(&a.objects, &b.objects)
         && pending_shields_loop_eq(a, b)
@@ -61057,6 +61089,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_granted_extra_turn_ids: _,
         current_extra_turn: _,
         turn_direction: _,
+        current_added_combat: _,
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
@@ -61842,6 +61875,7 @@ impl PartialEq for GameState {
             && self.last_granted_extra_turn_ids == other.last_granted_extra_turn_ids
             && self.current_extra_turn == other.current_extra_turn
             && self.turn_direction == other.turn_direction
+            && self.current_added_combat == other.current_added_combat
             && self.current_combat_attacker_restriction
                 == other.current_combat_attacker_restriction
             && self.current_combat_attacker_restriction_source
@@ -83674,6 +83708,60 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             serde_json::from_value(serde_json::to_value(&current).expect("serialize"))
                 .expect("current record decodes");
         assert_eq!(round_trip, current);
+    }
+
+    // CR 104.4b + CR 500.8: minted ids may change, but a grant naming
+    // the current combat must differ from one naming its successor.
+    #[test]
+    fn normalize_for_loop_keeps_which_combat_an_attack_grant_names() {
+        let position = |current, queued, bound, prior_effects| {
+            let mut state = GameState::new_two_player(7);
+            let segment = TurnSegment::Phase(PhaseGroup::Combat);
+            state.extra_phases.push(ExtraPhase {
+                anchor: Phase::EndCombat,
+                segment,
+                id: ExtraPhaseId(queued),
+                attacker_restriction: None,
+                attacker_restriction_source: None,
+            });
+            state.extra_phase_resume.push(InsertedPhaseResume {
+                anchor: Phase::EndCombat,
+                segment,
+                entry: ExtraPhaseId(current),
+            });
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            let install = |state: &mut GameState, duration| {
+                state
+                    .add_transient_continuous_effect(
+                        ObjectId(90),
+                        PlayerId(0),
+                        duration,
+                        TargetFilter::Any,
+                        vec![ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::MustAttack,
+                        }],
+                        None,
+                    )
+                    .unwrap();
+            };
+            for _ in 0..prior_effects {
+                install(&mut state, Duration::UntilEndOfTurn);
+            }
+            state.transient_continuous_effects.clear();
+            install(
+                &mut state,
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(bound)),
+                },
+            );
+            state.normalize_for_loop()
+        };
+        let first = position(1, 2, 1, 0);
+        assert!(loop_states_equal(&first, &position(7, 8, 7, 2)));
+        assert!(!loop_states_equal(&first, &position(1, 2, 2, 0)));
+        let mut pending = first.clone();
+        pending.current_added_combat = None;
+        assert!(!loop_states_equal(&first, &pending));
     }
 
     /// CR 104.4b + CR 603.7a: a "that combat" trigger's bound id follows its
