@@ -3876,9 +3876,9 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
 /// every card in the zone.
 ///
 /// The referent is read without its sentence's context, so it is always the
-/// trigger event's spell. The printed cards that use these words for a targeted
-/// spell (Counterbore, Teferi's Contingency) do not count cards in a zone; a
-/// card that did would need its own antecedent here.
+/// trigger event's spell. Printed cards that use these words for a targeted
+/// spell, such as Counterbore, Quash and Teferi's Contingency, do not count
+/// cards in a zone; a card that did would need its own antecedent here.
 fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
     let (rest, head) = opt(tag(" with the same name as ")).parse(input)?;
     let Some(_) = head else {
@@ -14226,8 +14226,10 @@ mod tests {
                 CountScope::All,
                 same_name(),
             ),
-            // Synthetic: no printed card puts a card type or a single-player
-            // scope on this count; the nearest printed card is Aven Shrine.
+            // Synthetic: no printed card puts a card type or a single-player scope
+            // on this wording. The nearest printed cards are Aven Shrine (this
+            // wording, all graveyards) and Locket of Yesterdays ("card with the
+            // same name as that spell in your graveyard").
             (
                 "creature cards in your graveyard with the same name as that spell",
                 vec![TypeFilter::Creature],
@@ -14250,6 +14252,8 @@ mod tests {
             );
         }
 
+        // Synthetic: no printed card names these referents on a zone-card count; the
+        // nearest printed card is Cephalid Shrine ("as the spell").
         for unread in [
             "cards in all graveyards with the same name as that blue",
             "cards in all graveyards with the same name as that spell's target",
