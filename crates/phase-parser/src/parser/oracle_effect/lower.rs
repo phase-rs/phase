@@ -9682,8 +9682,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }

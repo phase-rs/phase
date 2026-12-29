@@ -159,8 +159,9 @@ pub(crate) enum StateKind {
     /// `StaticCondition::AnyPlayerAttackedYouLastTurn` (last-turn snapshot).
     /// Ledgers are turn-immutable during resolution, so sibling triggers
     /// resolving in the same turn cannot change what they read. Combat removal
-    /// is also observed by `AttackedPlayerOrPlaneswalker`'s live combat read,
-    /// so combat removal conflicts with that reader. Never the `Other`
+    /// is also observed by `AttackedPlayerOrPlaneswalker`'s and
+    /// `PlayerFilter::BeingAttacked`'s live combat reads, so combat removal
+    /// conflicts with those readers. Never the `Other`
     /// catch-all, which conflicts with every read.
     TurnStructure,
     /// Unclassifiable — conflicts with everything (fail-closed).
@@ -2533,7 +2534,9 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
             exclude,
             relation: _,
         } => legacy_player_filter(exclude),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(legacy_player_filter),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(legacy_player_filter)
+        }
         // The damage-source narrowing is a nested object population.
         PlayerFilter::OpponentDealtDamage { source, .. } => {
             source.as_deref().is_some_and(legacy_target_filter)
@@ -2560,6 +2563,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -8622,7 +8626,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
             exclude,
             relation: _,
         } => rw_player_filter(exclude),
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             let mut p = RwProfile::empty();
             for f in filters {
                 p.merge(rw_player_filter(f));
@@ -8637,6 +8641,20 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // like `ControllerRef::EnchantedPlayer`) and reads this-combat attack
         // declarations against it ⇒ member-bound (refuse batch-T1).
         PlayerFilter::OpponentAttackingEnchantedPlayer => member_bound_read(),
+        // CR 506.3 + CR 506.4: "players being attacked" reads
+        // `state.combat.attackers`, which `Effect::RemoveFromCombat` writes
+        // (`TurnStructure`), and each attacker's battlefield and creature status
+        // (an attacker that leaves the battlefield stops attacking). No per-source
+        // anchor (not member-bound) and no bound event.
+        PlayerFilter::BeingAttacked => {
+            let mut p = reads_board_of(StateKind::TurnStructure);
+            p.merge(board_membership_read(&TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature).properties(vec![FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }]),
+            )));
+            p
+        }
         // CR 603.10a + CR 608.2h: reads the per-resolution tracked object set and
         // its cause stamps — a look-back referent keyed on specific members (and
         // their LKI) ⇒ member-bound, refuse batch-T1. The inner filter is
@@ -12240,6 +12258,53 @@ mod attacked_referent_classification_tests {
                 }
             ),
             "distinct-event siblings: one's damage can remove the other's recipient"
+        );
+    }
+
+    /// CR 506.3 + CR 506.4: "players being attacked" is a live combat read —
+    /// `combat.attackers` (`TurnStructure`, written by `RemoveFromCombat`) plus
+    /// each attacker's battlefield membership — with no per-source anchor and no
+    /// bound event.
+    #[test]
+    fn being_attacked_rw_profile() {
+        let read = rw_player_filter(&PlayerFilter::BeingAttacked);
+        assert!(
+            read.reads_board.turn_structure,
+            "reads combat.attackers, which RemoveFromCombat writes"
+        );
+        assert!(
+            read.reads_board.set_membership,
+            "an attacker leaving the battlefield stops attacking"
+        );
+        assert!(
+            !read.reads_member_bound(),
+            "no per-source anchor, unlike OAEP"
+        );
+        assert!(!read.reads_event_live, "no bound triggering event");
+
+        // Contrast: OAEP's per-source AttachedTo anchor makes it member-bound.
+        assert!(
+            rw_player_filter(&PlayerFilter::OpponentAttackingEnchantedPlayer).reads_member_bound()
+        );
+    }
+
+    /// CR 102.1 + CR 608.2c: an intersection reads what any member reads, so its
+    /// profile is the union (merge) of the members' profiles.
+    #[test]
+    fn all_of_rw_profile_is_the_union_of_members() {
+        let read = rw_player_filter(&PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::BeingAttacked],
+        });
+        assert!(
+            read.reads_board.turn_structure && read.reads_board.set_membership,
+            "the BeingAttacked member's combat reads must survive the intersection"
+        );
+
+        // Contrast: the Controller member alone reads no combat structure.
+        assert!(
+            !rw_player_filter(&PlayerFilter::Controller)
+                .reads_board
+                .turn_structure
         );
     }
 }
