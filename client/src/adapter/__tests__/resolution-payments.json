@@ -483,7 +483,12 @@
           },
           "trigger_events": [
             {
-              "label": "Player 0 cast Giant Growth",
+              "event": {
+                "data": {
+                  "spell": "Giant Growth"
+                },
+                "type": "SpellCast"
+              },
               "object_id": 4,
               "player": 0
             }
@@ -701,7 +706,12 @@
           },
           "trigger_events": [
             {
-              "label": "Player 1 cast Revitalize",
+              "event": {
+                "data": {
+                  "spell": "Revitalize"
+                },
+                "type": "SpellCast"
+              },
               "object_id": 3,
               "player": 1
             }
@@ -803,7 +813,12 @@
           },
           "trigger_events": [
             {
-              "label": "Player 0 cast Giant Growth",
+              "event": {
+                "data": {
+                  "spell": "Giant Growth"
+                },
+                "type": "SpellCast"
+              },
               "object_id": 4,
               "player": 0
             }
@@ -1018,7 +1033,12 @@
           },
           "trigger_events": [
             {
-              "label": "Player 0 cast Memnite",
+              "event": {
+                "data": {
+                  "spell": "Memnite"
+                },
+                "type": "SpellCast"
+              },
               "object_id": 4,
               "player": 0
             }
