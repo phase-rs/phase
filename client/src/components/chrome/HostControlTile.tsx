@@ -196,6 +196,7 @@ function SeatRow({
               {!hideDeckPicker && <SelectField
                 chevronSize="sm"
                 wrapperClassName="min-w-0 max-w-full"
+                title={selectedOption?.label}
                 value={selectedOption?.id ?? ""}
                 onChange={(e) => {
                   const option = deckChoices.find(({ id }) => id === e.target.value);

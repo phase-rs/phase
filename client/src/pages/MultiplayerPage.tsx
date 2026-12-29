@@ -1468,7 +1468,7 @@ function MultiplayerPageContent({
               <div className="text-[0.6rem] uppercase tracking-[0.22em] text-slate-500">
                 {t("page.activeDeck")}
               </div>
-              <div className="line-clamp-3 break-words text-sm font-medium text-white">{activeDeckName}</div>
+              <div className="line-clamp-4 break-words text-sm font-medium text-white">{activeDeckName}</div>
             </div>
             <div className="flex shrink-0 items-center gap-3">
               <button

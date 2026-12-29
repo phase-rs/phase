@@ -326,7 +326,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
                       className="flex flex-1 items-center justify-between gap-3 py-2 pr-4 text-left transition hover:bg-white/5"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-white">{preconTitle(deck)}</div>
+                        <div className="line-clamp-4 break-words text-sm font-medium text-white">{preconTitle(deck)}</div>
                         <div className="truncate text-[11px] text-slate-500">
                           {deck.type}
                           {deck.releaseDate && <span> · {deck.releaseDate}</span>}

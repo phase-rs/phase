@@ -25,6 +25,7 @@ const decks: DeckMap = {
   Elves_DD1: {
     code: "DD1",
     name: "Elves",
+    product: "Elves vs. Goblins",
     type: "Duel Deck",
     releaseDate: "2007-11-16",
     coveragePct: 100,
@@ -33,6 +34,7 @@ const decks: DeckMap = {
   Goblins_DD1: {
     code: "DD1",
     name: "Goblins",
+    product: "Elves vs. Goblins",
     type: "Duel Deck",
     releaseDate: "2007-11-16",
     coveragePct: 98,
@@ -120,8 +122,8 @@ describe("GameSetupPage Duel Decks", () => {
 
     await screen.findByRole("button", { name: /^Format: Freeform/ });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves (DD1)");
-    expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves (DD1)`) ?? "{}").main)
+    expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves vs. Goblins - Elves (DD1)");
+    expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves vs. Goblins - Elves (DD1)`) ?? "{}").main)
       .toEqual([{ name: "Forest", count: 60 }]);
 
     await user.click(screen.getByRole("button", { name: /^Start Match/ }));
@@ -139,13 +141,13 @@ describe("GameSetupPage Duel Decks", () => {
 
     await pick("Goblins");
 
-    await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Goblins (DD1)"));
+    await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves vs. Goblins - Goblins (DD1)"));
     expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe("precon:Elves_DD1");
   });
 
   it("pins the AI to the published list even when the player holds a copy of that half", async () => {
     localStorage.setItem(
-      `${STORAGE_KEY_PREFIX}Goblins (DD1)`,
+      `${STORAGE_KEY_PREFIX}Elves vs. Goblins - Goblins (DD1)`,
       JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [], format: "Standard" }),
     );
     renderSetup();
@@ -155,13 +157,13 @@ describe("GameSetupPage Duel Decks", () => {
   });
 
   it("keeps the player's own edits to a deck picked before", async () => {
-    const key = `${STORAGE_KEY_PREFIX}[Pre-built] Elves (DD1)`;
+    const key = `${STORAGE_KEY_PREFIX}[Pre-built] Elves vs. Goblins - Elves (DD1)`;
     const edited = JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [] });
     localStorage.setItem(key, edited);
     renderSetup();
     await pick("Elves");
 
-    await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves (DD1)"));
+    await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves vs. Goblins - Elves (DD1)"));
     expect(localStorage.getItem(key)).toBe(edited);
   });
 
@@ -182,7 +184,7 @@ describe("GameSetupPage Duel Decks", () => {
 
     // The save itself still lands; what must not happen is the late selection.
     await waitFor(() =>
-      expect(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves (DD1)`)).not.toBeNull());
+      expect(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves vs. Goblins - Elves (DD1)`)).not.toBeNull());
     await vi.waitFor(async () => expect((await navigator.locks.query()).held).toHaveLength(0));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBeNull();
