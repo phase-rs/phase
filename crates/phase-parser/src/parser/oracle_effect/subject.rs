@@ -20,7 +20,9 @@ use super::{
     SourceRefRebind,
 };
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
+use crate::parser::oracle_ir::context::{
+    DamageRecipientBinding, DeclaredSlotRegistry, PluralDamageSourceAntecedent,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
@@ -10393,7 +10395,7 @@ pub(super) fn try_parse_each_source_deals_damage(
             // other" reads the previously announced object pair through ParentTarget.
             // Only `TwoTargets` publishes this two-slot registry; a single multi-target
             // producer therefore fails closed without typed per-member provenance.
-            let sources = parse_subject_application(subject, ctx)?.affected;
+            let mut sources = parse_subject_application(subject, ctx)?.affected;
             let pairwise_filters = match (&sources, ctx.declared_target_slots.as_slice()) {
                 (TargetFilter::ParentTarget, [first, second])
                     if has_pairwise_other_recipient(&predicate_lower)
@@ -10406,7 +10408,20 @@ pub(super) fn try_parse_each_source_deals_damage(
                 }
                 _ => None,
             };
-            if !is_object_class_source(&sources) && pairwise_filters.is_none() {
+            if pairwise_filters.is_none() && sources == TargetFilter::ParentTarget {
+                if !is_anaphoric_object_group_subject(&subject_lower) {
+                    return None;
+                }
+                match ctx.chain_plural_damage_source {
+                    Some(PluralDamageSourceAntecedent::MassDamageTrackedSet) => {
+                        sources = TargetFilter::TrackedSet {
+                            id: TrackedSetId(0),
+                        };
+                    }
+                    Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets) => {}
+                    None => return None,
+                }
+            } else if !is_object_class_source(&sources) && pairwise_filters.is_none() {
                 return None;
             }
             (sources, pairwise_filters)
@@ -10470,6 +10485,30 @@ pub(super) fn try_parse_each_source_deals_damage(
         return None;
     }
 
+    // CR 608.2c + CR 115.1: when the source group is `ParentTarget` (announced
+    // multi-target creatures), a shared recipient must resolve independently of
+    // `ability.targets` in `deal_damage::resolve_effect_recipients` (ahead of its
+    // `if !ability.targets.is_empty()` fallback and without reading
+    // `ability.targets[0]`):
+    // - bare `ParentTarget` or context refs not handled ahead of
+    //   `ability.targets` (`TriggeringSource`, `AttachedTo`, `EventTarget`,
+    //   `LastCreated`, `SourceController`, `Owner`, `TriggeringSourceController`,
+    //   `TrackedSet`, ...) would fall through to `ability.targets` and alias the
+    //   source set itself;
+    // - `ParentTargetController` / `ParentTargetOwner` read `ability.targets[0]`;
+    // - a target-declaring recipient (`Typed`, `Any`, ...) would overwrite
+    //   `sub.targets` with the recipient's target, making `sources: ParentTarget`
+    //   resolve to the recipient instead of the parent's targets.
+    // Fail closed rather than misbind.
+    if pairwise_filters.is_none()
+        && sources == TargetFilter::ParentTarget
+        && !is_self_recipient
+        && !recipient_phrase.is_some_and(is_its_controller_recipient)
+        && !shared_recipient_is_independent_of_parent_targets(&target)
+    {
+        return None;
+    }
+
     // CR 109.4 + CR 120.3a: "its controller" is a per-source recipient. Every other
     // recipient is the shared announced/context target produced above.
     let recipient = if let Some(source_filters) = pairwise_filters {
@@ -10487,6 +10526,70 @@ pub(super) fn try_parse_each_source_deals_damage(
         amount,
         recipient,
     }))
+}
+
+/// CR 608.2c + CR 120.1: Returns `true` iff `deal_damage::resolve_effect_recipients`
+/// unconditionally returns for `target` ahead of its `if !ability.targets.is_empty()`
+/// fallback without reading `ability.targets[0]` (and never returns `None` from
+/// `player_context_target`).
+///
+/// Mirrors `resolve_effect_recipients` + `player_context_target` 1:1 for
+/// guaranteed non-fallthrough variants — excluding `ParentTargetController` and
+/// `ParentTargetOwner` (which read `ability.targets[0]`) as well as
+/// `SourceChosenPlayer`, `EventTargetController`, `TriggeringPlayer`, and
+/// `DefendingPlayer { reading: AttackRelationReading::Current }` (which can
+/// return `None` from `player_context_target` when absent/eliminated and fall
+/// through to `ability.targets`). Used when `EachSourceDealsDamage` reads its
+/// source batch from `ParentTarget` (`AnnouncedObjectTargets`) so any aliasing,
+/// target-declaring, or fallthrough `Shared` recipient fails closed instead of
+/// misbinding.
+fn shared_recipient_is_independent_of_parent_targets(target: &TargetFilter) -> bool {
+    matches!(
+        target,
+        TargetFilter::SelfRef
+            | TargetFilter::PostReplacementDamageSource
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            }
+            | TargetFilter::AttackedPlayerOrPlaneswalker
+            | TargetFilter::Controller
+            | TargetFilter::OriginalController
+            | TargetFilter::ScopedPlayer
+            | TargetFilter::TriggeringSpellController
+            | TargetFilter::TriggeringSpellOwner
+            | TargetFilter::PostReplacementSourceController
+            | TargetFilter::PostReplacementDamageTargetOwner
+    )
+}
+
+/// CR 608.2c: recognizes bare, unnarrowed plural anaphoric object-group
+/// subjects (`"each of them"`, `"each of those creatures"`, `"each of those
+/// permanents"`, `"each of those cards"` — mirroring `oracle_target.rs`'s bare
+/// anaphoric tracked-set nouns). Qualified or narrowed subjects (`"each of
+/// those creatures you control"`, `"each of those tapped creatures"`, `"each
+/// of those creatures with flying"`, `"each of those Vampires"`) and player
+/// subjects (`"each of those players"`) return `false` so controller,
+/// property, and subtype restrictions are never silently dropped. Pure nom
+/// combinators.
+fn is_anaphoric_object_group_subject(subject_lower: &str) -> bool {
+    all_consuming(preceded(
+        tag::<_, _, OracleError<'_>>("each of "),
+        alt((
+            value((), tag("them")),
+            value(
+                (),
+                preceded(
+                    tag("those "),
+                    alt((tag("creatures"), tag("permanents"), tag("cards"))),
+                ),
+            ),
+        )),
+    ))
+    .parse(subject_lower)
+    .is_ok()
 }
 
 /// Return the recipient phrase of a "deals N damage to <recipient>" predicate —
@@ -18602,6 +18705,540 @@ mod entry_onset_tests {
                 )
                 .collect();
             assert_stamps_admit(name, &roots);
+        }
+    }
+    /// VM-9 & VM-10 (CR 608.2c + CR 120.1): Verbatim printed cards for the
+    /// `"each of those creatures deals damage ..."` class lower to
+    /// `Effect::EachSourceDealsDamage` with exact source/amount/recipient shapes:
+    /// - Alpha Brawl -> `TrackedSet(0)` + `Power { BatchSource }` + `Shared(ParentTargetSlot { index: 0 })`
+    /// - Living Inferno / Polukranos, World Eater / Ravenous Gigantotherium ->
+    ///   `ParentTarget` + `Power { BatchSource }` + `Shared(SelfRef)`
+    /// - Grim Contest / The Great Aerie -> pairwise `OtherBatchSource` preserved
+    #[test]
+    fn plural_anaphoric_each_source_deals_damage_printed_cards_and_negatives() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::{AbilityDefinition, ObjectScope, QuantityExpr, QuantityRef};
+        use crate::types::identifiers::TrackedSetId;
+
+        fn parse_card(
+            text: &str,
+            name: &str,
+            keywords: &[&str],
+            types: &[&str],
+            subtypes: &[&str],
+        ) -> crate::parser::oracle::ParsedAbilities {
+            let kw: Vec<String> = keywords.iter().map(|s| s.to_string()).collect();
+            let ty: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+            let sub: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+            parse_oracle_text(text, name, &kw, &ty, &sub)
+        }
+
+        fn collect_chain_effects<'a>(root: &'a AbilityDefinition) -> Vec<&'a Effect> {
+            let mut out: Vec<&'a Effect> = Vec::new();
+            let mut cursor = Some(root);
+            while let Some(node) = cursor {
+                out.push(node.effect.as_ref());
+                cursor = node.sub_ability.as_deref();
+            }
+            out
+        }
+
+        // 1. Alpha Brawl (mass-damage antecedent -> TrackedSet(0), recipient ParentTargetSlot(0))
+        let alpha_brawl = parse_card(
+            "Target creature an opponent controls deals damage equal to its power to each other creature that player controls, then each of those creatures deals damage equal to its power to that creature.",
+            "Alpha Brawl",
+            &[],
+            &["Sorcery"],
+            &[],
+        );
+        let ab_effects = collect_chain_effects(&alpha_brawl.abilities[0]);
+        assert!(
+            !ab_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Alpha Brawl must not contain Unimplemented: {ab_effects:?}"
+        );
+        assert!(
+            ab_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::TrackedSet { id },
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot {
+                        index: 0,
+                    }),
+                } if *id == TrackedSetId(0)
+            )),
+            "Alpha Brawl Clause 2 must lower to TrackedSet(0) -> ParentTargetSlot(0): {ab_effects:?}"
+        );
+
+        // 2. Living Inferno (activated divided multi-target -> ParentTarget, Shared(SelfRef))
+        let living_inferno = parse_card(
+            "{T}: This creature deals damage equal to its power divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to this creature.",
+            "Living Inferno",
+            &[],
+            &["Creature"],
+            &["Elemental"],
+        );
+        let li_effects = collect_chain_effects(&living_inferno.abilities[0]);
+        assert!(
+            !li_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Living Inferno must not contain Unimplemented: {li_effects:?}"
+        );
+        assert!(
+            li_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Living Inferno Clause 2 must lower to ParentTarget -> SelfRef: {li_effects:?}"
+        );
+
+        // 3. Polukranos, World Eater (monstrosity trigger divided multi-target -> ParentTarget, Shared(SelfRef))
+        let polukranos = parse_card(
+            "{X}{X}{G}: Monstrosity X. (If this creature isn't monstrous, put X +1/+1 counters on it and it becomes monstrous.)\nWhen Polukranos becomes monstrous, it deals X damage divided as you choose among any number of target creatures your opponents control. Each of those creatures deals damage equal to its power to Polukranos.",
+            "Polukranos, World Eater",
+            &[],
+            &["Legendary", "Creature"],
+            &["Hydra"],
+        );
+        let pol_exec = polukranos.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Polukranos monstrosity trigger execute");
+        let pol_effects = collect_chain_effects(pol_exec);
+        assert!(
+            !pol_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Polukranos must not contain Unimplemented: {pol_effects:?}"
+        );
+        assert!(
+            pol_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Polukranos Clause 2 must lower to ParentTarget -> SelfRef: {pol_effects:?}"
+        );
+
+        // 4. Ravenous Gigantotherium (ETB trigger divided multi-target -> ParentTarget, Shared(SelfRef))
+        let giga = parse_card(
+            "Devour 3 (As this creature enters, you may sacrifice any number of creatures. It enters with three times that many +1/+1 counters on it.)\nWhen this creature enters, it deals X damage divided as you choose among up to X target creatures, where X is its power. Each of those creatures deals damage equal to its power to this creature.",
+            "Ravenous Gigantotherium",
+            &["Devour"],
+            &["Creature"],
+            &["Beast"],
+        );
+        let giga_exec = giga.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Ravenous Gigantotherium ETB trigger execute");
+        let giga_effects = collect_chain_effects(giga_exec);
+        assert!(
+            !giga_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Ravenous Gigantotherium must not contain Unimplemented: {giga_effects:?}"
+        );
+        assert!(
+            giga_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Ravenous Gigantotherium Clause 2 must lower to ParentTarget -> SelfRef: {giga_effects:?}"
+        );
+
+        // 5. VM-10 Pairwise preservation: Grim Contest & The Great Aerie stay OtherBatchSource.
+        let grim_contest = parse_card(
+            "Choose target creature you control and target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
+            "Grim Contest",
+            &[],
+            &["Instant"],
+            &[],
+        );
+        let gc_effects = collect_chain_effects(&grim_contest.abilities[0]);
+        assert!(
+            gc_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Toughness {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::OtherBatchSource { .. },
+                }
+            )),
+            "Grim Contest must preserve OtherBatchSource: {gc_effects:?}"
+        );
+
+        let great_aerie = parse_card(
+            "When you planeswalk to The Great Aerie and at the beginning of your upkeep, bolster 3. (Choose a creature with the least toughness among creatures you control and put three +1/+1 counters on it.)\nWhenever chaos ensues, choose up to one target creature you control and up to one target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
+            "The Great Aerie",
+            &[],
+            &["Plane"],
+            &["Tarkir"],
+        );
+        let ga_exec = great_aerie
+            .triggers
+            .iter()
+            .filter_map(|t| t.execute.as_deref())
+            .find(|exec| {
+                collect_chain_effects(exec).iter().any(|e| {
+                    matches!(
+                        e,
+                        Effect::EachSourceDealsDamage {
+                            sources: TargetFilter::ParentTarget,
+                            amount: QuantityExpr::Ref {
+                                qty: QuantityRef::Toughness {
+                                    scope: ObjectScope::BatchSource,
+                                    ..
+                                },
+                            },
+                            recipient: EachDamageRecipient::OtherBatchSource { .. },
+                        }
+                    )
+                })
+            });
+        assert!(
+            ga_exec.is_some(),
+            "The Great Aerie chaos trigger must preserve OtherBatchSource"
+        );
+
+        // 6. VM-9 Hostile negatives (paired with positive control on identical context).
+        let mut positive_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those creatures deals damage equal to its power to this creature",
+                &mut positive_ctx,
+            )
+            .is_some(),
+            "positive reach-guard: creature subject under AnnouncedObjectTargets must parse"
+        );
+        assert!(is_anaphoric_object_group_subject("each of those creatures"));
+        assert!(is_anaphoric_object_group_subject(
+            "each of those permanents"
+        ));
+        assert!(is_anaphoric_object_group_subject("each of those cards"));
+        assert!(is_anaphoric_object_group_subject("each of them"));
+
+        // Negative 1: player and narrowed/qualified subjects rejected by
+        // is_anaphoric_object_group_subject so restrictions are never dropped.
+        assert!(!is_anaphoric_object_group_subject("each of those players"));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those creatures you control"
+        ));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those tapped creatures"
+        ));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those creatures with flying"
+        ));
+        assert!(!is_anaphoric_object_group_subject("each of those Vampires"));
+        assert!(!is_anaphoric_object_group_subject("each of those vampires"));
+        let mut player_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those players deals 1 damage to this creature",
+                &mut player_ctx,
+            )
+            .is_none(),
+            "player subject must fail closed"
+        );
+
+        // Negative 2: singular target antecedent (no multi_target) does NOT seed plural antecedent
+        let singular_chain = parse_effect_chain(
+            "Target creature gets +1/+1 until end of turn. Each of those creatures deals damage equal to its power to this creature.",
+            AbilityKind::Spell,
+        );
+        let singular_effects = collect_chain_effects(&singular_chain);
+        assert!(
+            !singular_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "singular target antecedent must not lower to EachSourceDealsDamage: {singular_effects:?}"
+        );
+
+        // Negative 3: self-aliasing recipient ("to it" with parent_target_available
+        // after multi-target creature antecedent -> target == ParentTarget) fails closed.
+        let mut alias_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            parent_target_available: true,
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those creatures deals damage equal to its power to it",
+                &mut alias_ctx,
+            )
+            .is_none(),
+            "self-aliasing ParentTarget recipient must fail closed"
+        );
+
+        // Negative 4: qualified/narrowed "each of those <filter>" subjects must
+        // NOT silently drop their property/controller qualifiers and lower to
+        // unqualified TrackedSet or ParentTarget EachSourceDealsDamage.
+        for antecedent in [
+            PluralDamageSourceAntecedent::MassDamageTrackedSet,
+            PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+        ] {
+            for clause in [
+                "each of those tapped creatures deals damage equal to its power to this creature",
+                "each of those creatures you control deals damage equal to its power to this creature",
+                "each of those creatures with flying deals damage equal to its power to this creature",
+                "each of those Vampires deals damage equal to its power to this creature",
+            ] {
+                let mut qualified_ctx = ParseContext {
+                    chain_plural_damage_source: Some(antecedent),
+                    ..Default::default()
+                };
+                assert!(
+                    try_parse_each_source_deals_damage(clause, &mut qualified_ctx).is_none(),
+                    "qualified subject `{clause}` under {antecedent:?} must fail closed"
+                );
+            }
+        }
+        let qualified_mass_chain = parse_effect_chain(
+            "Target creature an opponent controls deals damage equal to its power to each other creature that player controls, then each of those tapped creatures deals damage equal to its power to that creature.",
+            AbilityKind::Spell,
+        );
+        let qualified_mass_effects = collect_chain_effects(&qualified_mass_chain);
+        assert!(
+            !qualified_mass_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "qualified subject after DamageAll must not lower to unqualified EachSourceDealsDamage: {qualified_mass_effects:?}"
+        );
+        let qualified_multi_chain = parse_effect_chain(
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures you control deals damage equal to its power to this creature.",
+            AbilityKind::Activated,
+        );
+        let qualified_multi_effects = collect_chain_effects(&qualified_multi_chain);
+        assert!(
+            !qualified_multi_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "qualified subject after multi-target antecedent must not lower to unqualified EachSourceDealsDamage: {qualified_multi_effects:?}"
+        );
+
+        // Negative 5: under AnnouncedObjectTargets, target-declaring Shared
+        // recipients (`!target.is_context_ref()`, e.g. "to target creature" ->
+        // Typed or "to any target" -> Any) would overwrite `sub.targets` and
+        // make `sources: ParentTarget` resolve to the recipient. Must fail closed.
+        for clause in [
+            "each of those creatures deals damage equal to its power to target creature",
+            "each of those creatures deals damage equal to its power to any target",
+        ] {
+            let mut target_recip_ctx = ParseContext {
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                ..Default::default()
+            };
+            assert!(
+                try_parse_each_source_deals_damage(clause, &mut target_recip_ctx).is_none(),
+                "target-declaring recipient in `{clause}` under AnnouncedObjectTargets must fail closed"
+            );
+        }
+        for chain_text in [
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to target creature.",
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to any target.",
+        ] {
+            let target_recip_chain = parse_effect_chain(chain_text, AbilityKind::Activated);
+            let target_recip_effects = collect_chain_effects(&target_recip_chain);
+            assert!(
+                !target_recip_effects.iter().any(|e| matches!(
+                    e,
+                    Effect::EachSourceDealsDamage {
+                        sources: TargetFilter::ParentTarget,
+                        recipient: EachDamageRecipient::Shared(_),
+                        ..
+                    }
+                )),
+                "target-declaring Shared recipient under AnnouncedObjectTargets must not lower to ParentTarget EachSourceDealsDamage: {target_recip_effects:?}"
+            );
+        }
+
+        // Negative 6: under AnnouncedObjectTargets, context-ref Shared recipients
+        // that `deal_damage::resolve_effect_recipients` does NOT resolve ahead of
+        // `if !ability.targets.is_empty()` (`TriggeringSource`, `AttachedTo`, ...)
+        // or that read `ability.targets[0]` (`ParentTargetOwner`,
+        // `ParentTargetController`) must fail closed.
+        for (label, clause, predicate, in_trigger, object_pronoun_ref, expected_target) in [
+            (
+                "TriggeringSource",
+                "Each of those creatures deals damage equal to its power to that creature.",
+                "deals damage equal to its power to that creature.",
+                true,
+                None,
+                TargetFilter::TriggeringSource,
+            ),
+            (
+                "AttachedTo",
+                "Each of those creatures deals damage equal to its power to it.",
+                "deals damage equal to its power to it.",
+                false,
+                Some(TargetFilter::AttachedTo),
+                TargetFilter::AttachedTo,
+            ),
+            (
+                "ParentTargetOwner",
+                "Each of those creatures deals damage equal to its power to its owner.",
+                "deals damage equal to its power to its owner.",
+                false,
+                None,
+                TargetFilter::ParentTargetOwner,
+            ),
+        ] {
+            let mut probe_ctx = ParseContext {
+                in_trigger,
+                object_pronoun_ref: object_pronoun_ref.clone(),
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                damage_recipient_binding: DamageRecipientBinding::PreferDeclaredSlot,
+                ..Default::default()
+            };
+            let probed = super::super::lower::try_parse_damage(
+                &predicate.to_lowercase(),
+                predicate,
+                &mut probe_ctx,
+            );
+            assert!(
+                matches!(
+                    probed,
+                    Some(Effect::DealDamage { ref target, .. }) if *target == expected_target
+                ),
+                "{label} reach-guard: predicate must parse to {expected_target:?}, got {probed:?}"
+            );
+
+            let mut recip_ctx = ParseContext {
+                in_trigger,
+                object_pronoun_ref,
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                ..Default::default()
+            };
+            assert!(
+                try_parse_each_source_deals_damage(clause, &mut recip_ctx).is_none(),
+                "{label} recipient under AnnouncedObjectTargets must fail closed"
+            );
+        }
+
+        // Enchanted-creature recipient ("to enchanted creature.") also fails closed
+        // under AnnouncedObjectTargets.
+        let mut enchanted_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "Each of those creatures deals damage equal to its power to enchanted creature.",
+                &mut enchanted_ctx,
+            )
+            .is_none(),
+            "enchanted creature recipient under AnnouncedObjectTargets must fail closed"
+        );
+
+        // Whitelist contract check: non-whitelisted or fallthrough context refs
+        // are rejected, and every unconditionally independent recipient variant
+        // is accepted.
+        for rejected in [
+            TargetFilter::ParentTarget,
+            TargetFilter::ParentTargetController,
+            TargetFilter::ParentTargetOwner,
+            TargetFilter::TriggeringSource,
+            TargetFilter::AttachedTo,
+            TargetFilter::EventTarget,
+            TargetFilter::LastCreated,
+            TargetFilter::SourceController,
+            TargetFilter::Owner,
+            TargetFilter::TriggeringSourceController,
+            TargetFilter::SourceChosenPlayer,
+            TargetFilter::EventTargetController,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            TargetFilter::TriggeringPlayer,
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            TargetFilter::Any,
+            TargetFilter::None,
+        ] {
+            assert!(
+                !shared_recipient_is_independent_of_parent_targets(&rejected),
+                "{rejected:?} must NOT be whitelisted as independent of parent targets"
+            );
+        }
+        for accepted in [
+            TargetFilter::SelfRef,
+            TargetFilter::PostReplacementDamageSource,
+            TargetFilter::ParentTargetSlot { index: 0 },
+            TargetFilter::DeclaredPlayer {
+                group: crate::types::ability::ChosenGroupId(0),
+            },
+            TargetFilter::SpecificPlayer {
+                id: crate::types::player::PlayerId(0),
+            },
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            TargetFilter::AttackedPlayerOrPlaneswalker,
+            TargetFilter::Controller,
+            TargetFilter::OriginalController,
+            TargetFilter::ScopedPlayer,
+            TargetFilter::TriggeringSpellController,
+            TargetFilter::TriggeringSpellOwner,
+            TargetFilter::PostReplacementSourceController,
+            TargetFilter::PostReplacementDamageTargetOwner,
+        ] {
+            assert!(
+                shared_recipient_is_independent_of_parent_targets(&accepted),
+                "{accepted:?} must be whitelisted as independent of parent targets"
+            );
         }
     }
 }

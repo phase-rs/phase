@@ -22499,7 +22499,14 @@ pub(crate) fn publish_fresh_tracked_set_with_causes(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackedSetPublicationMode {
     Normal,
-    Prospective { cause: ThisWayCause },
+    Prospective {
+        cause: ThisWayCause,
+    },
+    /// CR 608.2c: pre-action population snapshot for `Effect::DamageAll` when
+    /// followed by a population-reading `Effect::EachSourceDealsDamage` consumer
+    /// (`"each of those creatures deals damage ..."`), NOT `"dealt damage this
+    /// way"` consumers (e.g. `CantBeRegenerated`).
+    SelectionSnapshot,
 }
 
 pub(crate) enum TrackedSetPublicationInput<'a> {
@@ -22587,22 +22594,15 @@ pub fn bound_object_move_destination(effect: &Effect) -> Option<Zone> {
     }
 }
 
-/// The first node at or below `ability` (within its mode) that consumes the
-/// chain tracked set.
-fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&ResolvedAbility> {
-    let ability = ability?;
-    if crosses_modal_boundary(ability) {
-        return None;
-    }
-    if is_owner_library_shuffle_consumer(ability) {
-        return Some(ability);
-    }
+/// Shared consumer predicate for [`first_tracked_set_consumer`] and
+/// [`rebind_first_tracked_set_consumer`] so both traversals share one boundary.
+fn first_consumer_matches_node(ability: &ResolvedAbility) -> bool {
     // CR 608.2c: a `ParentTarget`-affected grant is deliberately NOT treated as
     // a consumer here — `grant_affects_parent_target` is applied only inside
     // `node_or_branch_references_tracked_set`, so this search keeps its base
     // classification. Phase 4 did not establish whether any chain reaches this
     // site carrying such a grant.
-    let consumes_here = matches!(
+    matches!(
         &ability.effect,
         Effect::CreateDelayedTrigger {
             uses_tracked_set: true,
@@ -22614,13 +22614,61 @@ fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&Reso
         || ability
             .player_scope
             .as_ref()
-            .is_some_and(player_filter_references_tracked_set);
-    if consumes_here {
+            .is_some_and(player_filter_references_tracked_set)
+}
+
+/// The first node at or below `ability` (within its mode) that consumes the
+/// chain tracked set.
+fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&ResolvedAbility> {
+    let ability = ability?;
+    if crosses_modal_boundary(ability) {
+        return None;
+    }
+    if is_owner_library_shuffle_consumer(ability) {
+        return Some(ability);
+    }
+    if first_consumer_matches_node(ability) {
         return Some(ability);
     }
     ability
         .child_links()
         .find_map(|(_, child)| first_tracked_set_consumer(Some(child)))
+}
+
+/// CR 608.2c: pin the concrete pre-action `TrackedSetId` onto the first
+/// tracked-set consumer below `producer`, mirroring [`first_tracked_set_consumer`]
+/// 1:1 so an intervening replacement/substitute chain cannot hijack the sentinel.
+fn rebind_selection_snapshot_consumer(producer: &mut ResolvedAbility, set_id: TrackedSetId) {
+    if let Some(sub) = producer.sub_ability.as_deref_mut() {
+        rebind_first_tracked_set_consumer(sub, set_id);
+    }
+}
+
+fn rebind_first_tracked_set_consumer(node: &mut ResolvedAbility, set_id: TrackedSetId) -> bool {
+    if crosses_modal_boundary(node) {
+        return false;
+    }
+    if is_owner_library_shuffle_consumer(node) {
+        return true;
+    }
+    if let Effect::EachSourceDealsDamage {
+        ref mut sources, ..
+    } = node.effect
+    {
+        if filter_consumes_tracked_set(sources) {
+            sources.rebind_tracked_set_sentinel(set_id);
+            return true;
+        }
+    }
+    if first_consumer_matches_node(node) {
+        return true;
+    }
+    for (_, child) in node.child_links_mut() {
+        if rebind_first_tracked_set_consumer(child, set_id) {
+            return true;
+        }
+    }
+    false
 }
 
 fn first_tracked_set_consumer_mode(
@@ -22750,6 +22798,16 @@ pub(crate) fn tracked_set_publication_mode(
         TrackedSetPublicationMode::Prospective {
             cause: ThisWayCause::OwnerLibraryShuffleSubject,
         }
+    } else if matches!(producer.effect, Effect::DamageAll { .. })
+        && first_tracked_set_consumer(producer.sub_ability.as_deref()).is_some_and(|consumer| {
+            matches!(
+                consumer.effect,
+                Effect::EachSourceDealsDamage { ref sources, .. }
+                    if filter_consumes_tracked_set(sources)
+            )
+        })
+    {
+        TrackedSetPublicationMode::SelectionSnapshot
     } else {
         first_tracked_set_consumer_mode(producer.sub_ability.as_deref())
             .unwrap_or(TrackedSetPublicationMode::Normal)
@@ -22969,12 +23027,18 @@ pub(crate) fn publish_tracked_set_for_resolution(
 /// CR 608.2c: an instruction that does not happen affects nothing, so a following
 /// "those cards" binds an empty set, never an earlier resolution's.
 fn publish_unperformed_instruction_tracked_set(state: &mut GameState, skipped: &ResolvedAbility) {
-    if matches!(
-        tracked_set_publication_mode(skipped),
+    match tracked_set_publication_mode(skipped) {
+        TrackedSetPublicationMode::Normal if resolution_next_needs_tracked_set(state, skipped) => {
+            publish_tracked_set_with_causes(state, Vec::new());
+        }
+        TrackedSetPublicationMode::SelectionSnapshot
+            if resolution_next_needs_tracked_set(state, skipped) =>
+        {
+            publish_fresh_tracked_set(state, Vec::new());
+        }
         TrackedSetPublicationMode::Normal
-    ) && resolution_next_needs_tracked_set(state, skipped)
-    {
-        publish_tracked_set_with_causes(state, Vec::new());
+        | TrackedSetPublicationMode::SelectionSnapshot
+        | TrackedSetPublicationMode::Prospective { .. } => {}
     }
 }
 
@@ -23023,8 +23087,8 @@ fn publish_tracked_set_with_damage_delivery(
             TrackedSetPublicationMode::Prospective { .. },
             TrackedSetPublicationInput::ResolvedEvents { .. },
         )
-        | (TrackedSetPublicationMode::Normal, TrackedSetPublicationInput::ResolvedEvents { .. }) => {
-        }
+        | (TrackedSetPublicationMode::Normal, TrackedSetPublicationInput::ResolvedEvents { .. })
+        | (TrackedSetPublicationMode::SelectionSnapshot, _) => {}
     }
 }
 
@@ -23517,7 +23581,8 @@ fn phase_out_context_union_requires_parent(effect: &Effect) -> Option<bool> {
 /// do not carry, and no class card uses it. "Damage to each of them" after a
 /// target choice parses to `DealDamage`, which reaches every chosen target.
 pub(crate) fn mass_population_concretizes_parent_legs(effect: &Effect) -> bool {
-    mass_population_target(effect).is_some() && !matches!(effect, Effect::DamageAll { .. })
+    (mass_population_target(effect).is_some() && !matches!(effect, Effect::DamageAll { .. }))
+        || matches!(effect, Effect::EachSourceDealsDamage { .. })
 }
 
 /// True if any object-target slot of the effect references the per-iteration
@@ -36293,6 +36358,7 @@ fn resolve_chain_body(
     let mut damage_records = None;
     let mut joined_run_tail = None;
     let mut joined_damage_identity = None;
+    let mut selection_snapshot_owned: Option<Box<ResolvedAbility>> = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -36337,7 +36403,39 @@ fn resolve_chain_body(
                 source_id: ability.source_id,
                 subject: None,
             });
+            if !is_damage_continuation_node(effective)
+                && tracked_set_publication_mode(effective)
+                    == TrackedSetPublicationMode::SelectionSnapshot
+            {
+                let set_id = publish_fresh_tracked_set(state, Vec::new());
+                selection_snapshot_owned = Some(rebound_ability(ability, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                }));
+            }
         } else {
+            // CR 608.2c: snapshot the pre-action population for `DamageAll`
+            // before dispatch when followed by `EachSourceDealsDamage`, and pin
+            // its fresh `TrackedSetId` onto BOTH `effective` (for
+            // `DamageTail::Stashed` / joined runs) and `selection_snapshot_owned`
+            // (shadowed onto `ability` below for synchronous handoff and
+            // `DamageTail::Caller` pause paths).
+            let effective_snapshot_owned;
+            let effective = if !is_damage_continuation_node(effective)
+                && tracked_set_publication_mode(effective)
+                    == TrackedSetPublicationMode::SelectionSnapshot
+            {
+                let snapshot = deal_damage::selection_before_resolution(state, effective);
+                let set_id = publish_fresh_tracked_set(state, snapshot);
+                selection_snapshot_owned = Some(rebound_ability(ability, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                }));
+                effective_snapshot_owned = rebound_ability(effective, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                });
+                effective_snapshot_owned.as_ref()
+            } else {
+                effective
+            };
             // CR 608.2c + CR 109.5: Per-iteration parent-target
             // rebinding. When the body references the iterated object via a
             // context ref (`ParentTarget` / `ParentTargetController`), each
@@ -37135,6 +37233,10 @@ fn resolve_chain_body(
             }
         } // end shares_quality_failed else
     }
+
+    // CR 608.2c: expose the pinned concrete `TrackedSetId` on `ability` for both
+    // synchronous `sub_ability` handoff and `DamageTail::Caller` pause paths.
+    let ability = selection_snapshot_owned.as_deref().unwrap_or(ability);
 
     // CR 701.61a + CR 608.2c: Forage owns the nested B→C→tail chain it
     // constructs at runtime. Its nested completion node is the sole publisher

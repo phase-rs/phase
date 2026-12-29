@@ -7560,8 +7560,17 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    let recipients = ability
-        .distribution
+    // CR 608.2b: when a divided-damage spell or ability has some illegal targets
+    // at resolution, the original division still applies but damage assigned to
+    // illegal targets (pruned from `effective_targets`) is not dealt at all.
+    let live_distribution: Option<Vec<(TargetRef, u32)>> =
+        ability.distribution.as_ref().map(|dist| {
+            dist.iter()
+                .filter(|(target, _)| effective_targets.contains(target))
+                .cloned()
+                .collect()
+        });
+    let recipients = live_distribution
         .as_ref()
         .map_or(effective_targets.len(), Vec::len);
     if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, recipients) {
@@ -7582,7 +7591,7 @@ fn resolve_with_splice(
     // recipients behind its answer (`park_recipients_behind_paused_rider`).
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
-    if let Some(distribution) = &ability.distribution {
+    if let Some(distribution) = live_distribution.as_deref() {
         for (i, (target, amount)) in distribution.iter().enumerate() {
             match apply_damage_to_target(state, &ctx, target.clone(), *amount, false, events)? {
                 DamageResult::Applied(_)
@@ -7672,8 +7681,10 @@ fn collect_deal_damage_portions(
         .collect()
 }
 
-/// CR 601.2d + CR 608.2d: a committed division supplies both the recipients
-/// and their shares, even when the undivided amount is unknown to a forecast.
+/// CR 601.2d + CR 608.2b + CR 608.2d: a committed division supplies the shares
+/// for each still-legal recipient in `recipients` (filtering out announced
+/// targets that became illegal before resolution), even when the undivided
+/// amount is unknown to a forecast.
 fn damage_shares<'a>(
     ability: &'a ResolvedAbility,
     recipients: &'a [TargetRef],
@@ -7684,6 +7695,7 @@ fn damage_shares<'a>(
         .distribution
         .iter()
         .flatten()
+        .filter(|(target, _)| recipients.contains(target))
         .cloned()
         .chain(uniform.into_iter().flat_map(|amount| {
             recipients
@@ -9037,39 +9049,39 @@ struct CollectedDamage {
     recipient_amounts: Vec<(TargetRef, u32)>,
 }
 
-fn collect_all_damage(
+/// CR 608.2c: pre-resolution object selection for `Effect::DamageAll`.
+///
+/// Shares [`collect_all_damage_objects`] with [`collect_all_damage`] so the
+/// pre-damage population snapshotted for a following
+/// `Effect::EachSourceDealsDamage` (`"each of those creatures deals damage ..."`)
+/// can never diverge from the objects the `DamageAll` instruction itself targets.
+pub(crate) fn selection_before_resolution(
     state: &GameState,
     ability: &ResolvedAbility,
-) -> Result<Option<CollectedDamage>, EffectError> {
-    let (amount, target_filter, player_filter, damage_source): (
-        &QuantityExpr,
-        TargetFilter,
-        Option<PlayerFilter>,
-        Option<DamageSource>,
-    ) = match &ability.effect {
-        Effect::DamageAll {
-            amount,
-            target,
-            player_filter,
-            damage_source,
-        } => (
-            amount,
-            target.clone(),
-            player_filter.clone(),
-            *damage_source,
-        ),
-        _ => return Err(EffectError::MissingParam("DamageAll amount".to_string())),
+) -> Vec<ObjectId> {
+    let Effect::DamageAll {
+        target,
+        damage_source,
+        ..
+    } = &ability.effect
+    else {
+        return Vec::new();
     };
-    // CR 107.1b: Ability-context resolve so X-damage-to-all ("Deal X damage to each...")
-    // reads the caster-chosen X. Recipient-relative quantities defer resolution
-    // into the per-recipient loop below.
-    let amount_uses_recipient = quantity_expr_uses_recipient(amount);
-    let shared_num_dmg = if amount_uses_recipient {
-        None
-    } else {
-        Some(resolve_quantity_with_targets(state, amount, ability).max(0) as u32)
-    };
+    collect_all_damage_objects(state, ability, target.clone(), *damage_source)
+        .ok()
+        .flatten()
+        .map(|(_, objects)| objects)
+        .unwrap_or_default()
+}
 
+/// Shared object-selection authority for [`collect_all_damage`] and
+/// [`selection_before_resolution`].
+fn collect_all_damage_objects(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: TargetFilter,
+    damage_source: Option<DamageSource>,
+) -> Result<Option<(DamageContext, Vec<ObjectId>)>, EffectError> {
     let target_filter =
         crate::game::effects::resolved_object_filter(state, ability, &target_filter);
 
@@ -9194,6 +9206,47 @@ fn collect_all_damage(
         .filter(|id| filter::matches_target_filter(state, **id, &target_filter, &filter_ctx))
         .copied()
         .collect();
+    Ok(Some((ctx, matching_objects)))
+}
+
+fn collect_all_damage(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<CollectedDamage>, EffectError> {
+    let (amount, target_filter, player_filter, damage_source): (
+        &QuantityExpr,
+        TargetFilter,
+        Option<PlayerFilter>,
+        Option<DamageSource>,
+    ) = match &ability.effect {
+        Effect::DamageAll {
+            amount,
+            target,
+            player_filter,
+            damage_source,
+        } => (
+            amount,
+            target.clone(),
+            player_filter.clone(),
+            *damage_source,
+        ),
+        _ => return Err(EffectError::MissingParam("DamageAll amount".to_string())),
+    };
+    // CR 107.1b: Ability-context resolve so X-damage-to-all ("Deal X damage to each...")
+    // reads the caster-chosen X. Recipient-relative quantities defer resolution
+    // into the per-recipient loop below.
+    let amount_uses_recipient = quantity_expr_uses_recipient(amount);
+    let shared_num_dmg = if amount_uses_recipient {
+        None
+    } else {
+        Some(resolve_quantity_with_targets(state, amount, ability).max(0) as u32)
+    };
+
+    let Some((ctx, matching_objects)) =
+        collect_all_damage_objects(state, ability, target_filter, damage_source)?
+    else {
+        return Ok(None);
+    };
 
     // CR 120.3: Collect matching player IDs when the effect also targets players.
     // The player set is part of the same damage event as the object set.
