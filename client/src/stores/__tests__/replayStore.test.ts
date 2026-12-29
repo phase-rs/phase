@@ -61,9 +61,6 @@ describe("replayStore.loadReplay currency", () => {
       playerNames: new Map(),
       opponentDisplayName: null,
       playerAvatars: new Map(),
-      disconnectedPlayers: new Set(),
-      playerLatencies: {},
-      connectionStatus: "disconnected",
     });
   });
 
@@ -131,21 +128,6 @@ describe("replayStore.loadReplay currency", () => {
 
     expect(useMultiplayerStore.getState().playerAvatars.size).toBe(0);
   });
-
-  it("publishes a replay without the previous game's connection marks", async () => {
-    useMultiplayerStore.setState({
-      connectionStatus: "connected",
-      disconnectedPlayers: new Set([1]),
-      playerLatencies: { 0: 0, 1: 42 },
-    });
-
-    await useReplayStore.getState().loadReplay("{}");
-
-    expect(useMultiplayerStore.getState()).toMatchObject({
-      connectionStatus: "disconnected",
-      disconnectedPlayers: new Set(),
-      playerLatencies: {},
-    });
   });
 });
 

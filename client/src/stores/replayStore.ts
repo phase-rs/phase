@@ -98,9 +98,6 @@ export const useReplayStore = create<ReplayStore>()((set, get) => ({
         playerNames: new Map(),
         opponentDisplayName: null,
         playerAvatars: new Map(),
-        disconnectedPlayers: new Set(),
-        playerLatencies: {},
-        connectionStatus: "disconnected",
       });
       useGameStore.setState({
         gameId: "replay",
