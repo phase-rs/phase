@@ -1955,7 +1955,8 @@ mod tests {
         );
     }
 
-    /// CR 707.12 + CR 400.3: A cast copy starts in the original card's zone.
+    /// The explicit-target copy path uses the original's graveyard for cast-origin
+    /// filtering and records its sole owner in cast history.
     #[test]
     fn cast_copy_reads_the_original_graveyards_owner() {
         let caster = PlayerId(0);

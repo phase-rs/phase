@@ -10883,7 +10883,7 @@ pub(crate) fn parse_cast_origin_anywhere_other_than_suffix(
     input: &str,
 ) -> Option<(Vec<FilterProp>, usize)> {
     let (_, zone, consumed) = parse_cast_origin_exclusion_parts(input)?;
-    // Spell history records the origin zone, not its owner.
+    // This lowering drops the possessive: it excludes the zone whoever owns it.
     // CR 601.2a + CR 400.11: Negating a zone match also admits casts from
     // outside the game, which is not a zone.
     Some((

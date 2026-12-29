@@ -15484,11 +15484,27 @@ fn cast_trigger_origin_preserves_the_zone_owner() {
             "{phrase}"
         );
     }
+    let ownerless =
+        cast_trigger("you cast a spell from anywhere other than a graveyard or any library");
+    assert_eq!(ownerless.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        ownerless.spell_cast_origin,
+        OriginConstraint::OneOf(vec![
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Stack,
+            Zone::Exile,
+            Zone::Command,
+        ])
+    );
     for phrase in [
+        "a hand",
+        "any hand",
+        "an opponent's hand",
         "their graveyard",
         "their library",
         "anywhere other than your graveyard",
-        "a graveyard or your library",
+        "anywhere other than a graveyard or your library",
     ] {
         assert_unread_clause(&format!("you cast a spell from {phrase}"));
     }
