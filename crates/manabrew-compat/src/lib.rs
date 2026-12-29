@@ -31,8 +31,8 @@ use engine::types::game_state::{
 use engine::types::interaction::{
     InteractionChoice, InteractionIntentCode, InteractionOpportunity,
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
-    InteractionResponseSpec, InteractionRoleCode, InteractionSubmission, SelectionConstraint,
-    ViewerInteraction,
+    InteractionResponseSpec, InteractionRoleCode, InteractionSubmission, InteractionSummaryCode,
+    SelectionConstraint, ViewerInteraction,
 };
 use engine::types::mana::{ManaColor as EngineManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
@@ -927,7 +927,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.interaction-schema-response-unmapped",
         area: "prompts",
-        reason: "The engine projects a decision either as a finite ExactChoices list or as a schema: a response spec plus candidates. interaction_prompt() now maps four generically — ExactChoices (a one-of list), Select (an unordered subset, whose count bounds ChooseFromSelection's min/max totals express exactly), Sequence (an ordered subset; chosen_indices is itself ordered, so the order survives), and Number (a range, which is ChooseNumber verbatim). What remains fails closed because its payload is none of those things: not a count over a list, not an order over a list, not a scalar. AssignAmounts distributes a total across candidates — a per-candidate amount, which ChooseCombatDamageAssignment shapes but names as damage, so reusing it would misdescribe counter distribution. GroupedSequence carries per-group min/max, DeckPartition splits a pool in two, and ManaGroups, Text, Shortcut and ShortcutReply have no current family at all. Flattening any of them into a selection would drop the very constraint that makes the answer legal.",
+        reason: "The engine projects a decision either as a finite ExactChoices list or as a schema: a response spec plus candidates. interaction_prompt() now maps four generically — ExactChoices (a one-of list), Select (an unordered subset, whose count bounds ChooseFromSelection's min/max totals express exactly), Sequence (an ordered subset; chosen_indices is itself ordered, so the order survives), and Number (a range, which is ChooseNumber; an upper bound past i32::MAX stops there, a choice the engine offers beside the range is the answer without a number, and a range that starts past i32::MAX becomes a ChooseFromSelection over that choice alone). What remains fails closed because its payload is none of those things: not a count over a list, not an order over a list, not a scalar. AssignAmounts distributes a total across candidates — a per-candidate amount, which ChooseCombatDamageAssignment shapes but names as damage, so reusing it would misdescribe counter distribution. GroupedSequence carries per-group min/max, DeckPartition splits a pool in two, and ManaGroups, Text, Shortcut and ShortcutReply have no current family at all. Flattening any of them into a selection would drop the very constraint that makes the answer legal.",
         suggested_protocol_extension: "Two shapes would close most of it: a per-candidate amount distribution with a required total (covers AssignAmounts, and generalizes ChooseCombatDamageAssignment rather than competing with it), and per-option group constraints on ChooseFromSelection (covers GroupedSequence, and DeckPartition as the two-group case). The Text and Shortcut families are genuinely absent and need their own design conversation.",
     },
     UnsupportedCapability {
@@ -2331,6 +2331,8 @@ fn interaction_cards_action(
 /// priority projection offers auto-payment and manual-payment casts of the same
 /// spell that way. Taking only the object name would render those two as the
 /// same label, and the client picks by label even though it answers by index.
+///
+/// The engine's cancel choice is named by a code alone.
 fn choice_label(choice: &InteractionChoice) -> String {
     let parts = choice
         .surfaces
@@ -2341,6 +2343,9 @@ fn choice_label(choice: &InteractionChoice) -> String {
             } => Some(name.clone().unwrap_or_else(|| reference.clone())),
             InteractionPresentationSurface::Value { value, .. } => Some(value.clone()),
             InteractionPresentationSurface::Player { seat, .. } => Some(format!("Player {seat}")),
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            } => Some("Cancel".to_string()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -7692,7 +7697,10 @@ mod tests {
             panic!("X is a number, got {prompt:?}");
         };
         assert_eq!((input.min, input.max), (0, 3));
-        assert!(input.presentation.description.is_some());
+        assert_eq!(
+            input.presentation.description.as_deref(),
+            Some("Answer without a number for: Cancel")
+        );
         assert_eq!(answer(number_answer(None)).unwrap(), GameAction::CancelCast);
     }
 
