@@ -1,3 +1,4 @@
+use engine::game::effects::search_library::is_zone_choice;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -1307,8 +1308,10 @@ fn dovins_dismissal_empty_search_leaves_the_returned_creature_on_the_library() {
         .target_object(bear)
         .accept_optional()
         .resolve();
+    let mut events = outcome.events().to_vec();
+    answer_searches(&mut runner, &mut events, Pick::Found);
     assert!(
-        outcome.events().iter().any(|e| matches!(
+        events.iter().any(|e| matches!(
             e,
             GameEvent::EffectResolved {
                 kind: EffectKind::SearchLibrary,
@@ -1399,6 +1402,10 @@ fn answer_searches(runner: &mut GameRunner, events: &mut Vec<GameEvent>, pick: P
             WaitingFor::OptionalEffectChoice { .. } => GameAction::DecideOptionalEffect {
                 accept: pick != Pick::Decline,
             },
+            // CR 608.2d: branch 0 searches every listed zone.
+            ref zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                GameAction::ChooseBranch { index: 0 }
+            }
             _ => return,
         };
         events.extend(runner.act(action).unwrap().events);

@@ -3404,18 +3404,189 @@ fn remove_from_combat_reconnaissance() {
 }
 
 #[test]
-fn remove_from_combat_illusionists_gambit_reports_gap() {
+fn remove_from_combat_illusionists_gambit() {
     let parsed = parse(
         "Cast this spell only during the declare blockers step on an opponent's turn.\nRemove all attacking creatures from combat and untap them. After this phase, there is an additional combat phase. Each of those creatures attacks that combat if able. They can't attack you or planeswalkers you control that combat.",
         "Illusionist's Gambit", &[], &["Instant"], &[],
     );
-    assert!(parsed
-        .statics
+    use crate::types::ability::{DefinitionOrigin, ExtraPhaseAnchor, ExtraPhaseRecipient};
+    use crate::types::statics::StaticMode;
+
+    assert!(parsed.statics.is_empty());
+    assert!(!parsed
+        .parse_warnings
         .iter()
-        .any(|s| s.mode == crate::types::statics::StaticMode::CantAttack));
-    assert!(parsed.parse_warnings.iter().any(|warning| matches!(warning,
-        OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_If"
-    )));
+        .any(|warning| matches!(warning, OracleDiagnostic::SwallowedClause { .. })));
+    assert_eq!(
+        parsed.casting_restrictions,
+        vec![
+            CastingRestriction::DeclareBlockersStep,
+            CastingRestriction::DuringOpponentsTurn
+        ]
+    );
+    let [remove] = parsed.abilities.as_slice() else {
+        panic!("{:?}", parsed.abilities)
+    };
+    assert_eq!(
+        *remove.effect,
+        Effect::RemoveFromCombat {
+            target: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Attacking {
+                    defender: None,
+                    scope: AttackDefenderMatch::DefendingSide,
+                }
+            ])),
+            scope: EffectScope::All,
+        }
+    );
+    let untap = remove.sub_ability.as_deref().unwrap();
+    let tracked = TargetFilter::TrackedSet {
+        id: TrackedSetId(0),
+    };
+    assert!(matches!(untap.effect.as_ref(), Effect::SetTapState {
+        target, scope: EffectScope::Single, state: TapStateChange::Untap, ..
+    } if *target == tracked));
+    let phase = untap.sub_ability.as_deref().unwrap();
+    assert!(matches!(
+        phase.effect.as_ref(),
+        Effect::AdditionalPhase {
+            recipient: ExtraPhaseRecipient::NoPlayer,
+            segment: TurnSegment::Phase(PhaseGroup::Combat),
+            after: ExtraPhaseAnchor::ThisPhase { named: None },
+            count: QuantityExpr::Fixed { value: 1 },
+            attacker_restriction: None,
+            followed_by,
+        } if followed_by.is_empty()
+    ));
+    let requirement = phase.sub_ability.as_deref().unwrap();
+    let restriction = requirement.sub_ability.as_deref().unwrap();
+    assert!(restriction.sub_ability.is_none());
+    for (grant, affected, mode) in [
+        (
+            requirement,
+            TargetFilter::ParentTarget,
+            StaticMode::MustAttack,
+        ),
+        (restriction, tracked, StaticMode::Continuous),
+    ] {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target: None,
+            ..
+        } = grant.effect.as_ref()
+        else {
+            panic!("{grant:?}")
+        };
+        assert_eq!(
+            *duration,
+            Some(Duration::UntilEndOfAddedCombat { entry: None })
+        );
+        assert_eq!(grant.duration, *duration);
+        let [def] = static_abilities.as_slice() else {
+            panic!("{grant:?}")
+        };
+        assert_eq!(def.affected, Some(affected));
+        assert_eq!(def.mode, mode);
+        if mode == StaticMode::MustAttack {
+            assert!(matches!(
+                def.modifications.as_slice(),
+                [ContinuousModification::AddStaticMode {
+                    mode: StaticMode::MustAttack
+                }]
+            ));
+        } else {
+            let [ContinuousModification::GrantStaticAbility { definition }] =
+                def.modifications.as_slice()
+            else {
+                panic!("{def:?}")
+            };
+            assert_eq!(definition.mode, StaticMode::CantAttack);
+            assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+            assert_eq!(
+                definition.attack_defended,
+                Some(AttackTargetFilter::PlayerOrPlaneswalker)
+            );
+            assert_eq!(definition.origin, DefinitionOrigin::Resolution);
+            assert_eq!(definition.source_controller, None);
+        }
+    }
+}
+
+#[test]
+fn that_combat_preserves_existing_phase_and_payload_bindings() {
+    use crate::types::ability::DelayedTriggerCondition;
+    let bumi = parse("Trample\nWhen Bumi enters, earthbend 4.\nWhenever Bumi deals combat damage to a player, untap all lands you control. After this phase, there is an additional combat phase. Only land creatures can attack during that combat phase.", "Bumi, Unleashed", &[], &["Creature"], &["Human", "Noble", "Ally"]);
+    let last = parse("Choose two target creatures. Untap them. Put two +1/+1 counters on each of them. They gain vigilance, indestructible, and haste until end of turn. After this main phase, there is an additional combat phase. Only the chosen creatures can attack during that combat phase.", "Last Night Together", &[], &["Sorcery"], &[]);
+    for (root, chosen) in [
+        (
+            bumi.triggers.last().unwrap().execute.as_deref().unwrap(),
+            false,
+        ),
+        (&last.abilities[0], true),
+    ] {
+        let phase = std::iter::successors(Some(root), |a| a.sub_ability.as_deref())
+            .last()
+            .unwrap();
+        let Effect::AdditionalPhase {
+            attacker_restriction: Some(filter),
+            ..
+        } = phase.effect.as_ref()
+        else {
+            panic!("{phase:?}")
+        };
+        if chosen {
+            assert_eq!(*filter, TargetFilter::ParentTarget);
+        } else {
+            assert!(
+                matches!(filter, TargetFilter::Typed(tf) if tf.type_filters.contains(&TypeFilter::Land) && tf.type_filters.contains(&TypeFilter::Creature))
+            );
+        }
+    }
+    let moraug = parse("Each creature you control gets +1/+0 for each time it has attacked this turn.\nLandfall — Whenever a land you control enters, if it's your main phase, there's an additional combat phase after this phase. At the beginning of that combat, untap all creatures you control.", "Moraug, Fury of Akoum", &[], &["Creature"], &["Minotaur", "Warrior"]);
+    let ship = parse("Visit — After the first combat phase this turn, there's an additional combat phase. At the beginning of that combat, untap all creatures that attacked this turn.", "Swinging Ship", &[], &["Artifact"], &["Attraction"]);
+    let war = parse("After the second main phase this turn, there's an additional combat phase followed by an additional main phase. At the beginning of that combat, untap all creatures that attacked this turn.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)", "World at War", &[], &["Sorcery"], &[]);
+    for phase in [
+        moraug.triggers[0].execute.as_deref().unwrap(),
+        ship.triggers[0].execute.as_deref().unwrap(),
+        &war.abilities[0],
+    ] {
+        assert!(matches!(
+            phase.effect.as_ref(),
+            Effect::AdditionalPhase {
+                segment: TurnSegment::Phase(PhaseGroup::Combat),
+                ..
+            }
+        ));
+        assert!(matches!(
+            phase.sub_ability.as_ref().unwrap().effect.as_ref(),
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtBeginningOfAddedPhase {
+                    entry: None,
+                    phase: Phase::BeginCombat
+                },
+                ..
+            }
+        ));
+    }
+    let noctis = parse("Whenever a creature you control enters during combat, you may attach target Equipment you control to target creature you control.\nWarp-Strike — {3}: Exile Noctis. Return it to the battlefield under its owner's control tapped and attacking at the beginning of that player's next declare attackers step. It can't be blocked that combat.", "Noctis, Heir Apparent", &[], &["Creature"], &["Human", "Noble"]);
+    let delayed = noctis.abilities[0].sub_ability.as_deref().unwrap();
+    let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
+        panic!("{delayed:?}")
+    };
+    let grant = effect.sub_ability.as_deref().unwrap();
+    assert_eq!(grant.duration, Some(Duration::UntilEndOfCombat));
+    assert!(matches!(
+        grant.effect.as_ref(),
+        Effect::GenericEffect {
+            duration: Some(Duration::UntilEndOfCombat),
+            ..
+        }
+    ));
+    let wolf = parse("You may cast Throat Wolf during an opponent's combat phase.\nFirstest strike (This creature deals combat damage to creatures before creatures with first strike.)\nAfter each opponent's first combat phase of each turn, there is an additional combat phase. Only Throat Wolf can attack during that combat phase.", "Throat Wolf", &[], &[], &[]);
+    assert!(
+        matches!(wolf.abilities.last().unwrap().effect.as_ref(), Effect::Unimplemented { description: Some(text), .. } if text == "After each opponent's first combat phase of each turn, there is an additional combat phase. Only ~ can attack during that combat phase.")
+    );
 }
 
 /// CR 510: standalone "activate only before the combat damage step" / "before
@@ -4701,7 +4872,7 @@ fn the_doctors_childhood_barn_planechase_full_parse() {
                 uses_tracked_set: false,
             }
             if matches!(trigger.mode, TriggerMode::Planeswalked { role: PlaneswalkRole::Any })
-                && matches!(&*effect.effect, Effect::PhaseIn { target: TargetFilter::ParentTarget })
+                && matches!(&*effect.effect, Effect::PhaseIn { target: TargetFilter::ParentTarget, scope: EffectScope::Single })
         )),
         "delayed PhaseIn{{ParentTarget}} keyed to Planeswalked {{ role: Any }} (uses_tracked_set false), got {effects:?}"
     );
@@ -18315,21 +18486,30 @@ fn repeat_this_process_you_may_sets_controller_choice() {
 }
 
 #[test]
-fn repeat_this_process_if_you_do_stays_recognized_without_predicate() {
+fn primal_surge_repeat_is_a_named_gap_behind_its_optional_put() {
     use crate::parser::oracle_effect::parse_effect_chain;
-    // CR 608.2c: Primal Surge — "If you do, repeat this process." is the
-    // game-state-predicate form, a deferred unit. The directive is still
-    // recognized (no Unimplemented gap) but sets no `repeat_until`.
+    // CR 608.2c: Primal Surge — "If you do, repeat this process." follows a
+    // battlefield put, not an instruction the "if you do" gate is verified for,
+    // so the directive is a named gap: no `repeat_until`, no directive node.
     let def = parse_effect_chain(
         "Exile the top card of your library. If it's a permanent card, you \
              may put it onto the battlefield. If you do, repeat this process.",
         AbilityKind::Spell,
     );
-    assert_eq!(
-        def.repeat_until, None,
-        "the 'if you do' form is deferred — no predicate set, got {:?}",
-        def.repeat_until,
+    assert!(matches!(*def.effect, Effect::ExileTop { .. }), "{def:?}");
+    let put = def.sub_ability.as_deref().expect("the put");
+    assert!(put.optional, "{put:?}");
+    assert!(matches!(*put.effect, Effect::ChangeZone { .. }), "{put:?}");
+    let gap = put.sub_ability.as_deref().expect("the repeat gap");
+    assert!(
+        matches!(
+            &*gap.effect,
+            Effect::Unimplemented { name, .. } if name == "repeat_process_unverified_gate"
+        ),
+        "{gap:?}"
     );
+    assert!(gap.sub_ability.is_none(), "{gap:?}");
+    assert_eq!(def.repeat_until, None, "{def:?}");
 }
 
 #[test]
@@ -33163,6 +33343,7 @@ fn oubliette_host_bound_parse_structure() {
             *execute.effect,
             Effect::PhaseOut {
                 target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "expected PhaseOut targeting a creature, got {:?}",
@@ -33209,6 +33390,7 @@ fn oubliette_host_bound_parse_structure() {
             match effect.effect.as_ref() {
                 Effect::PhaseIn {
                     target: TargetFilter::ParentTarget,
+                    scope: EffectScope::Single,
                 } => {
                     let tap = effect
                         .sub_ability
@@ -43177,6 +43359,66 @@ fn break_of_day_fateful_hour_folds_onto_mass_population() {
     assert!(
         static_def.condition.is_some(),
         "fateful-hour guard was dropped"
+    );
+}
+
+/// CR 115.10a + CR 608.2c + CR 702.26a: a scope-All phase-out is a mass
+/// population producer through the shared `mass_population_filter` authority,
+/// so a cross-line tracked-set rider over "those permanents" folds onto it.
+/// Synthetic probe (no printed card combines mass phase-out with a cross-item
+/// Fateful hour grant): the mass clause is Teferi's Protection, the cross-item
+/// rider is Break of Day, and the mass phase-out + "they" anaphor is Teferi,
+/// Timeless Voyager (CR 115.10a + CR 608.2c).
+#[test]
+fn mass_phase_out_scope_all_feeds_tracked_set_continuation() {
+    let parsed = parse(
+        "All permanents you control phase out.\nFateful hour — If you have 5 or less life, those permanents gain indestructible until end of turn.",
+        "Mass Phase Out Probe",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:#?}");
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(
+            &*root.effect,
+            Effect::PhaseOut {
+                scope: EffectScope::All,
+                ..
+            }
+        ),
+        "expected the scope-All PhaseOut producer, got {:?}",
+        root.effect
+    );
+    assert!(
+        producer_population(root).is_some(),
+        "macro-backed producer_population must expose the All PhaseOut population"
+    );
+    let rider = root
+        .sub_ability
+        .as_deref()
+        .expect("fateful-hour rider must be chained to the phase-out");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a conditional grant rider, got {rider:#?}");
+    };
+    let [static_def] = static_abilities.as_slice() else {
+        panic!("expected one indestructible static, got {static_abilities:#?}");
+    };
+    assert!(matches!(
+        static_def.affected,
+        Some(TargetFilter::TrackedSet {
+            id: TrackedSetId(0)
+        })
+    ));
+    assert!(effect_uses_tracked_set(rider.effect.as_ref()));
+    assert!(
+        static_def.condition.is_some(),
+        "the fateful-hour guard was dropped"
     );
 }
 

@@ -14484,12 +14484,18 @@ fn store_legacy_auto_pass_request(
 /// choice it asks for (Mana Flare's type) is part of producing mana too. Its
 /// prompt is an effect-resolution one; the parked continuation is what marks it.
 ///
+/// CR 605.3b + CR 608.2c: an activation that already added its mana is parked the same
+/// way while a later instruction waits for a player. That question can be of any kind
+/// (which tied roll to ignore, a replacement order), so any wait but `Priority` is its own.
+///
 /// This pass-turn predicate deliberately keeps its own shape; the shared carrier
 /// walk `engine_payment_choices::begun_mana_ability_root` lists where the two
 /// differ.
 fn mana_ability_activation_continues(state: &GameState) -> bool {
     state.waiting_for.is_mana_ability_continuation()
         || state.pending_triggered_mana_resume.is_some()
+        || (state.has_produced_mana_root()
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
         || (matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
             && matches!(
                 state.pending_cost_move_resume,
@@ -18086,7 +18092,9 @@ fn dispatch_remaining_action(
                     // Treasures, etc.) with the same color. Sibling cost/mana
                     // events append before the shared trigger scan below, so each
                     // sacrifice's observers fire exactly once.
-                    if count > 1 {
+                    // CR 605.3b: each ability resolves before the next is activated, so not
+                    // while the first one still waits.
+                    if count > 1 && !state.has_produced_mana_root() {
                         engine_casting::batch_activate_mana_siblings(
                             state,
                             pending_mana_ability,
@@ -22373,7 +22381,7 @@ pub(crate) fn validate_retarget_submission(
     validate_target_assignment(state, entry, proposal, None)
 }
 
-/// CR 707.10e: Specify the same live object for every instance of “target”.
+/// CR 707.10d + CR 707.10e: Assign the same live object to every instance of “target”.
 pub(crate) fn mandatory_object_assignment(
     state: &GameState,
     entry: &StackEntry,
@@ -29220,6 +29228,10 @@ mod stage2_injector_tests {
     /// In `game/casting_tests.rs`, `malcolm_blight_x::check_offer` checks the player
     /// and source of Malcolm's offer before accepting it with Elvish Mystic available.
     /// This test-only read brings the partition to `4 / 15 / 53`.
+    ///
+    /// `game/derived_views.rs::graveyard_return` reads the filtered and the authoritative
+    /// optional prompt, as `resolution_payment` does, to name the returning card. It only
+    /// describes the prompt, so this adds two readers and no producer: `4 / 19 / 53`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -29262,7 +29274,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            74,
+            76,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -29270,11 +29282,12 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 17, 53),
+            (4, 19, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 17 PRODUCTION \
+             search's offer_acceptance), 19 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, resolution_payment's \
-             filtered and authoritative reads, the two optional-subject projection reads, the two \
+             and graveyard_return's filtered and authoritative reads, the two optional-subject \
+             projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 53 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \

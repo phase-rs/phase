@@ -43,7 +43,7 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let target = match &ability.effect {
-        Effect::PhaseOut { target } => target.clone(),
+        Effect::PhaseOut { target, .. } => target.clone(),
         _ => return Ok(()),
     };
 
@@ -94,7 +94,7 @@ pub fn resolve_phase_in(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let target = match &ability.effect {
-        Effect::PhaseIn { target } => target.clone(),
+        Effect::PhaseIn { target, .. } => target.clone(),
         _ => return Ok(()),
     };
 
@@ -209,6 +209,7 @@ fn uses_event_context_pins(ability: &ResolvedAbility) -> bool {
         &ability.effect,
         Effect::PhaseOut {
             target: target @ TargetFilter::Or { .. },
+            ..
         } if phase_out_filter_is_context_union(target) && uses_triggering_source(target)
     )
 }
@@ -609,6 +610,7 @@ mod tests {
             let ability = ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: filter.clone(),
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 targets,
                 source,
@@ -621,6 +623,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(chosen)],
             source,
@@ -644,10 +647,11 @@ mod tests {
         let source = add_creature(&mut state, PlayerId(0), "Source");
         let mine = add_creature(&mut state, PlayerId(0), "Mine");
         let theirs = add_creature(&mut state, PlayerId(1), "Theirs");
-        let phase_out = |target: &TargetFilter, targets| {
+        let phase_out = |target: &TargetFilter, scope, targets| {
             ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: target.clone(),
+                    scope,
                 },
                 targets,
                 source,
@@ -664,9 +668,17 @@ mod tests {
                     TargetRef::Player(_) => None,
                 })
                 .collect();
-            let mut up_to_one = phase_out(&creature, targets.clone());
+            let mut up_to_one = phase_out(
+                &creature,
+                crate::types::ability::EffectScope::Single,
+                targets.clone(),
+            );
             up_to_one.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
-            let mut optional = phase_out(&creature, targets);
+            let mut optional = phase_out(
+                &creature,
+                crate::types::ability::EffectScope::Single,
+                targets,
+            );
             optional.optional_targeting = true;
             for ability in [up_to_one, optional] {
                 assert_eq!(
@@ -686,7 +698,11 @@ mod tests {
             &mut Vec::new(),
         );
         let yours = TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
-        let mut collected = collect_object_targets(&state, &phase_out(&yours, vec![]), &yours);
+        let mut collected = collect_object_targets(
+            &state,
+            &phase_out(&yours, crate::types::ability::EffectScope::All, vec![]),
+            &yours,
+        );
         collected.sort();
         assert_eq!(collected, vec![source, mine]);
     }
@@ -708,6 +724,7 @@ mod tests {
                     TargetFilter::Typed(TypedFilter::creature()),
                 ],
             },
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(crate::types::ability::effect_has_stack_target_declaration(
             &effect
@@ -759,6 +776,7 @@ mod tests {
                             },
                         ],
                     },
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 inherited
                     .iter()
@@ -832,6 +850,7 @@ mod tests {
                     target: TargetFilter::Or {
                         filters: vec![TargetFilter::SelfRef, context_leaf],
                     },
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 vec![TargetRef::Object(chosen)],
                 source,
@@ -883,6 +902,7 @@ mod tests {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
                 },
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(attachment)],
             host,
@@ -919,6 +939,7 @@ mod tests {
                 target: TargetFilter::Typed(
                     TypedFilter::creature().controller(ControllerRef::TargetPlayer),
                 ),
+                scope: crate::types::ability::EffectScope::All,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -961,6 +982,7 @@ mod tests {
                         TargetFilter::Typed(TypedFilter::creature()),
                     ],
                 },
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -1001,6 +1023,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: target.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -1052,6 +1075,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: target.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(0))],
             source,
@@ -1099,6 +1123,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                scope: crate::types::ability::EffectScope::All,
             },
             Vec::new(),
             source,
@@ -1157,6 +1182,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(target)],
             source,
@@ -1249,6 +1275,7 @@ mod tests {
                     AbilityKind::Spell,
                     Effect::PhaseIn {
                         target: TargetFilter::ParentTarget,
+                        scope: crate::types::ability::EffectScope::Single,
                     },
                 )),
                 uses_tracked_set: false,

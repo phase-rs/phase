@@ -494,6 +494,13 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
 pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
+    has_direct_execution_with_trigger(node, node.triggered_definition())
+}
+
+pub(super) fn has_direct_execution_with_trigger(
+    node: &ResolvedAbility,
+    trigger: Option<&crate::types::ability::TriggerDefinition>,
+) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -512,7 +519,7 @@ pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
         && node.reads_chosen_group.is_none()
         && node.declares_return_result.is_none()
         && node.reads_return_result.is_none()
-        && super::triggers::indicated_action_limit(node).is_none()
+        && !trigger.is_some_and(super::triggers::has_indicated_action_limit)
 }
 
 /// CR 608.2h: the saved stack root predates resolution-time referent binding.
@@ -17472,6 +17479,7 @@ mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![Zone::Library],
                 },
                 Vec::new(),
@@ -17692,6 +17700,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Graveyard, Zone::Library],
             },
             Vec::new(),
@@ -18129,6 +18138,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Graveyard, Zone::Library],
             },
             Vec::new(),

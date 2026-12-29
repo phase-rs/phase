@@ -709,9 +709,12 @@ mod tests {
     use std::sync::Arc;
 
     use crate::game::zones::create_object;
-    use crate::types::ability::{AbilityDefinition, AbilityKind};
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, ControllerRef, FilterProp, TypedFilter,
+    };
     use crate::types::card::{CardFace, LayoutKind};
     use crate::types::card_type::{CardType, CoreType, Supertype};
+    use crate::types::format::FormatConfig;
     use crate::types::game_state::{StackEntry, StackEntryKind};
     use crate::types::identifiers::{CardId, TrackedSetId};
     use crate::types::mana::{ManaCost, ManaCostShard};
@@ -2088,5 +2091,80 @@ mod tests {
             !neg_state.objects.values().any(|obj| obj.is_copy),
             "rejected Haakon copy must not remain in state"
         );
+    }
+
+    /// The explicit-target copy path uses the original's graveyard for cast-origin
+    /// filtering and records its sole owner in cast history.
+    #[test]
+    fn cast_copy_reads_the_original_graveyards_owner() {
+        let caster = PlayerId(0);
+        let opponent = PlayerId(1);
+        let filter =
+            TargetFilter::Typed(
+                TypedFilter::card().properties(vec![FilterProp::CastFromZone {
+                    zone: Zone::Graveyard,
+                    owner: Some(ControllerRef::You),
+                }]),
+            );
+        for (format, owner, expected_match, expected_owner) in [
+            (FormatConfig::standard(), opponent, false, Some(opponent)),
+            (FormatConfig::standard(), caster, true, Some(caster)),
+            (FormatConfig::dandan(), opponent, true, None),
+        ] {
+            let mut state = GameState::new(format, 2, 7);
+            let source = create_object(
+                &mut state,
+                CardId(99),
+                caster,
+                "Source".into(),
+                Zone::Battlefield,
+            );
+            let original = add_printed_card_in_zone(
+                &mut state,
+                owner,
+                Zone::Graveyard,
+                "Think Twice",
+                vec![],
+                vec![CoreType::Instant],
+                vec![],
+                ManaCost::Cost { generic: 1, shards: vec![ManaCostShard::Blue] },
+                "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+            );
+            assert_eq!(state.objects[&original].owner, owner);
+            assert!(state.graveyard_of(owner).contains(&original));
+
+            let ability = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: TargetFilter::None,
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                },
+                vec![TargetRef::Object(original)],
+                source,
+                caster,
+            );
+            resolve(&mut state, &ability, &mut Vec::new()).expect("cast the copy");
+            let copy = state
+                .stack
+                .last()
+                .expect("the cast copy is on the stack")
+                .id;
+            assert_eq!(state.objects[&copy].owner, caster);
+            assert_eq!(state.objects[&copy].cast_from_zone, Some(Zone::Graveyard));
+            assert_eq!(
+                matches_target_filter(
+                    &state,
+                    copy,
+                    &filter,
+                    &FilterContext::from_source_with_controller(source, caster)
+                ),
+                expected_match,
+                "original owner {owner:?}, recorded owner {expected_owner:?}"
+            );
+            let record = &state.spells_cast_this_turn_by_player[&caster][0];
+            assert_eq!(record.spell_object_id, Some(copy));
+            assert_eq!(record.from_zone_owner, expected_owner);
+        }
     }
 }

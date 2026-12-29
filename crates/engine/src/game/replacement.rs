@@ -10,10 +10,10 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
@@ -429,6 +429,8 @@ enum GrantedEtbKeyword {
 }
 
 impl GrantedEtbKeyword {
+    const ALL: [Self; 2] = [Self::Sunburst, Self::Bloodthirst];
+
     fn from_index(index: u64) -> Option<Self> {
         match index {
             GRANTED_SUNBURST_INDEX => Some(Self::Sunburst),
@@ -4430,6 +4432,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -5304,6 +5313,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -10341,6 +10351,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -14007,6 +14023,55 @@ pub(crate) fn draw_instruction_may_be_replaced(state: &GameState) -> bool {
             .any(admits_instruction)
 }
 
+/// CR 614.12: entry filters depend on prospective characteristics. Without
+/// projecting the entrant, rule out every watcher of the move before filtering.
+/// An effect on a permanent's own entry affects only that permanent, so those
+/// count only on the entrant.
+pub(crate) fn graveyard_return_may_be_replaced(
+    state: &GameState,
+    proposal: &ProposedEvent,
+) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposal
+    else {
+        return !find_applicable_replacements(state, proposal, replacement_registry()).is_empty();
+    };
+    let watches_entry = |def: &ReplacementDefinition| {
+        matches!(
+            def.event,
+            ReplacementEvent::ChangeZone | ReplacementEvent::Moved
+        ) && def
+            .destination_zone
+            .is_none_or(|zone| zone == Zone::Battlefield)
+    };
+    if super::functioning_abilities::active_replacements(state).any(|(_, source, def)| {
+        watches_entry(def)
+            && def.valid_card != Some(TargetFilter::SelfRef)
+            && super::functioning_abilities::replacement_functions_in_zone(source, def)
+    }) || state.pending_damage_replacements.iter().any(watches_entry)
+        || super::zone_pipeline::entry_counter_statics(state)
+            .next()
+            .is_some()
+        || state.objects.get(object_id).is_some_and(|entrant| {
+            entrant
+                .replacement_definitions
+                .iter_all()
+                .chain(entrant.base_replacement_definitions.iter())
+                .any(watches_entry)
+        })
+    {
+        return true;
+    }
+    // Granted keywords add entry replacements that no definition records.
+    let live = super::off_zone_characteristics::effective_off_zone_keywords(state, *object_id);
+    GrantedEtbKeyword::ALL
+        .into_iter()
+        .any(|kw| !granted_etb_replacement_definitions(state, *object_id, kw, &live).is_empty())
+}
+
 /// CR 614.1c + CR 614.12: whether `def` is an object's own "As [this] enters,
 /// roll …" replacement: an entry replacement of the object itself whose
 /// instructions roll dice (Neverwinter Hydra, Hydradoodle, Hammer Jammer, Jumbo
@@ -15919,7 +15984,7 @@ fn find_applicable_replacements_for_batch(
             // computed at most ONCE (lazily, so an all-applied event pays nothing),
             // then shared by every family instead of being re-swept per family.
             let mut live_keywords: Option<Vec<crate::types::keywords::Keyword>> = None;
-            for kw in [GrantedEtbKeyword::Sunburst, GrantedEtbKeyword::Bloodthirst] {
+            for kw in GrantedEtbKeyword::ALL {
                 let rid = granted_etb_keyword_replacement_id(*object_id, kw);
                 if event.already_applied(&rid) {
                     continue;
@@ -24433,6 +24498,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24883,6 +24949,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -25442,6 +25509,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -27974,9 +28043,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -32591,6 +32663,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -32666,6 +32739,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(

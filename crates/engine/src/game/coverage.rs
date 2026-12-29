@@ -981,7 +981,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
-            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
+            FilterProp::CastFromZone { zone, owner } => {
+                parts.push(match owner {
+                    Some(owner) => format!("cast from {zone:?} ({})", fmt_controller(owner)),
+                    None => format!("cast from {zone:?}"),
+                });
+            }
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -1637,6 +1642,7 @@ fn fmt_duration(d: &Duration) -> String {
         Duration::UntilEndOfNextTurnOf { player } => {
             format!("until end of next turn ({})", fmt_player_scope(player))
         }
+        Duration::UntilEndOfAddedCombat { .. } => "until end of added combat".to_string(),
         Duration::UntilEndOfGrantedTurn { .. } => "until end of granted turn".to_string(),
         Duration::UntilHostLeavesPlay => "while on battlefield".to_string(),
         Duration::WhileHostOnBattlefield => "while it remains on the battlefield".to_string(),
@@ -3418,8 +3424,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
         | Effect::Connive { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out/phase-in reports
+        // a `target`; mass All reports a `filter` below.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 701.27a: single-scope Transform reports its `target` like other
         // single-target effects; mass Transform (scope:All) reports a `filter` below.
         | Effect::Transform {
@@ -3507,6 +3521,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in reports its
+        // non-targeting population under `filter`.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::All,
             target,
         }
@@ -17071,6 +17095,46 @@ mod tests {
                 ("count".to_owned(), "5".to_owned()),
                 ("holder".to_owned(), "player".to_owned()),
             ],
+        );
+    }
+
+    /// CR 115.10a + CR 702.26a: `effect_details` reports Single-scope
+    /// phase-out/phase-in under `target` and All-scope under `filter`.
+    #[test]
+    fn effect_details_phase_out_scope_target_vs_filter() {
+        use crate::types::ability::{EffectScope, TargetFilter, TypedFilter};
+
+        let filter = TargetFilter::Typed(TypedFilter::creature());
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::All,
+            }),
+            vec![("filter".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter,
+                scope: EffectScope::All,
+            }),
+            vec![(
+                "filter".to_string(),
+                fmt_target(&TargetFilter::Typed(TypedFilter::creature()))
+            )]
         );
     }
 

@@ -1340,9 +1340,8 @@ pub(crate) fn transient_grants_static_mode_to_object(
         {
             continue;
         }
-        // CR 611.2a + CR 500.7: a granted-turn window holds only during its
-        // bound turn.
-        if !crate::game::layers::granted_turn_duration_window_holds(state, &tce.duration) {
+        // CR 611.2a: a named window holds only while its unit is in progress.
+        if !crate::game::layers::identity_window_holds(state, &tce.duration) {
             continue;
         }
         let grants_mode = tce.modifications.iter().any(|m| {

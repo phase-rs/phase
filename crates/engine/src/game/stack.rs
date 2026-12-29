@@ -7550,7 +7550,7 @@ fn execute_effect(
     ) {
         return;
     }
-    // Use resolve_ability_chain to support SubAbility/Execute chaining
+    let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);
     let _ = effects::resolve_ability_chain(state, ability, events, 0);
 }
 

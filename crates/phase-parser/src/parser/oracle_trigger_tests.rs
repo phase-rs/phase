@@ -1676,7 +1676,7 @@ fn becomes_target_event_object_binds_immediate_card_bodies() {
             execute.effect
         );
         let target = match execute.effect.as_ref() {
-            Effect::PhaseOut { target }
+            Effect::PhaseOut { target, .. }
             | Effect::Pump { target, .. }
             | Effect::PumpAll { target, .. }
             | Effect::PutCounter { target, .. } => target,
@@ -1947,6 +1947,75 @@ fn becomes_target_nonreferential_delayed_payload_is_preserved() {
     assert!(matches!(effect.effect.as_ref(), Effect::Draw { .. }));
 }
 
+/// CR 115.10a + CR 702.26a + CR 603.7c: the trigger mass walkers delegate to
+/// the shared `mass_population_filter` authority, so a scope-All PhaseOut's
+/// population filter is rebound/detected exactly like the other mass families,
+/// while a plain All population is not mistaken for an event reference.
+#[test]
+fn phase_out_scope_all_participates_in_trigger_mass_walkers() {
+    // rebind_parent_target_to_event_target_in_effect
+    let mut all_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut all_parent);
+    assert_eq!(
+        all_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::All,
+        }
+    );
+    let mut single_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::Single,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut single_parent);
+    assert_eq!(
+        single_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::Single,
+        },
+        "Single PhaseOut is still visited through each_target_filter_mut"
+    );
+    let mut all_plain = Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    };
+    let before = all_plain.clone();
+    rebind_parent_target_to_event_target_in_effect(&mut all_plain);
+    assert_eq!(all_plain, before);
+
+    // rebind_parent_target_controller_in_effect
+    let mut all_controller = Effect::PhaseOut {
+        target: TargetFilter::ParentTargetController,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_controller_in_effect(&mut all_controller);
+    assert_eq!(
+        all_controller,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTargetController,
+            scope: EffectScope::All,
+        }
+    );
+
+    // effect_contains_event_target
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::All,
+    }));
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::Single,
+    }));
+    assert!(!effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    }));
+}
+
 #[test]
 fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     let parsed = parse_oracle_text(
@@ -1964,7 +2033,8 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     assert!(matches!(
         effect.effect.as_ref(),
         Effect::PhaseOut {
-            target: TargetFilter::TriggeringSource
+            target: TargetFilter::TriggeringSource,
+            scope: EffectScope::Single,
         }
     ));
 }
@@ -15335,7 +15405,7 @@ fn trigger_opponent_casts_from_anywhere_other_than_hand() {
 fn trigger_you_cast_a_spell_from_your_graveyard() {
     let def = parse_trigger_line(
         "Whenever you cast a spell from your graveyard, draw a card.",
-        "Test Card",
+        "Secrets of the Dead",
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
@@ -15343,6 +15413,97 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
         def.spell_cast_origin,
         OriginConstraint::Equals(Zone::Graveyard)
     );
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(ControllerRef::You),
+            },
+        ])))
+    );
+}
+
+#[test]
+fn cast_trigger_origin_preserves_the_zone_owner() {
+    for (phrase, zone, owner) in [
+        ("your library", Zone::Library, Some(ControllerRef::You)),
+        ("any library", Zone::Library, None),
+        ("a graveyard", Zone::Graveyard, None),
+        ("a player's graveyard", Zone::Graveyard, None),
+        (
+            "an opponent's graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+        (
+            "an opponent’s graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+    ] {
+        let def = parse_trigger_line(
+            &format!("Whenever you cast a spell from {phrase}, draw a card."),
+            "Test Card",
+        );
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{phrase}");
+        assert_eq!(
+            def.spell_cast_origin,
+            OriginConstraint::Equals(zone),
+            "{phrase}"
+        );
+        assert_eq!(
+            def.valid_card,
+            owner.map(
+                |owner| TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::CastFromZone {
+                        zone,
+                        owner: Some(owner)
+                    },
+                ]))
+            ),
+            "{phrase}"
+        );
+    }
+    let ownerless =
+        cast_trigger("you cast a spell from anywhere other than a graveyard or any library");
+    assert_eq!(ownerless.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        ownerless.spell_cast_origin,
+        OriginConstraint::OneOf(vec![
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Stack,
+            Zone::Exile,
+            Zone::Command,
+        ])
+    );
+    for phrase in [
+        "a hand",
+        "any hand",
+        "an opponent's hand",
+        "their graveyard",
+        "their library",
+        "anywhere other than your graveyard",
+        "anywhere other than a graveyard or your library",
+    ] {
+        assert_unread_clause(&format!("you cast a spell from {phrase}"));
+    }
+}
+
+/// Synthetic lines: no printed trigger says "whenever you play a card from your
+/// graveyard", or joins playing a land to casting from your graveyard.
+#[test]
+fn play_card_trigger_refuses_an_owned_origin_before_land_dispatch() {
+    assert_unread_clause("you play a card from your graveyard");
+    assert_unread_clause("you play a land or cast a spell from your graveyard");
+
+    let def = parse_trigger_line(
+        "Whenever you play a card from exile, draw a card.",
+        "Test Card",
+    );
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert_eq!(def.spell_cast_origin, OriginConstraint::Equals(Zone::Exile));
 }
 
 /// CR 205.3a + CR 601.2: "Whenever you cast an Aura, Equipment, or Vehicle
@@ -56189,6 +56350,7 @@ fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
                         TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
                             FilterProp::CastFromZone {
                                 zone: Zone::Graveyard,
+                                owner: Some(ControllerRef::You),
                             },
                         ]))
                     })
@@ -56338,7 +56500,10 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
         ),
         (
             "spell from exile",
-            FilterProp::CastFromZone { zone: Zone::Exile },
+            FilterProp::CastFromZone {
+                zone: Zone::Exile,
+                owner: None,
+            },
         ),
         (
             "creature spell with flying",
