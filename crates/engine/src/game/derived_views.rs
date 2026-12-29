@@ -69,9 +69,9 @@ use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     AutoMayChoice, CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
-    DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
-    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TransientContinuousEffect,
-    TriggerSourceRead, WaitingFor,
+    DamageKind, DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility,
+    StackEntry, StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance,
+    TransientContinuousEffect, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
@@ -131,11 +131,75 @@ pub enum StackPaidFactView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriggerContextDisplay {
-    pub label: String,
+    pub event: TriggerContextEvent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_id: Option<ObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<PlayerId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum TriggerContextEvent {
+    DamageDealt {
+        source: Option<String>,
+        recipient: DamageRecipientView,
+        amount: u32,
+        kind: DamageKind,
+    },
+    ZoneChanged {
+        card: TriggerCardView,
+        from: Option<Zone>,
+        to: Zone,
+    },
+    Milled {
+        to: Zone,
+    },
+    CardsRevealed {
+        cards: RevealedCardsView,
+    },
+    SpellCast {
+        spell: Option<String>,
+    },
+    AbilityActivated {
+        source: Option<String>,
+    },
+    VehicleCrewed {
+        creatures: usize,
+        subject: PaymentSubjectView,
+    },
+    Saddled {
+        creatures: usize,
+        subject: PaymentSubjectView,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum DamageRecipientView {
+    Player,
+    Object(Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum TriggerCardView {
+    Named(String),
+    Hidden,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum RevealedCardsView {
+    Named(String),
+    Count(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentSubjectView {
+    Permanent,
+    CostOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6774,6 +6838,10 @@ fn trigger_event_display_with_record(
             .filter(|pin| pin.is_current(state))
             .map(|pin| pin.object_id)
     };
+    let visible_name = |id| match trigger_card_view(&state.objects.get(&id)?.name) {
+        TriggerCardView::Named(name) => Some(name),
+        TriggerCardView::Hidden | TriggerCardView::Unknown => None,
+    };
     match event {
         GameEvent::LibraryPileDisclosed(_) | GameEvent::HiddenSearchViewed { .. } => None,
         // CR 120.1: identify the source and recipient using only viewer-visible labels.
@@ -6785,25 +6853,23 @@ fn trigger_event_display_with_record(
             ..
         } => {
             let source = current_object(*source_id);
-            let source_label = source.map_or_else(
-                || "A source".to_owned(),
-                |id| target_label(state, &TargetRef::Object(id)),
-            );
             let (recipient, player) = match target {
-                TargetRef::Player(player) => (player_label(state, *player), Some(*player)),
+                TargetRef::Player(player) => (DamageRecipientView::Player, Some(*player)),
                 TargetRef::Object(id)
                     if super::targeting::event_target_incarnation_for_state(state, event, *id)
                         .is_some_and(|pin| pin.is_current(state)) =>
                 {
-                    (target_label(state, target), None)
+                    (DamageRecipientView::Object(visible_name(*id)), None)
                 }
-                TargetRef::Object(_) => ("an object".to_owned(), None),
+                TargetRef::Object(_) => (DamageRecipientView::Object(None), None),
             };
             Some(TriggerContextDisplay {
-                label: format!(
-                    "{source_label} dealt {amount} {}damage to {recipient}",
-                    if *is_combat { "combat " } else { "" },
-                ),
+                event: TriggerContextEvent::DamageDealt {
+                    source: source.and_then(visible_name),
+                    recipient,
+                    amount: *amount,
+                    kind: DamageKind::from_combat(*is_combat),
+                },
                 object_id: source,
                 player,
             })
@@ -6816,12 +6882,11 @@ fn trigger_event_display_with_record(
         } => {
             let object_id = current_object(*object_id);
             Some(TriggerContextDisplay {
-                label: format!(
-                    "{} moved {} -> {}",
-                    visible_zone_change_object_name(state, object_id, *from, *to),
-                    zone_label(*from),
-                    zone_label(Some(*to))
-                ),
+                event: TriggerContextEvent::ZoneChanged {
+                    card: visible_zone_change_card(state, object_id, *from, *to),
+                    from: *from,
+                    to: *to,
+                },
                 object_id,
                 player: Some(record.arrival.controller),
             })
@@ -6831,11 +6896,7 @@ fn trigger_event_display_with_record(
         // CR 400.7: the destination alone cannot prove that the card
         // currently there is the same one that was milled.
         GameEvent::Milled { player_id, to, .. } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} milled a card to {}",
-                player_label(state, *player_id),
-                zone_label(Some(*to))
-            ),
+            event: TriggerContextEvent::Milled { to: *to },
             object_id: None,
             player: Some(*player_id),
         }),
@@ -6846,11 +6907,10 @@ fn trigger_event_display_with_record(
             ..
         } => {
             // The viewer filter retains public names but strips hidden library IDs.
-            let who = player_label(state, *player);
-            let label = match card_names.as_slice() {
+            let cards = match card_names.as_slice() {
                 [] => return None,
-                [name] => format!("{who} revealed {name}"),
-                names => format!("{who} revealed {} cards", names.len()),
+                [name] if !name.trim().is_empty() => RevealedCardsView::Named(name.clone()),
+                names => RevealedCardsView::Count(names.len()),
             };
             // CR 400.7: the viewer filter strips occurrence stamps. Check only
             // the first visible ID against the original stamps, by ID because
@@ -6865,7 +6925,7 @@ fn trigger_event_display_with_record(
                         .any(|pin| pin.object_id == *id && pin.is_current(state))
             });
             Some(TriggerContextDisplay {
-                label,
+                event: TriggerContextEvent::CardsRevealed { cards },
                 object_id,
                 player: Some(*player),
             })
@@ -6876,12 +6936,10 @@ fn trigger_event_display_with_record(
             ..
         } => {
             let object_id = current_object(*object_id);
-            let spell = object_id.map_or_else(
-                || "a spell".to_owned(),
-                |id| target_label(state, &TargetRef::Object(id)),
-            );
             Some(TriggerContextDisplay {
-                label: format!("{} cast {spell}", player_label(state, *controller)),
+                event: TriggerContextEvent::SpellCast {
+                    spell: object_id.and_then(visible_name),
+                },
                 object_id,
                 player: Some(*controller),
             })
@@ -6907,15 +6965,9 @@ fn trigger_event_display_with_record(
                 (pin.object_id == *source_id && pin.is_current(state)).then_some(*source_id)
             });
             Some(TriggerContextDisplay {
-                label: source.map_or_else(
-                    || "An ability was activated".to_owned(),
-                    |id| {
-                        format!(
-                            "{} ability activated",
-                            target_label(state, &TargetRef::Object(id))
-                        )
-                    },
-                ),
+                event: TriggerContextEvent::AbilityActivated {
+                    source: source.and_then(visible_name),
+                },
                 object_id: source,
                 player: Some(*player_id),
             })
@@ -6931,19 +6983,18 @@ fn trigger_event_display_with_record(
             creatures,
             ..
         } => {
-            let action = match (event, id) {
-                (GameEvent::VehicleCrewed { .. }, Some(_)) => "A vehicle was crewed",
-                (GameEvent::VehicleCrewed { .. }, None) => "The crew cost was paid",
-                (_, Some(_)) => "A permanent was saddled",
-                (_, None) => "The saddle cost was paid",
+            let subject = match id {
+                Some(_) => PaymentSubjectView::Permanent,
+                None => PaymentSubjectView::CostOnly,
             };
-            let label = match creatures.len() {
-                0 => action.to_owned(),
-                1 => format!("{action} by 1 creature"),
-                n => format!("{action} by {n} creatures"),
+            let creatures = creatures.len();
+            let event = if matches!(event, GameEvent::VehicleCrewed { .. }) {
+                TriggerContextEvent::VehicleCrewed { creatures, subject }
+            } else {
+                TriggerContextEvent::Saddled { creatures, subject }
             };
             Some(TriggerContextDisplay {
-                label,
+                event,
                 object_id: None,
                 player: None,
             })
@@ -6952,32 +7003,28 @@ fn trigger_event_display_with_record(
     }
 }
 
-fn visible_zone_change_object_name(
+fn trigger_card_view(name: &str) -> TriggerCardView {
+    match name {
+        super::visibility::HIDDEN_CARD_NAME => TriggerCardView::Hidden,
+        name if name.trim().is_empty() => TriggerCardView::Unknown,
+        name => TriggerCardView::Named(name.to_owned()),
+    }
+}
+
+fn visible_zone_change_card(
     state: &GameState,
     object_id: Option<ObjectId>,
     from: Option<Zone>,
     to: Zone,
-) -> String {
+) -> TriggerCardView {
     if let Some(obj) = object_id.and_then(|id| state.objects.get(&id)) {
-        return obj.name.clone();
+        return trigger_card_view(&obj.name);
     }
     if matches!(from, Some(Zone::Hand | Zone::Library)) || matches!(to, Zone::Hand | Zone::Library)
     {
-        return "Hidden Card".to_string();
-    }
-    "An object".to_string()
-}
-
-fn zone_label(zone: Option<Zone>) -> &'static str {
-    match zone {
-        Some(Zone::Battlefield) => "battlefield",
-        Some(Zone::Hand) => "hand",
-        Some(Zone::Library) => "library",
-        Some(Zone::Graveyard) => "graveyard",
-        Some(Zone::Exile) => "exile",
-        Some(Zone::Stack) => "stack",
-        Some(Zone::Command) => "command",
-        None => "nowhere",
+        TriggerCardView::Hidden
+    } else {
+        TriggerCardView::Unknown
     }
 }
 
@@ -7693,7 +7740,7 @@ mod tests {
     /// it or the stack tooltip disappears (`trigger_event_display` ends in
     /// `_ => None`, which the compiler never asks about).
     #[test]
-    fn trigger_event_display_labels_a_milled_event() {
+    fn mill_context_preserves_only_the_player_and_destination() {
         let mut state = GameState::new_two_player(42);
         let card = create_object(
             &mut state,
@@ -7703,18 +7750,26 @@ mod tests {
             Zone::Graveyard,
         );
 
-        let display = trigger_event_display(
-            &state,
-            &GameEvent::Milled {
-                player_id: PlayerId(1),
-                object_id: card,
-                to: Zone::Graveyard,
-            },
-        )
-        .expect("a mill trigger's context must render");
-        assert_eq!(display.object_id, None);
-        assert_eq!(display.player, Some(PlayerId(1)));
-        assert!(display.label.ends_with("milled a card to graveyard"));
+        for to in [Zone::Graveyard, Zone::Exile] {
+            let display = trigger_event_display(
+                &state,
+                &GameEvent::Milled {
+                    player_id: P1,
+                    object_id: card,
+                    to,
+                },
+            )
+            .expect("a mill trigger's context must render");
+            assert_eq!(display.object_id, None);
+            assert_eq!(display.player, Some(P1));
+            assert_eq!(display.event, TriggerContextEvent::Milled { to });
+            assert_eq!(
+                serde_json::to_value(display).unwrap(),
+                serde_json::json!({
+                    "event": {"type":"Milled","data":{"to":to}}, "player":P1
+                })
+            );
+        }
 
         // Live control: the zone-change surface this arm inherits from still
         // renders, and an explicit abstain still abstains — so a blanket `Some`
@@ -10427,6 +10482,158 @@ mod tests {
     }
 
     #[test]
+    fn damage_context_checks_both_incarnations_independently() {
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Prodigal Sorcerer".into(),
+            Zone::Battlefield,
+        );
+        let target_id = create_object(
+            &mut state,
+            CardId(2),
+            P1,
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        let source_stamp = state.objects[&source_id].incarnation;
+        let target_stamp = state.objects[&target_id].incarnation;
+        state
+            .damage_dealt_this_turn
+            .push_back(crate::types::game_state::DamageRecord {
+                source_id,
+                source_incarnation: Some(source_stamp),
+                target: TargetRef::Object(target_id),
+                target_incarnation: Some(target_stamp),
+                amount: 1,
+                ..Default::default()
+            });
+        let damage = |source_incarnation, target_incarnation| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
+            source_id,
+            source_incarnation: Some(source_incarnation),
+            target: TargetRef::Object(target_id),
+            target_incarnation,
+            amount: 1,
+            is_combat: false,
+            excess: 0,
+        };
+        for (source_incarnation, target_incarnation, source, recipient) in [
+            (
+                source_stamp,
+                None,
+                Some("Prodigal Sorcerer"),
+                Some("Grizzly Bears"),
+            ),
+            (
+                source_stamp + 1,
+                Some(target_stamp),
+                None,
+                Some("Grizzly Bears"),
+            ),
+            (
+                source_stamp,
+                Some(target_stamp + 1),
+                Some("Prodigal Sorcerer"),
+                None,
+            ),
+            (source_stamp + 1, None, None, None),
+        ] {
+            let event = damage(source_incarnation, target_incarnation);
+            assert_eq!(
+                trigger_event_display(&state, &event),
+                Some(TriggerContextDisplay {
+                    event: TriggerContextEvent::DamageDealt {
+                        source: source.map(str::to_owned),
+                        recipient: DamageRecipientView::Object(recipient.map(str::to_owned)),
+                        amount: 1,
+                        kind: DamageKind::Noncombat,
+                    },
+                    object_id: source.map(|_| source_id),
+                    player: None,
+                })
+            );
+        }
+        state.objects.get_mut(&source_id).unwrap().name.clear();
+        state.objects.get_mut(&target_id).unwrap().name = "  ".into();
+        let event = damage(source_stamp, Some(target_stamp));
+        let row = trigger_event_display(&state, &event).unwrap();
+        assert_eq!(row.object_id, Some(source_id));
+        assert!(matches!(
+            row.event,
+            TriggerContextEvent::DamageDealt {
+                source: None,
+                recipient: DamageRecipientView::Object(None),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn hand_and_library_arrival_names_are_viewer_specific() {
+        let mut state = GameState::new_two_player(42);
+        let owner = PlayerId(1);
+        let id = create_object(
+            &mut state,
+            CardId(2),
+            owner,
+            "Memnite".into(),
+            Zone::Library,
+        );
+        let arrival = |state: &mut GameState, to| {
+            let mut events = Vec::new();
+            crate::game::zones::move_to_zone(state, id, to, &mut events);
+            events
+                .into_iter()
+                .find(|e| matches!(e, GameEvent::ZoneChanged { .. }))
+                .unwrap()
+        };
+        let event = arrival(&mut state, Zone::Hand);
+        for (viewer, card) in [
+            (owner, TriggerCardView::Named("Memnite".into())),
+            (PlayerId(0), TriggerCardView::Hidden),
+        ] {
+            let filtered = filter_state_for_viewer(&state, viewer);
+            let row = trigger_event_display(&filtered, &event).unwrap();
+            assert_eq!(
+                row.event,
+                TriggerContextEvent::ZoneChanged {
+                    card,
+                    from: Some(Zone::Library),
+                    to: Zone::Hand
+                }
+            );
+            assert_eq!(row.player, Some(owner));
+        }
+
+        arrival(&mut state, Zone::Graveyard);
+        let event = arrival(&mut state, Zone::Library);
+        let expected = TriggerContextEvent::ZoneChanged {
+            card: TriggerCardView::Hidden,
+            from: Some(Zone::Graveyard),
+            to: Zone::Library,
+        };
+        for viewer in [Some(owner), Some(P0), None] {
+            let filtered = match viewer {
+                Some(player) => filter_state_for_viewer(&state, player),
+                None => filter_state_for_unseated_viewer(&state),
+            };
+            assert_eq!(
+                trigger_event_display(&filtered, &event).unwrap().event,
+                expected
+            );
+        }
+
+        // Once the card leaves, only the destination identifies this as a hidden arrival.
+        arrival(&mut state, Zone::Graveyard);
+        let row = trigger_event_display(&filter_state_for_viewer(&state, owner), &event).unwrap();
+        assert_eq!(row.object_id, None);
+        assert_eq!(row.event, expected);
+    }
+
+    #[test]
     fn derive_views_uses_filtered_names_for_trigger_context() {
         let mut state = GameState::new_two_player(42);
         let trigger_source = create_object(
@@ -10526,24 +10733,56 @@ mod tests {
             .stack_entry_details
             .remove(&ObjectId(900))
             .expect("trigger details are present");
-        let label = details
-            .trigger_context
-            .first()
-            .expect("trigger context is present")
-            .label
-            .clone();
-        assert!(
-            !label.contains("Secret Card"),
-            "trigger context must not bypass multiplayer hidden-card filtering"
-        );
-        assert!(label.contains("Hidden Card"));
+        let expected = TriggerContextEvent::ZoneChanged {
+            card: TriggerCardView::Hidden,
+            from: Some(Zone::Library),
+            to: Zone::Hand,
+        };
+        assert_eq!(details.trigger_context[0].event, expected);
+        assert!(!serde_json::to_string(&details.trigger_context)
+            .unwrap()
+            .contains("Secret Card"));
 
         // CR 400.2 + CR 402.3: each serialized event carrier and its derived
         // display must honor the same hidden-object decision for seated and
         // unseated observers.
-        state
-            .stack_trigger_event_batches
-            .insert(ObjectId(900), vec![trigger_event.clone()]);
+        let reveal = |card_names| GameEvent::CardsRevealed {
+            player: P0,
+            card_ids: vec![],
+            card_names,
+            occurrences: vec![],
+        };
+        for name in ["", "  "] {
+            assert_eq!(trigger_card_view(name), TriggerCardView::Unknown);
+            let row = trigger_event_display(&state, &reveal(vec![name.into()])).unwrap();
+            assert_eq!(
+                row.event,
+                TriggerContextEvent::CardsRevealed {
+                    cards: RevealedCardsView::Count(1),
+                }
+            );
+        }
+        state.stack_trigger_event_batches.insert(
+            ObjectId(900),
+            vec![
+                trigger_event.clone(),
+                reveal(vec![]),
+                reveal(vec!["Memnite".into()]),
+            ],
+        );
+        let rows = stack_trigger_context(&state, state.stack.front().unwrap());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].event, expected);
+        assert_eq!(
+            rows[1],
+            TriggerContextDisplay {
+                event: TriggerContextEvent::CardsRevealed {
+                    cards: RevealedCardsView::Named("Memnite".into())
+                },
+                object_id: None,
+                player: Some(P0),
+            }
+        );
         state.resolving_stack_entry = state.stack.front().cloned();
         state.current_trigger_event = Some(trigger_event.clone());
         state.current_trigger_events.push(trigger_event);
@@ -10554,11 +10793,10 @@ mod tests {
                 !wire.to_string().contains("Secret Card"),
                 "client envelope must not reveal the library card to {viewer:?}"
             );
-            let wire_label = wire["derived"]["stack_entry_details"]["900"]["trigger_context"][0]
-                ["label"]
-                .as_str()
-                .expect("serialized trigger context label");
-            assert!(wire_label.contains("Hidden Card"));
+            assert_eq!(
+                wire["derived"]["stack_entry_details"]["900"]["trigger_context"][0]["event"],
+                serde_json::to_value(&expected).unwrap()
+            );
         }
     }
 

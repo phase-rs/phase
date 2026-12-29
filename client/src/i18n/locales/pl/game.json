@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Ukryta karta",
+    "Unknown": "Obiekt",
+    "source": "nieznanego źródła",
+    "object": "Obiekt",
+    "zone": {
+      "Battlefield": "{{card}} wchodzi na pole bitwy",
+      "Graveyard": "{{card}} trafia na cmentarz",
+      "Exile": "{{card}} trafia na wygnanie",
+      "Hand": "{{card}} trafia na rękę właściciela",
+      "Library": "{{card}} trafia do biblioteki",
+      "Command": "{{card}} trafia do strefy dowodzenia",
+      "Stack": "{{card}} trafia na stos"
+    },
+    "activatedSource": "Aktywowano zdolność obiektu {{source}}",
+    "activated": "Aktywowano zdolność",
+    "other": {
+      "cast": "{{player}} rzuca {{spell}}",
+      "castSpell": "{{player}} rzuca czar",
+      "reveal": "{{player}} ujawnia {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} mieli kartę, która wchodzi na pole bitwy",
+        "Graveyard": "{{player}} mieli kartę",
+        "Exile": "{{player}} mieli kartę, która trafia na wygnanie",
+        "Hand": "{{player}} mieli kartę, która trafia na rękę właściciela",
+        "Library": "{{player}} mieli kartę, która trafia do biblioteki",
+        "Command": "{{player}} mieli kartę, która trafia do strefy dowodzenia",
+        "Stack": "{{player}} mieli kartę, która trafia na stos"
+      },
+      "Combat_one": "{{recipient}} otrzymuje {{amount}} obrażenie bojowe od {{source}}",
+      "Combat_few": "{{recipient}} otrzymuje {{amount}} obrażenia bojowe od {{source}}",
+      "Combat_many": "{{recipient}} otrzymuje {{amount}} obrażeń bojowych od {{source}}",
+      "Combat_other": "{{recipient}} otrzymuje {{amount}} obrażeń bojowych od {{source}}",
+      "Noncombat_one": "{{recipient}} otrzymuje {{amount}} obrażenie od {{source}}",
+      "Noncombat_few": "{{recipient}} otrzymuje {{amount}} obrażenia od {{source}}",
+      "Noncombat_many": "{{recipient}} otrzymuje {{amount}} obrażeń od {{source}}",
+      "Noncombat_other": "{{recipient}} otrzymuje {{amount}} obrażeń od {{source}}",
+      "revealCards_one": "{{player}} ujawnia {{count}} kartę",
+      "revealCards_few": "{{player}} ujawnia {{count}} karty",
+      "revealCards_many": "{{player}} ujawnia {{count}} kart",
+      "revealCards_other": "{{player}} ujawnia {{count}} kart"
+    },
+    "self": {
+      "cast": "Rzucasz {{spell}}",
+      "castSpell": "Rzucasz czar",
+      "reveal": "Ujawniasz {{card}}",
+      "mill": {
+        "Battlefield": "Mielisz kartę, która wchodzi na pole bitwy",
+        "Graveyard": "Mielisz kartę",
+        "Exile": "Mielisz kartę, która trafia na wygnanie",
+        "Hand": "Mielisz kartę, która trafia na rękę właściciela",
+        "Library": "Mielisz kartę, która trafia do biblioteki",
+        "Command": "Mielisz kartę, która trafia do strefy dowodzenia",
+        "Stack": "Mielisz kartę, która trafia na stos"
+      },
+      "Combat_one": "Otrzymujesz {{amount}} obrażenie bojowe od {{source}}",
+      "Combat_few": "Otrzymujesz {{amount}} obrażenia bojowe od {{source}}",
+      "Combat_many": "Otrzymujesz {{amount}} obrażeń bojowych od {{source}}",
+      "Combat_other": "Otrzymujesz {{amount}} obrażeń bojowych od {{source}}",
+      "Noncombat_one": "Otrzymujesz {{amount}} obrażenie od {{source}}",
+      "Noncombat_few": "Otrzymujesz {{amount}} obrażenia od {{source}}",
+      "Noncombat_many": "Otrzymujesz {{amount}} obrażeń od {{source}}",
+      "Noncombat_other": "Otrzymujesz {{amount}} obrażeń od {{source}}",
+      "revealCards_one": "Ujawniasz {{count}} kartę",
+      "revealCards_few": "Ujawniasz {{count}} karty",
+      "revealCards_many": "Ujawniasz {{count}} kart",
+      "revealCards_other": "Ujawniasz {{count}} kart"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Załogowano pojazd",
+      "CostOnly": "Opłacono koszt załogowania",
+      "PermanentBy_one": "Załogowano pojazd za pomocą {{count}} stwora",
+      "PermanentBy_few": "Załogowano pojazd za pomocą {{count}} stworów",
+      "PermanentBy_many": "Załogowano pojazd za pomocą {{count}} stworów",
+      "PermanentBy_other": "Załogowano pojazd za pomocą {{count}} stworów",
+      "CostOnlyBy_one": "Opłacono koszt załogowania za pomocą {{count}} stwora",
+      "CostOnlyBy_few": "Opłacono koszt załogowania za pomocą {{count}} stworów",
+      "CostOnlyBy_many": "Opłacono koszt załogowania za pomocą {{count}} stworów",
+      "CostOnlyBy_other": "Opłacono koszt załogowania za pomocą {{count}} stworów"
+    },
+    "Saddled": {
+      "Permanent": "Osiodłano permanent",
+      "CostOnly": "Opłacono koszt osiodłania",
+      "PermanentBy_one": "Osiodłano permanent za pomocą {{count}} stwora",
+      "PermanentBy_few": "Osiodłano permanent za pomocą {{count}} stworów",
+      "PermanentBy_many": "Osiodłano permanent za pomocą {{count}} stworów",
+      "PermanentBy_other": "Osiodłano permanent za pomocą {{count}} stworów",
+      "CostOnlyBy_one": "Opłacono koszt osiodłania za pomocą {{count}} stwora",
+      "CostOnlyBy_few": "Opłacono koszt osiodłania za pomocą {{count}} stworów",
+      "CostOnlyBy_many": "Opłacono koszt osiodłania za pomocą {{count}} stworów",
+      "CostOnlyBy_other": "Opłacono koszt osiodłania za pomocą {{count}} stworów"
+    }
+  },
   "placementOrder": {
     "title": "Kolejność umieszczania",
     "top": "Karta na pozycji 1 trafi na wierzch biblioteki.",

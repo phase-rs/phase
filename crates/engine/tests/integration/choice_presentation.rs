@@ -440,6 +440,106 @@ fn phelddagrif_target_is_the_drawer_and_cannot_see_the_returned_source() {
     }
 }
 
+fn combat_hit(source: Option<&str>, amount: u32) -> Value {
+    json!({"type":"DamageDealt","data":{
+        "source":source,"recipient":{"type":"Player"},"kind":"Combat","amount":amount
+    }})
+}
+
+fn arrival(card: Value) -> Value {
+    json!({"type":"ZoneChanged","data":{"card":card,"from":"Stack","to":"Battlefield"}})
+}
+
+fn resolve_targeted_trigger(r: &mut GameRunner, target: ObjectId) {
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .unwrap();
+    }
+    r.advance_until_stack_empty();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+}
+
+fn assert_arrival(r: &GameRunner, id: ObjectId, name: &str) {
+    let event = arrival(json!({"type":"Named","data":name}));
+    assert_eq!(
+        choice(r, P0)["trigger_events"],
+        json!([{"event":event,"player":P0,"object_id":id}])
+    );
+}
+
+#[test]
+fn soul_of_the_harvest_shows_the_cast_creature_arriving() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    card(&mut s, P0, "Soul of the Harvest", Zone::Battlefield);
+    let creature = card(&mut s, P0, "Memnite", Zone::Hand);
+    let draw = card(&mut s, P0, "Island", Zone::Library);
+    let mut r = build(s);
+    r.cast(creature).commit();
+    r.advance_until_stack_empty();
+    assert_arrival(&r, creature, "Memnite");
+    decide(&mut r, true);
+    assert!(r.state().players[0].hand.contains(&draw));
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn eternal_witness_shows_its_own_arrival() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let witness = card(&mut s, P0, "Eternal Witness", Zone::Hand);
+    let target = card(&mut s, P0, "Island", Zone::Graveyard);
+    mana(&mut s, ManaType::Green, 3);
+    let mut r = build(s);
+    r.cast(witness).commit();
+    r.pass_both_players();
+    resolve_targeted_trigger(&mut r, target);
+    assert_arrival(&r, witness, "Eternal Witness");
+    decide(&mut r, true);
+    assert!(r.state().players[0].hand.contains(&target));
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn ink_eyes_shows_the_player_dealt_combat_damage() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let name = "Ink-Eyes, Servant of Oni";
+    let attacker = card(&mut s, P0, name, Zone::Battlefield);
+    let target = card(&mut s, P1, "Memnite", Zone::Graveyard);
+    let mut r = build(s);
+    r.advance_to_combat();
+    r.declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .unwrap();
+    r.advance_to_phase(Phase::DeclareBlockers);
+    if matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { .. }) {
+        r.declare_blockers(&[]).unwrap();
+    }
+    r.combat_damage();
+    resolve_targeted_trigger(&mut r, target);
+    assert_eq!(
+        choice(&r, P0)["trigger_events"],
+        json!([{
+            "event":combat_hit(Some(name), 5),"object_id":attacker,"player":P1
+        }])
+    );
+    decide(&mut r, true);
+    assert_eq!(r.state().objects[&target].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&target].controller, P0);
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
 fn bident() -> GameRunner {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain)
@@ -579,7 +679,11 @@ fn armasaur_does_not_credit_a_blinked_activation_source() {
     let before = wire(r.state(), Some(P1));
     let live = &before["derived"]["stack_entry_details"][trigger]["trigger_context"][0];
     assert_eq!(live["object_id"], json!(clone));
-    assert_eq!(live["label"], "Prodigal Sorcerer ability activated");
+    assert_eq!(live["player"], json!(P0));
+    assert_eq!(
+        live["event"],
+        json!({"type":"AbilityActivated","data":{"source":"Prodigal Sorcerer"}})
+    );
     r.cast(blink).target_object(clone).commit();
     r.pass_both_players();
     choose_clone_donor(&mut r, memnite);
@@ -590,7 +694,11 @@ fn armasaur_does_not_credit_a_blinked_activation_source() {
     assert_eq!(view["source"]["name"], "Runic Armasaur");
     assert_eq!(view["question"]["type"], "DrawCards");
     let event = &view["trigger_events"][0];
-    assert_eq!(event["label"], "An ability was activated");
+    assert_eq!(event["player"], json!(P0));
+    assert_eq!(
+        event["event"],
+        json!({"type":"AbilityActivated","data":{"source":null}})
+    );
     assert!(event["object_id"].is_null(), "{event}");
     let top = r.state().library_of(P1)[0];
     decide(&mut r, true);
@@ -823,7 +931,7 @@ fn blink_bident_attacker(
     let event = &view["trigger_events"][0];
     assert_eq!(event["player"], 1);
     assert!(event["object_id"].is_null(), "{event}");
-    assert_eq!(event["label"], "A source dealt 2 combat damage to Player 1");
+    assert_eq!(event["event"], combat_hit(None, 2));
     let hand = r.state().players[0].hand.len();
     decide(r, true);
     assert_eq!(r.state().players[0].hand.len(), hand + 1);
@@ -855,11 +963,13 @@ fn bident_damage_and_remembered_answers_apply_to_the_next_firing() {
         let event = &view["trigger_events"][0];
         assert_eq!(event["player"], 1);
         let source: ObjectId = serde_json::from_value(event["object_id"].clone()).unwrap();
-        assert!(event["label"]
-            .as_str()
-            .unwrap()
-            .starts_with(&r.state().objects[&source].name));
-        assert!(event["label"].as_str().unwrap().contains("combat damage"));
+        let name = &r.state().objects[&source].name;
+        let amount = match name.as_str() {
+            "Grizzly Bears" => 2,
+            "Memnite" => 1,
+            _ => panic!("unexpected attacker {name}"),
+        };
+        assert_eq!(event["event"], combat_hit(Some(name), amount));
         assert_eq!(
             view["outcomes"][0]["remembered_label"],
             json!({"type":"AlwaysDraw","player":{"type":"You"},"count":1})
@@ -1324,7 +1434,8 @@ fn dire_undercurrents_does_not_credit_a_blinked_clone_returning_as_memnite() {
         json!({"type":"DrawCards","player":{"type":"Player","id":1},"count":1})
     );
     let event = &view["trigger_events"][0];
-    assert_eq!(event["label"], "An object moved stack -> battlefield");
+    assert_eq!(event["event"], arrival(json!({"type":"Unknown"})));
+    assert_eq!(event["player"], json!(P0));
     assert!(event["object_id"].is_null(), "{event}");
     decide(&mut r, true);
     assert!(r.state().players[1].hand.contains(&forest));
@@ -1351,13 +1462,20 @@ fn spiritdancer_draw_links_only_the_aura_still_on_the_stack() {
         let view = choice(&r, P0);
         assert_eq!(view["question"]["type"], "DrawCards");
         let event = &view["trigger_events"][0];
+        assert_eq!(event["player"], json!(P0));
         if countered {
             assert_eq!(r.state().objects[&aura].zone, Zone::Graveyard);
-            assert_eq!(event["label"], "Player 0 cast a spell");
+            assert_eq!(
+                event["event"],
+                json!({"type":"SpellCast","data":{"spell":null}})
+            );
             assert!(event["object_id"].is_null(), "{event}");
         } else {
             assert_eq!(r.state().objects[&aura].zone, Zone::Stack);
-            assert_eq!(event["label"], "Player 0 cast Curiosity");
+            assert_eq!(
+                event["event"],
+                json!({"type":"SpellCast","data":{"spell":"Curiosity"}})
+            );
             assert_eq!(event["object_id"], json!(aura));
         }
         decide(&mut r, true);
@@ -1547,12 +1665,10 @@ fn partially_redacted_reveal_preserves_the_public_count() {
     let view = choice(&r, P0);
     let events = view["trigger_events"].as_array().unwrap();
     assert_eq!(events.len(), 2);
-    assert!(
-        events[1]["label"]
-            .as_str()
-            .unwrap()
-            .ends_with("revealed 2 cards"),
-        "{events:?}"
+    assert_eq!(events[1]["player"], json!(P0));
+    assert_eq!(
+        events[1]["event"],
+        json!({"type":"CardsRevealed","data":{"cards":{"type":"Count","data":2}}})
     );
     assert_eq!(events[1]["object_id"], json!(visible));
     let incarnation = r.state().objects[&visible].incarnation;
@@ -1567,7 +1683,7 @@ fn partially_redacted_reveal_preserves_the_public_count() {
         *occurrences = vec![ObjectIncarnationRef::of(visible, stamp)];
         let view = choice(&r, P0);
         let reveal = &view["trigger_events"][1];
-        assert_eq!(reveal["label"], events[1]["label"]);
+        assert_eq!(reveal["event"], events[1]["event"]);
         assert_eq!(reveal["object_id"], expected);
     }
 }
