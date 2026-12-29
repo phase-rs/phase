@@ -6704,6 +6704,7 @@ pub(crate) fn resolve_resume_damage_batch(
                 portion.source,
                 ability.controller,
                 &ability.trigger_source,
+                None,
             ),
             target: portion.target.clone(),
             amount: portion.amount,
@@ -7969,12 +7970,95 @@ fn member_damage_context(
     member_id: ObjectId,
     controller: PlayerId,
     trigger_source: &Option<crate::types::game_state::TriggerSourceContext>,
+    pinned_incarnation: Option<u64>,
 ) -> DamageContext {
     let latch = trigger_latch_for_member(trigger_source, member_id);
-    // CR 120.1: each-source batch members are target objects, not the ability
-    // source — no announcement epoch of their own travels here, so no pinned
-    // read applies; `None` preserves today's live-or-latch behavior exactly.
-    damage_context_for_subject(state, member_id, controller, latch.as_ref(), None)
+    // CR 608.2h + CR 400.7: a caller that identified the member before it could
+    // leave supplies that incarnation. `None` is the live-or-latch read.
+    damage_context_for_subject(
+        state,
+        member_id,
+        controller,
+        latch.as_ref(),
+        pinned_incarnation,
+    )
+}
+
+/// CR 120.1: one source of an `EachSourceDealsDamage` batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchSourceMember {
+    /// On the battlefield: current information answers.
+    Live(ObjectId),
+    /// CR 608.2h: identified earlier in this resolution and gone since. The
+    /// object as it most recently existed deals the damage.
+    Departed(ObjectIncarnationRef),
+}
+
+impl BatchSourceMember {
+    fn object_id(self) -> ObjectId {
+        match self {
+            Self::Live(id) => id,
+            Self::Departed(pin) => pin.object_id,
+        }
+    }
+
+    fn departed_incarnation(self) -> Option<u64> {
+        match self {
+            Self::Live(_) => None,
+            Self::Departed(pin) => Some(pin.incarnation),
+        }
+    }
+}
+
+/// CR 608.2h + CR 400.7: the sources a back-reference ("each of those
+/// creatures") had already identified that have since left the battlefield, each
+/// with a surviving last-known record.
+///
+/// Only a source filter naming specific objects identifies any. A class ("each
+/// creature you control") is judged as the instruction applies, so a creature
+/// that left first was never one of its sources. A tracked set identifies the
+/// members it pinned as they were selected; a member recorded by the action
+/// that moved it ("sacrificed this way") was not selected on the battlefield.
+/// Announced targets that were illegal as the resolution began are already gone
+/// from `ability.targets` (CR 608.2b), so a stale pin there names a target that
+/// left during this resolution.
+fn departed_identified_sources(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    sources: &TargetFilter,
+) -> Vec<ObjectIncarnationRef> {
+    let identified: Vec<ObjectIncarnationRef> = match sources {
+        TargetFilter::TrackedSet { id } => {
+            let set = if id.0 == 0 {
+                crate::game::targeting::resolve_tracked_set_id(state)
+            } else {
+                Some(*id)
+            };
+            let origins = set.and_then(|set| state.tracked_set_member_origins.get(&set));
+            set.and_then(|set| state.tracked_object_sets.get(&set))
+                .into_iter()
+                .flatten()
+                .filter_map(|member| {
+                    let origin = origins?.get(member)?;
+                    origin
+                        .departed_from
+                        .is_none()
+                        .then(|| ObjectIncarnationRef::of(*member, origin.departure_incarnation))
+                })
+                .collect()
+        }
+        TargetFilter::ParentTarget => (0..ability.targets.len())
+            .filter_map(|index| ability.target_pin_at(index))
+            .collect(),
+        _ => Vec::new(),
+    };
+    identified
+        .into_iter()
+        .filter(|pin| {
+            !pin.is_current(state)
+                && filter::exit_lki_for_incarnation(state, pin.object_id, pin.incarnation).is_some()
+        })
+        .collect()
 }
 
 /// CR 120.2b: the object that deals a single-source `DealDamage` node's damage,
@@ -10151,6 +10235,7 @@ fn resolve_each_deals_equal_to_power_portions(
                     source_id,
                     ability.controller,
                     &ability.trigger_source,
+                    None,
                 ),
                 target: TargetRef::Object(recipient_id),
                 amount: power as u32,
@@ -10232,11 +10317,12 @@ fn resolve_each_source_deals_damage_portions(
     };
 
     // CR 608.2 + CR 120.1: ordinary source classes are evaluated against the
-    // battlefield. A pairwise targeted batch instead uses the exact announced
-    // objects stamped on this damage node; a missing target is absent, and an
-    // object whose incarnation is no longer current or which is no longer on
-    // the battlefield cannot deal damage.
-    let source_ids: Vec<ObjectId> = match recipient {
+    // battlefield; a back-reference also keeps the members it had identified
+    // that have left since (CR 608.2h). A pairwise targeted batch instead uses
+    // the exact announced objects stamped on this damage node; a missing target
+    // is absent, and an object whose incarnation is no longer current or which
+    // is no longer on the battlefield cannot deal damage.
+    let members: Vec<BatchSourceMember> = match recipient {
         EachDamageRecipient::OtherBatchSource { source_filters } => ability
             .targets
             .iter()
@@ -10255,7 +10341,7 @@ fn resolve_each_source_deals_damage_portions(
                         ability,
                     )
                     .is_empty())
-                .then_some(*id)
+                .then_some(BatchSourceMember::Live(*id))
             })
             .collect(),
         EachDamageRecipient::Shared(_)
@@ -10264,13 +10350,23 @@ fn resolve_each_source_deals_damage_portions(
             let resolved_sources =
                 crate::game::effects::resolved_object_filter(state, ability, sources);
             let filter_ctx = filter::FilterContext::from_ability(ability);
+            let departed = departed_identified_sources(state, ability, sources);
             state
                 .battlefield
                 .iter()
+                // CR 400.7: a departed member's id can name a new object, which
+                // is not the creature this instruction refers to.
                 .filter(|id| {
-                    filter::matches_target_filter(state, **id, &resolved_sources, &filter_ctx)
+                    !departed.iter().any(|pin| pin.object_id == **id)
+                        && filter::matches_target_filter(
+                            state,
+                            **id,
+                            &resolved_sources,
+                            &filter_ctx,
+                        )
                 })
-                .copied()
+                .map(|id| BatchSourceMember::Live(*id))
+                .chain(departed.iter().map(|pin| BatchSourceMember::Departed(*pin)))
                 .collect()
         }
     };
@@ -10292,7 +10388,8 @@ fn resolve_each_source_deals_damage_portions(
     // recipient so combined lethal/excess is computed once all sources have
     // marked). Each source carries its OWN `DamageContext` (CR 120.1 identity).
     let mut entries: Vec<(ObjectId, DamageContext, TargetRef, u32)> = Vec::new();
-    for &source_id in &source_ids {
+    for &member in &members {
+        let source_id = member.object_id();
         // CR 120.1 + CR 608.2h: each batch member deals its OWN characteristic;
         // resolved per source (live object, LKI fallback via the new scope's
         // resolve arms — the same instant semantics as the one-time uniform
@@ -10300,8 +10397,21 @@ fn resolve_each_source_deals_damage_portions(
         // members deal nothing (skip) — entry-set-equivalent to the uniform
         // path's `if amt > 0` gate.
         let amt = if per_source {
+            let pinned_amount = match member {
+                BatchSourceMember::Live(_) => None,
+                BatchSourceMember::Departed(pin) => {
+                    let mut pinned = amount.clone();
+                    crate::game::effects::pin_referent_quantity_scope(&mut pinned, pin, |scope| {
+                        matches!(scope, crate::types::ability::ObjectScope::BatchSource)
+                    });
+                    Some(pinned)
+                }
+            };
             crate::game::quantity::resolve_quantity_with_targets_and_damage_source(
-                state, amount, ability, source_id,
+                state,
+                pinned_amount.as_ref().unwrap_or(amount),
+                ability,
+                source_id,
             )
             .max(0) as u32
         } else {
@@ -10315,6 +10425,7 @@ fn resolve_each_source_deals_damage_portions(
             source_id,
             ability.controller,
             &ability.trigger_source,
+            member.departed_incarnation(),
         );
         match recipient {
             EachDamageRecipient::Shared(_) => {
@@ -10323,28 +10434,32 @@ fn resolve_each_source_deals_damage_portions(
                 }
             }
             // CR 109.4 + CR 120.3a: each source deals to the player that
-            // controls it.
+            // controls it, or that last controlled one that left (CR 608.2h).
             EachDamageRecipient::EachController => {
-                let controller = state
-                    .objects
-                    .get(&source_id)
-                    .map(|obj| obj.controller)
-                    .unwrap_or(ctx.controller);
+                let controller = match member {
+                    BatchSourceMember::Live(id) => state.objects.get(&id).map(|obj| obj.controller),
+                    BatchSourceMember::Departed(_) => None,
+                }
+                .unwrap_or(ctx.controller);
                 entries.push((source_id, ctx, TargetRef::Player(controller), amt));
             }
             // CR 120.1 + CR 120.3: each source is both the source and the
             // recipient of its own damage ("each creature deals damage to
             // itself"); every entry joins the one simultaneous batch.
-            EachDamageRecipient::Itself => {
-                entries.push((source_id, ctx, TargetRef::Object(source_id), amt));
-            }
+            // CR 120.1a: one that left is no longer a permanent to be dealt it.
+            EachDamageRecipient::Itself => match member {
+                BatchSourceMember::Live(id) => {
+                    entries.push((id, ctx, TargetRef::Object(id), amt));
+                }
+                BatchSourceMember::Departed(_) => {}
+            },
             // CR 120.1 + CR 608.2c: the relation exists only for an exact
             // two-object batch. With zero/one surviving choices there is no
             // "other" object, so this source produces no damage entry.
-            EachDamageRecipient::OtherBatchSource { .. } if source_ids.len() == 2 => {
-                if let Some(other) = source_ids
+            EachDamageRecipient::OtherBatchSource { .. } if members.len() == 2 => {
+                if let Some(other) = members
                     .iter()
-                    .copied()
+                    .map(|member| member.object_id())
                     .find(|candidate| *candidate != source_id)
                 {
                     entries.push((source_id, ctx, TargetRef::Object(other), amt));
@@ -11712,6 +11827,110 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             .map(|record| record.source_incarnation)
             .collect();
         assert_eq!(records, vec![Some(incarnation)]);
+    }
+
+    /// CR 608.2h + CR 400.7 + CR 702.15b: tracked sources that left the battlefield
+    /// after they were selected deal damage as they last existed there, across a
+    /// replacement pause and even when one is back under the same id as a new object.
+    #[test]
+    fn each_source_departed_tracked_members_deal_their_last_known_damage() {
+        use crate::game::zones::move_to_zone;
+
+        let mut state = GameState::new_two_player(42);
+        state.priority_player = PlayerId(0);
+        state.active_player = PlayerId(0);
+        let mut creature = |card: u64, owner: u8, name: &str, power: i32| {
+            let id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(owner),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.set_power(Some(power));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_toughness(Some(20));
+            obj.set_copiable_base_toughness(Some(20));
+            id
+        };
+        let recipient = creature(30, 1, "Recipient", 0);
+        let stays = creature(31, 0, "Stays", 1);
+        let returns = creature(32, 0, "Returns", 2);
+        let leaves = creature(33, 0, "Leaves", 3);
+        let unselected = creature(34, 0, "Unselected", 4);
+        // Battlefield-only power and lifelink, which the graveyard card lacks.
+        for id in [returns, leaves] {
+            let obj = state.objects.get_mut(&id).unwrap();
+            let pumped = obj.power(Reader::Ability).unwrap() + 5;
+            obj.set_power(Some(pumped));
+            obj.keywords.push(Keyword::Lifelink);
+        }
+
+        let selected = vec![stays, returns, leaves];
+        let set = crate::game::effects::publish_fresh_tracked_set(&mut state, selected.clone());
+        crate::game::effects::stamp_member_observations(&mut state, set);
+        let selected_incarnations: Vec<_> = selected
+            .iter()
+            .map(|id| (*id, Some(state.objects[id].incarnation)))
+            .collect();
+
+        let mut events = Vec::new();
+        for id in [returns, leaves, unselected] {
+            move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+        }
+        move_to_zone(&mut state, returns, Zone::Battlefield, &mut events);
+        assert_ne!(
+            Some(state.objects[&returns].incarnation),
+            selected_incarnations[1].1,
+            "reach-guard: the returned card is a new object"
+        );
+        install_optional_damage_replacement(&mut state);
+
+        let ability = ResolvedAbility::new(
+            Effect::EachSourceDealsDamage {
+                sources: TargetFilter::TrackedSet { id: set },
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::BatchSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                    },
+                },
+                recipient: EachDamageRecipient::Shared(TargetFilter::Any),
+            },
+            vec![TargetRef::Object(recipient)],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        let life_before = state.players[0].life;
+        resolve_each_source_deals_damage(&mut state, &ability, &mut events).unwrap();
+        let mut pauses = 0;
+        while matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+            pauses += 1;
+            assert!(pauses <= 3, "one pause per source");
+            // Decline: the damage is dealt unchanged.
+            apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
+                .expect("answer the damage replacement");
+        }
+        assert!(
+            pauses > 1,
+            "reach-guard: a later source resumed from a park"
+        );
+
+        let mut dealt: Vec<_> = state
+            .damage_dealt_this_turn
+            .iter()
+            .map(|record| (record.source_id, record.source_incarnation, record.amount))
+            .collect();
+        dealt.sort();
+        let expected: Vec<_> = selected_incarnations
+            .iter()
+            .zip([1, 7, 8])
+            .map(|((id, incarnation), amount)| (*id, *incarnation, amount))
+            .collect();
+        assert_eq!(dealt, expected);
+        assert_eq!(state.players[0].life - life_before, 7 + 8);
     }
 
     /// CR 120.3 + CR 616.1e + CR 202.3e: Lady Loki, Agent of Chaos — when a

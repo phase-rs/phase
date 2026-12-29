@@ -6732,15 +6732,16 @@ fn reflexive_zone_change_entry_suppressed(
         .any(|event| crate::game::triggers::event_is_suppressed_by_static_triggers(state, &event))
 }
 
-/// CR 608.2h: Rebind anaphoric or demonstrative power/toughness references
-/// inside a reflexive damage amount to the pinned damage-dealer incarnation.
-fn pin_referent_quantity_scope(
+/// CR 608.2h: Rebind the power/toughness references inside a damage amount
+/// whose scope `names_dealer` to the pinned damage-dealer incarnation.
+pub(crate) fn pin_referent_quantity_scope(
     expr: &mut QuantityExpr,
     referent: crate::types::identifiers::ObjectIncarnationRef,
+    names_dealer: impl Fn(&ObjectScope) -> bool,
 ) {
     expr.each_ref_mut(&mut |qty| {
         if let QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope, .. } = qty {
-            if matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative) {
+            if names_dealer(scope) {
                 *scope = ObjectScope::SpecificObject { object: referent };
             }
         }
@@ -6954,7 +6955,9 @@ fn try_materialize_reflexive_trigger_inner(
         } = &mut pinned.effect
         {
             *object = Some(referent);
-            pin_referent_quantity_scope(amount, referent);
+            pin_referent_quantity_scope(amount, referent, |scope| {
+                matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative)
+            });
         }
         pinned_reflexive = pinned;
         &pinned_reflexive
@@ -23221,6 +23224,33 @@ pub(crate) fn publish_fresh_tracked_set(
     set_id
 }
 
+/// CR 608.2h + CR 400.7: records which object each member of `set` is now, so a
+/// later instruction that names a member which has since left reads that
+/// object's last known information, never whatever its storage id then holds.
+pub(crate) fn stamp_member_observations(state: &mut GameState, set: TrackedSetId) {
+    let mut origins: Vec<(ObjectId, TrackedMemberOrigin)> = state
+        .tracked_object_sets
+        .get(&set)
+        .into_iter()
+        .flatten()
+        .filter_map(|id| {
+            let object = state.objects.get(id)?;
+            Some((
+                *id,
+                TrackedMemberOrigin {
+                    departed_from: None,
+                    departure_incarnation: object.incarnation,
+                },
+            ))
+        })
+        .collect();
+    if origins.is_empty() {
+        return;
+    }
+    origins.sort_unstable_by_key(|(id, _)| *id);
+    crate::game::ledger::rewrite_tracked_set(state, set, |row| row.origins = Some(origins));
+}
+
 /// Allocates a set strictly greater than every earlier one and publishes
 /// `members`, with `stamps` when given, as its row in one rewrite.
 fn publish_new_tracked_set(
@@ -36644,6 +36674,9 @@ fn resolve_chain_body(
             {
                 let snapshot = deal_damage::selection_before_resolution(state, effective);
                 let set_id = publish_fresh_tracked_set(state, snapshot);
+                // CR 608.2h: this instruction can make a selected creature leave
+                // (Dralnu's sacrifice); it still deals its damage afterwards.
+                stamp_member_observations(state, set_id);
                 selection_snapshot_owned = Some(rebound_ability(ability, |owned| {
                     rebind_selection_snapshot_consumer(owned, set_id);
                 }));

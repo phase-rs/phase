@@ -421,8 +421,11 @@ fn vm5_alpha_brawl_kharn_control_change_in_clause_one_still_retaliates() {
     assert_eq!(outcome.zone_of(baloth), Zone::Graveyard);
 }
 
-#[test]
-fn vm5_alpha_brawl_dralnu_pause_preserves_selection_snapshot_on_caller_tail() {
+/// Alpha Brawl from P0 at P1's `target_a` (2/2), with P1's Dralnu (3/3, pumped to
+/// 6/6 by Giant Growth) and a 2/2 peer selected by Clause 1. Dralnu's replacement
+/// has P1 sacrifice two of `[dralnu, peer, land1, land2]`, named by `sacrificed`.
+/// Returns the damage dealt to `target_a` in Clause 2 as `[dralnu, peer]` amounts.
+fn retaliation_after_dralnu_sacrifice(sacrificed: [usize; 2]) -> [Vec<u32>; 2] {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let target_a = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -432,10 +435,17 @@ fn vm5_alpha_brawl_dralnu_pause_preserves_selection_snapshot_on_caller_tail() {
     let peer = scenario.add_creature(P1, "Peer Grizzly Bears", 2, 2).id();
     let land1 = scenario.add_land(P1, "Island").id();
     let land2 = scenario.add_land(P1, "Island").id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(P0, "Giant Growth", true, GIANT_GROWTH)
+        .id();
     let brawl = scenario
         .add_spell_to_hand_from_oracle(P0, "Alpha Brawl", false, ALPHA_BRAWL)
         .id();
     let mut runner = scenario.build();
+    start_cast_with_targets(&mut runner, growth, &[TargetRef::Object(dralnu)]);
+    drain_priority(&mut runner);
+    let permanents = [dralnu, peer, land1, land2];
+    let sacrificed = sacrificed.map(|index| permanents[index]);
     let mut events = start_cast_with_targets(&mut runner, brawl, &[TargetRef::Object(target_a)]);
 
     // Pass priority until Alpha Brawl begins resolving and Dralnu pauses Clause 1.
@@ -462,13 +472,13 @@ fn vm5_alpha_brawl_dralnu_pause_preserves_selection_snapshot_on_caller_tail() {
                     "Dralnu's controller chooses permanents to sacrifice"
                 );
                 assert_eq!(count, 2, "target_a has power 2 -> sacrifice 2 permanents");
-                assert!(cards.contains(&land1) && cards.contains(&land2));
+                assert!(sacrificed.iter().all(|id| cards.contains(id)));
                 events.extend(
                     runner
                         .act(GameAction::SelectCards {
-                            cards: vec![land1, land2],
+                            cards: sacrificed.to_vec(),
                         })
-                        .expect("sacrifice two Islands to Dralnu")
+                        .expect("sacrifice two permanents to Dralnu")
                         .events,
                 );
                 break;
@@ -482,17 +492,42 @@ fn vm5_alpha_brawl_dralnu_pause_preserves_selection_snapshot_on_caller_tail() {
     );
     events.extend(drain_priority(&mut runner));
 
-    // Positive reach: both Islands were sacrificed to Dralnu's replacement.
-    assert_eq!(runner.state().objects[&land1].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&land2].zone, Zone::Graveyard);
-    // Clause 2 resumed across the DamageTail::Caller pause with concrete TrackedSetId:
-    // Dralnu (3) and Peer (2) both deal damage to target_a, killing target_a.
-    let mut hits_on_a = damage_events_to(&events, target_a);
-    hits_on_a.sort();
-    let mut expected = vec![(dralnu, 3), (peer, 2)];
-    expected.sort();
-    assert_eq!(hits_on_a, expected);
+    // Positive reach: the chosen permanents were sacrificed to Dralnu's replacement.
+    for id in sacrificed {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
     assert_eq!(runner.state().objects[&target_a].zone, Zone::Graveyard);
+    let hits = damage_events_to(&events, target_a);
+    assert!(hits.iter().all(|(id, _)| [dralnu, peer].contains(id)));
+    [dralnu, peer].map(|source| {
+        hits.iter()
+            .filter(|(id, _)| *id == source)
+            .map(|(_, amount)| *amount)
+            .collect()
+    })
+}
+
+/// Clause 2 resumes across the `DamageTail::Caller` pause with its concrete
+/// `TrackedSetId`: both selected creatures are still there and deal damage.
+#[test]
+fn vm5_alpha_brawl_dralnu_pause_preserves_selection_snapshot_on_caller_tail() {
+    let [dralnu_hits, peer_hits] = retaliation_after_dralnu_sacrifice([2, 3]);
+    assert_eq!((dralnu_hits, peer_hits), (vec![6], vec![2]));
+}
+
+/// CR 608.2h: "it's the object as it exists—or as it most recently existed—that does
+/// it". A selected creature sacrificed during Clause 1 still deals damage in Clause 2,
+/// equal to its last known power: Dralnu's pumped 6, not its graveyard card's 3.
+#[test]
+fn vm5_alpha_brawl_sacrificed_retaliators_deal_last_known_power() {
+    for sacrificed in [[0, 2], [1, 2], [0, 1]] {
+        let [dralnu_hits, peer_hits] = retaliation_after_dralnu_sacrifice(sacrificed);
+        assert_eq!(
+            (dralnu_hits, peer_hits),
+            (vec![6], vec![2]),
+            "sacrificed {sacrificed:?} of [dralnu, peer, land, land]"
+        );
+    }
 }
 
 #[test]
@@ -900,6 +935,76 @@ fn vm7_polukranos_monstrosity_multi_target_retaliates_from_each_target() {
     let mut expected = vec![(bear1, 2), (baloth, 4), (bear2, 2)];
     expected.sort();
     assert_eq!(hits_on_pol, expected);
+    assert_eq!(runner.state().objects[&polukranos].zone, Zone::Graveyard);
+}
+
+/// CR 608.2h: a creature that was a legal target as the ability began to resolve and
+/// was sacrificed during Clause 1 still deals damage equal to its last known power.
+#[test]
+fn vm7_polukranos_target_sacrificed_in_clause_one_still_retaliates() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana_units(5, ManaType::Green));
+    let mut p = scenario.add_creature(P0, "Polukranos, World Eater", 5, 5);
+    p.from_oracle_text_with_keywords(&["Monstrosity"], POLUKRANOS_WORLD_EATER);
+    let polukranos = p.id();
+    let dralnu = scenario
+        .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_LICH_LORD)
+        .id();
+    let baloth = scenario.add_creature(P1, "Rumbling Baloth", 4, 4).id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(P0, "Giant Growth", true, GIANT_GROWTH)
+        .id();
+    let mut runner = scenario.build();
+    start_cast_with_targets(&mut runner, growth, &[TargetRef::Object(dralnu)]);
+    drain_priority(&mut runner);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: polukranos,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Polukranos Monstrosity");
+    let mut picks = [dralnu, baloth].into_iter();
+    let mut saw_sacrifice = false;
+    let mut events = Vec::new();
+    for _ in 0..32 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 2 },
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: picks.next().map(TargetRef::Object),
+            },
+            WaitingFor::DistributeAmong { .. } => GameAction::DistributeAmong {
+                distribution: vec![
+                    (TargetRef::Object(dralnu), 1),
+                    (TargetRef::Object(baloth), 1),
+                ],
+            },
+            WaitingFor::EffectZoneChoice { player, count, .. } => {
+                assert_eq!((player, count), (P1, 1), "one damage to Dralnu");
+                saw_sacrifice = true;
+                GameAction::SelectCards {
+                    cards: vec![dralnu],
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected waiting_for: {other:?}"),
+        };
+        events.extend(runner.act(action).expect("advance Polukranos").events);
+    }
+    assert!(saw_sacrifice, "reach-guard: Dralnu replaced its damage");
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&dralnu].zone, Zone::Graveyard);
+    assert_eq!(damage_events_to(&events, baloth), vec![(polukranos, 1)]);
+
+    let mut hits = damage_events_to(&events, polukranos);
+    hits.sort();
+    let mut expected = vec![(dralnu, 6), (baloth, 4)];
+    expected.sort();
+    assert_eq!(hits, expected);
+    // 10 damage to a 7/7.
     assert_eq!(runner.state().objects[&polukranos].zone, Zone::Graveyard);
 }
 

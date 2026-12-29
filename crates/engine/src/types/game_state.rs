@@ -39555,7 +39555,8 @@ pub fn record_captured_onsets_json(json: &str) -> String {
 }
 
 /// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
-/// snapshot is read. A reveal observation reads the live object by its id.
+/// snapshot is read. An observation (a revealed hand, a population selected before
+/// the instruction that affects it) reads the live object by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
     /// CR 701.20b: None observes the live object without moving it.
