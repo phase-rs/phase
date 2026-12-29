@@ -62,9 +62,12 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const isLabelingMode = data.actor.type === "Delegated";
   const title = isLabelingMode ? t("voteChoice.titleLabel") : t("voteChoice.titleVote");
   const subtitle = isLabelingMode
-    ? data.player === viewer
-      ? t("voteChoice.subtitleLabelSelf")
-      : t("voteChoice.subtitleLabel", { name: seatLabel(data.player) })
+    ? t("voteChoice.subtitleLabel", {
+        // An opponent can be called "yourself" too: that name gets its seat.
+        name: data.player === viewer
+          ? t("voteChoice.labelSelf")
+          : seatLabel(data.player, [t("voteChoice.labelSelf")]),
+      })
     : data.remaining_votes > 1
       ? t("voteChoice.subtitleVoteRemaining", { count: data.remaining_votes })
       : t("voteChoice.subtitleVote");

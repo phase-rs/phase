@@ -3301,7 +3301,7 @@
   },
   "voteChoice": {
     "subtitleLabel": "为{{name}}选择一个标签",
-    "subtitleLabelSelf": "为你自己选择一个标签",
+    "labelSelf": "你自己",
     "subtitleVote": "投出你的一票",
     "subtitleVoteRemaining": "投票（剩余{{count}}票）",
     "titleLabel": "标注牌手",

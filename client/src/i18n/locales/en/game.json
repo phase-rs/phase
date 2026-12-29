@@ -3179,7 +3179,7 @@
     "titleLabel": "Label Player",
     "titleVote": "Vote",
     "subtitleLabel": "Choose a label for {{name}}",
-    "subtitleLabelSelf": "Choose a label for yourself",
+    "labelSelf": "yourself",
     "subtitleVoteRemaining": "Cast a vote ({{count}} remaining)",
     "subtitleVote": "Cast your vote"
   },

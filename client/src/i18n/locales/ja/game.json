@@ -3161,7 +3161,7 @@
     "titleLabel": "プレイヤーにラベルを付ける",
     "titleVote": "投票",
     "subtitleLabel": "{{name}}のラベルを選択",
-    "subtitleLabelSelf": "自分のラベルを選択",
+    "labelSelf": "自分",
     "subtitleVoteRemaining": "投票する（残り{{count}}）",
     "subtitleVote": "投票する"
   },

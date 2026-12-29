@@ -60,6 +60,14 @@ describe("VoteChoiceModal", () => {
     expect(screen.getByText("Choose a label for yourself")).toBeInTheDocument();
   });
 
+  it("tells an opponent called yourself from the viewer", () => {
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[0, "Dana"], [2, "yourself "]]) });
+    render(<VoteChoiceModal data={{ ...objectVote(), actor: { type: "Delegated", data: 0 } }} />);
+    expect(screen.queryByText("Choose a label for yourself")).not.toBeInTheDocument();
+    expect(screen.getByText(/^Choose a label for yourself .*3/)).toBeInTheDocument();
+  });
+
   it("labels another player as friend or foe for the player being controlled", () => {
     useGameStore.setState({ gameMode: "online" });
     useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Alex"], [2, "Morgan"]]) });
