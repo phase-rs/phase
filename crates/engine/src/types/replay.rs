@@ -135,7 +135,8 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// earlier recordings when a new choice or a changed destination can affect play.
 pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
 
-/// First format version with the shared stack-exit exile replacement.
+/// First format version with shared stack-exit replacements and ownership-aware
+/// graveyard and library cast origins.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.

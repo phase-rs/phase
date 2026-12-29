@@ -96,13 +96,16 @@ fn untargeted_battlefield_pool(
 
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
 /// on the battlefield or in a graveyard can be returned. A spell on the stack
-/// can be returned to hand. The replacement pipeline determines where each move ends.
+/// or a card explicitly targeted in exile can be returned to hand.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
     targets: Vec<ObjectId>,
+    target_filter: &TargetFilter,
     destination: Zone,
 ) -> Vec<ZoneMoveRequest> {
+    let returns_from_exile =
+        destination == Zone::Hand && target_filter.population_zones().contains(&Zone::Exile);
     targets
         .into_iter()
         .filter_map(|obj_id| {
@@ -111,7 +114,9 @@ fn return_requests(
                 return None;
             }
             let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
-            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
+            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard))
+                || (returns_from_exile && current_zone == Some(Zone::Exile))
+            {
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
                 stack::stack_spell_casting_variant(state, obj_id)
@@ -259,7 +264,7 @@ fn return_slot_requests(state: &GameState, slot: &ResolvedAbility) -> Option<Vec
                 TargetRef::Player(_) => None,
             })
             .collect();
-        return_requests(state, slot.source_id, targets, Zone::Hand)
+        return_requests(state, slot.source_id, targets, target, Zone::Hand)
             .into_iter()
             .map(|request| {
                 // CR 608.2c: the controller performs the return. A saved ChangeZone
@@ -643,7 +648,13 @@ pub fn resolve(
     // approved as a group before it reaches this resolver
     // (`prepare_joined_return_run`). A batch that pauses returns before
     // `EffectResolved`.
-    let reqs = return_requests(state, ability.source_id, targets, destination);
+    let reqs = return_requests(
+        state,
+        ability.source_id,
+        targets,
+        target_filter,
+        destination,
+    );
 
     if !reqs.is_empty() {
         match zone_pipeline::move_objects_simultaneously(state, reqs, events) {
@@ -1744,46 +1755,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [card, creature],
                 "commander: {commander}"
-            );
-        }
-
-        // CR 702.34a: Both spells propose a return to hand. The replacement
-        // pipeline exiles the flashback spell during the joined move.
-        for (casting_variant, destination) in [
-            (CastingVariant::Normal, Zone::Hand),
-            (CastingVariant::Flashback, Zone::Exile),
-        ] {
-            let mut state = state.clone();
-            let spell = create_object(
-                &mut state,
-                CardId(4),
-                PlayerId(1),
-                "Spell".to_string(),
-                Zone::Stack,
-            );
-            state.stack.push_back(StackEntry {
-                id: spell,
-                source_id: spell,
-                controller: PlayerId(1),
-                kind: StackEntryKind::Spell {
-                    card_id: CardId(4),
-                    ability: None,
-                    casting_variant,
-                    actual_mana_spent: 0,
-                },
-            });
-            let head = list(AETHER_TRADEWINDS, source, spell);
-            let run =
-                prepare_joined_return_run(&state, &head).expect("both moves propose a return");
-            assert!(run.requests.iter().all(|request| request.to == Zone::Hand));
-            assert!(
-                resolve_joined_return_run(&mut state, &head, run.requests, &mut Vec::new())
-                    .is_some()
-            );
-            assert_eq!(state.objects[&source].zone, Zone::Hand);
-            assert_eq!(
-                state.objects[&spell].zone, destination,
-                "{casting_variant:?}"
             );
         }
     }

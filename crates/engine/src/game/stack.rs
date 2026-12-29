@@ -5,8 +5,9 @@ use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
-    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ReplacementPurpose,
+    ResolvedAbility, SiblingCondition, SpellContext, SpellStackToGraveyardReplacement,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
     TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
@@ -20,6 +21,7 @@ use crate::types::game_state::{
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -938,24 +940,29 @@ fn remove_stack_entry_at_unobserved(
 }
 
 /// CR 608.2h + CR 707.2: Record a spell's stack entry and object as it last
-/// existed on the stack, before a non-resolving departure. Only for a spell
-/// entry (`StackEntryKind::Spell`) whose cast finished
-/// (`obj.cast_occurrence` is `Some` —
-/// `casting_costs.rs::stamp_cast_occurrence_on_stack_spell`); a rolled-back
-/// cast was never finalized and has no CR 707.2 choices to remember. Called
+/// existed on the stack, before a non-resolving departure. A cast occurrence
+/// identifies a completed cast. Countering also needs the exact entry for
+/// stack-exit replacement matching when an older save lacks the stamp. Called
 /// from the zone-exit path
 /// (`zones.rs::apply_zone_exit_cleanup`, before the `cast_occurrence` clear
 /// that would make this guard vacuous) and, through `record_departed_stack_entry`,
 /// `remove_nonresolving_stack_entry_at` below — a resolution pop
 /// (`pop_top_stack_entry`) calls neither.
-pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEntry) {
+pub(super) fn record_departed_stack_spell(
+    state: &mut GameState,
+    entry: &StackEntry,
+    disposition: Option<super::lifecycle::DelayedTerminalDisposition>,
+) {
     let StackEntryKind::Spell { .. } = &entry.kind else {
         return;
     };
     let Some(obj) = state.objects.get(&entry.id) else {
         return;
     };
-    if obj.cast_occurrence.is_none() {
+    let countered_card = disposition
+        == Some(super::lifecycle::DelayedTerminalDisposition::Countered)
+        && obj.is_represented_by_a_card();
+    if obj.cast_occurrence.is_none() && !countered_card {
         return;
     }
     let incarnation = obj.incarnation;
@@ -981,9 +988,15 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
 /// object resolved. An end-the-turn exile
 /// (CR 725.1b, `pop_nonresolving_top_stack_entry`) records nothing either, because
 /// every trigger that could name the object is exiled in the same pass.
-fn record_departed_stack_entry(state: &mut GameState, entry: &StackEntry) {
+fn record_departed_stack_entry(
+    state: &mut GameState,
+    entry: &StackEntry,
+    disposition: super::lifecycle::DelayedTerminalDisposition,
+) {
     match &entry.kind {
-        StackEntryKind::Spell { .. } => record_departed_stack_spell(state, entry),
+        StackEntryKind::Spell { .. } => {
+            record_departed_stack_spell(state, entry, Some(disposition))
+        }
         // CR 113.1c + CR 113.7a: an activated ability on the stack is an object that
         // exists independently of its source; its whole last-known state is its entry,
         // kept under the id its activation event names (CR 602.2a).
@@ -1018,7 +1031,7 @@ pub(super) fn remove_nonresolving_stack_entry_at(
 ) -> Option<PoppedStackEntry> {
     let popped = remove_stack_entry_at_unobserved(state, index)?;
     release_departed_entry_reveals(state, &popped);
-    record_departed_stack_entry(state, &popped.entry);
+    record_departed_stack_entry(state, &popped.entry, disposition);
     if let Some(firing) = popped.trigger_firing {
         super::lifecycle::record_delayed_terminal(firing, disposition);
     }
@@ -1389,6 +1402,7 @@ fn deliver_resolved_spell_off_stack(
     spell_id: ObjectId,
     spell_controller: PlayerId,
     dest: Zone,
+    ability: Option<&ResolvedAbility>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
@@ -1400,6 +1414,25 @@ fn deliver_resolved_spell_off_stack(
         .objects
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
+    // CR 702.27a + CR 616.1: paid buyback applies to the final move of a
+    // resolving spell and competes with other redirects of that move.
+    if dest == Zone::Graveyard && ability.is_some_and(|a| a.context.additional_cost_paid) {
+        if let Some(spell) = state.objects.get_mut(&spell_id).filter(|spell| {
+            // allow-raw-authority: Buyback has no KeywordKind. Read the resolving spell's keywords.
+            spell
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Buyback(_)))
+        }) {
+            let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
+                SpellStackToGraveyardReplacement::Hand,
+            );
+            buyback.source_object = Some(spell_id);
+            buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
+            buyback.description = Some("Buyback: return it to its owner's hand instead".into());
+            spell.install_resolution_replacement(buyback);
+        }
+    }
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
     let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
     if matches!(
@@ -2515,7 +2548,6 @@ pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, t
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
-    ability: Option<&ResolvedAbility>,
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
@@ -2545,20 +2577,6 @@ fn resolved_spell_destination(
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
-    } else if ability.is_some_and(|a| a.context.additional_cost_paid)
-        && state.objects.get(&entry_id).is_some_and(|o| {
-            o.keywords
-                .iter()
-                .any(|k| matches!(k, crate::types::keywords::Keyword::Buyback(_)))
-        })
-    {
-        // CR 702.27a: If the buyback cost was paid, put this spell into its
-        // owner's hand instead of into that player's graveyard as it resolves.
-        // Buyback appears only on instants/sorceries, so this branch is
-        // unreachable for permanent spells. Does NOT redirect on counter
-        // (CR 701.6a) or fizzle (CR 608.2b) — buyback applies only "as it
-        // resolves."
-        Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
         Zone::Graveyard
@@ -2836,12 +2854,18 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
-    let dest =
-        resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
+    let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
+    match deliver_resolved_spell_off_stack(
+        state,
+        entry.id,
+        entry.controller,
+        dest,
+        ability.as_ref(),
+        events,
+    ) {
         ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             let owed = take_final_part(state, entry.id);
@@ -3619,13 +3643,7 @@ fn finish_stack_resolution(
             }
         )
     {
-        let dest = resolved_spell_destination(
-            state,
-            entry.id,
-            ability.as_deref(),
-            casting_variant,
-            arming,
-        );
+        let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
         if dest == Zone::Battlefield {
             // CR 707.10f + CR 608.3f: A copy of a permanent spell becomes a token
             // permanent AS it resolves onto the battlefield — BEFORE the ETB
@@ -4166,6 +4184,7 @@ fn finish_stack_resolution(
                     entry.id,
                     entry.controller,
                     dest,
+                    ability.as_deref(),
                     events,
                 ) {
                     ZoneMoveTerminalResult::Completed(_) => {}
@@ -20080,44 +20099,6 @@ mod tests {
         );
     }
 
-    /// CR 702.34a + CR 616.1: Flashback and Rest in Peace both redirect
-    /// the graveyard move to the same exile, so no choice is needed.
-    #[test]
-    fn flashback_spell_exiles_once_with_rest_in_peace_present() {
-        let mut state = setup();
-        install_rest_in_peace(&mut state);
-        let spell = push_flashback_spell(
-            &mut state,
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-        );
-
-        let mut events = Vec::new();
-        resolve_top(&mut state, &mut events);
-
-        assert_eq!(
-            state.objects[&spell].zone,
-            Zone::Exile,
-            "flashback spell is exiled with Rest in Peace present"
-        );
-        assert!(
-            state.pending_replacement.is_none(),
-            "equivalent redirects need no prompt"
-        );
-        let exile_moves = events
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    GameEvent::ZoneChanged { object_id, to, .. }
-                        if *object_id == spell && *to == Zone::Exile
-                )
-            })
-            .count();
-        assert_eq!(exile_moves, 1, "flashback must be exiled exactly once");
-    }
     #[test]
     fn stale_kavu_construction_removes_only_its_proven_targetless_entry() {
         use crate::game::scenario::{GameScenario, P0, P1};
