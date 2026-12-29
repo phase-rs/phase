@@ -12061,6 +12061,63 @@ fn starts_independent_instruction(node: &ResolvedAbility) -> bool {
     }
 }
 
+/// CR 608.2c + CR 614.6: the instructions after a counter whose replacement is still
+/// being carried out (Guile's "you may play that card"), with a gate about the counter
+/// itself decided now. Playing the card is no part of what these gates ask, but it
+/// writes the same records: it is an optional effect that was performed, and it moves a
+/// card.
+///
+/// - "Counter target spell unless its controller pays {2}. If they do, …" (Divert
+///   Disaster) and "If that player doesn't, …" (Power Sink) ask about the payment.
+/// - "If that spell is countered this way, …" (Fold into Aether) asks about the counter.
+///
+/// Any other gate stays on the tail and is read when its instruction is reached: one
+/// about the board ("If you control a Wizard, draw a card.", Sage's Dousing) as the
+/// board then is, one about the spell (Unravel) from that spell's last known
+/// information (CR 608.2h, `departed_target_spell`), never from the card as it was
+/// played since. `None` when no instruction is left.
+fn counter_tail_past_outcome_gate(
+    state: &GameState,
+    counter: &ResolvedAbility,
+    tail: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    let Some(gate) = tail
+        .condition
+        .as_ref()
+        .filter(|gate| condition_reads_counter_outcome(gate))
+    else {
+        return Some(Box::new(tail.clone()));
+    };
+    if evaluate_condition_for_reader(gate, state, counter, tail) {
+        return Some(rebound_ability(tail, |settled| {
+            settled.condition = None;
+            settled.else_ability = None;
+        }));
+    }
+    if let Some(otherwise) = &tail.else_ability {
+        return Some(otherwise.clone());
+    }
+    // The rest of the gated sentence goes with it; the next sentence doesn't.
+    let mut next = tail.sub_ability.as_ref();
+    while let Some(node) = next {
+        if starts_independent_instruction(node)
+            && !node
+                .condition
+                .as_ref()
+                .is_some_and(AbilityCondition::has_when_you_do_marker)
+        {
+            return Some(node.clone());
+        }
+        next = node.sub_ability.as_ref();
+    }
+    None
+}
+
+fn condition_reads_counter_outcome(condition: &AbilityCondition) -> bool {
+    condition_depends_on_effect_performed(condition)
+        || condition_depends_on_zone_change_this_way(condition)
+}
+
 /// CR 608.2c: the "if you do" gate `gate` reduced to what still happens after
 /// the optional action before it was DECLINED: `gate` itself, whose own
 /// condition reads false on the decline path so its own effect never runs,
@@ -37509,6 +37566,17 @@ fn resolve_chain_body(
             GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
             _ => None,
         })
+        // CR 614.6 + CR 701.6a: "if that spell is countered this way" names a
+        // spell this instruction countered, not one another effect moved instead
+        // (Guile: "a spell exiled this way was never actually countered").
+        .filter(|id| {
+            !matches!(
+                ability.effect,
+                Effect::Counter { .. } | Effect::CounterAll { .. }
+            ) || events[events_before..].iter().any(|event| {
+                matches!(event, GameEvent::SpellCountered { object_id, .. } if object_id == id)
+            })
+        })
         .collect();
     // CR 608.2c: "… this way" names the earlier instruction that moved the
     // cards. A node that is not that instruction (a play permission, a draw, a
@@ -38702,30 +38770,16 @@ fn resolve_chain_body(
         // only conditioned tail in the corpus) reads the tail's first object target,
         // which is why the tail is handed its targets below.
         //
-        // No park site, and none is needed. `counter::resolve` returns early on
-        // `ZoneMoveResult::NeedsChoice` so a CR 616.1 ordering choice can be
-        // parked centrally. By the rules the exile rider IS a replacement effect
-        // (CR 614.1a, "instead") and would be ordered against Rest in Peace by
-        // the spell's controller under CR 616.1; the ENGINE, though, models it as a
-        // static destination rule — `counter::resolve` enters the zone pipeline
-        // with `dest = Exile` before any replacement is consulted (its own
-        // comment says so) — a pre-existing modelling choice this branch
-        // inherits, not one it makes. MEASURED over the corpus: of 2353 `Moved`
-        // replacements, none names exile as the replaced destination; 2138 are
-        // battlefield-bound, 145 graveyard-bound, and of the 70
-        // destination-agnostic ones 65 are unearth-class `SelfRef` grants scoped
-        // `UntilHostLeavesPlay` and 5 are unscoped `SelfRef` battlefield→exile
-        // replacements (Realmbreaker class); all 70 are `valid_card: SelfRef`,
-        // so each can only ever apply to its own host permanent, never to a
-        // spell leaving the stack (their moves run battlefield→exile). The 65
-        // replacements on the separate `ChangeZone` event — a different
-        // population that happens to share the count — are all
-        // battlefield-bound. Spelljack with Rest in Peace on the battlefield
-        // resolves with no choice pending. `NeedsAuraAttachmentChoice` needs an Aura
-        // entering the battlefield and cannot arise from a spell leaving the
-        // stack for exile. So a pending resolution choice here is not reachable
-        // from a printed card; if one ever is, the tail is left as it was on
-        // `main` — dropped — rather than resolved against an unanswered choice.
+        // A choice can be pending here: Guile's "you may play that card" (CR 614.6)
+        // is offered while the counter it replaced is still resolving, and "it then
+        // continues to resolve" (ruling 2007-10-01), so the tail is parked behind it.
+        // The rider itself raises none: `counter::resolve` enters the zone pipeline
+        // with `dest = Exile`, and no printed replacement applies to a spell moving
+        // from the stack to exile (measured over the corpus: the 70
+        // destination-agnostic `Moved` replacements are all `valid_card: SelfRef`
+        // permanents, and the 65 on `ChangeZone` are all battlefield-bound).
+        // Spelljack with Rest in Peace on the battlefield resolves with no choice
+        // pending.
         //
         // The tail is handed the parent's context the way the generic sub loop
         // below and the `CastFromZone` branch above hand it: targets through
@@ -38744,15 +38798,6 @@ fn resolve_chain_body(
         if matches!(&ability.effect, Effect::Counter { .. })
             && is_graveyard_exile_rider_subability(&sub.effect, sub.condition.as_ref())
         {
-            // Not pinned by a test: no printed card reaches this state
-            // (measured above), and returning here preserves `main`'s
-            // behaviour rather than adding one. The generic sub loop below
-            // likewise does not run a sub inline while a choice is pending —
-            // it parks it as a continuation; this branch drops the tail
-            // instead, which is `main`'s behaviour.
-            if waits_for_resolution_choice(&state.waiting_for) {
-                return Ok(progress);
-            }
             let direct_sequential_tail = sub
                 .sub_ability
                 .as_deref()
@@ -38772,7 +38817,11 @@ fn resolve_chain_body(
                     effect_context_object.as_ref(),
                     state,
                 );
-                progress = resolve_ability_chain_step(state, &tail, events, depth + 1)?;
+                if progress.is_pending() {
+                    append_to_pending_continuation(state, Some(Box::new(tail)));
+                } else {
+                    progress = resolve_ability_chain_step(state, &tail, events, depth + 1)?;
+                }
             }
             return Ok(progress);
         }
@@ -39134,6 +39183,21 @@ fn resolve_chain_body(
         // CR 115.6 + CR 608.2c: pausing does not turn a declined independent
         // target slot into a reference to the parent's object.
         if progress.is_pending() {
+            let decided_tail;
+            let sub = if matches!(
+                ability.effect,
+                Effect::Counter { .. } | Effect::CounterAll { .. }
+            ) {
+                match counter_tail_past_outcome_gate(state, ability, sub) {
+                    Some(tail) => {
+                        decided_tail = tail;
+                        &decided_tail
+                    }
+                    None => return Ok(progress),
+                }
+            } else {
+                sub
+            };
             let mut sub_clone = sub.as_ref().clone();
             // CR 608.2c + CR 701.20a: mirror the completed-instruction hand-off
             // for a child of a reveal producer: it receives the revealed cards,

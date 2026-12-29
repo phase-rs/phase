@@ -4501,6 +4501,26 @@ pub(crate) fn resolve_mana_spent_to_cast_metric(
     ))
 }
 
+/// CR 608.2h: the mana spent to cast the spell `ability` targeted, once that spell has
+/// left the stack (Unravel, Mana Sculpt). It is that spell's own payment, whatever has
+/// been paid to cast the card since. `None` when no such spell was targeted.
+pub(crate) fn departed_target_mana_spent(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    metric: &CastManaSpentMetric,
+    filter_ctx: &FilterContext<'_>,
+) -> Option<i32> {
+    let spell = &crate::game::ability_utils::departed_target_spell(state, ability)?.object;
+    Some(mana_spent_metric(
+        state,
+        metric,
+        filter_ctx,
+        spell.mana_spent_to_cast_amount,
+        &spell.colors_spent_to_cast,
+        &spell.mana_spent_source_snapshots,
+    ))
+}
+
 /// CR 602.2b + CR 601.2h: a metric over the resolving activation's own payment
 /// record. A copy carries no record (CR 707.10: it wasn't activated), nor does an
 /// activation that spent no mana; both read 0.
@@ -7295,6 +7315,12 @@ fn resolve_ref_exact(
                 if let Some(total) = cast_total {
                     return i64::from(total);
                 }
+            }
+            if let Some(spent) = ability
+                .filter(|_| *scope == CastManaObjectScope::AbilityTarget)
+                .and_then(|ability| departed_target_mana_spent(state, ability, metric, &filter_ctx))
+            {
+                return i64::from(spent);
             }
             let cast_object = match scope {
                 CastManaObjectScope::SelfObject => Some(ctx.self_object()),
@@ -10933,11 +10959,16 @@ fn resolve_object_mana_value(
                 })
                 .unwrap_or(0)
         }
-        ObjectScope::Target => targets
-            .iter()
-            .find_map(|t| match t {
-                TargetRef::Object(id) => state.objects.get(id),
-                _ => None,
+        // CR 608.2h + CR 202.3e: a targeted spell that left the stack answers as it
+        // last existed there, with the X chosen for it.
+        ObjectScope::Target => ability
+            .and_then(|ability| crate::game::ability_utils::departed_target_spell(state, ability))
+            .map(|spell| spell.object.as_ref())
+            .or_else(|| {
+                targets.iter().find_map(|t| match t {
+                    TargetRef::Object(id) => state.objects.get(id),
+                    _ => None,
+                })
             })
             .map(|obj| u32_to_i32_saturating(obj.effective_mana_value()))
             .unwrap_or(0),

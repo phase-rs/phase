@@ -412,6 +412,7 @@ mod group_self_damage_each_creature;
 mod grubs_command_tracked_set_filter;
 mod guard_ownership;
 mod guardian_project_same_name_intervening_if;
+mod guile_counter_replacement;
 mod gush_alt_cost;
 mod gut_true_soul_zealot_sacrifice_type_union;
 mod gwaihir_cda_off_zone_sibling_static;

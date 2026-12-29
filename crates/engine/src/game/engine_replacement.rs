@@ -3484,6 +3484,15 @@ fn handle_replacement_choice_inner(
                         events,
                     );
                 }
+                // CR 616.1f: a counter replacement is mandatory and leaves no other to
+                // order (`candidate_materiality`), so `effects::counter` settles the
+                // event where it proposes it and never parks it.
+                ProposedEvent::CounterSpell { .. } => {
+                    debug_assert!(
+                        false,
+                        "handle_replacement_choice: CounterSpell never surfaces as a choice"
+                    );
+                }
                 // CR 701.34a: Proliferate accepted after replacement choice.
                 ProposedEvent::Proliferate {
                     player_id,
