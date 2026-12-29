@@ -7980,7 +7980,7 @@ pub(crate) fn certify_object_growth_frames(
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
         let second = without(&cs_n1, &cs_n2, &second_remade);
-        let Some(fodder_classes) = compared_fodder_classes(&first.0, &first.1) else {
+        let Some(fodder_classes) = compared_fodder_classes(&first.0, &first.1, &first.1) else {
             let covers = |(prior, current): &(GameState, GameState), floors| {
                 crate::analysis::resource::resource_recurrence_covers(
                     prior, current, caster, floors, executed,
@@ -8012,7 +8012,7 @@ pub(crate) fn certify_object_growth_frames(
     //  - nothing minted: `resource_recurrence_covers` on each pair. A PARTIAL period never
     //    reaches here covered (the drive re-taps a tapped source and aborts first), so the
     //    drive+cover IS the period-boundary check.
-    match compared_fodder_classes(s_n, s_n1) {
+    match compared_fodder_classes(s_n, s_n1, &cs_n1) {
         Some(fodder_classes) => {
             let first = crate::analysis::resource::fodder_classes_growth_cover_refusals(
                 &cs_n,
@@ -8049,10 +8049,12 @@ pub(crate) fn certify_object_growth_frames(
 }
 
 /// CR 111.1 + CR 733.2a: the classes `after` minted since `before`, in the form the covers compare
-/// their frames' objects in.
+/// objects in. `compared` is `after` as the covers compare it, without the cards the period casts;
+/// it decides whether a damage mark is read.
 fn compared_fodder_classes(
     before: &GameState,
     after: &GameState,
+    compared: &GameState,
 ) -> Option<Vec<crate::game::game_object::GameObject>> {
     let mut classes: Vec<_> = derived_fodder_classes(before, after)?
         .into_iter()
@@ -8061,7 +8063,7 @@ fn compared_fodder_classes(
     for class in &mut classes {
         crate::analysis::resource::project_object_for_loop(class);
     }
-    crate::analysis::resource::forget_unread_damage_kinds(after, &mut classes);
+    crate::analysis::resource::forget_unread_damage_kinds(compared, &mut classes);
     Some(classes)
 }
 
@@ -33401,7 +33403,7 @@ mod minted_battlefield_set_tests {
             before.objects.remove(&copy);
             before.battlefield.retain(|id| *id != copy);
 
-            let classes = compared_fodder_classes(&before, &after).expect("a minted class");
+            let classes = compared_fodder_classes(&before, &after, &after).expect("a minted class");
             let [class] = classes.as_slice() else {
                 panic!("one minted class, got {classes:?}");
             };

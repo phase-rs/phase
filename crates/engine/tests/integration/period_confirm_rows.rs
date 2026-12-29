@@ -21668,16 +21668,21 @@ fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
 /// The offer at `state`, made after a token dealt damage, counts the opponents' life totals
 /// together, and its take wins.
 fn assert_marked_loop_wins_at_its_count(state: &GameState) {
+    let left = lives(state)[1..].iter().sum::<i32>() as u32;
+    assert_marked_loop_wins_at_its_repetitions(state, left);
+}
+
+/// The offer at `state`, made after a token dealt damage, is of `count` repetitions and wins.
+fn assert_marked_loop_wins_at_its_repetitions(state: &GameState, count: u32) {
     assert!(
         tokens(state, P0)
             .iter()
             .any(|id| !state.objects[id].dealt_damage_kinds.is_empty()),
         "reach: a token dealt damage"
     );
-    let left = lives(state)[1..].iter().sum::<i32>() as u32;
-    bounded_recorded_offer(state, left);
+    bounded_recorded_offer(state, count);
     assert!(matches!(
-        taken(state, left).waiting_for,
+        taken(state, count).waiting_for,
         WaitingFor::GameOver { winner: Some(P0) }
     ));
 }
@@ -21841,4 +21846,54 @@ fn a_damage_mark_on_a_lasting_creature_refuses_the_loop_only_beside_its_reader()
             "{beside:?}"
         );
     }
+}
+
+/// CR 120.2b + CR 733.2a: with Omniscience ("You may cast spells from your hand without paying
+/// their mana costs.") and Cloudstone Curio ("Whenever a nonartifact permanent you control enters,
+/// you may return another permanent you control that shares a permanent type with it to its owner's
+/// hand."), each repetition casts a creature of power 6 and Goblin Instigator ("When this creature
+/// enters, create a 1/1 red Goblin creature token."), each returning the other. Warstorm Surge
+/// deals P1 6 + 1 + 1, so the loop is offered 24 times at 192 life. Karakyk Guardian reads
+/// damage marks, but as a card cast each repetition it is on no compared board, so the count is
+/// Craw Wurm's.
+#[test]
+fn a_damage_reader_the_loop_casts_each_time_is_offered_as_another_creature_is() {
+    let Some(db) = shared_card_db() else { return };
+    for big in ["Karakyk Guardian", "Craw Wurm"] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 200);
+        let goblin = scenario.add_real_card(P0, "Goblin Instigator", Zone::Battlefield, db);
+        let big = scenario.add_real_card(P0, big, Zone::Hand, db);
+        for name in ["Omniscience", "Cloudstone Curio", "Warstorm Surge"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for (spell, back) in [(big, goblin), (goblin, big)] {
+            cast(&mut runner, spell, vec![], CastPaymentMode::Auto);
+            curio_settle(&mut runner, back);
+            assert_eq!(runner.state().objects[&back].zone, Zone::Hand, "reach");
+        }
+        assert_eq!(lives(runner.state()), [20, 192]);
+        assert_marked_loop_wins_at_its_repetitions(runner.state(), 24);
+    }
+}
+
+/// Plays on to an empty stack or an offer, aiming damage at P1 and returning only `back` to hand.
+fn curio_settle(runner: &mut GameRunner, back: ObjectId) {
+    for _ in 0..80 {
+        let returned = runner.state().objects[&back].zone == Zone::Hand;
+        let score = |action: &GameAction| match action {
+            GameAction::DecideOptionalEffect { accept } => i32::from(*accept != returned),
+            _ => aims_at_p1(back)(action),
+        };
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } => return,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            _ => answer(runner, &score),
+        }
+    }
+    panic!("the drive did not settle");
 }
