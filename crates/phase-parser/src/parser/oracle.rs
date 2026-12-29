@@ -121,9 +121,9 @@ use super::oracle_ir::trace::{
 use super::oracle_ir::trigger::{TriggerBody, TriggerIr, TriggerNodeIr};
 pub use super::oracle_keyword::keyword_display_name;
 use super::oracle_keyword::{
-    is_keyword_cost_line, is_kicker_family_line, parse_kicker_additional_cost_line,
-    parse_router_keyword_fragment, parse_router_keyword_line, parse_router_keyword_list,
-    raise_suspend_x_floor,
+    is_keyword_cost_line, is_kicker_family_line, is_splice_declaration,
+    parse_kicker_additional_cost_line, parse_router_keyword_fragment, parse_router_keyword_line,
+    parse_router_keyword_list, raise_suspend_x_floor,
 };
 use super::oracle_level::parse_level_blocks;
 use super::oracle_modal::{
@@ -4541,7 +4541,7 @@ fn is_spell_resolution_instruction_line(
     let line = &prepared.line;
     let lower = line.to_lowercase();
 
-    if is_semicolon_keyword_line(line, mtgjson_keyword_names) {
+    if is_splice_declaration(line) || is_semicolon_keyword_line(line, mtgjson_keyword_names) {
         return false;
     }
 
@@ -7574,6 +7574,13 @@ fn parse_normalized_oracle_ir(
             continue;
         }
         let line = strip_reminder_text(dispatch_line);
+        // CR 702.47a: A splice payment belongs to casting the host spell.
+        // Preserve an unread declaration as one gap before parsing spell effects.
+        if is_splice_declaration(&line) && parse_router_keyword_line(&line).is_none() {
+            emitter.unsupported_at(item_line, line);
+            i += 1;
+            continue;
+        }
         let ability_cant_be_copied = x_annotation_marks_ability_uncopyable(&line);
         let min_x_value = x_annotation_min_value(&line);
         // Strip "X can't be 0." casting constraint suffix — annotation only, not an ability.

@@ -68,19 +68,6 @@ use crate::types::zones::Zone;
 const CONTROLLER: PlayerId = PlayerId(0);
 const OPPONENT: PlayerId = PlayerId(1);
 
-/// WUBRG + colorless index order, mirroring `resource::MANA_INDEX` (private
-/// there). Index `i` of a [`ResourceVector::mana`] array is `MANA_COLORS[i]`.
-const MANA_COLORS: [ManaType; 6] = [
-    ManaType::White,
-    ManaType::Blue,
-    ManaType::Black,
-    ManaType::Red,
-    ManaType::Green,
-    ManaType::Colorless,
-];
-/// Index of the colorless slot in [`MANA_COLORS`] / [`ResourceVector::mana`].
-const COLORLESS_INDEX: usize = 5;
-
 // ---------------------------------------------------------------------------
 // AxisKey — the magnitude/player-agnostic edge-matching key
 // ---------------------------------------------------------------------------
@@ -92,7 +79,7 @@ const COLORLESS_INDEX: usize = 5;
 /// axes that have no `ResourceVector` field (`Tap`).
 ///
 /// Two round-3 collapses are baked into [`AxisKey::from`]:
-/// **R3-MANA-COLLAPSE** — every `Mana(color)` folds to the single color-agnostic
+/// **R3-MANA-COLLAPSE** — every `Mana(player, color)` folds to the single color-agnostic
 /// [`AxisKey::Mana`] so any mana production intersects any mana cost; and
 /// **R3-LANDFALL-COLLAPSE** — both `LandfallTriggers` and
 /// `Trigger(Landfall)` fold to [`AxisKey::Landfall`].
@@ -150,13 +137,13 @@ pub enum AxisKey {
 /// every [`ResourceAxis`] variant onto an [`AxisKey`]. A newly-added
 /// `ResourceAxis` is a compile error here until mapped (precedent:
 /// `FeatureSupport`, `game/coverage.rs`). Bakes in R3-MANA-COLLAPSE (every
-/// `Mana(_)` → the one `AxisKey::Mana`) and R3-LANDFALL-COLLAPSE (both landfall
+/// `Mana(..)` → the one `AxisKey::Mana`) and R3-LANDFALL-COLLAPSE (both landfall
 /// representations → `AxisKey::Landfall`). [`AxisKey::AnyCounter`] is never
 /// produced here — it is a requires-only sentinel.
 impl From<&ResourceAxis> for AxisKey {
     fn from(axis: &ResourceAxis) -> AxisKey {
         match axis {
-            ResourceAxis::Mana(_) => AxisKey::Mana,
+            ResourceAxis::Mana(..) => AxisKey::Mana,
             ResourceAxis::Life(_) => AxisKey::Life,
             ResourceAxis::DamageDealt(_) => AxisKey::Damage,
             ResourceAxis::LibraryDelta(_) => AxisKey::Library,
@@ -239,8 +226,10 @@ impl Proj {
             *entry = AxisMagnitude::Unbounded;
         }
     }
-    fn add_mana(&mut self, idx: usize, amount: i64, mag: AxisMagnitude) {
-        self.vector.mana[idx] += amount;
+    /// Over-approximates: mana an effect may put in another player's pool (CR 106.4) is keyed to the
+    /// controller too.
+    fn add_mana(&mut self, mana: ManaType, amount: i64, mag: AxisMagnitude) {
+        *self.vector.mana.entry((CONTROLLER, mana)).or_insert(0) += amount;
         if amount > 0 {
             self.mark(AxisKey::Mana, mag);
         }
@@ -888,23 +877,14 @@ fn zone_change_trigger_axis(origin: Option<Zone>, destination: Option<Zone>) -> 
 /// color-flexible or multi-color production seeds the colorless sentinel. The
 /// EDGE-KEY collapse (every mana → `AxisKey::Mana`) is a separate layer handled
 /// by [`AxisKey::from`].
-fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnitude) {
-    let idx = |c: &ManaColor| -> usize {
-        match c {
-            ManaColor::White => 0,
-            ManaColor::Blue => 1,
-            ManaColor::Black => 2,
-            ManaColor::Red => 3,
-            ManaColor::Green => 4,
-        }
-    };
+fn project_mana_production(p: &ManaProduction) -> (Vec<(ManaType, i64)>, AxisMagnitude) {
     match p {
         ManaProduction::Colorless { count } => {
             let (a, mag) = count_seed(count);
-            (vec![(COLORLESS_INDEX, a)], mag)
+            (vec![(ManaType::Colorless, a)], mag)
         }
         ManaProduction::Fixed { colors, .. } => {
-            let seeds: Vec<(usize, i64)> = colors.iter().map(|c| (idx(c), 1)).collect();
+            let seeds = colors.iter().map(|&c| (c.into(), 1)).collect();
             (seeds, AxisMagnitude::Fixed(colors.len() as i32))
         }
         ManaProduction::Mixed {
@@ -912,8 +892,8 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
             colors,
             ..
         } => {
-            let mut seeds = vec![(COLORLESS_INDEX, *colorless_count as i64)];
-            seeds.extend(colors.iter().map(|c| (idx(c), 1)));
+            let mut seeds = vec![(ManaType::Colorless, *colorless_count as i64)];
+            seeds.extend(colors.iter().map(|&c| (c.into(), 1)));
             (
                 seeds,
                 AxisMagnitude::Fixed(*colorless_count as i32 + colors.len() as i32),
@@ -931,12 +911,11 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
         } => {
             let (a, mag) = count_seed(count);
             // R4-MED1-COLOR-SEED: a singleton color set pins a determinate color.
-            let slot = if color_options.len() == 1 {
-                idx(&color_options[0])
-            } else {
-                COLORLESS_INDEX
+            let mana = match color_options.as_slice() {
+                [color] => (*color).into(),
+                _ => ManaType::Colorless,
             };
-            (vec![(slot, a)], mag)
+            (vec![(mana, a)], mag)
         }
         ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count, .. }
@@ -945,15 +924,15 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. } => {
             let (a, mag) = count_seed(count);
-            (vec![(COLORLESS_INDEX, a)], mag)
+            (vec![(ManaType::Colorless, a)], mag)
         }
         ManaProduction::ChoiceAmongExiledColors { .. }
         | ManaProduction::ChoiceAmongCombinations { .. }
         | ManaProduction::TriggerEventManaType => {
-            (vec![(COLORLESS_INDEX, 1)], AxisMagnitude::Fixed(1))
+            (vec![(ManaType::Colorless, 1)], AxisMagnitude::Fixed(1))
         }
         ManaProduction::DistinctColorsAmongPermanents { .. } => {
-            (vec![(COLORLESS_INDEX, 1)], AxisMagnitude::Unbounded)
+            (vec![(ManaType::Colorless, 1)], AxisMagnitude::Unbounded)
         }
     }
 }
@@ -1031,8 +1010,8 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
                             (AxisMagnitude::Fixed(_), AxisMagnitude::Fixed(_)) => mag,
                             _ => AxisMagnitude::Unbounded,
                         };
-                        for (slot, amount) in seeds {
-                            b.add_mana(slot, a * amount, mag);
+                        for (mana, amount) in seeds {
+                            b.add_mana(mana, a * amount, mag);
                         }
                     }
                 }
@@ -1044,8 +1023,8 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
         // ----- MANA family (CR 106.1) -----
         Effect::Mana { produced, .. } => {
             let (seeds, mag) = project_mana_production(produced);
-            for (slot, amount) in seeds {
-                b.add_mana(slot, amount, mag);
+            for (mana, amount) in seeds {
+                b.add_mana(mana, amount, mag);
             }
         }
         Effect::GainEnergy { amount } => {
@@ -2398,8 +2377,13 @@ fn mana_cost_amount(cost: &ManaCost) -> i64 {
     }
 }
 
-/// CR 107.4a + CR 107.4b: each single-type shard sinks into its own slot, and the generic
-/// remainder into the colorless slot.
+/// CR 118.3a: mana is paid from the payer's own pool, here the controller's.
+fn sink_mana(acc: &mut NodeAcc, mana: ManaType, amount: i64) {
+    *acc.net.mana.entry((CONTROLLER, mana)).or_insert(0) -= amount;
+}
+
+/// CR 107.4a + CR 107.4b: each single-type shard sinks its own type of mana, and the generic
+/// remainder sinks colorless.
 fn sink_mana_cost(acc: &mut NodeAcc, cost: &ManaCost) {
     let amount = mana_cost_amount(cost);
     if amount == 0 {
@@ -2409,15 +2393,13 @@ fn sink_mana_cost(acc: &mut NodeAcc, cost: &ManaCost) {
     if let ManaCost::Cost { shards, .. } = cost {
         for shard in shards {
             if let ShardRequirement::Single(mana_type) = shard_to_mana_type(*shard) {
-                if let Some(slot) = MANA_COLORS.iter().position(|t| *t == mana_type) {
-                    acc.net.mana[slot] -= 1;
-                    typed += 1;
-                }
+                sink_mana(acc, mana_type, 1);
+                typed += 1;
             }
         }
     }
     if amount > typed {
-        acc.net.mana[COLORLESS_INDEX] -= amount - typed;
+        sink_mana(acc, ManaType::Colorless, amount - typed);
     }
 }
 
@@ -2434,7 +2416,7 @@ fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost, scope: &NodeScope) {
         | AbilityCost::Waterbend { cost } => sink_mana_cost(acc, cost),
         // Un-card: saying a phrase consumes and produces nothing on any axis.
         AbilityCost::SayPhrase { .. } => {}
-        AbilityCost::ManaDynamic { printed: None, .. } => acc.net.mana[COLORLESS_INDEX] -= 1,
+        AbilityCost::ManaDynamic { printed: None, .. } => sink_mana(acc, ManaType::Colorless, 1),
         AbilityCost::NinjutsuFamily { mana_cost, .. } => sink_mana_cost(acc, mana_cost),
         // CR 701.26a/b: tap costs consume / untap costs produce untapped state.
         // A Tap-direction TapCreatures leg consumes the tap axis; an
@@ -2654,9 +2636,7 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost], scope: &NodeScope) {
     // mis-modeled. A new field is a compile error there, not here — re-check this
     // walk whenever those two are extended.
     let mut net_env = ResourceVector::default();
-    for i in 0..6 {
-        net_env.mana[i] = branches.iter().map(|b| b.net.mana[i]).max().unwrap_or(0);
-    }
+    max_map_envelope(&mut net_env.mana, &branches, |b| &b.net.mana);
     max_map_envelope(&mut net_env.life, &branches, |b| &b.net.life);
     max_map_envelope(&mut net_env.damage_dealt, &branches, |b| {
         &b.net.damage_dealt
@@ -2740,9 +2720,9 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost], scope: &NodeScope) {
 /// derivation.
 fn net_axis_components(net: &ResourceVector) -> Vec<(ResourceAxis, i64)> {
     let mut out = Vec::new();
-    for (i, &n) in net.mana.iter().enumerate() {
+    for (&(pid, mana), &n) in &net.mana {
         if n != 0 {
-            out.push((ResourceAxis::Mana(MANA_COLORS[i]), n));
+            out.push((ResourceAxis::Mana(pid, mana), n));
         }
     }
     for (pid, &n) in &net.life {
@@ -2794,8 +2774,8 @@ fn net_axis_components(net: &ResourceVector) -> Vec<(ResourceAxis, i64)> {
 
 /// Component-wise `acc += v` over every [`ResourceVector`] axis.
 fn add_into(acc: &mut ResourceVector, v: &ResourceVector) {
-    for i in 0..6 {
-        acc.mana[i] += v.mana[i];
+    for (k, n) in &v.mana {
+        *acc.mana.entry(*k).or_insert(0) += n;
     }
     for (k, n) in &v.life {
         *acc.life.entry(*k).or_insert(0) += n;
@@ -3406,13 +3386,12 @@ pub struct PairCandidate {
 fn axis_key_to_resource(key: &AxisKey, net: &ResourceVector) -> Option<ResourceAxis> {
     match key {
         AxisKey::Mana => {
-            let color = net
+            let (player, mana) = net
                 .mana
                 .iter()
-                .position(|&n| n > 0)
-                .map(|i| MANA_COLORS[i])
-                .unwrap_or(ManaType::Colorless);
-            Some(ResourceAxis::Mana(color))
+                .find(|(_, &n)| n > 0)
+                .map_or((CONTROLLER, ManaType::Colorless), |(&key, _)| key);
+            Some(ResourceAxis::Mana(player, mana))
         }
         // CR 120.1 / CR 119.1 / CR 401: a player-keyed axis is attributed by net
         // sign rather than hardcoded — a controller-directed engine (self-damage,
@@ -3858,7 +3837,7 @@ mod tests {
         else {
             panic!("Effect::Mana must be modeled");
         };
-        assert_eq!(vector.mana[COLORLESS_INDEX], 2);
+        assert_eq!(vector.mana[&(CONTROLLER, ManaType::Colorless)], 2);
         assert_eq!(
             magnitudes.get(&AxisKey::Mana),
             Some(&AxisMagnitude::Fixed(2))
@@ -3874,7 +3853,8 @@ mod tests {
             panic!("modeled");
         };
         assert_eq!(
-            vector.mana[COLORLESS_INDEX], 1,
+            vector.mana[&(CONTROLLER, ManaType::Colorless)],
+            1,
             "dynamic production seeds a unit"
         );
         assert_eq!(
@@ -3893,7 +3873,7 @@ mod tests {
             },
             &NodeScope::default(),
         );
-        assert_eq!(acc.net.mana[COLORLESS_INDEX], -1);
+        assert_eq!(acc.net.mana[&(CONTROLLER, ManaType::Colorless)], -1);
         assert!(
             acc.unbounded_production.is_empty(),
             "a dynamic cost is not unbounded production"
@@ -4082,12 +4062,12 @@ mod tests {
         // A: costs {1} (mana -1), produces a +1/+1 counter. B: consumes the
         // counter (cost), produces {2} mana. Edges A→B (counter), B→A (mana).
         let mut a = raw_node();
-        a.net.mana[COLORLESS_INDEX] = -1;
+        a.net.mana.insert((CONTROLLER, ManaType::Colorless), -1);
         a.net.counters.insert(P1P1, 1);
         a.produces.insert(AxisKey::Counter(P1P1.0, P1P1.1));
         a.requires.insert(AxisKey::Mana);
         let mut b = raw_node();
-        b.net.mana[COLORLESS_INDEX] = 2;
+        b.net.mana.insert((CONTROLLER, ManaType::Colorless), 2);
         b.net.counters.insert(P1P1, -1);
         b.produces.insert(AxisKey::Mana);
         b.requires.insert(AxisKey::Counter(P1P1.0, P1P1.1));
@@ -4096,7 +4076,7 @@ mod tests {
         assert_eq!(cands.len(), 1, "the mana/counter cycle is one candidate");
         assert_eq!(
             cands[0].unbounded,
-            vec![ResourceAxis::Mana(ManaType::Colorless)]
+            vec![ResourceAxis::Mana(CONTROLLER, ManaType::Colorless)]
         );
     }
 
@@ -4104,10 +4084,10 @@ mod tests {
     fn disjoint_producers_yield_no_candidate() {
         let mut a = raw_node();
         a.produces.insert(AxisKey::Mana);
-        a.net.mana[COLORLESS_INDEX] = 1;
+        a.net.mana.insert((CONTROLLER, ManaType::Colorless), 1);
         let mut b = raw_node();
         b.produces.insert(AxisKey::Mana);
-        b.net.mana[COLORLESS_INDEX] = 1;
+        b.net.mana.insert((CONTROLLER, ManaType::Colorless), 1);
         assert!(
             candidate_cycles_from_nodes(vec![a, b]).is_empty(),
             "two producers with no requires form no edges, no SCC"
@@ -4119,12 +4099,12 @@ mod tests {
         // The Priest of Titania + Umbral Mantle shape: the summed mana is -2, and the mana a
         // member produces without bound is reported.
         let mut a = raw_node();
-        a.net.mana[COLORLESS_INDEX] = 1;
+        a.net.mana.insert((CONTROLLER, ManaType::Colorless), 1);
         a.unbounded_production.insert(AxisKey::Mana);
         a.produces.insert(AxisKey::Mana);
         a.requires.insert(AxisKey::Tap);
         let mut b = raw_node();
-        b.net.mana[COLORLESS_INDEX] = -3;
+        b.net.mana.insert((CONTROLLER, ManaType::Colorless), -3);
         b.produces.insert(AxisKey::Tap);
         b.requires.insert(AxisKey::Mana);
 
@@ -4133,7 +4113,7 @@ mod tests {
         assert!(cands[0]
             .unbounded
             .iter()
-            .any(|x| matches!(x, ResourceAxis::Mana(_))));
+            .any(|x| matches!(x, ResourceAxis::Mana(..))));
     }
 
     #[test]
@@ -4176,7 +4156,7 @@ mod tests {
         assert!(cands[0]
             .unbounded
             .iter()
-            .any(|x| matches!(x, ResourceAxis::Mana(_))));
+            .any(|x| matches!(x, ResourceAxis::Mana(..))));
     }
 
     #[test]
@@ -4223,7 +4203,8 @@ mod tests {
         def_a.cost = Some(AbilityCost::Tap);
         let node_a = build_node(ORIGIN, &def_a, None);
         assert_eq!(
-            node_a.net.mana[4], 1,
+            node_a.net.mana[&(CONTROLLER, ManaType::Green)],
+            1,
             "green is seeded by the singleton color set"
         );
         assert!(node_a.produces.contains(&AxisKey::Mana));
@@ -4240,7 +4221,8 @@ mod tests {
         });
         let node_b = build_node(ORIGIN, &def_b, None);
         assert_eq!(
-            node_b.net.mana[COLORLESS_INDEX], -3,
+            node_b.net.mana[&(CONTROLLER, ManaType::Colorless)],
+            -3,
             "generic {{3}} sinks to colorless"
         );
         assert!(
@@ -4254,7 +4236,7 @@ mod tests {
         assert!(
             cands[0]
                 .unbounded
-                .contains(&ResourceAxis::Mana(ManaType::Green)),
+                .contains(&ResourceAxis::Mana(CONTROLLER, ManaType::Green)),
             "the seeded green color is recovered for the output axis"
         );
     }
@@ -4445,7 +4427,7 @@ mod tests {
                     && c.members.iter().any(|member| member.source == 1)
                     && c.unbounded
                         .iter()
-                        .any(|a| matches!(a, ResourceAxis::Mana(_)))
+                        .any(|a| matches!(a, ResourceAxis::Mana(..)))
             }),
             "Priest of Titania + Umbral Mantle yields a mana-family candidate cycle; got {cands:?}"
         );
@@ -5331,7 +5313,7 @@ mod tests {
         let fae = first_trigger_node("Fae Offering");
         assert_eq!(fae.net.tokens_created, BTreeMap::from([(CONTROLLER, 3)]));
         assert_eq!(fae.net.etb_triggers, 3);
-        assert_eq!(fae.net.mana.iter().sum::<i64>(), 1);
+        assert_eq!(fae.net.mana.values().sum::<i64>(), 1);
         assert!(fae.produces.contains(&AxisKey::Mana));
 
         let gnawbone = first_trigger_node("Old Gnawbone");
@@ -5339,7 +5321,7 @@ mod tests {
         assert!(gnawbone.unbounded_production.contains(&AxisKey::Mana));
 
         let hireling = first_trigger_node("Grim Hireling");
-        assert_eq!(hireling.net.mana.iter().sum::<i64>(), 2);
+        assert_eq!(hireling.net.mana.values().sum::<i64>(), 2);
         assert!(hireling.produces.contains(&AxisKey::Mana));
         assert!(!hireling.unbounded_production.contains(&AxisKey::Mana));
 
@@ -5451,7 +5433,7 @@ mod tests {
     fn an_unbounded_production_is_produced_whatever_the_nodes_cost_nets() {
         let nykthos = node_of("Nykthos, Shrine to Nyx", AbilitySlot::Ability(1));
         assert!(
-            nykthos.net.mana.iter().sum::<i64>() <= 0,
+            nykthos.net.mana.values().sum::<i64>() <= 0,
             "reach: the cost nets the seeded mana away"
         );
         assert!(nykthos.produces.contains(&AxisKey::Mana));
@@ -5526,7 +5508,8 @@ mod tests {
         def_a.cost = Some(AbilityCost::Tap);
         let node_a = build_node(ORIGIN, &def_a, None);
         assert_eq!(
-            node_a.net.mana[COLORLESS_INDEX], 1,
+            node_a.net.mana[&(CONTROLLER, ManaType::Colorless)],
+            1,
             "fixed +1 mana producer"
         );
         assert!(
@@ -5554,7 +5537,8 @@ mod tests {
         });
         let node_b = build_node(ORIGIN, &def_b, None);
         assert_eq!(
-            node_b.net.mana[COLORLESS_INDEX], -1,
+            node_b.net.mana[&(CONTROLLER, ManaType::Colorless)],
+            -1,
             "envelope keeps the cheap branch's mana (max(-1,-100)), not the AND-fold's -101"
         );
         assert!(node_b.requires.contains(&AxisKey::Mana));
@@ -5603,7 +5587,8 @@ mod tests {
         // while the sac branch's event production is unioned in (absent in branch
         // A ⇒ treated as 0 ⇒ max(0,1) = 1).
         assert_eq!(
-            node.net.mana[COLORLESS_INDEX], -2,
+            node.net.mana[&(CONTROLLER, ManaType::Colorless)],
+            -2,
             "envelope keeps the cheaper branch's mana"
         );
         assert_eq!(

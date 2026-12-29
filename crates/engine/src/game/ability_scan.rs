@@ -8767,8 +8767,8 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
 /// (CR 702.119a) and Offering (CR 702.48a, reduce by the sacrificed permanent's
 /// mana value); the sacrifice-a-board-permanent additional costs — Bargain
 /// (CR 702.166a) and Casualty (CR 702.153a); and Assist (CR 702.132a, another
-/// player funds the generic mana the summed `ResourceVector` per CR 106.1 cannot
-/// attribute — fail-closed).
+/// player may pay for any of the generic mana, so what the caster spends does not
+/// state the cost — fail-closed).
 ///
 /// Undaunted (CR 702.125a) is SAFE — it reduces by the OPPONENT count (CR 119 player
 /// axis), never a board object class, so it cannot read |G|. Every combat/evasion/

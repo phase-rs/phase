@@ -526,7 +526,7 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     assert_eq!(
         p0_period(board.state()).and_then(|period| period.entries),
         Some(vec![
-            entry(InteractionShortcutPreviewFamily::Mana, None, 2),
+            entry(InteractionShortcutPreviewFamily::Mana, Some(0), 2),
             entry(InteractionShortcutPreviewFamily::Life, Some(0), -2),
             entry(InteractionShortcutPreviewFamily::Tokens, None, 2),
         ])

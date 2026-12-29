@@ -813,9 +813,8 @@ fn escape_multi_clause_not_castable_without_land() {
     );
 }
 
-/// Regression: CastingVariant must survive the ManaPayment detour.
-/// When escape cost contains X, pay_and_push_adventure enters ManaPayment.
-/// The pending_cast must preserve CastingVariant::Escape.
+/// CR 601.2b + CR 601.2g–h: Escape survives X announcement and automatic
+/// mana payment before the player chooses graveyard cards.
 #[test]
 fn escape_variant_preserved_through_mana_payment() {
     let mut scenario = GameScenario::new();
@@ -874,7 +873,7 @@ fn escape_variant_preserved_through_mana_payment() {
     }
 
     // Cast from graveyard
-    let result = runner
+    runner
         .act(GameAction::CastSpell {
             object_id: escape_id,
             card_id: escape_card_id,
@@ -883,6 +882,30 @@ fn escape_variant_preserved_through_mana_payment() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("CastSpell should succeed");
+
+    // CR 601.2b + CR 601.2h: X costs divert to ChooseXValue before mana payment.
+    // The escape casting variant must be preserved through that diversion so the
+    // subsequent ManaPayment step knows it is still an escape cast.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
+        "Expected ChooseXValue for X-cost escape before exile selection, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let pending_before_exile = runner
+        .state()
+        .pending_cast
+        .as_ref()
+        .expect("pending_cast should exist during ChooseXValue");
+    assert_eq!(
+        pending_before_exile.casting_variant,
+        CastingVariant::Escape,
+        "CastingVariant::Escape must survive into ChooseXValue"
+    );
+
+    let result = runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("ChooseX should auto-pay before exile selection");
 
     // Should prompt for exile selection
     assert!(matches!(
@@ -912,31 +935,7 @@ fn escape_variant_preserved_through_mana_payment() {
             .expect("Exile selection should succeed");
     }
 
-    // CR 107.1b + CR 601.2f: X costs divert to ChooseXValue before mana payment.
-    // The escape casting variant must be preserved through that diversion so the
-    // subsequent ManaPayment step knows it is still an escape cast.
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
-        "Expected ChooseXValue for X-cost escape after exile selection, got {:?}",
-        runner.state().waiting_for
-    );
-
-    let pending_after_exile = runner
-        .state()
-        .pending_cast
-        .as_ref()
-        .expect("pending_cast should exist during ChooseXValue");
-    assert_eq!(
-        pending_after_exile.casting_variant,
-        CastingVariant::Escape,
-        "CastingVariant::Escape must survive into ChooseXValue"
-    );
-
-    runner
-        .act(GameAction::ChooseX { value: 1 })
-        .expect("ChooseX should auto-pay and land the spell on the stack");
-
-    // With auto-pay, the concretized `{1}{B}{B}` cost (no hybrid/Phyrexian) is
+    // With auto-pay, the concretized `{1}{G}` cost (no hybrid/Phyrexian) is
     // classified as Unambiguous and `ManaPayment` is skipped entirely. The
     // CastingVariant::Escape must still survive all the way into the stack entry.
     let state = runner.state();
