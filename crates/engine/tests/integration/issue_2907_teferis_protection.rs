@@ -8,7 +8,9 @@
 use engine::game::ability_utils::{build_resolved_from_def, build_target_slots};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{ControllerRef, Effect, TargetFilter, TypeFilter, TypedFilter};
+use engine::types::ability::{
+    ControllerRef, Effect, EffectScope, TargetFilter, TypeFilter, TypedFilter,
+};
 use engine::types::game_state::GameState;
 use engine::types::identifiers::CardId;
 use engine::types::player::PlayerId;
@@ -60,9 +62,12 @@ fn teferis_protection_mass_phase_out_builds_no_target_slots() {
 #[test]
 fn teferis_protection_parsed_phase_out_uses_mass_permanent_filter() {
     let phase_out = phase_out_def_from_parsed();
-    let Effect::PhaseOut { target } = phase_out.effect.as_ref() else {
+    let Effect::PhaseOut { target, scope } = phase_out.effect.as_ref() else {
         panic!("expected PhaseOut, got {:?}", phase_out.effect);
     };
+    // CR 702.26a + CR 115.10a: Teferi's Protection's "All permanents you
+    // control phase out" is an untargeted mass population.
+    assert_eq!(*scope, EffectScope::All);
     assert_eq!(
         *target,
         TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You))

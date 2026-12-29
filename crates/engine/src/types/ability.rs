@@ -1012,6 +1012,15 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             scope: EffectScope::All,
             target,
         }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in population filter.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,

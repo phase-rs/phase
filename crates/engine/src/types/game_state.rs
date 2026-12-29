@@ -26597,6 +26597,73 @@ fn migrate_legacy_change_a_target_effect(effect: &mut serde_json::Value) {
     }
 }
 
+/// CR 115.10a + CR 702.26a + CR 702.26c: readers before the explicit `EffectScope`
+/// field wrote mass and single `PhaseOut`/`PhaseIn` effects without `scope`.
+/// Version 35 reserves a missing `scope` for the current writer's `Single`
+/// effect; for older resolution state versions (`<= 34`) infer the mass reading
+/// with the same filter predicate `extract_target_filter_from_effect` used
+/// before the field existed. Saved Teferi's Protection, Galadriel's Dismissal,
+/// and Teferi, Timeless Voyager populations restore as `All`, so they do not
+/// gain spurious target slots or lose their resolution-time population.
+pub(crate) fn migrate_legacy_phase_out_phase_in_scopes(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_phase_out_phase_in_scopes(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            for key in ["effect", "replacement_effect"] {
+                if let Some(effect) = object.get_mut(key) {
+                    migrate_legacy_phase_effect(effect);
+                }
+            }
+            for value in object.values_mut() {
+                migrate_legacy_phase_out_phase_in_scopes(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_phase_effect(effect: &mut serde_json::Value) {
+    let Some(object) = effect.as_object_mut() else {
+        return;
+    };
+    if !matches!(
+        object.get("type").and_then(serde_json::Value::as_str),
+        Some("PhaseOut" | "PhaseIn")
+    ) || object.contains_key("scope")
+        || !object
+            .get("target")
+            .is_some_and(serde_json::Value::is_object)
+    {
+        return;
+    }
+    let legacy_mass = object
+        .get("target")
+        .and_then(|target| serde_json::from_value::<TargetFilter>(target.clone()).ok())
+        .is_some_and(|filter| legacy_phase_effect_filter_is_mass(&filter));
+    if legacy_mass {
+        object.insert("scope".to_string(), serde_json::json!({ "type": "All" }));
+    }
+}
+
+/// The pre-scope `phase_out_or_in_filter_is_mass` reading, retained only for
+/// version <= 34 saves that omitted `EffectScope` on `PhaseOut`/`PhaseIn`.
+fn legacy_phase_effect_filter_is_mass(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Controller | TargetFilter::Player | TargetFilter::ScopedPlayer => true,
+        TargetFilter::Typed(tf) => {
+            (tf.type_filters == [crate::types::ability::TypeFilter::Permanent]
+                && tf.controller.is_some()
+                && tf.properties.is_empty())
+                || crate::types::ability::filter_references_target_player(filter)
+        }
+        _ => false,
+    }
+}
+
 /// Upgrade the pre-merge coin-flip effects (`FlipCoin`, `FlipCoins { count }` and
 /// `FlipCoinUntilLose`) to the merged `FlipCoins { flips, .. }` at the persisted-state
 /// boundary, following the `migrate_legacy_tap_effects` precedent: card data and the
@@ -40947,6 +41014,11 @@ declare_game_state! {
     #[serde(default)]
     pub turn_direction: TurnDirection,
 
+    /// CR 500.8 + CR 611.2a: the added combat that has actually begun.
+    /// Selecting a schedule entry can still lead to a replacement or skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_added_combat: Option<ExtraPhaseId>,
+
     /// CR 508.1c + CR 506.1: When the current combat phase was scheduled with an
     /// attacker restriction (Last Night Together / Bumi), only creatures matching
     /// this filter may be declared as attackers. Set on entering that
@@ -41240,6 +41312,11 @@ declare_game_state! {
     /// `game_record`, and no viewer receives it.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
+    /// What has brought each player closer to a loss since the last check for one; `None` until
+    /// that check in a game saved before these notes existed. Written only by
+    /// `game::game_record`. Display-only like `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub loss_notes: DisplayOnly<Option<Arc<super::game_record::LossNotes>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -48403,6 +48480,9 @@ pub(crate) struct DamageBatchLedger {
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
     pub(crate) split_portions: Option<Vec<crate::types::ability::SplitDamagePortion>>,
+    /// Display attribution only: a residual or pooled origins, not merely
+    /// a redirected child or a schedule that gathers lifelink.
+    pub(crate) damage_partition: crate::types::ability::DamageBatchSplit,
 }
 
 /// Who owns a player-counter or energy change (on its own or nested under a
@@ -54524,6 +54604,7 @@ impl GameState {
             last_granted_extra_turn_ids: Vec::new(),
             current_extra_turn: None,
             turn_direction: TurnDirection::Normal,
+            current_added_combat: None,
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
@@ -54546,6 +54627,7 @@ impl GameState {
             match_forfeit_result: None,
             game_record: Default::default(),
             damage_tally: DisplayOnly::new(Some(Arc::default())),
+            loss_notes: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -56690,6 +56772,12 @@ impl GameState {
                     ExtraPhaseId(index as u64 + 1)
                 })
         };
+        clone.current_added_combat = clone.current_added_combat.map(canonical);
+        for effect in clone.transient_continuous_effects.iter_mut() {
+            if let Duration::UntilEndOfAddedCombat { entry: Some(entry) } = &mut effect.duration {
+                *entry = canonical(*entry);
+            }
+        }
         for scheduled in clone.extra_phases.iter_mut() {
             scheduled.id = canonical(scheduled.id);
         }
@@ -59479,6 +59567,7 @@ impl GameState {
             last_granted_extra_turn_ids: _,
             current_extra_turn: _,
             turn_direction: _,
+            current_added_combat: _,
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
@@ -59514,6 +59603,8 @@ impl GameState {
             game_record: _,
             // Display-only: the game's damage per card. No rule reads it.
             damage_tally: _,
+            // Display-only: what brought each player closer to a loss since the last check.
+            loss_notes: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -60468,7 +60559,26 @@ pub(crate) fn projected_states_equal(a: &GameState, b: &GameState) -> bool {
 /// `objects.len()` and omits the floating shields, so object content and the
 /// live shields are compared here.
 pub(crate) fn same_position(a: &GameState, b: &GameState) -> bool {
+    // CR 104.4b: PartialEq omits transient effects, but which combat
+    // carries a requirement or restriction changes the legal declarations.
+    fn combat_grants(state: &GameState) -> impl Iterator<Item = impl PartialEq + '_> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| matches!(effect.duration, Duration::UntilEndOfAddedCombat { .. }))
+            .map(|effect| {
+                (
+                    effect.controller,
+                    &effect.duration,
+                    &effect.affected,
+                    &effect.affected_recipient,
+                    &effect.modifications,
+                    &effect.condition,
+                )
+            })
+    }
     a == b
+        && combat_grants(a).eq(combat_grants(b))
         && a.stack_trigger_firings == b.stack_trigger_firings
         && objects_content_eq(&a.objects, &b.objects)
         && pending_shields_loop_eq(a, b)
@@ -60979,6 +61089,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_granted_extra_turn_ids: _,
         current_extra_turn: _,
         turn_direction: _,
+        current_added_combat: _,
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
@@ -61018,6 +61129,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
         // compared through `damage_dealt_this_turn`.
         damage_tally: _,
+        // `loss_notes`: EXCLUDED (display-only). No rule reads them; the totals they are about are
+        // compared.
+        loss_notes: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -61761,6 +61875,7 @@ impl PartialEq for GameState {
             && self.last_granted_extra_turn_ids == other.last_granted_extra_turn_ids
             && self.current_extra_turn == other.current_extra_turn
             && self.turn_direction == other.turn_direction
+            && self.current_added_combat == other.current_added_combat
             && self.current_combat_attacker_restriction
                 == other.current_combat_attacker_restriction
             && self.current_combat_attacker_restriction_source
@@ -63557,10 +63672,10 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, Comparator, CopyRetargetPermission, Effect, EffectScope,
-        PostReplacementContinuation, QuantityExpr, ResolvedAbility, TapStateChange, TargetFilter,
-        TriggerBaseSetInstanceRef, TriggerDefinitionOccurrenceRef, TriggerEntry,
-        TriggerGrantInstanceRef,
+        extract_target_filter_from_effect, AbilityDefinition, AbilityKind, Comparator,
+        ControllerRef, CopyRetargetPermission, Effect, EffectScope, PostReplacementContinuation,
+        QuantityExpr, ResolvedAbility, TapStateChange, TargetFilter, TriggerBaseSetInstanceRef,
+        TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerGrantInstanceRef, TypedFilter,
     };
     use crate::types::card_printing::CardPrinting;
     use crate::types::deterministic_serde::test_support::ReverseBuildHasher;
@@ -66485,6 +66600,310 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 115.10a + CR 702.26a + CR 702.26c: version-34 saves omit `scope` on
+    /// PhaseOut/PhaseIn; restore recovers the pre-scope mass reading from the
+    /// target filter, while a current version-35 save keeps its explicit
+    /// Single scope (including a Single filter that looks mass-shaped).
+    #[test]
+    fn legacy_and_current_phase_effect_saves_restore_the_scope_their_writers_meant() {
+        const TEFERIS_PROTECTION: &str = "Until your next turn, your life total can't change and you gain protection from everything. All permanents you control phase out.\nExile Teferi's Protection.";
+        const GALADRIELS_DISMISSAL: &str = "Kicker {2}{W} (You may pay an additional {2}{W} as you cast this spell.)\nTarget creature phases out. If this spell was kicked, each creature target player controls phases out instead. (Treat phased-out creatures and anything attached to them as though they don't exist until their controller's next turn.)";
+        const TEFERI_TIMELESS_VOYAGER: &str = "[+1]: Draw a card.\n[−3]: Put target creature on top of its owner's library.\n[−8]: Each creature target opponent controls phases out. Until the end of your next turn, they can't phase in. (Treat them and anything attached to them as though they don't exist.)";
+
+        fn collect_phase_effects(def: &AbilityDefinition, out: &mut Vec<Effect>) {
+            if let Effect::PhaseOut { .. } | Effect::PhaseIn { .. } = def.effect.as_ref() {
+                out.push((*def.effect).clone());
+            }
+            if let Some(sub) = def.sub_ability.as_deref() {
+                collect_phase_effects(sub, out);
+            }
+            if let Some(branch) = def.else_ability.as_deref() {
+                collect_phase_effects(branch, out);
+            }
+            for mode in &def.mode_abilities {
+                collect_phase_effects(mode, out);
+            }
+        }
+
+        fn phase_effects(state: &GameState, object: ObjectId) -> Vec<Effect> {
+            let mut effects = Vec::new();
+            for ability in state.objects[&object].abilities.iter() {
+                collect_phase_effects(ability, &mut effects);
+            }
+            effects
+        }
+
+        fn phase_scopes(state: &GameState, object: ObjectId) -> Vec<(TargetFilter, EffectScope)> {
+            phase_effects(state, object)
+                .into_iter()
+                .filter_map(|effect| {
+                    if let Effect::PhaseOut { target, scope } | Effect::PhaseIn { target, scope } =
+                        effect
+                    {
+                        Some((target, scope))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let object = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Phase Effects".to_string(),
+            Zone::Battlefield,
+        );
+        let mut abilities = Vec::new();
+        for (name, text, types) in [
+            (
+                "Teferi's Protection",
+                TEFERIS_PROTECTION,
+                &["Instant".to_string()][..],
+            ),
+            (
+                "Galadriel's Dismissal",
+                GALADRIELS_DISMISSAL,
+                &["Instant".to_string()][..],
+            ),
+            (
+                "Teferi, Timeless Voyager",
+                TEFERI_TIMELESS_VOYAGER,
+                &["Planeswalker".to_string()][..],
+            ),
+        ] {
+            abilities.extend(parse_oracle_text(text, name, &[], types, &[]).abilities);
+        }
+        let mass_like =
+            TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseIn {
+                target: mass_like.clone(),
+                scope: EffectScope::All,
+            },
+        ));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseOut {
+                target: mass_like.clone(),
+                scope: EffectScope::Single,
+            },
+        ));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseOut {
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                scope: EffectScope::Single,
+            },
+        ));
+        for ability in abilities {
+            Arc::make_mut(&mut state.objects.get_mut(&object).unwrap().abilities).push(ability);
+        }
+        let current_scopes = phase_scopes(&state, object);
+        let single_mass_like_index = current_scopes
+            .iter()
+            .position(|(target, scope)| target == &mass_like && *scope == EffectScope::Single)
+            .expect("reach guard: the mass-shaped Single control serialized");
+        let all_mass_like_index = current_scopes
+            .iter()
+            .position(|(target, scope)| target == &mass_like && *scope == EffectScope::All)
+            .expect("reach guard: the mass All effect serialized");
+
+        let legacy_scopes = {
+            let mut scopes = current_scopes.clone();
+            scopes[single_mass_like_index].1 = EffectScope::All;
+            scopes
+        };
+
+        for trusted in [true, false] {
+            let saved = if trusted {
+                PersistedGameState::capture(state.clone())
+            } else {
+                PersistedGameState::Raw(Box::new(state.clone()))
+            };
+            let current_value = serde_json::to_value(saved).expect("current save serializes");
+            let current_state = serde_json::from_value::<PersistedGameState>(current_value.clone())
+                .expect("current save deserializes")
+                .into_game_state()
+                .expect("current save restores");
+            assert_eq!(
+                phase_scopes(&current_state, object),
+                current_scopes,
+                "trusted={trusted}: current version keeps Single even with a mass-shaped filter"
+            );
+
+            let mut legacy_value = current_value;
+            let state_value = if let Some(state) = legacy_value.get_mut("state") {
+                state
+            } else {
+                &mut legacy_value
+            };
+            state_value["resolution_state_version"] = serde_json::Value::from(34);
+            fn strip_phase_scopes(value: &mut serde_json::Value) {
+                match value {
+                    serde_json::Value::Array(values) => {
+                        for value in values {
+                            strip_phase_scopes(value);
+                        }
+                    }
+                    serde_json::Value::Object(object) => {
+                        if matches!(
+                            object.get("type").and_then(serde_json::Value::as_str),
+                            Some("PhaseOut" | "PhaseIn")
+                        ) {
+                            object.remove("scope");
+                        }
+                        for value in object.values_mut() {
+                            strip_phase_scopes(value);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            strip_phase_scopes(state_value);
+            let restored = serde_json::from_value::<PersistedGameState>(legacy_value)
+                .expect("version-34 save deserializes")
+                .into_game_state()
+                .expect("version-34 save restores");
+            assert_eq!(
+                phase_scopes(&restored, object),
+                legacy_scopes,
+                "trusted={trusted}: version-34 mass records restore as All; single filters stay Single"
+            );
+            assert_eq!(
+                phase_scopes(&restored, object)[all_mass_like_index].1,
+                EffectScope::All,
+                "trusted={trusted}: the explicit All record survives the legacy migration"
+            );
+            for effect in phase_effects(&restored, object) {
+                let (target, scope) = match &effect {
+                    Effect::PhaseOut { target, scope } | Effect::PhaseIn { target, scope } => {
+                        (target, *scope)
+                    }
+                    _ => unreachable!(),
+                };
+                if scope == EffectScope::All {
+                    assert!(
+                        effect.target_filter().is_none(),
+                        "trusted={trusted}: All {target:?} must not expose a target slot"
+                    );
+                    assert!(
+                        extract_target_filter_from_effect(&effect).is_none(),
+                        "trusted={trusted}: All {target:?} must not surface a declared target"
+                    );
+                } else if target == &mass_like {
+                    assert!(
+                        effect.target_filter().is_some(),
+                        "trusted={trusted}: a genuinely Single scope keeps its target slot"
+                    );
+                }
+            }
+        }
+    }
+
+    /// CR 115.10a + CR 702.26a: the version <= 34 migration matches the
+    /// pre-scope mass filter predicate exactly and leaves every non-matching
+    /// or already-scoped record byte-identical.
+    #[test]
+    fn legacy_phase_scope_migration_only_adds_all_to_mass_filters() {
+        let target = |name: &str| serde_json::json!({ "type": name });
+        let mut persisted = serde_json::json!({
+            "objects": {
+                "mass_permanent_you": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "You",
+                        "properties": []
+                    }
+                } },
+                "mass_permanent_opponent": { "effect": {
+                    "type": "PhaseIn",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "Opponent",
+                        "properties": []
+                    }
+                } },
+                "target_player_anchor": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Creature"],
+                        "controller": "TargetPlayer",
+                        "properties": []
+                    }
+                } },
+                "controller_filter": { "effect": {
+                    "type": "PhaseOut",
+                    "target": target("Controller")
+                } },
+                "player_filter": { "effect": {
+                    "type": "PhaseIn",
+                    "target": target("Player")
+                } },
+                "single_creature": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Creature"],
+                        "controller": null,
+                        "properties": []
+                    }
+                } },
+                "already_scoped": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "You",
+                        "properties": []
+                    },
+                    "scope": { "type": "Single" }
+                } }
+            },
+            "unrelated": { "type": "PhaseOut", "target": target("Controller") }
+        });
+        let unrelated = persisted["unrelated"].clone();
+        migrate_legacy_phase_out_phase_in_scopes(&mut persisted);
+        for key in [
+            "mass_permanent_you",
+            "mass_permanent_opponent",
+            "target_player_anchor",
+            "controller_filter",
+            "player_filter",
+        ] {
+            assert_eq!(
+                persisted["objects"][key]["effect"]["scope"],
+                serde_json::json!({ "type": "All" }),
+                "{key}"
+            );
+        }
+        assert!(
+            persisted["objects"]["single_creature"]["effect"]
+                .get("scope")
+                .is_none(),
+            "{:?}",
+            persisted["objects"]["single_creature"]
+        );
+        assert_eq!(
+            persisted["objects"]["already_scoped"]["effect"]["scope"],
+            serde_json::json!({ "type": "Single" })
+        );
+        assert_eq!(
+            persisted["unrelated"], unrelated,
+            "unrelated objects untouched"
+        );
+        let before_second_pass = persisted.clone();
+        migrate_legacy_phase_out_phase_in_scopes(&mut persisted);
+        assert_eq!(persisted, before_second_pass, "migration is idempotent");
     }
 
     /// CR 115.7a + CR 115.7b: Spellskite's saved effect becomes what a fresh parse of the card
@@ -83289,6 +83708,60 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             serde_json::from_value(serde_json::to_value(&current).expect("serialize"))
                 .expect("current record decodes");
         assert_eq!(round_trip, current);
+    }
+
+    // CR 104.4b + CR 500.8: minted ids may change, but a grant naming
+    // the current combat must differ from one naming its successor.
+    #[test]
+    fn normalize_for_loop_keeps_which_combat_an_attack_grant_names() {
+        let position = |current, queued, bound, prior_effects| {
+            let mut state = GameState::new_two_player(7);
+            let segment = TurnSegment::Phase(PhaseGroup::Combat);
+            state.extra_phases.push(ExtraPhase {
+                anchor: Phase::EndCombat,
+                segment,
+                id: ExtraPhaseId(queued),
+                attacker_restriction: None,
+                attacker_restriction_source: None,
+            });
+            state.extra_phase_resume.push(InsertedPhaseResume {
+                anchor: Phase::EndCombat,
+                segment,
+                entry: ExtraPhaseId(current),
+            });
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            let install = |state: &mut GameState, duration| {
+                state
+                    .add_transient_continuous_effect(
+                        ObjectId(90),
+                        PlayerId(0),
+                        duration,
+                        TargetFilter::Any,
+                        vec![ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::MustAttack,
+                        }],
+                        None,
+                    )
+                    .unwrap();
+            };
+            for _ in 0..prior_effects {
+                install(&mut state, Duration::UntilEndOfTurn);
+            }
+            state.transient_continuous_effects.clear();
+            install(
+                &mut state,
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(bound)),
+                },
+            );
+            state.normalize_for_loop()
+        };
+        let first = position(1, 2, 1, 0);
+        assert!(loop_states_equal(&first, &position(7, 8, 7, 2)));
+        assert!(!loop_states_equal(&first, &position(1, 2, 2, 0)));
+        let mut pending = first.clone();
+        pending.current_added_combat = None;
+        assert!(!loop_states_equal(&first, &pending));
     }
 
     /// CR 104.4b + CR 603.7a: a "that combat" trigger's bound id follows its

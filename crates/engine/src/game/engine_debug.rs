@@ -533,6 +533,9 @@ pub fn apply_debug_action(
                 .life;
             // CR 119.5: setting life gains or loses the exact difference from the player's own
             // stored field. In a shared-life format the writer applies it to the team's total.
+            if life < current_life {
+                crate::game::game_record::note_life_loss(state, player_id, None);
+            }
             apply_final_life_change(state, player_id, i64::from(life) - i64::from(current_life));
         }
 
