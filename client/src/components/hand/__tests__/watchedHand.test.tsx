@@ -438,6 +438,55 @@ describe("the hand of a player who is being watched", () => {
     }
   });
 
+  it("closes the drawer when the same target prompt moves on to the player's own choice", () => {
+    setHands("online");
+    useUiStore.getState().setMobileHandOpen(true);
+    render(<MobileHandDrawer />);
+
+    // CR 601.2c: seat 1 casts Volcanic Offering; its second and fourth targets are "of an opponent's choice".
+    const offering = gameObjectFactory.withId(601).ownedBy(1).named("Volcanic Offering").withCost(["Red"], 4).colored("Red")
+      .build({ zone: "Stack", card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] } });
+    const lands = [610, 611].map((id) => gameObjectFactory.withId(id).land().named("Wasteland").ownedBy(0).build({
+      card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
+    }));
+    const creatures = [602, 603].map((id) => ({ ...bears(id), zone: "Battlefield" as const }));
+    const landTargets = lands.map((card): TargetRef => ({ Object: card.id }));
+    const creatureTargets = creatures.map((card): TargetRef => ({ Object: card.id }));
+    const announce = (slot: 0 | 1, chooser: 0 | 1) => {
+      const waitingFor = targetSelectionWaitingForFactory.forPlayer(chooser).withData({
+        pending_cast: buildPendingCast({ object_id: offering.id, card_id: offering.card_id, cost: offering.mana_cost }),
+        target_slots: [landTargets, landTargets, creatureTargets, creatureTargets].map((legal_targets, index) =>
+          buildTargetSelectionSlot({ legal_targets, ...(index % 2 === 1 && { chooser: 0 }) })),
+        selection: buildTargetSelectionProgress({
+          current_slot: slot,
+          selected_slots: landTargets.slice(0, slot),
+          current_legal_targets: landTargets,
+        }),
+      }).build();
+      act(() => useGameStore.setState((s) => ({
+        waitingFor,
+        gameState: s.gameState && {
+          ...s.gameState,
+          waiting_for: waitingFor,
+          has_pending_cast: true,
+          derived: { ...s.gameState.derived, unique_authorized_submitter: chooser },
+          active_player: 1, priority_player: 1, turn_number: 10,
+          battlefield: [...lands, ...creatures].map((card) => card.id),
+          objects: {
+            ...s.gameState.objects,
+            ...Object.fromEntries([offering, ...lands, ...creatures].map((card) => [card.id, card])),
+          },
+          next_object_id: 616,
+        },
+      })));
+    };
+
+    announce(0, 1);
+    expect(useUiStore.getState().mobileHandOpen).toBe(true);
+    announce(1, 0);
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+  });
+
   it("shows a seated player their own cards and reorder controls", () => {
     setHands("online");
     act(() => useUiStore.getState().setMobileHandOpen(true));
