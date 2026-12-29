@@ -622,21 +622,23 @@ fn a_shielded_creature_can_be_sacrificed() {
 #[test]
 fn losing_abilities_does_not_turn_the_shield_off() {
     let mut s = main_phase();
-    let beast = permanent(&mut s, P1, "Axebane Beast");
+    let bugbear = permanent(&mut s, P1, "Hulking Bugbear");
     let broker = in_hand(&mut s, P0, "Shield Broker");
     let frog = in_hand(&mut s, P0, "Turn to Frog");
     let shock = in_hand(&mut s, P0, "Shock");
     let mut runner = s.build();
-    steal(&mut runner, broker, beast);
+    steal(&mut runner, broker, bugbear);
 
-    cast(&mut runner, frog, &[beast]);
-    assert_held(&runner, beast, 1, P0);
-    assert_eq!(power_toughness(&runner, beast), (1, 1));
+    assert!(runner.state().objects[&bugbear].has_keyword(&Keyword::Haste));
+    cast(&mut runner, frog, &[bugbear]);
+    assert!(!runner.state().objects[&bugbear].has_keyword(&Keyword::Haste));
+    assert_held(&runner, bugbear, 1, P0);
+    assert_eq!(power_toughness(&runner, bugbear), (1, 1));
 
-    let events = cast(&mut runner, shock, &[beast]);
-    assert_eq!(shield_removals(&events, beast), vec![1]);
-    assert_held(&runner, beast, 0, P1);
-    assert_eq!(damage(&runner, beast), 0);
+    let events = cast(&mut runner, shock, &[bugbear]);
+    assert_eq!(shield_removals(&events, bugbear), vec![1]);
+    assert_held(&runner, bugbear, 0, P1);
+    assert_eq!(damage(&runner, bugbear), 0);
 }
 
 /// T20. The duration names only the shield counter: control outlasts Shield Broker.
