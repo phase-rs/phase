@@ -62767,8 +62767,9 @@ fn parse_effect_chain_ir_body(
         // CR 608.2c: "The creature gets …" names the creature an earlier
         // instruction chose, across intervening targetless instructions ("You
         // get {E}{E}, then you may pay …" — Die Young) that stop the typed
-        // referent walk above. A gated clause ("… if it's a Knight") is left to
-        // the fight-chain rekey in `lower`, which binds its condition too.
+        // referent walk above. Gated clauses are not bound here; in
+        // fight chains (Joust: "… if it's a Knight") the rekey in `lower` binds
+        // the recipient and its condition.
         if let (
             None,
             Effect::Pump {
