@@ -237,6 +237,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.pending_liminal_entry_resume = None;
         }
     }
+    // CR 800.4a: so does the rest of the token event those tokens belong to, with the
+    // projection of the token that asked, which has not entered (CR 614.12a).
+    if super::effects::counters::parked_token_event_delivery_is_ready(state) {
+        let _ = state
+            .take_active_counter_additions()
+            .expect("the checked token event delivery is the active frame");
+        state.liminal_entries.clear();
+        state.pending_liminal_entry_resume = None;
+    }
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
     // as-enters question (CR 614.12a).
     if state.active_copy_token().is_some() {
@@ -6107,6 +6116,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index,
         may_trigger_origin,
         target_selection_mode,
@@ -6206,6 +6216,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && ability_index.is_none()
         && may_trigger_origin.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
@@ -6381,6 +6392,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6459,6 +6471,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -6634,6 +6647,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6717,6 +6731,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -7122,6 +7137,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: a_cost_paid_objects,
         effect_context_object: a_effect_context_object,
         amassed_army_object: a_amassed_army_object,
+        sacrificed_object: a_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: a_target_selection_mode,
@@ -7225,6 +7241,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: b_cost_paid_objects,
         effect_context_object: b_effect_context_object,
         amassed_army_object: b_amassed_army_object,
+        sacrificed_object: b_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: b_target_selection_mode,
@@ -7361,6 +7378,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
         && a_effect_context_object == b_effect_context_object
         && a_amassed_army_object == b_amassed_army_object
+        && a_sacrificed_object == b_sacrificed_object
         && a_target_selection_mode == b_target_selection_mode
         && a_target_chooser == b_target_chooser
         && a_chosen_players == b_chosen_players
@@ -12350,6 +12368,7 @@ mod tests {
         /// A bare Insect Token effect: 1/1 green Insect, Fixed count.
         fn insect_token_effect() -> Effect {
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Insect".to_string(),
                 power: PtValue::Fixed(1),
@@ -14710,6 +14729,7 @@ mod tests {
         #[test]
         fn spec_emits_only_etb_pair_field_exclusions() {
             let base = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),

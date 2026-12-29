@@ -31,10 +31,10 @@ use crate::types::game_state::{
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, SolvedTriggerRules, StackEntry,
+    StackEntryKind, StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    TapsForManaOccurrence, TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime,
+    TriggerSourceContext, TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -7021,6 +7021,27 @@ pub(super) fn resolve_tap_mana_triggers_inline(
             );
         }
         for (definition, ability) in coupled {
+            // CR 605.1b + CR 106.4: this trigger fires for the tap, so its mana
+            // would also go with an undo of another recorded tap that drains its
+            // source (Mana Flare for a second Forest).
+            if let GameEvent::TappedForMana {
+                player_id,
+                source_id,
+                ..
+            }
+            | GameEvent::ManaAbilityProduced {
+                player_id,
+                source_id,
+                ..
+            } = &tap_event
+            {
+                super::mana_sources::revoke_undo_for_triggered_mana(
+                    state,
+                    *player_id,
+                    *source_id,
+                    definition.source.object_id,
+                );
+            }
             // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
             // that asked for a color (Birds of Paradise) was recorded before it produced any.
             if state.command_zone.contains(&definition.source.object_id) {
@@ -18699,10 +18720,15 @@ fn settle_collected_mana_action_triggers(
 /// The collected state records what observing bound (`ActivationObservers`):
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
-/// may have spent a "triggers only once each turn" limit. A bound observation revokes any undo
-/// already recorded for this source (CR 605.3b; a replacement-paused
-/// activation reaches this boundary only on resume), and
-/// `mana_sources::record_undoable_mana_tap` never records one for it.
+/// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
+/// already recorded whose drained objects include this activation's source:
+/// the source itself, or an object whose tap has it as a coupled trigger source
+/// (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// replacement-paused activation reaches this boundary only on resume): that
+/// undo would also remove this activation's mana. A record that meets this
+/// tap only at one of the tap's coupled trigger sources is withdrawn when that
+/// trigger fires for the tap (`resolve_tap_mana_triggers_inline`).
+/// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,
     events: &mut [GameEvent],
@@ -18758,9 +18784,7 @@ pub(crate) fn collect_activation_event_at_boundary(
         *trigger_state =
             crate::types::events::ActivationTriggerState::CollectedAtActivation { observers };
     }
-    if observers == crate::types::events::ActivationObservers::Bound {
-        super::mana_sources::revoke_undoable_mana_tap(state, player, source);
-    }
+    super::mana_sources::revoke_undo_for_new_activation(state, player, source);
     resolve_and_apply_trigger_collection(
         state,
         crate::types::resolved_commands::ResolvedTriggerCollection::DeferPending {
@@ -23124,6 +23148,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         }
         FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
+        | FilterProp::CastFromZone { owner: controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .is_some_and(|controller| controller_ref_binding_diverges(controller, reader)),
@@ -23299,7 +23324,6 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 608.2c: per-TURN history keyed by the OBJECT, not by a resolution —
         // both legs read the same turn's record.
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::WasKicked
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::DealtDamageThisTurn { .. }
@@ -26649,6 +26673,15 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 720.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation. An older recording
+        // was played without that condition and replays without it.
+        TriggerCondition::SourceIsSolved => match state.solved_trigger_rules {
+            SolvedTriggerRules::OnlyWhileSolved => {
+                source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+            }
+            SolvedTriggerRules::AlsoWhileUnsolved => true,
+        },
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),
@@ -28627,13 +28660,17 @@ pub(crate) fn indicated_action_limit(
 ) -> Option<Cow<'_, TriggerDefinitionRef>> {
     let key = ability.trigger_definition_ref.as_ref()?;
     let definition = ability.triggered_definition()?;
+    has_indicated_action_limit(definition).then(|| key.limit_ledger_ref(definition))
+}
+
+/// CR 603.2h: "Do this only once each turn" limits taking the indicated action.
+pub(super) fn has_indicated_action_limit(definition: &TriggerDefinition) -> bool {
     matches!(
         definition.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::IndicatedAction
         })
     )
-    .then(|| key.limit_ledger_ref(definition))
 }
 
 /// CR 603.2h + CR 608.2d: has this instance's controller already taken the indicated
@@ -36060,6 +36097,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -36078,6 +36116,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -46563,6 +46602,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -46581,6 +46621,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -46802,6 +46843,7 @@ pub mod tests {
                         AbilityDefinition::new(
                             AbilityKind::Database,
                             Effect::Token {
+                                attack_requirement: None,
                                 enters_blocking: None,
                                 name: "Illusion".to_string(),
                                 power: crate::types::ability::PtValue::Quantity(
@@ -53693,6 +53735,7 @@ pub mod tests {
                 has_x_in_cost: true,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53720,6 +53763,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53748,6 +53792,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53766,6 +53811,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53797,6 +53843,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53815,6 +53862,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53844,6 +53892,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53862,6 +53911,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53880,6 +53930,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53909,6 +53960,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -62237,6 +62289,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62338,6 +62391,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));

@@ -14,7 +14,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    is_incompatible_save_refusal, CastPaymentMode, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -381,7 +383,7 @@ fn persisted_search_prohibitions_require_an_explicit_subject() {
     assert!(
         error.to_string().contains(
             "Incompatible CantSearchLibrary definition: required field `subject` is missing"
-        ),
+        ) && is_incompatible_save_refusal(&error.to_string()),
         "{error}"
     );
 }

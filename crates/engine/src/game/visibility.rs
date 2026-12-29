@@ -6808,6 +6808,7 @@ fn redact_pending_cast_payment(
     selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.unpaid_spell_costs.clear();
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
     // CR 400.2 + CR 402.3: a hand card held for a deferred exile cost stays
@@ -7593,6 +7594,7 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         has_x_in_cost: _,
         has_adventure: _,
         from_zone: _,
+        from_zone_owner: _,
         from_outside_game: _,
         cast_variant: _,
         was_kicked: _,
@@ -7975,20 +7977,24 @@ fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<O
     }
 }
 
-/// CR 400.2 + CR 401.2: a resolved ability's `effect_context_object` (the "that
-/// card" referent) pairs its object id with that card's last-known identity.
+/// CR 400.2 + CR 401.2: Effect and sacrifice snapshots pair an object id
+/// with the card's last-known identity.
 /// When the object is a hidden library occurrence, a viewer copy drops the
 /// snapshot, across the whole sub/else chain. The rules state keeps it.
 fn redact_hidden_library_ability(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_library: &HashSet<ObjectId>,
 ) {
-    if ability
-        .effect_context_object
-        .as_ref()
-        .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
-    {
-        ability.effect_context_object = None;
+    for slot in [
+        &mut ability.effect_context_object,
+        &mut ability.sacrificed_object,
+    ] {
+        if slot
+            .as_ref()
+            .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
+        {
+            *slot = None;
+        }
     }
     for (_, child) in ability.child_links_mut() {
         redact_hidden_library_ability(child, hidden_library);
@@ -11924,6 +11930,7 @@ mod tests {
             origin_zone: crate::types::zones::Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -12415,6 +12422,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -15755,6 +15763,7 @@ mod tests {
         state.liminal_entries.insert(
             ObjectId(900),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(
@@ -20814,8 +20823,9 @@ mod tests {
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library
     /// occurrence is dropped from the viewer copy of the event stream and of
     /// every projected event carrier, and a ResolvedAbility's library
-    /// `effect_context_object` is dropped from the projection; a battlefield
-    /// subject is untouched in both. The authoritative state keeps all of it.
+    /// `effect_context_object` and `sacrificed_object` are dropped from the
+    /// projection; a battlefield subject is untouched in both. The authoritative
+    /// state keeps all of it.
     #[test]
     fn hidden_library_identity_is_dropped_from_viewer_event_and_ability_carriers() {
         use crate::types::game_state::StackEntry;
@@ -20859,6 +20869,7 @@ mod tests {
                 object,
                 object.snapshot_public_characteristics(),
             ));
+            ability.sacrificed_object = ability.effect_context_object.clone();
             ability
         };
         for (id, object, event) in [
@@ -20972,7 +20983,8 @@ mod tests {
                         trigger_event,
                         ..
                     } => (
-                        ability.effect_context_object.as_ref().map(|s| s.object_id),
+                        [&ability.effect_context_object, &ability.sacrificed_object]
+                            .map(|slot| slot.as_ref().map(|s| s.object_id)),
                         trigger_event.clone(),
                     ),
                     _ => unreachable!(),
@@ -20981,8 +20993,8 @@ mod tests {
             assert_eq!(
                 carried,
                 vec![
-                    (None, Some(stripped(&library_event))),
-                    (Some(permanent), Some(permanent_event.clone())),
+                    ([None; 2], Some(stripped(&library_event))),
+                    ([Some(permanent); 2], Some(permanent_event.clone())),
                 ],
                 "stack carriers, viewer {viewer:?}"
             );
