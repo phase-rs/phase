@@ -8756,11 +8756,11 @@ fn selected_battlefield_departures<'a>(
 /// records the "exiled with" link at delivery. CR 607.2q's letter covers
 /// permanent spells, so the cite scopes to escape/delve-shaped permanent
 /// casts: the delve exile (it is the casting spell's own cost) and other
-/// spell-cast cost exiles to exile (escape, behold-exile). Pitch matches the
-/// predicate too but is audit-proven inert (fix5 audit; behavior-neutral per
-/// the pre-existing delve precedent). The exiled cards paid that cast's cost,
-/// so the delivery tail stamps `CastCost` via `tracked_link_kind` while the
-/// announcement is live. Keyed on the REQUESTED destination: a Hand request a
+/// spell-cast cost exiles to exile (escape, behold-exile). The predicate reads
+/// only the destination and that the cost belongs to a cast, so a pitch cost
+/// matches it too. The exiled cards paid that cast's cost, so the delivery
+/// tail stamps `CastCost` via `tracked_link_kind` while the announcement is
+/// live. Keyed on the REQUESTED destination: a Hand request a
 /// `Moved` replacement redirects to exile keeps the per-turn record, never a
 /// link. Activations keep the per-turn record too — their exiles are not cast
 /// costs. Every other cost move records its per-turn link through
@@ -8895,10 +8895,9 @@ fn move_cost_objects(
     }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
         let mut request = ZoneMoveRequest::cost(object_id, destination, pending.object_id);
-        // CR 406.6 + CR 607.2q (letter: permanent spells; pitch inert per the
-        // fix5 audit): a spell-cast cost exile is the casting spell's own
-        // cost, so a delivered card is linked to that spell (`CastCost`
-        // while the announcement is live).
+        // CR 406.6 + CR 607.2q (letter: permanent spells): a spell-cast cost
+        // exile is the casting spell's own cost, so a delivered card is linked
+        // to that spell (`CastCost` while the announcement is live).
         if cost_move_tracks_exile_by_source(completion, destination, pending) {
             request = request.track_exiled_by_source();
         }

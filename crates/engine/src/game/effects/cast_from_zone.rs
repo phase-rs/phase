@@ -1313,9 +1313,10 @@ pub fn resolve(
     // CR 608.2g + CR 607.1c: a during-resolution CAST from the source's linked
     // exile ("you may cast … from among cards exiled with ~", paid or free)
     // rebinds its offer from the pile's live membership rather than consuming
-    // any snapshot-bound `target_ids` computed above: the 997 latch and the
-    // 1045 residual both derive from `linked_exile_snapshot`, captured before
-    // this resolution's own exile step. Cost is a resume branch, not a route:
+    // the `target_ids` computed above: for a free grant of a triggered ability,
+    // `exiled_by_source_fallback_binding` keeps only the pile the trigger
+    // latched (`linked_exile_pile_as_latched`), captured before this
+    // resolution's own exile step. Cost is a resume branch, not a route:
     // free and paid ride this same offer, and the stashed cast reads
     // `without_paying` when the pick resolves. Placed after the library arm
     // (look-then-cast chains that never leave the library keep their private

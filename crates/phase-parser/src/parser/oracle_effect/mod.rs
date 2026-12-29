@@ -45143,13 +45143,13 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // the printed cap therefore stays unenforced, a known rules deviation
     // from CR 608.2c's "a spell" = one cast, exactly as on the base.
     //
-    // KNOWN RESIDUAL (narrowed): the no-duration singulars (Jeleva, Kylox's
-    // Voltstrider, Kaho, Shell of the Last Kappa, Skyway Robber, Scarlet Witch)
-    // and the free plural/budgeted now take during-resolution drivers below.
-    // What still lingers: the X-form budget (Rod of Absorption, kept by
-    // explicit naming — activation-chosen, unrepresentable in the static
-    // window), Tasha (routed elsewhere, outside this change), and the
-    // Play-mode siblings (Kiora, Mosswort, Windbrisk — unchanged). Paid
+    // KNOWN RESIDUAL (narrowed): a Cast clause of this arm with no stated
+    // duration takes a during-resolution driver below: one card for a singular
+    // head, a source-linked window for a free plural or budgeted one. The X-form
+    // budget (Rod of Absorption: activation-chosen, unrepresentable in the
+    // static window) still lingers. "Cast a … card exiled with ~ without paying
+    // its mana cost" (Krang & Shredder, Sandbox Black Market) has no "from
+    // among", so it reaches Branch 2 and also still lingers. Paid
     // plural/budgeted is refused with `paid_resolution_window`, never
     // downgraded to an uncapped permission.
     if has_from_among_cards_exiled_with_self(rest) {
