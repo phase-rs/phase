@@ -3617,13 +3617,25 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             tapped,
             attack_destination,
+            attack_requirement,
             attach_to,
             enters_blocking,
             additional_members,
             ..
         } => {
             let mut desc = String::new();
-            if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+            if let Some(req) = attack_requirement {
+                desc.push_str(&format!(
+                    "{} for {} — ",
+                    fmt_quantity(count),
+                    fmt_player_filter(&req.defenders)
+                ));
+                let window = match &req.duration {
+                    Duration::Permanent => "each combat".to_owned(),
+                    other => fmt_duration(other),
+                };
+                d.push(("must attack".into(), format!("that player if able ({window})")));
+            } else if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
                 desc.push_str(&format!("{}× ", fmt_quantity(count)));
             }
             // CR 208.1: only creature tokens have power/toughness; suppress the
@@ -12923,7 +12935,16 @@ fn extract_effect_quantity_features(
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
         Effect::PutCounterAll { count, .. } => extract_quantity_features(count, features),
-        Effect::Token { count, .. } => extract_quantity_features(count, features),
+        Effect::Token {
+            count,
+            attack_requirement,
+            ..
+        } => {
+            extract_quantity_features(count, features);
+            if let Some(req) = attack_requirement {
+                extract_quantity_features(&req.player_count(), features);
+            }
+        }
         Effect::Pump {
             power, toughness, ..
         } => {
@@ -13835,10 +13856,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;
@@ -20018,6 +20047,7 @@ mod tests {
         };
 
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -20105,6 +20135,7 @@ mod tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let token = |attack_destination| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
@@ -20150,6 +20181,7 @@ mod tests {
         use crate::types::ability::{TokenAttackDestination, TokenCreationMember};
 
         let token = |name: &str| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -23343,6 +23375,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Coverage Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -29136,6 +29169,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Rat".to_string(),
                     power: PtValue::Fixed(1),
@@ -29181,6 +29215,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Fractal".to_string(),
                     power: PtValue::Fixed(0),

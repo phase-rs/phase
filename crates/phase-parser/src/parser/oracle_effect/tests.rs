@@ -125169,6 +125169,72 @@ fn parsed_sacrifice_selections(
 }
 
 #[test]
+fn token_attack_requirement_shape() {
+    use crate::types::keywords::Keyword;
+    for (name, ty, text, count, keyword, duration, haste) in [
+        ("Furygale Flocking", "Sorcery", "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nFor each opponent, create two 3/3 blue and red Elemental creature tokens with flying that attack that opponent this turn if able. They gain haste until end of turn.", 2, Some(Keyword::Flying), Duration::UntilEndOfTurn, Some(Duration::UntilEndOfTurn)),
+        ("City of the Daleks", "Plane", "Whenever you attack, target opponent loses X life, where X is the number of artifacts you control.\nWhenever chaos ensues, for each opponent, you create a 3/3 black Dalek artifact creature token with menace that attacks that opponent this turn if able. Those tokens gain haste. Sacrifice them at the beginning of the next end step.", 1, Some(Keyword::Menace), Duration::UntilEndOfTurn, Some(Duration::Permanent)),
+        ("For Each of You, a Gift", "Scheme", "When you set this scheme in motion, for each opponent, create a 3/3 black Horror creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+        ("Rotted Ones, Lay Siege", "Scheme", "When you set this scheme in motion, for each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+    ] {
+        let face = parse_named_face(text, name, &[ty]);
+        // "If able" is the requirement itself, not a dropped condition.
+        assert!(face.parse_warnings.is_empty(), "{name}: {:?}", face.parse_warnings);
+        let def = face
+            .abilities
+            .iter()
+            .chain(face.triggers.iter().filter_map(|tr| tr.execute.as_deref()))
+            .find(|def| matches!(*def.effect, Effect::Token { .. }))
+            .expect(name);
+        let Effect::Token {
+            count: actual,
+            keywords,
+            attack_requirement: Some(req),
+            enters_attacking: false,
+            ..
+        } = &*def.effect else {
+            panic!("{name}: {:?}", def.effect)
+        };
+        assert_eq!(*actual, QuantityExpr::Fixed { value: count });
+        assert_eq!(req.defenders, PlayerFilter::Opponent);
+        assert_eq!(req.duration, duration);
+        assert!(def.repeat_for.is_none());
+        assert_eq!(keywords.as_slice(), keyword.as_slice());
+        if let Some(window) = haste {
+            let grant = def.sub_ability.as_deref().expect(name);
+            assert!(super::lower::effect_targets_last_created(&grant.effect));
+            let Effect::GenericEffect { static_abilities, duration, .. } = &*grant.effect else {
+                panic!("{name}: expected a collective grant")
+            };
+            assert_eq!(*duration, Some(window));
+            assert!(static_abilities.iter().any(|s| s.modifications.iter().any(|m| {
+                matches!(m, ContinuousModification::AddKeyword { keyword: Keyword::Haste })
+            })));
+        } else {
+            assert!(def.sub_ability.is_none());
+        }
+    }
+}
+
+#[test]
+fn unbound_or_incomplete_token_attack_is_a_gap() {
+    // Synthetic variations of Rotted Ones, Lay Siege.
+    for text in [
+        "Create a 2/2 black Zombie creature token that attacks that player each combat if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player next week if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player this turn if able twice more.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able. Draw a card.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            matches!(*def.effect, Effect::Unimplemented { .. }),
+            "{text}: {:?}",
+            def.effect
+        );
+    }
+}
+
+#[test]
 fn plural_sacrifice_selects_entire_admitted_last_created_cohorts() {
     use crate::types::ability::SacrificeSelection;
 

@@ -205,7 +205,6 @@ per-player target announcement.
 - Churning Reservoir
 - Cinder Seer
 - Cinnamon, Seasoned Steed
-- City of the Daleks
 - Citystalker Connoisseur
 - Clamilton Estate
 - Clear, Fair Magic
@@ -318,7 +317,6 @@ per-player target announcement.
 - Frenetic Ogre
 - Frontier Seeker
 - Frostweb Spider
-- Furygale Flocking
 - Gaea's Revenge
 - Garnet, Princess of Alexandria
 - Garruk, Cursed Huntsman
@@ -573,7 +571,6 @@ per-player target announcement.
 - Rofellos's Gift
 - Rooting Moloch
 - Rosheen, Roaring Prophet
-- Rotted Ones, Lay Siege
 - Rowan's Stalwarts
 - Runic Repetition
 - Runner's Bane

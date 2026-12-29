@@ -595,6 +595,7 @@ fn count_gate_rebind_reaches_token_entry_counters_but_not_granted_statics() {
     let mut execute = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             enters_blocking: None,
             name: "Fractal".to_string(),
@@ -47642,8 +47643,8 @@ fn per_opponent_token_clauses_name_each_opponent_as_the_destination() {
         let def = only_token_definition(line, card);
         let (_, enters_attacking, destination) = token_attack_fields(&def);
         assert!(enters_attacking, "{card}: reach guard");
-        let Effect::Token { count, .. } = &*def.effect else {
-            panic!("{card}: expected a Token effect");
+        let Effect::Token { count, attack_requirement: None, .. } = &*def.effect else {
+            panic!("{card}: expected a Token effect without a requirement");
         };
         assert_eq!(*count, opponent_count(), "{card}: reach guard");
         assert!(

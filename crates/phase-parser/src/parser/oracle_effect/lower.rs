@@ -5120,12 +5120,14 @@ pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent:
             attach_to,
             enters_attacking,
             attack_destination,
+            attack_requirement,
             enters_blocking,
             supertypes,
             static_abilities,
             enter_with_counters,
             ..
         } => Some(Effect::Token {
+            attack_requirement: attack_requirement.clone(),
             name: name.clone(),
             power: power.clone(),
             toughness: toughness.clone(),
@@ -7021,7 +7023,7 @@ fn absorb_last_created_riders(
 /// the effect-level `target` and each static grant's `affected` recipient, since
 /// a "those tokens gain haste" grant carries `LastCreated` on the static, not
 /// the effect target.
-fn effect_targets_last_created(effect: &Effect) -> bool {
+pub(super) fn effect_targets_last_created(effect: &Effect) -> bool {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -18308,6 +18310,7 @@ mod tests {
         let mut creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Soldier".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -19850,6 +19853,7 @@ mod tests {
         let token_creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Warrior".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -22039,6 +22043,7 @@ mod where_x_tests {
     #[test]
     fn apply_where_x_effect_expression_rewrites_token_count_and_pt() {
         let mut effect = Effect::Token {
+            attack_requirement: None,
             name: "Ooze".to_string(),
             power: PtValue::Variable("X".to_string()),
             toughness: PtValue::Variable("X".to_string()),
@@ -22650,6 +22655,7 @@ mod token_anaphor_rewrite_tests {
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

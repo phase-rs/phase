@@ -14399,12 +14399,26 @@ pub struct PositionedTokenIds {
     pub ids: Vec<ObjectId>,
 }
 
+/// CR 508.1d + CR 614.6: a batch whose tokens' controller chooses which named
+/// player each of them must attack, once the whole event has entered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTokenAttackChoice {
+    /// The batch's position in the event.
+    pub position: u32,
+    pub requirement: crate::types::token_spec::RequiredTokenAttack,
+    /// How many of the batch's tokens, in creation order, have their player.
+    pub settled: usize,
+}
+
 /// CR 614.1a + CR 616.1f + CR 608.2c: the rest of one compound CreateToken
 /// event's delivery after one of its batches paused. All of it is the one
 /// modified event, so its created referent ("that token", "those tokens") is
 /// published once, in event order, when the last batch lands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingTokenEventDelivery {
+    /// The choices still owed once every batch has been delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attack_choices: Vec<PendingTokenAttackChoice>,
     /// Batches not yet delivered, in delivery order.
     pub remaining: Vec<PositionedTokenBatch>,
     /// Ids of the batches delivered so far.
@@ -14412,7 +14426,8 @@ pub struct PendingTokenEventDelivery {
     /// The paused batch whose own remainder runs just before this action — a
     /// plain batch's `FinalizeTokenEntry` + `ContinueTokenCreation`, or a copy
     /// batch's resumed entry; its ids are in `last_created_token_ids` when this
-    /// runs. Set whenever the cursor is stashed; `None` before the first pause.
+    /// runs. Set whenever a batch's pause stashes the cursor; `None` before the
+    /// first pause and at an `attack_choices` prompt, which follows every batch.
     pub resumed: Option<u32>,
     /// Ids the caller placed ahead of the event (`initial_created_ids`).
     pub prefix: Vec<ObjectId>,
@@ -14526,6 +14541,8 @@ pub enum PendingCounterPostAction {
         object_id: ObjectId,
     },
     FinalizeTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         attach_to: Option<AttachTarget>,
@@ -14562,6 +14579,8 @@ pub enum PendingCounterPostAction {
         delivery: Box<PendingTokenEventDelivery>,
     },
     FinalizeCopyTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14586,6 +14605,8 @@ pub enum PendingCounterPostAction {
         remaining_count: u32,
     },
     ApplyCopyTokenModificationsAndFinalize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14640,6 +14661,8 @@ pub enum PendingCounterPostAction {
         tail: Box<CopyTokenEntryTail>,
     },
     FinalizeCommittedLiminalTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         source_id: ObjectId,
@@ -31356,8 +31379,8 @@ impl CastOpponentChoicePurpose {
     }
 }
 
-/// CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks for a
-/// destination; the purpose decides how the answer is consumed.
+/// CR 508.1d + CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks
+/// for a destination; the purpose decides how the answer is consumed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum AttackTargetChoicePurpose {
@@ -31368,6 +31391,9 @@ pub enum AttackTargetChoicePurpose {
     /// CR 508.7: an attacking creature whose attacked player or permanent is
     /// reselected; the creature stays attacking.
     Reselect,
+    /// CR 508.1d: the player a token added to the creation must attack if able,
+    /// among those the creating instruction names; it isn't attacking yet.
+    MustAttack,
 }
 
 impl AttackTargetChoicePurpose {
@@ -31470,7 +31496,8 @@ pub enum WaitingFor {
     },
     /// CR 508.4 / CR 508.7: choose a defending player, planeswalker, or battle
     /// for a creature that entered the battlefield attacking during resolution,
-    /// or that is having its attacked player or permanent reselected (`purpose`).
+    /// or that is having its attacked player or permanent reselected; CR 508.1d:
+    /// or the player an entered token must attack if able (`purpose`).
     EntryAttackTargetChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -38619,6 +38646,8 @@ pub struct TokenCopySettlement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiminalEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub object: LiminalEntrant,
     pub name: String,
     pub source_id: ObjectId,
@@ -63818,6 +63847,7 @@ mod tests {
         let projection = TokenProjection::materialize(state.objects[&object_id].clone());
         check(
             |attack_destination| LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(projection.clone()),
@@ -63840,6 +63870,7 @@ mod tests {
             |entry| entry.attack_destination.clone(),
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -63874,6 +63905,7 @@ mod tests {
         );
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 object_id,
@@ -63894,6 +63926,7 @@ mod tests {
 
     fn squirrel_spec() -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -63929,6 +63962,7 @@ mod tests {
         let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
+                attack_choices: Vec::new(),
                 remaining: vec![PositionedTokenBatch {
                     position: 1,
                     batch: TokenBatch {
@@ -63978,6 +64012,7 @@ mod tests {
         // (`PlayerId(1)`) and floating-shield source (`ObjectId(0)`), distinct
         // from `squirrel_spec()`'s `PlayerId(0)` and `ObjectId(3)`.
         let base_copy = || CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: TokenBlockingChoice::Pinned,
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -64068,6 +64103,7 @@ mod tests {
                 obj,
                 vec![PendingCounterPostAction::ContinueTokenEventDelivery {
                     delivery: Box::new(PendingTokenEventDelivery {
+                        attack_choices: Vec::new(),
                         remaining: vec![PositionedTokenBatch {
                             position: 1,
                             batch: TokenBatch {
@@ -64464,6 +64500,7 @@ mod tests {
                     owner: PlayerId(0),
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),

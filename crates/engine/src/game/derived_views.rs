@@ -2140,6 +2140,7 @@ fn payment_consequence(
         // CR 111.10a: only the unmodified predefined Treasure.
         // CR 800.4b: no token is created under a departed player's control.
         Effect::Token {
+            attack_requirement: None,
             name,
             power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(0),

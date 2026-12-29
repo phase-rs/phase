@@ -305,6 +305,7 @@ fn tracked_entry_counter_token_receives_discarded_count_counters() {
     // reference is the entry-counter quantity.
     ability.sub_ability = Some(Box::new(ResolvedAbility::new(
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Zombie".to_string(),
             power: PtValue::Fixed(2),

@@ -271,6 +271,7 @@ mod tests {
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Giant".into(),
                 power: PtValue::Fixed(4),
