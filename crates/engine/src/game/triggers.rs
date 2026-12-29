@@ -6949,6 +6949,12 @@ pub(super) fn resolve_tap_mana_triggers_inline(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) {
+    // CR 605.4a: a triggered mana ability resolves immediately after the mana ability that
+    // triggered it. While that one still waits in a later instruction, the tap keeps its
+    // unresolved marker, and the activation settles it when it finishes.
+    if state.has_produced_mana_root() {
+        return;
+    }
     // CR 603.2: Resolve against the post-layer live trigger surface,
     // then restore the serde-skipped index if this is the first post-deserialize
     // consult. Layer evaluation remains the authority for granted definitions.
@@ -18490,9 +18496,10 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
 /// `before` to `after` left an interaction unanswered: a whitelisted wait the
 /// frame raised, or an open replacement question. It reads the frame, not who
 /// raised it, so it covers a triggered mana ability (Overabundance's damage
-/// under Furnace of Rath and Torbran) and an activated mana ability's own
-/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
-/// alike. A payment with no resume root can carry neither (tracker #11908).
+/// under Furnace of Rath and Torbran) and an activated mana ability alike,
+/// although automatic payment leaves out one that would ask after its mana
+/// (`mana_abilities::automatic_activation_would_ask`). A payment with no
+/// resume root can carry neither (tracker #11908).
 pub(crate) fn mana_frame_left_interaction_unanswered(
     before: &GameState,
     after: &GameState,
@@ -19060,7 +19067,15 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         state.active_accepted_triggered_mana_node.is_none(),
         "readiness must run outside the resumed occurrence's own scope"
     );
-    let emitted: Vec<GameEvent> = events[event_start.min(events.len())..].to_vec();
+    // CR 603.2c: one answer can finish a mana ability, go on with the one it pays for and
+    // pause at that one's trigger. What the first already collected isn't collected again.
+    let emitted = unclaimed_trigger_events_from(
+        events,
+        event_start,
+        TriggerCollectionRequester::Delayed,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .events;
     let exclude = state
         .pending_triggered_mana_resume
         .as_ref()
@@ -51484,6 +51499,7 @@ pub mod tests {
     fn extract_target_skips_mass_phase_out_permanents_you_control() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: crate::types::ability::EffectScope::All,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51504,6 +51520,7 @@ pub mod tests {
         ] {
             let effect = Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                scope: crate::types::ability::EffectScope::All,
             };
             assert!(
                 extract_target_filter_from_effect(&effect).is_none(),
@@ -51517,6 +51534,7 @@ pub mod tests {
     fn extract_target_keeps_targeted_phase_out_creature() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51534,6 +51552,7 @@ pub mod tests {
                     .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
                     .controller(ControllerRef::You),
             ),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -62322,6 +62341,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62423,6 +62443,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));

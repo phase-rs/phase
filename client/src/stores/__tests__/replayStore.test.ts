@@ -57,7 +57,11 @@ describe("replayStore.loadReplay currency", () => {
     h.built.length = 0;
     h.parkFirstAt = null;
     h.release = null;
-    useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
+    useMultiplayerStore.setState({
+      playerNames: new Map(),
+      opponentDisplayName: null,
+      playerAvatars: new Map(),
+    });
   });
 
   it.each(STEPS)("unload() while the load is parked in %s disposes the adapter and publishes nothing", async (parked) => {
@@ -110,6 +114,19 @@ describe("replayStore.loadReplay currency", () => {
       playerNames: new Map(),
       opponentDisplayName: null,
     });
+  });
+
+  it("publishes a replay without the previous game's avatars", async () => {
+    useMultiplayerStore.setState({
+      playerAvatars: new Map([
+        [0, { kind: "card" as const, cardName: "Jace, the Mind Sculptor" }],
+        [1, { kind: "card" as const, cardName: "Liliana of the Veil" }],
+      ]),
+    });
+
+    await useReplayStore.getState().loadReplay("{}");
+
+    expect(useMultiplayerStore.getState().playerAvatars.size).toBe(0);
   });
 });
 

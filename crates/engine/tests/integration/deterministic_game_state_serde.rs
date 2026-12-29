@@ -1724,6 +1724,7 @@ const KEPT_CLEARED_BY_PROJECTION: &[&str] = &[
     "unindexed_library_pile_reveals",
     "control_change_captures",
     "control_change_observations",
+    "loss_notes", // Saved for loss attribution on resume; viewer projections clear and omit it.
 ];
 
 /// Kept: bounded by player count, commander count, type or name.
@@ -1854,6 +1855,7 @@ const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
     "next_extra_turn_id",
     "current_extra_turn",
     "turn_direction",
+    "current_added_combat",
     "current_combat_attacker_restriction",
     "current_combat_attacker_restriction_source",
     "fixed_team_seed_remainder",
