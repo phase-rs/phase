@@ -406,6 +406,26 @@ fn next_time_preventions_are_used_up_once() {
             "{name}: {effect}"
         );
     }
+
+    // CR 115.10a: "to you and/or creatures you control" names no target either.
+    let effect = only_prevention(
+        "Shadowbane",
+        "Instant",
+        "The next time a source of your choice would deal damage to you and/or creatures you control this turn, prevent that damage. If damage from a black source is prevented this way, you gain that much life.",
+    );
+    assert_eq!(effect["lifetime"]["type"], "OneOpportunity", "{effect}");
+    assert_eq!(
+        effect["target"],
+        serde_json::json!({
+            "type": "ControllerAndControlledPermanents",
+            "permanent_type": "Creature",
+        }),
+        "{effect}"
+    );
+    assert_eq!(effect["recipient_scope"]["type"], "Single", "{effect}");
+    assert_eq!(effect["scope"], "AllDamage", "{effect}");
+    assert!(effect.get("damage_source_filter").is_some(), "{effect}");
+    assert!(!announces_a_target(&effect), "{effect}");
 }
 
 /// CR 609.7b: "black or red" is either color, and "of the chosen color" is the color chosen for
@@ -470,12 +490,6 @@ fn other_preventions_keep_their_turn_long_reading() {
             "Kithkin Armor",
             "Enchantment",
             "Enchant creature\nEnchanted creature can't be blocked by creatures with power 3 or greater.\nSacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage.",
-            Some(true),
-        ),
-        (
-            "Shadowbane",
-            "Instant",
-            "The next time a source of your choice would deal damage to you and/or creatures you control this turn, prevent that damage. If damage from a black source is prevented this way, you gain that much life.",
             Some(true),
         ),
         (

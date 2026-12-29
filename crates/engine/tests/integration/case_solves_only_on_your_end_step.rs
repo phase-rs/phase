@@ -1,4 +1,4 @@
-//! CR 719.3a: "To solve — [Condition]" means "At the beginning of your end
+//! CR 720.3a: "To solve — [Condition]" means "At the beginning of your end
 //! step, if [condition] and this Case is not solved, this Case becomes solved."
 //! A Case stays unsolved through every end step that is not its controller's,
 //! even while its condition holds (phase-rs/phase#12873).
@@ -114,7 +114,7 @@ fn assert_no_solve(runner: &GameRunner, case: ObjectId) {
     let active = runner.state().active_player;
     assert!(
         !has_solve_on_stack(runner, case),
-        "CR 719.3a: no solve trigger at this end step (active player {active:?})"
+        "CR 720.3a: no solve trigger at this end step (active player {active:?})"
     );
     assert!(!is_solved(runner, case), "the Case is still unsolved");
 }
@@ -122,7 +122,7 @@ fn assert_no_solve(runner: &GameRunner, case: ObjectId) {
 fn assert_solves(runner: &mut GameRunner, case: ObjectId) {
     assert!(
         has_solve_on_stack(runner, case),
-        "CR 719.3a: the solve trigger waits at its controller's end step"
+        "CR 720.3a: the solve trigger waits at its controller's end step"
     );
     assert!(!is_solved(runner, case), "not solved before resolution");
     runner.advance_until_stack_empty();

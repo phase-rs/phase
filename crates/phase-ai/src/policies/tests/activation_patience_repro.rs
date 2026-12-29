@@ -64,6 +64,7 @@ use engine::types::mana::{ManaCost, ManaExpiry, ManaRestriction, ManaType, ManaU
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::CostModifyMode;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use std::sync::Arc;
 
@@ -480,8 +481,8 @@ fn at_next_phase_for(phase: Phase, player: PlayerId) -> DelayedTriggerCondition 
 }
 
 /// CR 603.7: a delayed trigger set for the AI's next precombat main phase fires as it
-/// begins (Mana Drain, "at the beginning of your next main phase"), so the draw step is
-/// not held; one set for an opponent's next main phase does not stand it down.
+/// begins (Chancellor of the Tangle, "at the beginning of your first main phase of the
+/// game"), so the draw step is not held; one set for an opponent's does not stand it down.
 #[test]
 fn a_delayed_main_phase_trigger_stands_the_draw_step_down() {
     let delayed = |player| delayed_trigger(at_next_phase_for(Phase::PreCombatMain, player));
@@ -492,6 +493,34 @@ fn a_delayed_main_phase_trigger_stands_the_draw_step_down() {
         reason, "activation_patience_hold_for_main",
         "an opponent's main phase is not the AI's"
     );
+    board.state.delayed_triggers.push(delayed(AI));
+    let (delta, reason) = score_and_reason(&verdict_for(&board));
+    assert_eq!(reason, "activation_patience_na");
+    assert_eq!(delta, 0.0);
+}
+
+/// CR 505.1: the lowered shape of "your next main phase" watches both main phases
+/// for a bound player, and stands the draw step down the same way.
+#[test]
+fn a_delayed_either_main_phase_watch_stands_the_draw_step_down() {
+    let watch = |phase, player| {
+        Box::new(
+            TriggerDefinition::new(TriggerMode::Phase)
+                .phase(phase)
+                .valid_target(TargetFilter::SpecificPlayer { id: player }),
+        )
+    };
+    let delayed = |player| {
+        delayed_trigger(DelayedTriggerCondition::WhenNextEvent {
+            trigger: watch(Phase::PreCombatMain, player),
+            or_trigger: Some(watch(Phase::PostCombatMain, player)),
+            lifetime: Default::default(),
+        })
+    };
+    let mut board = build_board(Phase::Draw, 20, 20);
+    board.state.delayed_triggers.push(delayed(OPP));
+    let (_, reason) = score_and_reason(&verdict_for(&board));
+    assert_eq!(reason, "activation_patience_hold_for_main");
     board.state.delayed_triggers.push(delayed(AI));
     let (delta, reason) = score_and_reason(&verdict_for(&board));
     assert_eq!(reason, "activation_patience_na");
@@ -3006,7 +3035,7 @@ pub(crate) fn add_instant_face(
 }
 
 /// A cast is read by every face it can put on the stack, and a prepared copy by the source's second
-/// face (CR 722.3c). The fronts have no spell ability, so a row's reading can only come from that
+/// face (CR 723.3c). The fronts have no spell ability, so a row's reading can only come from that
 /// face. Each face's Oracle text is verbatim.
 #[test]
 fn held_line_reads_every_face_a_cast_can_put_on_the_stack() {
@@ -3016,9 +3045,9 @@ fn held_line_reads_every_face_a_cast_can_put_on_the_stack() {
         // An Adventure that puts a card on top, and one that mills: passing can't reach either.
         ("Mend the Wilds", MEND_THE_WILDS, Adventure, Phase::Upkeep, Irreproducible),
         ("Free the Fae", "Mill four cards. Then put an instant, sorcery, or Faerie card from among the milled cards into your hand.", Adventure, Phase::Upkeep, Irreproducible),
-        // CR 722.3c: a prepared copy's face, off a permanent, and through its own action.
+        // CR 723.3c: a prepared copy's face, off a permanent, and through its own action.
         ("Bind to Life", "Mill seven cards. Then put a creature card from among them onto the battlefield.", Prepare, Phase::Upkeep, Irreproducible),
-        // CR 720.3d: the shuffle alone: this resolution leaves the library alone.
+        // CR 721.3d: the shuffle alone: this resolution leaves the library alone.
         ("Absorb Essence", "Target creature gets +2/+2 and gains lifelink and hexproof until end of turn. (Then shuffle this card into its owner's library.)", Omen, Phase::Upkeep, Irreproducible),
         // A second face that leaves the draw alone doesn't bar.
         ("Stomp", "Damage can't be prevented this turn. Stomp deals 2 damage to any target.", Adventure, Phase::Upkeep, Reproducible),

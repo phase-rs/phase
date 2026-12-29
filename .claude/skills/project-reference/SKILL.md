@@ -143,6 +143,7 @@ Requires `wasm-bindgen-cli` (v0.2.121) and optionally `wasm-opt` (binaryen). Out
 ./scripts/gen-card-data.sh                                         # export all cards → client/public/card-data.json
 cargo run --bin oracle-gen -- data --filter "card name"             # single card (debug)
 cargo run --bin oracle-gen -- data --filter "name1|name2|name3"     # multiple cards (pipe-separated, substring match)
+cargo parse-card "card name" "other card"                          # parser output only, exact names; does not compile the engine
 ```
 
 #### Measurement hazards — read before you export, diff, or commit

@@ -156,7 +156,7 @@ fn selectable_target_support_includes_voluntarily_taxed_witnesses() {
     );
 }
 
-const FIRKRAAG_ORACLE: &str = "Flying, haste\nWhenever one or more Dragons you control attack an opponent, goad target creature that player controls.\nWhenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag, Cunning Instigator and you draw a card.";
+const FIRKRAAG_ORACLE: &str = "Flying, haste\nWhenever one or more Dragons you control attack an opponent, goad target creature that player controls.\nWhenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag and you draw a card.";
 const SEARSLICER_ORACLE: &str = "Raid — At the beginning of your end step, if you attacked this turn, create a 1/1 red Goblin creature token.";
 
 /// Literal-card production path: Firkraag's actual triggered Oracle text targets

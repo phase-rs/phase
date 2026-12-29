@@ -55,7 +55,7 @@ export function BattlefieldPeekPopover({
   const { t } = useTranslation("game");
   const battlefield = useGameStore((s) => s.gameState?.battlefield);
   const objects = useGameStore((s) => s.gameState?.objects);
-  // CR 732.2a: engine-authored ∞-pile membership (accepted object-growth loop).
+  // CR 733.2a: engine-authored ∞-pile membership (accepted object-growth loop).
   // Threaded into groupByName so the peek renders `∞` (not `×N`) exactly like the
   // main board (see buildPlayerBattlefieldView in gameStateView.ts).
   const unboundedPile = useGameStore((s) => s.gameState?.derived?.unbounded_pile);
@@ -177,7 +177,7 @@ export function BattlefieldPeekPopover({
                   tokenImageRef={obj.token_image_ref}
                 />
               </div>
-              {/* CR 732.2a: the ∞ badge is count-independent — a single-member
+              {/* CR 733.2a: the ∞ badge is count-independent — a single-member
                   pile still reads `∞` (matches the main-board "singleton trap"
                   handling in GroupedPermanent.tsx). Non-pile groups keep `×N`. */}
               {(group.isUnboundedPile || group.count > 1) && (

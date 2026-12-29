@@ -56,7 +56,7 @@ pub struct CardMetadata {
     /// copies it into the face's `DraftFromSpellbook` instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spellbook: Vec<String>,
-    /// CR 202.3d + CR 709.4b + CR 712.8a: The card's OFF-STACK mana value when it
+    /// CR 202.3d + CR 709.4b + CR 712.6a: The card's OFF-STACK mana value when it
     /// differs from this face's own `mana_cost.mana_value()` — the COMBINED mana
     /// value of both halves for a SPLIT card (Fire // Ice is MV 4, not one half's
     /// 2), or the front face's for a card named by another face (Bala Ged
@@ -69,7 +69,7 @@ pub struct CardMetadata {
     /// so no `CardFace`/`DeckEntry` construction site needs to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_mana_value_override: Option<u32>,
-    /// CR 709.4b + CR 712.8a: The card's OFF-STACK mana costs when they differ
+    /// CR 709.4b + CR 712.6a: The card's OFF-STACK mana costs when they differ
     /// from this face's own `mana_cost` — each half's own cost for a SPLIT card,
     /// in face order, or the front face's cost for a card named by another face —
     /// stamped alongside `off_stack_mana_value_override` by
@@ -89,7 +89,7 @@ pub struct CardMetadata {
     /// `None` means use `DeckEntry::off_stack_face().card_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_card_type: Option<crate::types::card_type::CardType>,
-    /// CR 712.8a + CR 710.2 + CR 715.4: The card's recorded FRONT face when this
+    /// CR 712.6a + CR 710.2 + CR 716.4: The card's recorded FRONT face when this
     /// face is another face of a double-faced, flip or adventurer card — the face
     /// whose characteristics (types, abilities, keywords, statics) the whole card
     /// has off the battlefield and stack. Stamped by
@@ -315,7 +315,7 @@ pub struct CardFace {
     /// Spell-casting options ("you may pay ... rather than pay this spell's mana cost", etc.).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub casting_options: Vec<SpellCastingOption>,
-    /// CR 719.1: Solve condition for Case enchantments.
+    /// CR 720.3a: Solve condition for Case enchantments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solve_condition: Option<SolveCondition>,
     /// CR 207.2c + CR 601.2f: Strive per-target surcharge cost.
@@ -376,7 +376,7 @@ pub struct CardFace {
     /// serialized card data byte-identical for the corpus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pregame_color_choice: Option<PregameColorChoice>,
-    /// CR 717.1: Lit-up roll numbers for Attraction card variants (d6 values 1–6).
+    /// CR 718.1: Lit-up roll numbers for Attraction card variants (d6 values 1–6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attraction_lights: Vec<u8>,
     /// Parser diagnostic warnings — silent fallbacks, ignored remainders, bare filters.
@@ -395,8 +395,8 @@ pub struct CardFace {
 /// Runtime layout discriminant for double-faced cards.
 ///
 /// Stored on `BackFaceData` so the engine can distinguish Modal DFCs
-/// (which allow face-choice per CR 712.12) from Transform DFCs at runtime.
-/// Intentionally separate from `database::synthesis::LayoutKind` which is a
+/// (which allow face-choice per CR 712.9) from Transform DFCs at runtime.
+/// Intentionally separate from `phase_parser::mtgjson::LayoutKind` which is a
 /// build-pipeline type without serialization derives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutKind {

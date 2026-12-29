@@ -147,7 +147,7 @@ fn drive(runner: &mut GameRunner, source: ObjectId, first: GameAction, answers: 
     match runner.act(first) {
         Ok(result) => {
             events.extend(result.events);
-            // CR 733.1: a refused cast can settle by cancellation.
+            // CR 734.1: a refused cast can settle by cancellation.
             out.refused = runner.state().cancelled_casts.contains(&source);
         }
         Err(_) => out.refused = true,
@@ -214,7 +214,7 @@ fn drive(runner: &mut GameRunner, source: ObjectId, first: GameAction, answers: 
         match runner.act(action) {
             Ok(result) => {
                 events.extend(result.events);
-                // CR 733.1: a refused cast can settle by cancellation.
+                // CR 734.1: a refused cast can settle by cancellation.
                 out.refused = runner.state().cancelled_casts.contains(&source);
             }
             Err(_) => out.refused = true,

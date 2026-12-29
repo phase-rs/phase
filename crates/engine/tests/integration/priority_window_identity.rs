@@ -673,7 +673,7 @@ fn completing_a_manual_payment_advances_exactly_once() {
     );
 }
 
-/// Row 9. CR 723.1: while P0 controls P1's turn, P0 submits for P1; every viewer still reads the
+/// Row 9. CR 724.1: while P0 controls P1's turn, P0 submits for P1; every viewer still reads the
 /// same value, advanced by one.
 #[test]
 fn controlled_turn_via_real_mindslaver() {
