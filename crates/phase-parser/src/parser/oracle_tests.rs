@@ -8263,10 +8263,9 @@ fn labels_that_name_a_rules_term_keep_their_base_parse() {
     }
 }
 
-/// CR 702.62a: "Suspend 4" is a keyword with a parameter, so its labeled line
-/// stays on the suspend keyword route and is not an additional cost.
+/// CR 702.62a: Suspend needs a cost for the special action from hand.
 #[test]
-fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
+fn suspend_with_unread_cost_is_a_gap() {
     let r = parse(
         "Suspend 4 — As an additional cost to cast this spell, discard a card.",
         "Test Creature",
@@ -8275,17 +8274,11 @@ fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
         &[],
     );
     assert_eq!(r.additional_cost, None);
-    assert!(
-        r.extracted_keywords.iter().any(|k| matches!(
-            k,
-            Keyword::Suspend {
-                count: SuspendCount::Fixed(4),
-                ..
-            }
-        )),
-        "the line stays on the suspend keyword route, got keywords: {:?}",
-        r.extracted_keywords
-    );
+    assert!(!r
+        .extracted_keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Suspend { .. })));
+    assert_eq!(t123_unimplemented_count(&r), 1, "{r:#?}");
 }
 
 /// CR 702.159b: the "Prize" paragraph is part of an Attraction's visit
@@ -47649,4 +47642,90 @@ fn every_solved_triggered_ability_is_gated_on_the_solved_designation() {
             gated[0].description
         );
     }
+}
+
+#[test]
+fn roar_of_jukai_reports_the_whole_splice_payment_as_unread() {
+    let pump = "If you control a Forest, each blocked creature gets +2/+2 until end of turn.";
+    let splice = "Splice onto Arcane—An opponent gains 5 life.";
+    let text = format!("{pump}\n{splice} (As you cast an Arcane spell, you may reveal this card from your hand and pay its splice cost. If you do, add this card's effects to that spell.)");
+    let parsed = parse(&text, "Roar of Jukai", &[], &["Instant"], &["Arcane"]);
+
+    assert!(parsed.extracted_keywords.is_empty());
+    assert_eq!(parsed.additional_cost, None);
+    let [ability, gap] = parsed.abilities.as_slice() else {
+        panic!("expected one pump and one gap: {:?}", parsed.abilities);
+    };
+    assert_eq!(ability.description.as_deref(), Some(pump));
+    let Effect::PumpAll {
+        power, toughness, ..
+    } = &*ability.effect
+    else {
+        panic!("expected a pump: {:?}", ability.effect);
+    };
+    assert_eq!((power, toughness), (&PtValue::Fixed(2), &PtValue::Fixed(2)));
+    assert_eq!(ability.duration, Some(Duration::UntilEndOfTurn));
+    assert_eq!(gap.description.as_deref(), Some(splice));
+    assert_eq!(*gap.effect, Effect::unimplemented("unknown", splice));
+}
+
+#[test]
+fn printed_spell_grants_keep_their_keyword_costs() {
+    let two = ManaCost::generic(2);
+    let failures: Vec<_> = [
+        ("Proud Parent", r#"Commander creature spells you cast gain offspring {2} as you cast them. Tokens created this way aren't legendary. (You may pay an additional {2} generic mana as you cast a commander creature spell. If you do, when that creature enters, create a 1/1 token copy of it.)"#, "Enchantment", "Background", Keyword::Offspring(two.clone())),
+        ("Robby, Another Dwarf", r#"Dwarf creature spells, legendary creature spells, and Equipment spells you cast have squad {2}. Tokens created this way aren't legendary. (As an additional cost to cast one of those spells, you may pay {2} any number of times. When that permanent enters, create that many tokens that are copies of it.)"#, "Creature", "Dwarf", Keyword::Squad(two.clone())),
+        ("Zinnia, Valley's Voice", r#"Flying
+Zinnia gets +X/+0, where X is the number of other creatures you control with base power 1.
+Creature spells you cast gain offspring {2} as you cast them. (You may pay an additional {2} as you cast a creature spell. If you do, when that creature enters, create a 1/1 token copy of it.)"#, "Creature", "Bird", Keyword::Offspring(two)),
+    ].into_iter().filter_map(|(name, text, ty, subtype, expected)| {
+        let parsed = parse(text, name, &[], &[ty], &[subtype]);
+        let grants: Vec<_> = parsed.statics.into_iter().filter_map(|definition| {
+            match definition.mode {
+                StaticMode::CastWithKeyword { keyword } => Some(keyword),
+                _ => None,
+            }
+        }).collect();
+        (grants.as_slice() != std::slice::from_ref(&expected)).then_some((name, grants, expected))
+    }).collect();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn printed_cost_reductions_do_not_add_keyword_instances() {
+    let dash = Keyword::Dash(ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Red],
+    });
+    let warbringer = parse(
+        r#"Dash costs you pay cost {2} less (as long as this creature is on the battlefield).
+Dash {2}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)"#,
+        "Warbringer",
+        std::slice::from_ref(&dash),
+        &["Creature"],
+        &["Orc", "Berserker"],
+    );
+    let henzie = parse(
+        r#"Each creature spell you cast with mana value 4 or greater has blitz. The blitz cost is equal to its mana cost. (You may choose to cast that spell for its blitz cost. If you do, it gains haste and "When this creature dies, draw a card." Sacrifice it at the beginning of the next end step.)
+Blitz costs you pay cost {1} less for each time you've cast your commander from the command zone this game."#,
+        "Henzie \"Toolbox\" Torre",
+        &[],
+        &["Creature"],
+        &["Devil", "Rogue"],
+    );
+    let [grant] = henzie.statics.as_slice() else {
+        panic!("expected one blitz grant: {:?}", henzie.statics);
+    };
+    assert_eq!(
+        grant.mode,
+        StaticMode::CastWithKeyword {
+            keyword: Keyword::Blitz(crate::types::keywords::BlitzCost::Mana(
+                ManaCost::SelfManaCost
+            ))
+        }
+    );
+    assert_eq!(
+        (warbringer.extracted_keywords, henzie.extracted_keywords),
+        (vec![dash], vec![])
+    );
 }

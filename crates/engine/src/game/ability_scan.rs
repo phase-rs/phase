@@ -496,6 +496,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         cost_paid_objects: _,            // concrete cost-paid membership records
         effect_context_object: _,        // concrete captured-object snapshot
         amassed_army_object: _,          // concrete captured-object snapshot
+        sacrificed_object: _,            // concrete captured-object snapshot
         ability_index: _,                // usize provenance
         may_trigger_origin: _,           // provenance tag
         target_selection_mode: _,        // Chosen/Random tag
@@ -8762,8 +8763,8 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
 /// (CR 702.119a) and Offering (CR 702.48a, reduce by the sacrificed permanent's
 /// mana value); the sacrifice-a-board-permanent additional costs — Bargain
 /// (CR 702.166a) and Casualty (CR 702.153a); and Assist (CR 702.132a, another
-/// player funds the generic mana the summed `ResourceVector` per CR 106.1 cannot
-/// attribute — fail-closed).
+/// player may pay for any of the generic mana, so what the caster spends does not
+/// state the cost — fail-closed).
 ///
 /// Undaunted (CR 702.125a) is SAFE — it reduces by the OPPONENT count (CR 119 player
 /// axis), never a board object class, so it cannot read |G|. Every combat/evasion/
@@ -10366,6 +10367,7 @@ pub(crate) fn transient_effect_history(
         fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
+        chosen_direction: _,
         end_permission: _,
         granting_object: _,
         source_name: _,

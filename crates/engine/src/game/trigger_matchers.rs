@@ -2772,13 +2772,8 @@ pub(super) fn match_spell_cast(
                 // spuriously.
                 return false;
             };
-            // CR 601.2a + CR 707.13 + CR 400.11: a copy created outside the game
-            // is cast from no zone — the stamped `origin` is only its staging zone.
-            let origin = state
-                .objects
-                .get(object_id)
-                .is_none_or(|object| !object.created_outside_game)
-                .then_some(origin);
+            let origin =
+                super::casting::cast_origin_for_caster(state, *object_id, *controller, origin);
             if !constraint.matches_cast_origin(origin) {
                 return false;
             }
@@ -5851,18 +5846,23 @@ pub(super) fn matching_becomes_blocked_events(
                 }
                 // CR 509.3d: the per-blocker form carries an unambiguous
                 // (attacker, blocker) pair so "that creature"/"the other creature"
-                // resolution never has to infer orientation. The bare
-                // once-per-combat form has no single blocker to carry, so it keeps
-                // the generic `BlockersDeclared` shape.
+                // resolution never has to infer orientation.
+                // CR 509.3c + CR 608.2k: the bare form's referent is the attacker,
+                // so its firing names the attacker and the incarnation that became
+                // blocked.
                 Some(if per_blocker {
                     GameEvent::AttackerBecameBlockedByFilteredBlocker {
                         attacker: *attacker,
                         blocker: *blocker,
                     }
                 } else {
-                    GameEvent::BlockersDeclared {
-                        assignments: vec![(*blocker, *attacker)],
-                        blocker_incarnations: Vec::new(),
+                    GameEvent::AttackerBecameBlocked {
+                        attacker: *attacker,
+                        // CR 400.7 + CR 608.2k: the incarnation that became blocked.
+                        attacker_incarnation: state
+                            .objects
+                            .get(attacker)
+                            .map(|obj| obj.incarnation),
                     }
                 })
             })
@@ -14456,9 +14456,9 @@ mod tests {
 
         assert_eq!(
             matched,
-            vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)],
-                blocker_incarnations: Vec::new(),
+            vec![GameEvent::AttackerBecameBlocked {
+                attacker,
+                attacker_incarnation: Some(state.objects[&attacker].incarnation),
             }],
             "CR 509.3c: bare 'becomes blocked' fires once per combat, not once per blocker"
         );
@@ -14588,12 +14588,12 @@ mod tests {
             &test_trigger_source_context(&state, attacker),
             &state,
         );
-        // Reach guard: the bare form collapses to exactly one BlockersDeclared.
+        // Reach guard: the bare form collapses to exactly one attacker firing.
         assert_eq!(
             baseline,
-            vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)],
-                blocker_incarnations: Vec::new(),
+            vec![GameEvent::AttackerBecameBlocked {
+                attacker,
+                attacker_incarnation: Some(state.objects[&attacker].incarnation),
             }],
             "reach guard: bare becomes-blocked fires once per combat"
         );

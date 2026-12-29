@@ -5994,14 +5994,23 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
+            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
+            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
+            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
+            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
+            let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+                object_id,
+                destination,
+                object_id,
+            );
+            let request = if destination == Zone::Library {
+                request.at_library_position(position)
+            } else {
+                request
+            };
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
-                vec![crate::game::zone_pipeline::ZoneMoveRequest::effect(
-                    object_id,
-                    Zone::Library,
-                    object_id,
-                )
-                .at_library_position(position)],
+                vec![request],
                 Some(crate::types::game_state::BatchCompletion::TopOrBottomComplete { player }),
                 events,
             );
@@ -10426,7 +10435,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                                    triggers::DelayedDepartureHandoff::PinnedOnly,
+                                    triggers::DelayedDepartureHandoff::AllButEntries,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -10725,7 +10734,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                            triggers::DelayedDepartureHandoff::PinnedOnly,
+                            triggers::DelayedDepartureHandoff::AllButEntries,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -11252,7 +11261,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                        triggers::DelayedDepartureHandoff::PinnedOnly,
+                        triggers::DelayedDepartureHandoff::AllButEntries,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
@@ -14014,10 +14023,9 @@ pub(crate) fn run_batch_completion(
             source_id,
             final_cast,
         } => {
-            // CR 702.60a + CR 603.3b: The final accepted Ripple cast has not yet emitted SpellCast: this
-            // batch completion runs inside its pre-finalization cleanup. Mark the
-            // terminal settlement now, but leave both the resolver LKI and parked
-            // triggers intact until that spell finishes announcement.
+            // CR 702.60a + CR 603.3b: keep the resolver and parked triggers
+            // until the post-action pipeline collects the final cast with
+            // earlier hits, even when bottom ordering paused placement.
             let matches_resolving_ripple =
                 state.resolving_stack_entry.as_ref().is_some_and(|entry| {
                     entry.source_id == source_id
