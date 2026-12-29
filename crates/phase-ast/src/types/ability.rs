@@ -8224,6 +8224,10 @@ pub enum FilterProp {
     /// on the stack; a spell's current zone is `Stack` after it is proposed.
     CastFromZone {
         zone: Zone,
+        /// CR 109.5 + CR 400.3: Whose zone the spell was cast from.
+        /// `None` leaves the owner unrestricted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<ControllerRef>,
     },
     /// CR 601.2i + CR 707.10: the candidate was cast by the scoped player
     /// in the current turn's journal; an uncast spell copy does not qualify.
@@ -12291,9 +12295,11 @@ fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
         | FilterProp::WasKicked
         | FilterProp::FaceDown
         | FilterProp::PrepareSpell
-        | FilterProp::CastFromZone { .. }
         | FilterProp::InZone { .. }
         | FilterProp::InAnyZone { .. } => true,
+        FilterProp::CastFromZone { owner, .. } => {
+            matches!(owner, None | Some(ControllerRef::You))
+        }
         FilterProp::Cmc { value, .. } => matches!(value, QuantityExpr::Fixed { .. }),
         FilterProp::ManaValueParity { parity } => matches!(parity, ParitySource::Fixed(_)),
         FilterProp::AnyOf { props } => props.iter().all(spell_history_prop_is_evaluable),
@@ -12394,9 +12400,13 @@ pub(crate) fn filter_binds_player(
                 PlayerBindingAxis::ControllerOrOwner => controller.as_ref().is_some_and(pred),
             };
             controlled
-                || properties.iter().any(
-                    |prop| matches!(prop, FilterProp::Owned { controller } if pred(controller)),
-                )
+                || properties.iter().any(|prop| {
+                    matches!(prop,
+                        FilterProp::Owned { controller }
+                        | FilterProp::CastFromZone { owner: Some(controller), .. }
+                            if pred(controller)
+                    )
+                })
         }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             filters.iter().any(|f| filter_binds_player(f, axis, pred))
@@ -14362,6 +14372,9 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => controller_ref_is_selected_dependent(controller, false),
+        FilterProp::CastFromZone { owner, .. } => owner
+            .as_ref()
+            .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         FilterProp::Attacking { defender, .. }
         | FilterProp::AttackedThisTurn { defender, .. }
         | FilterProp::HasAttachment {
@@ -14390,7 +14403,6 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -61514,6 +61526,33 @@ mod damage_redirect_target_serde_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cast_origin_serde_tests {
+    use super::{ControllerRef, FilterProp, Zone};
+
+    #[test]
+    fn cast_origin_legacy_json_omits_unknown_zone_owner() {
+        let legacy = serde_json::json!({"type":"CastFromZone","zone":"Graveyard"});
+        let prop: FilterProp = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: None
+            }
+        );
+        assert_eq!(serde_json::to_value(prop).unwrap(), legacy);
+
+        let owned = FilterProp::CastFromZone {
+            zone: Zone::Graveyard,
+            owner: Some(ControllerRef::You),
+        };
+        let json = serde_json::to_value(&owned).unwrap();
+        assert_eq!(serde_json::from_value::<FilterProp>(json).unwrap(), owned);
+    }
+}
+
 #[cfg(test)]
 mod cast_cost_modifier_serde_tests {
     use super::*;

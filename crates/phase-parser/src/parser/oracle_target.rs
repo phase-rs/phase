@@ -5,7 +5,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
 use nom::multi::{many0, many_till, separated_list1};
-use nom::sequence::{delimited, preceded, separated_pair, terminated};
+use nom::sequence::{delimited, pair, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use crate::types::ability::AttackRelationReading;
@@ -38,7 +38,7 @@ use super::oracle_ir::context::{
     TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
-use super::oracle_nom::condition::parse_apostrophe;
+use super::oracle_nom::condition::{parse_apostrophe, parse_apostrophe_s};
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::oracle_nom::filter as nom_filter;
 pub(crate) use super::oracle_nom::filter::parse_zone_word;
@@ -12078,11 +12078,11 @@ fn parse_descriptive_attachment_host<'a>(
 
 fn filter_props_include_cast_origin(props: &[FilterProp]) -> bool {
     props.iter().any(|prop| {
-        matches!(prop, FilterProp::CastFromZone { zone: _ })
+        matches!(prop, FilterProp::CastFromZone { .. })
             || matches!(
                 prop,
                 FilterProp::Not { prop }
-                    if matches!(prop.as_ref(), FilterProp::CastFromZone { zone: _ })
+                    if matches!(prop.as_ref(), FilterProp::CastFromZone { .. })
             )
     })
 }
@@ -12261,11 +12261,11 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     ))
     .parse(after_that)
     {
-        if let Some((FilterProp::CastFromZone { zone }, suffix_len)) =
+        if let Some((origin @ FilterProp::CastFromZone { .. }, suffix_len)) =
             parse_cast_from_zone_suffix(after_verb)
         {
             let prop = FilterProp::Not {
-                prop: Box::new(FilterProp::CastFromZone { zone }),
+                prop: Box::new(origin),
             };
             return Some((vec![prop], that_len + verb_len + suffix_len));
         }
@@ -12545,7 +12545,7 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
         .parse(rest)
         .ok()?;
     let consumed = leading_ws + trimmed.len() - rest.len();
-    Some((FilterProp::CastFromZone { zone }, consumed))
+    Some((FilterProp::CastFromZone { zone, owner: None }, consumed))
 }
 
 /// CR 105.2 + CR 608.2c: apply the relative clause's polarity to the whole
@@ -13946,7 +13946,7 @@ pub(super) enum ZonePrep {
 /// ("an opponent's", "your") from plain determiners ("a", "the") and bare forms.
 /// The bare form is a zero-width match, so `parse_zone_qual` always succeeds.
 #[derive(Clone, PartialEq)]
-enum ZoneQual {
+pub(super) enum ZoneQual {
     /// A possessive that binds the zone's owner — produces `Owned{owner}`
     /// (CR 108.3: cards in a player's zone are owned by that player):
     /// - "an opponent's ", "each opponent's " → `Opponent`
@@ -13958,9 +13958,11 @@ enum ZoneQual {
     Owner(ControllerRef),
     /// "your " — sets `ControllerRef::You` on the parent filter.
     You,
-    /// "its owner's ", "that player's ", "each player's ", "a player's ".
+    /// "its owner's ", "that player's ", "each player's ".
     /// No ownership constraint emitted; referent is resolved by context upstream.
     OtherPoss,
+    /// "a player's " or "any " names a zone without binding a particular player.
+    AnyPlayer,
     /// "the chosen player's " — the player persisted on the source via an earlier
     /// "choose a player" (Haunting Apparition: "green creature cards in the chosen
     /// player's graveyard"). Sets `ControllerRef::SourceChosenPlayer`, mirroring
@@ -14089,7 +14091,7 @@ fn zone_qualifier_owner(qual: &ZoneQual) -> Option<ControllerRef> {
         // "its owner's" / "that player's" / "each player's" do not bind one
         // concrete ControllerRef, so a mixed list cannot prove the noun phrase
         // and the qualifier name the same player.
-        ZoneQual::OtherPoss | ZoneQual::Plain => None,
+        ZoneQual::OtherPoss | ZoneQual::AnyPlayer | ZoneQual::Plain => None,
     }
 }
 
@@ -14170,6 +14172,7 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
     }
     match qualifier {
         ZoneQual::OtherPoss
+        | ZoneQual::AnyPlayer
         | ZoneQual::Owner(ControllerRef::TargetPlayer)
         | ZoneQual::Owner(ControllerRef::TargetOpponent) => return None,
         ZoneQual::Plain => {
@@ -14213,7 +14216,10 @@ pub(crate) fn parse_cast_origin_zones(
             ZoneQual::Plain => Some((None, zone)),
             ZoneQual::You => Some((Some(ControllerRef::You), zone)),
             ZoneQual::Owner(owner @ ControllerRef::Opponent) => Some((Some(owner), zone)),
-            ZoneQual::Owner(_) | ZoneQual::OtherPoss | ZoneQual::ChosenPlayer => None,
+            ZoneQual::Owner(_)
+            | ZoneQual::OtherPoss
+            | ZoneQual::AnyPlayer
+            | ZoneQual::ChosenPlayer => None,
         }),
     )
     .parse(i)
@@ -14278,9 +14284,7 @@ fn parse_zone_phrase_entry(
     i: &str,
 ) -> super::oracle_nom::error::OracleResult<'_, (ZoneQual, Zone)> {
     let (i, prep) = alt((parse_zone_in_or_from, value(ZonePrep::On, tag("on ")))).parse(i)?;
-    let (i, qual) = parse_zone_qual(i)?;
-    let (i, zone) = parse_zone_word(i)?;
-    let (i, _) = peek_zone_boundary(i)?;
+    let (i, (qual, zone)) = qualified_zone(parse_zone_qual).parse(i)?;
 
     if prep == ZonePrep::On && zone != Zone::Battlefield {
         // An invalid first entry, not a deliberately declined zone list: a
@@ -14294,6 +14298,20 @@ fn parse_zone_phrase_entry(
     }
 
     Ok((i, (qual, zone)))
+}
+
+fn qualified_zone<'a>(
+    qualifier: impl Parser<&'a str, Output = ZoneQual, Error = OracleError<'a>>,
+) -> impl Parser<&'a str, Output = (ZoneQual, Zone), Error = OracleError<'a>> {
+    terminated(pair(qualifier, parse_zone_word), peek_zone_boundary)
+}
+
+pub(super) fn parse_cast_trigger_zone(i: &str) -> OracleResult<'_, (ZoneQual, Zone)> {
+    qualified_zone(alt((
+        value(ZoneQual::AnyPlayer, tag("any ")),
+        parse_zone_qual,
+    )))
+    .parse(i)
 }
 
 /// CR 400.1: the plural card noun "cards" qualified directly by a zone phrase —
@@ -14482,7 +14500,7 @@ fn lower_zone_qual(
         ZoneQual::Owner(owner) => (owned_zone_props(zone_prop, owner.clone()).into(), None),
         ZoneQual::You => (vec![zone_prop], Some(ControllerRef::You)),
         ZoneQual::ChosenPlayer => (vec![zone_prop], Some(ControllerRef::SourceChosenPlayer)),
-        ZoneQual::OtherPoss | ZoneQual::Plain => (vec![zone_prop], None),
+        ZoneQual::OtherPoss | ZoneQual::AnyPlayer | ZoneQual::Plain => (vec![zone_prop], None),
     }
 }
 
@@ -14717,8 +14735,15 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             ZoneQual::Owner(ControllerRef::Opponent),
             alt((
                 preceded(tag("your "), parse_opponents_possessive),
-                value((), tag("an opponent's ")),
-                value((), tag("each opponent's ")),
+                value(
+                    (),
+                    (
+                        alt((tag("an "), tag("each "))),
+                        tag("opponent"),
+                        parse_apostrophe_s,
+                        tag(" "),
+                    ),
+                ),
             )),
         ),
         value(ZoneQual::You, tag("your ")),
@@ -14751,11 +14776,12 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
                 nom::combinator::recognize(parse_demonstrative_player_possessive),
                 tag("each player's "),
                 tag("each player’s "),
-                // CR 404.1: "a player's graveyard" names a zone without binding an
-                // owner (Lodestone Bauble), so it contributes `InZone` alone.
-                tag("a player's "),
-                tag("a player’s "),
             )),
+        ),
+        // CR 404.1: "a player's graveyard" names a zone without binding an owner.
+        value(
+            ZoneQual::AnyPlayer,
+            (tag("a player"), parse_apostrophe_s, tag(" ")),
         ),
         // CR 400.7: Adjective- and quantity-qualified zone references — "all
         // graveyards", "each graveyard", "a single graveyard", "a random
@@ -22462,7 +22488,7 @@ mod tests {
             assert_eq!(remainder.trim(), "", "{text}");
             assert!(filter_has_property(
                 &filter,
-                &FilterProp::CastFromZone { zone }
+                &FilterProp::CastFromZone { zone, owner: None }
             ));
             assert!(
                 !filter_has_property(&filter, &FilterProp::InZone { zone }),
@@ -22492,7 +22518,7 @@ mod tests {
             assert!(filter_has_property(
                 &filter,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone }),
+                    prop: Box::new(FilterProp::CastFromZone { zone, owner: None }),
                 }
             ));
         }
@@ -22512,7 +22538,10 @@ mod tests {
             assert!(filter_has_property(
                 &base,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+                    prop: Box::new(FilterProp::CastFromZone {
+                        zone: Zone::Hand,
+                        owner: None
+                    }),
                 }
             ));
         }
@@ -22521,7 +22550,10 @@ mod tests {
         assert_eq!(cleave_remainder.trim(), "");
         assert!(!filter_has_property(
             &cleave,
-            &FilterProp::CastFromZone { zone: Zone::Hand }
+            &FilterProp::CastFromZone {
+                zone: Zone::Hand,
+                owner: None
+            }
         ));
     }
 
@@ -30045,8 +30077,7 @@ mod tests {
 
     #[test]
     fn parse_target_a_players_graveyard_binds_the_zone() {
-        // "a player's graveyard" must reach the OtherPoss arm, not the bare "a "
-        // article, so the zone is extracted with no owner binding.
+        // Read the full "a player's" qualifier without binding a specific owner.
         let (f, rest) = parse_target("basic land cards from a player's graveyard");
         assert_eq!(rest, "");
         let tf = typed_leg(&f).expect("typed filter");

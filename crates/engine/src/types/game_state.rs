@@ -2604,6 +2604,9 @@ pub struct SpellCastRecord {
         deserialize_with = "deserialize_spell_cast_record_from_zone"
     )]
     pub from_zone: Zone,
+    /// The single player whose zone the cast began in, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_zone_owner: Option<PlayerId>,
     /// CR 601.2a + CR 707.13 + CR 400.11: the spell was cast from OUTSIDE the game
     /// (the copy Garth One-Eye creates), so `from_zone` holds only its staging
     /// zone and every "cast from [zone]" predicate over this record must be false.
@@ -2682,6 +2685,7 @@ impl Default for SpellCastRecord {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             from_outside_game: false,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
@@ -17288,6 +17292,12 @@ impl GameState {
             ZoneScope::Shared => Some(self.canonical_seat()),
             ZoneScope::PerPlayer => None,
         }
+    }
+
+    /// CR 400.1 + CR 400.3: The owner of a per-player zone, if the format
+    /// doesn't share that zone.
+    pub(crate) fn sole_zone_owner(&self, zone: Zone, owner: Option<PlayerId>) -> Option<PlayerId> {
+        owner.filter(|_| zone.is_per_player() && self.shared_zone_holder(zone).is_none())
     }
 
     /// CR 400.1 + CR 400.3: the seat whose container stores `seat`'s `zone`
@@ -90072,6 +90082,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Graveyard,
+            from_zone_owner: None,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
