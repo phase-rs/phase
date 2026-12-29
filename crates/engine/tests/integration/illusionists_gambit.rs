@@ -55,7 +55,13 @@ fn attack(runner: &mut GameRunner, attackers: &[ObjectId]) {
         .collect();
     runner.declare_attackers(&attacks).unwrap();
     advance(runner, Phase::DeclareBlockers);
-    runner.declare_blockers(&[]).unwrap();
+    // CR 509.1a: nobody is asked when no defender has a creature that could block.
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ) {
+        runner.declare_blockers(&[]).unwrap();
+    }
     priority(runner, P1);
 }
 
