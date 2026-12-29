@@ -14954,12 +14954,12 @@ fn trigger_opponent_casts_multicolored_spell() {
     );
     assert_eq!(
         def.valid_card,
-        Some(TargetFilter::Typed(TypedFilter::default().properties(
-            vec![FilterProp::ColorCount {
+        Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::ColorCount {
                 comparator: Comparator::GE,
                 count: 2,
-            }]
-        )))
+            }
+        ])))
     );
 }
 
@@ -20642,18 +20642,6 @@ fn type_list_clause_window_spans_the_whole_list() {
 }
 
 #[test]
-fn parse_spell_chosen_number_quality_talion_suffix() {
-    let tf = parse_spell_chosen_number_quality(
-        "spell with mana value, power, or toughness equal to the chosen number",
-    )
-    .expect("suffix should parse");
-    assert!(tf
-        .properties
-        .iter()
-        .any(|p| matches!(p, FilterProp::AnyOf { .. })));
-}
-
-#[test]
 fn talion_opponent_spell_cast_chosen_number_or_filter() {
     let def = parse_trigger_line(
             "Whenever an opponent casts a spell with mana value, power, or toughness equal to the chosen number, that player loses 2 life and you draw a card.",
@@ -20761,10 +20749,11 @@ fn chosen_number_pt_props_shared_legs() {
     ];
     assert_eq!(chosen_number_pt_props(), expected);
 
-    let tf = parse_spell_chosen_number_quality(
-        "spell with mana value, power, or toughness equal to the chosen number",
-    )
-    .expect("Talion suffix still parses");
+    let Some(TargetFilter::Typed(tf)) = parse_post_spell_modifier(
+        "with mana value, power, or toughness equal to the chosen number",
+    ) else {
+        panic!("Talion suffix still parses");
+    };
     let any_of = tf
         .properties
         .iter()
@@ -28733,13 +28722,12 @@ fn ivy_specified_copy_shape() {
     assert!(trigger.optional && trigger.valid_target.is_none());
     let mut other = TypedFilter::creature();
     other.properties.push(FilterProp::Another);
-    let mut card = TypedFilter::new(TypeFilter::Card);
-    card.properties = vec![
+    let card = TypedFilter::default().properties(vec![
         FilterProp::TargetsOnly {
             filter: Box::new(TargetFilter::Typed(other)),
         },
         FilterProp::HasSingleTarget,
-    ];
+    ]);
     assert_eq!(trigger.valid_card, Some(TargetFilter::Typed(card)));
     let execute = trigger.execute.as_deref().unwrap();
     assert_eq!(execute.kind, AbilityKind::Spell);
@@ -48182,7 +48170,11 @@ fn cast_or_activate_split_distributes_an_x_cost_condition_only_by_anaphor() {
         let text = format!("{head}{condition}");
         let triggers = cast_or_activate_triggers(&text, "Synthetic Copier", "Enchantment");
         assert_eq!(triggers.len(), 1, "declines: {text}");
-        assert_eq!(triggers[0].mode, TriggerMode::SpellCast);
+        assert!(
+            matches!(triggers[0].mode, TriggerMode::Unknown(_)),
+            "{text}: {:?}",
+            triggers[0].mode
+        );
         let execute = triggers[0].execute.as_deref().expect("body");
         assert!(
             matches!(&*execute.effect, Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
@@ -48337,12 +48329,10 @@ fn neerdiv_activation_leg_is_no_longer_dropped() {
 fn vazi_cast_or_activate_line_is_not_split_without_a_distributable_if() {
     let triggers = cast_or_activate_triggers(VAZI, "Vazi, Keen Negotiator", "Creature");
     assert_eq!(triggers.len(), 1, "{triggers:#?}");
-    assert_eq!(triggers[0].mode, TriggerMode::SpellCast);
-    assert_eq!(
-        triggers[0].valid_target,
-        Some(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent)
-        ))
+    assert!(
+        matches!(triggers[0].mode, TriggerMode::Unknown(_)),
+        "\"or activates an ability\" has no reading: {:?}",
+        triggers[0].mode
     );
 }
 
@@ -48373,7 +48363,11 @@ fn cast_or_activate_split_requires_subject_verb_agreement() {
         "Enchantment",
     );
     assert_eq!(disagreeing.len(), 1, "{disagreeing:#?}");
-    assert_eq!(disagreeing[0].mode, TriggerMode::SpellCast);
+    assert!(
+        matches!(disagreeing[0].mode, TriggerMode::Unknown(_)),
+        "{:?}",
+        disagreeing[0].mode
+    );
 }
 
 /// The detector shared by the printed splitter and the "when you next cast …
@@ -54884,50 +54878,42 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
 }
 
 /// CR 607.2d: "of the chosen color" on a cast trigger lowers to the source's
-/// LINKED choice. "spell" is only the head noun for "you cast a" (colour is the
-/// whole filter), while the "a player casts a" path keeps its `Card` leg.
+/// LINKED choice. "spell" is only the head noun, so colour is the whole filter
+/// after "you cast a" and after "a player casts a".
 #[test]
 fn chosen_color_cast_triggers_read_the_linked_choice() {
     let linked = FilterProp::IsChosenColor {
         chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
     };
-    let property_only =
-        TargetFilter::Typed(TypedFilter::default().properties(vec![linked.clone()]));
-    let card = TargetFilter::Typed(TypedFilter::card().properties(vec![linked]));
-    for (name, line, expected) in [
+    let expected = TargetFilter::Typed(TypedFilter::default().properties(vec![linked]));
+    for (name, line) in [
         (
             "Prism Ring",
             "Whenever you cast a spell of the chosen color, you gain 1 life.",
-            &property_only,
         ),
         (
             "Diamond Mare",
             "Whenever you cast a spell of the chosen color, you gain 1 life.",
-            &property_only,
         ),
         (
             "Diamond Knight",
             "Whenever you cast a spell of the chosen color, put a +1/+1 counter on this creature.",
-            &property_only,
         ),
         (
             "Paradise Plume",
             "Whenever a player casts a spell of the chosen color, you may gain 1 life.",
-            &card,
         ),
         (
             "Jeweled Torque",
             "Whenever a player casts a spell of the chosen color, you may pay {2}. If you do, you gain 2 life.",
-            &card,
         ),
         (
             "Curse of Wizardry",
             "Whenever a player casts a spell of the chosen color, that player loses 1 life.",
-            &card,
         ),
     ] {
         let def = parse_trigger_line(line, name);
-        assert_eq!(def.valid_card.as_ref(), Some(expected), "{name}");
+        assert_eq!(def.valid_card.as_ref(), Some(&expected), "{name}");
     }
 }
 
@@ -55378,6 +55364,1024 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Spell-cast trigger qualifiers: every "[quality] spell [qualifier]" payload is
+// read in full or leaves its trigger `Unknown`. A line whose card name is
+// "Synthetic Watcher" is SYNTHETIC: no printed card has that exact wording.
+// ---------------------------------------------------------------------------
+
+/// The three cast heads that share `parse_cast_spell_quality`, with their modes.
+const CAST_HEADS: [(&str, TriggerMode); 3] = [
+    ("you cast", TriggerMode::SpellCast),
+    ("an opponent casts", TriggerMode::SpellCast),
+    ("you cast or copy", TriggerMode::SpellCastOrCopy),
+];
+
+fn cast_trigger(clause: &str) -> TriggerDefinition {
+    parse_trigger_line(
+        &format!("Whenever {clause}, draw a card."),
+        "Synthetic Watcher",
+    )
+}
+
+/// The clause has no reading, and the trigger mode names all of it.
+fn assert_unread_clause(clause: &str) {
+    let mode = cast_trigger(clause).mode;
+    assert!(
+        matches!(&mode, TriggerMode::Unknown(text)
+            if text.eq_ignore_ascii_case(&format!("whenever {clause}"))),
+        "{clause}: {mode:?}"
+    );
+}
+
+/// "a [type]" with no other restriction.
+fn typed(type_filter: TypeFilter) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::new(type_filter))
+}
+
+/// "a spell" with one printed property.
+fn spell_with(prop: FilterProp) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::default().properties(vec![prop]))
+}
+
+/// The same property on a "Card" noun, as "another spell" and "multicolored
+/// spell" build it.
+fn card_with(prop: FilterProp) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::card().properties(vec![prop]))
+}
+
+fn all_of(filters: Vec<TargetFilter>) -> TargetFilter {
+    TargetFilter::And { filters }
+}
+
+fn mana_value(comparator: Comparator, value: QuantityExpr) -> FilterProp {
+    FilterProp::Cmc { comparator, value }
+}
+
+/// CR 202.3 + CR 208.1 + CR 607.2d: mana value, power or toughness equals the
+/// source's chosen number (Talion, the Kindly Lord).
+fn chosen_number_any_of() -> FilterProp {
+    let chosen = || QuantityExpr::Ref {
+        qty: QuantityRef::ChosenNumber,
+    };
+    let stat = |stat| FilterProp::PtComparison {
+        stat,
+        scope: PtValueScope::Current,
+        comparator: Comparator::EQ,
+        value: chosen(),
+    };
+    FilterProp::AnyOf {
+        props: vec![
+            mana_value(Comparator::EQ, chosen()),
+            stat(PtStat::Power),
+            stat(PtStat::Toughness),
+        ],
+    }
+}
+
+fn opponent_caster() -> Option<TargetFilter> {
+    Some(TargetFilter::Typed(
+        TypedFilter::default().controller(ControllerRef::Opponent),
+    ))
+}
+
+/// CR 105.2 + CR 115.9a + CR 201.2a + CR 607.2d: each qualifier reads the same
+/// after every cast head. To add a qualifier, add its arm to
+/// `parse_post_spell_modifier` and a row here.
+#[test]
+fn every_spell_qualifier_reads_the_same_after_each_cast_head() {
+    let vampire = || typed(TypeFilter::Subtype("Vampire".to_string()));
+    let rows = [
+        // Diamond Mare, Curse of Wizardry.
+        (
+            "a spell of the chosen color",
+            spell_with(FilterProp::IsChosenColor {
+                chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+            }),
+        ),
+        // Silverquill Silencer.
+        ("a spell with the chosen name", TargetFilter::HasChosenName),
+        // Double Stroke, Iterative Analysis: the name applies to both types.
+        (
+            "an instant or sorcery spell with the chosen name",
+            all_of(vec![instant_or_sorcery(), TargetFilter::HasChosenName]),
+        ),
+        // Spinerock Tyrant, Glimmervoid Basin.
+        (
+            "an instant or sorcery spell with a single target",
+            all_of(vec![
+                instant_or_sorcery(),
+                spell_with(FilterProp::HasSingleTarget),
+            ]),
+        ),
+        // Talion, the Kindly Lord.
+        (
+            "a spell with mana value, power, or toughness equal to the chosen number",
+            spell_with(chosen_number_any_of()),
+        ),
+        // Circle of Confinement.
+        (
+            "a Vampire spell with the same name as a card exiled with this enchantment",
+            all_of(vec![
+                vampire(),
+                spell_with(FilterProp::SameNameAsExiledBySource),
+            ]),
+        ),
+        (
+            "a Vampire spell with the same name as the exiled card",
+            all_of(vec![
+                vampire(),
+                spell_with(FilterProp::SameNameAsExiledBySource),
+            ]),
+        ),
+    ];
+    for (payload, expected) in rows {
+        for (head, mode) in CAST_HEADS {
+            let def = cast_trigger(&format!("{head} {payload}"));
+            assert_eq!(def.mode, mode, "{head} {payload}");
+            assert_eq!(def.valid_card, Some(expected.clone()), "{head} {payload}");
+        }
+    }
+}
+
+/// CR 603.2: text a cast head cannot read leaves the trigger `Unknown`.
+#[test]
+fn unread_spell_qualifiers_leave_the_trigger_unknown() {
+    let virtual_assistant = parse_trigger_line(
+        "Whenever you cast a spell using teamwork, create a 1/1 colorless Robot Hero artifact creature token with flying.",
+        "Virtual Assistant",
+    );
+    assert!(
+        matches!(&virtual_assistant.mode, TriggerMode::Unknown(text)
+            if text.eq_ignore_ascii_case("whenever you cast a spell using teamwork")),
+        "{:?}",
+        virtual_assistant.mode
+    );
+    let vazi = parse_trigger_line(
+        "Whenever an opponent casts a spell or activates an ability, if mana from a Treasure was spent to cast it or activate it, put a +1/+1 counter on target creature, then draw a card.",
+        "Vazi, Keen Negotiator",
+    );
+    assert!(
+        matches!(&vazi.mode, TriggerMode::Unknown(text)
+            if text.eq_ignore_ascii_case("whenever an opponent casts a spell or activates an ability")),
+        "{:?}",
+        vazi.mode
+    );
+
+    for (head, _) in CAST_HEADS {
+        // CR 601.2a: text after a recognized origin, and an origin nobody knows.
+        assert_unread_clause(&format!("{head} a spell from exile frob"));
+        assert_unread_clause(&format!("{head} a spell from frob"));
+        // CR 400.1: `Zone::Hand` is the caster's own hand, so no other hand has a reading.
+        for hand in ["an opponent's hand", "a player's hand", "any hand"] {
+            assert_unread_clause(&format!("{head} a spell from {hand}"));
+            assert_unread_clause(&format!("{head} a spell from anywhere other than {hand}"));
+        }
+        assert_unread_clause(&format!(
+            "{head} a frobbing spell with mana value 3 or less"
+        ));
+    }
+    assert_unread_clause("an opponent casts a multicolored spell with frob");
+    assert_unread_clause("an opponent casts another creature spell");
+    assert_unread_clause("you cast or copy an instant or sorcery spell with frob");
+}
+
+/// CR 105.2b: "multicolored" beside a card type restricts the colours and the type.
+#[test]
+fn multicolored_creature_spell_keeps_both_halves() {
+    let multicolored = || FilterProp::ColorCount {
+        comparator: Comparator::GE,
+        count: 2,
+    };
+    let def = cast_trigger("an opponent casts a multicolored creature spell");
+    assert_eq!(def.mode, TriggerMode::SpellCast);
+    let Some(TargetFilter::Typed(filter)) = &def.valid_card else {
+        panic!("one typed filter, got {:?}", def.valid_card);
+    };
+    assert!(
+        filter.type_filters.contains(&TypeFilter::Creature),
+        "{filter:?}"
+    );
+    assert_eq!(filter.properties, vec![multicolored()]);
+}
+
+/// CR 505.1: Dovin's Acuity watches both main phases of your turn. CONTROL.
+#[test]
+fn dovins_acuity_triggers_only_during_your_main_phase() {
+    let def = parse_trigger_line(
+        "Whenever you cast an instant spell during your main phase, you may return this enchantment to its owner's hand.",
+        "Dovin's Acuity",
+    );
+    assert_eq!(def.mode, TriggerMode::SpellCast);
+    assert_eq!(def.valid_card, Some(typed(TypeFilter::Instant)));
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OnlyDuringYourMainPhase)
+    );
+}
+
+/// CR 601.2a: the two printed "from exile" compounds are split before the cast
+/// head runs, so their cast half has an origin and nothing left over. CONTROL.
+#[test]
+fn printed_from_exile_compounds_split_into_a_cast_and_an_entry_trigger() {
+    for (name, text) in [
+        (
+            "Faldorn, Dread Wolf Herald",
+            "Whenever you cast a spell from exile or a land you control enters from exile, create a 2/2 green Wolf creature token.",
+        ),
+        (
+            "Fire Lord Zuko",
+            "Whenever you cast a spell from exile and whenever a permanent you control enters from exile, put a +1/+1 counter on each creature you control.",
+        ),
+    ] {
+        let triggers = parse_trigger_lines(text, name);
+        assert_eq!(triggers.len(), 2, "{name}: {triggers:#?}");
+        assert_eq!(triggers[0].mode, TriggerMode::SpellCast, "{name}");
+        assert_eq!(
+            triggers[0].spell_cast_origin,
+            OriginConstraint::Equals(Zone::Exile),
+            "{name}"
+        );
+        assert_eq!(triggers[0].valid_card, None, "{name}");
+        assert_eq!(triggers[1].mode, TriggerMode::ChangesZone, "{name}");
+    }
+}
+
+/// "A spell" prints no restriction. CONTROL.
+#[test]
+fn an_unqualified_spell_has_no_card_filter() {
+    for (head, mode) in CAST_HEADS {
+        let def = cast_trigger(&format!("{head} a spell"));
+        assert_eq!(def.mode, mode, "{head}");
+        assert_eq!(def.valid_card, None, "{head}");
+    }
+}
+
+/// CR 108.2 + CR 707.12: "casts a card" needs an object represented by a card, so
+/// a cast copy does not count. "Spell" as the noun leaves copies in.
+#[test]
+fn a_cast_card_must_be_represented_by_a_card() {
+    let represented = |type_filter| {
+        TargetFilter::Typed(
+            TypedFilter::new(type_filter).properties(vec![FilterProp::RepresentedByCard]),
+        )
+    };
+    let instant_or_sorcery_card = || TargetFilter::Or {
+        filters: vec![
+            represented(TypeFilter::Instant),
+            represented(TypeFilter::Sorcery),
+        ],
+    };
+    let helix = parse_trigger_line(
+        "Whenever a player casts a card, if it has the same name as one of the cards exiled with this artifact, you may copy the other. If you do, you may cast the copy without paying its mana cost.",
+        "Spellweaver Helix",
+    );
+    assert_eq!(helix.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        helix.valid_card,
+        Some(card_with(FilterProp::RepresentedByCard))
+    );
+    let eye = parse_trigger_line(
+        "Whenever a player casts an instant or sorcery card, exile it. Then that player copies each instant or sorcery card exiled with this enchantment. For each copy, the player may cast the copy without paying its mana cost.",
+        "Eye of the Storm",
+    );
+    assert_eq!(eye.mode, TriggerMode::SpellCast);
+    assert_eq!(eye.valid_target, None);
+    assert_eq!(eye.valid_card, Some(instant_or_sorcery_card()));
+
+    for (head, mode) in CAST_HEADS {
+        let def = cast_trigger(&format!("{head} an instant or sorcery card"));
+        assert_eq!(def.mode, mode, "{head}");
+        assert_eq!(def.valid_card, Some(instant_or_sorcery_card()), "{head}");
+        // The noun of the spell, not of the card it is compared with.
+        let named = cast_trigger(&format!(
+            "{head} a spell with the same name as a card in your graveyard"
+        ));
+        assert_eq!(named.mode, mode, "{head}");
+        let Some(TargetFilter::Typed(named)) = named.valid_card else {
+            panic!("{head}: a name comparison");
+        };
+        assert!(
+            !named.properties.contains(&FilterProp::RepresentedByCard),
+            "{head}: {named:?}"
+        );
+    }
+    // CR 601.2i: a cast record does not say whether a card represented the spell.
+    assert_unread_clause("you cast your first instant card each turn");
+    // One noun per side has no single answer.
+    assert_unread_clause("you cast an instant spell or sorcery card");
+}
+
+/// CR 102.1 + CR 102.3: the caster phrase is read whole. "Another player" is
+/// everyone but the ability's controller, teammates included.
+#[test]
+fn the_caster_phrase_is_read_whole_or_the_trigger_is_unknown() {
+    let anyone_else = || {
+        Some(TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::Controller),
+                relation: PlayerRelation::All,
+            }),
+        })
+    };
+    let extortionist = parse_trigger_line(
+        "Whenever another player casts a spell from anywhere other than their hand, draw a card.",
+        "Aerial Extortionist",
+    );
+    assert_eq!(extortionist.mode, TriggerMode::SpellCast);
+    assert_eq!(extortionist.valid_target, anyone_else());
+    assert_eq!(
+        extortionist.spell_cast_origin,
+        OriginConstraint::NotEquals(Zone::Hand)
+    );
+
+    for (caster, expected) in [
+        ("a player", None),
+        ("another player", anyone_else()),
+        ("an opponent", opponent_caster()),
+        ("enchanted player", Some(TargetFilter::AttachedTo)),
+        ("the chosen player", Some(TargetFilter::SourceChosenPlayer)),
+    ] {
+        let def = cast_trigger(&format!("{caster} casts a creature spell"));
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{caster}");
+        assert_eq!(def.valid_target, expected, "{caster}");
+    }
+    for caster in [
+        "a player other than enchanted player",
+        "a frobbing player",
+        "defending player",
+        "an opponent to your left",
+    ] {
+        assert_unread_clause(&format!("{caster} casts a creature spell"));
+    }
+}
+
+/// CR 205.3k: a spell type before "instant or sorcery" restricts both. In any other
+/// union its reach is unclear and the clause is unread, unless each side is a spell
+/// of its own. A subtype that only the first type can have stays with it.
+#[test]
+fn a_leading_spell_type_restricts_both_instants_and_sorceries() {
+    let with_subtype = |type_filter, subtype: &str| {
+        TargetFilter::Typed(TypedFilter::new(type_filter).subtype(subtype.to_string()))
+    };
+    let clover = parse_trigger_line(
+        "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.",
+        "Lucky Clover",
+    );
+    let both = |subtype| {
+        Some(TargetFilter::Or {
+            filters: vec![
+                with_subtype(TypeFilter::Instant, subtype),
+                with_subtype(TypeFilter::Sorcery, subtype),
+            ],
+        })
+    };
+    assert_eq!(clover.mode, TriggerMode::SpellCast);
+    assert_eq!(clover.valid_card, both("Adventure"));
+    for (head, _) in CAST_HEADS {
+        assert_eq!(
+            cast_trigger(&format!("{head} an Arcane instant or sorcery spell")).valid_card,
+            both("Arcane"),
+            "{head}"
+        );
+        assert_eq!(
+            cast_trigger(&format!("{head} an Arcane sorcery or instant spell")).valid_card,
+            Some(TargetFilter::Or {
+                filters: vec![
+                    with_subtype(TypeFilter::Sorcery, "Arcane"),
+                    with_subtype(TypeFilter::Instant, "Arcane"),
+                ],
+            }),
+            "{head}"
+        );
+        for payload in [
+            "an Arcane instant or legendary sorcery spell",
+            "an Adventure or Arcane instant or sorcery spell",
+            "a blue Arcane instant or sorcery spell",
+            "an Arcane instant or creature spell",
+            "an Arcane instant, sorcery, or artifact spell",
+            "an Arcane instant or sorcery spell with mana value 3 or less",
+        ] {
+            assert_unread_clause(&format!("{head} {payload}"));
+        }
+        // The subtype is on the last side, where it reaches nothing else.
+        assert_eq!(
+            cast_trigger(&format!("{head} an instant or Arcane sorcery spell")).valid_card,
+            Some(TargetFilter::Or {
+                filters: vec![
+                    typed(TypeFilter::Instant),
+                    with_subtype(TypeFilter::Sorcery, "Arcane"),
+                ],
+            }),
+            "{head}"
+        );
+        // The article starts a second spell, which prints its own words.
+        assert_eq!(
+            cast_trigger(&format!(
+                "{head} an Arcane instant spell or a sorcery spell"
+            ))
+            .valid_card,
+            Some(TargetFilter::Or {
+                filters: vec![
+                    with_subtype(TypeFilter::Instant, "Arcane"),
+                    typed(TypeFilter::Sorcery),
+                ],
+            }),
+            "{head}"
+        );
+    }
+
+    let brimaz = parse_trigger_line(
+        "Whenever you cast a Phyrexian creature or artifact creature spell, incubate X, where X is that spell's mana value.",
+        "Brimaz, Blight of Oreskos",
+    );
+    let Some(TargetFilter::Or { filters }) = &brimaz.valid_card else {
+        panic!("two kinds of creature, got {:?}", brimaz.valid_card);
+    };
+    assert_eq!(filters[0], with_subtype(TypeFilter::Creature, "Phyrexian"));
+    assert!(
+        !format!("{:?}", filters[1]).contains("Phyrexian"),
+        "{:?}",
+        filters[1]
+    );
+}
+
+/// CR 603.2: a definition holds one constraint. A printed limit beside an ordinal
+/// needs two, so the trigger is `Unknown` instead of losing the ordinal.
+#[test]
+fn a_printed_limit_never_replaces_an_ordinal() {
+    for (name, text) in [
+        (
+            "Sapphire Collector",
+            "When you cast your second noncreature spell in a turn, conjure a card named Mox Sapphire into your hand. This ability triggers only once.",
+        ),
+        (
+            "Emerald Collector",
+            "When you draw your third card in a turn, conjure a card named Mox Emerald into your hand. This ability triggers only once.",
+        ),
+        (
+            "Synthetic Watcher",
+            "Whenever you cast your second spell each turn, draw a card. This ability triggers only once each turn.",
+        ),
+    ] {
+        let def = parse_trigger_line(text, name);
+        assert!(
+            matches!(def.mode, TriggerMode::Unknown(_)),
+            "{name}: {def:?}"
+        );
+        assert_eq!(def.constraint, None, "{name}");
+    }
+
+    // CONTROL: a turn window moves to the condition and both limits hold.
+    let windowed = parse_trigger_line(
+        "Whenever you cast a spell during your turn, draw a card. This ability triggers only once each turn.",
+        "Synthetic Watcher",
+    );
+    assert_eq!(windowed.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        windowed.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    assert_eq!(
+        windowed.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+/// CR 115.9a: the engine reads one target count for the whole filter, so a count
+/// that only one side of "or" prints is refused.
+#[test]
+fn a_single_target_on_one_side_of_or_is_unread() {
+    for payload in [
+        "an Equipment spell or a spell with a single target",
+        "a Dragon spell or a creature spell with a single target",
+    ] {
+        for (head, _) in CAST_HEADS {
+            assert_unread_clause(&format!("{head} {payload}"));
+        }
+    }
+    // CONTROL: the count belongs to both types.
+    assert_eq!(
+        cast_trigger("you cast an instant or sorcery spell with a single target").valid_card,
+        Some(all_of(vec![
+            instant_or_sorcery(),
+            spell_with(FilterProp::HasSingleTarget),
+        ]))
+    );
+}
+
+/// CR 105.2: Jund prints the three-colour list for "a player". The colours all
+/// belong to the payload, whoever casts the spell.
+#[test]
+fn a_colour_list_keeps_every_colour_after_you_cast_and_they_cast() {
+    for head in ["a player casts", "you cast"] {
+        let def = cast_trigger(&format!(
+            "{head} a creature spell that's black, red, or green"
+        ));
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{head}");
+        assert_eq!(
+            def.valid_card,
+            Some(TargetFilter::Typed(TypedFilter::creature().properties(
+                vec![FilterProp::AnyOf {
+                    props: [ManaColor::Black, ManaColor::Red, ManaColor::Green]
+                        .map(|color| FilterProp::HasColor { color })
+                        .to_vec(),
+                }]
+            ))),
+            "{head}"
+        );
+    }
+}
+
+/// CR 603.2 + CR 506.1 + CR 700.2: event windows, "another" and "modal" are read
+/// apart from the quality and stay attached. CONTROL.
+#[test]
+fn windows_another_and_modal_stay_attached_to_a_cast_trigger() {
+    let zuko = parse_trigger_line(
+        "Whenever you cast a spell during combat, you get an experience counter.",
+        "Zuko, Firebending Master",
+    );
+    assert_eq!(zuko.mode, TriggerMode::SpellCast);
+    assert_eq!(zuko.valid_card, None);
+    assert_eq!(zuko.condition, Some(event_time(combat_window())));
+
+    let azula = parse_trigger_line(
+        "Whenever you cast a spell while Fire Lord Azula is attacking, copy that spell. You may choose new targets for the copy.",
+        "Fire Lord Azula",
+    );
+    assert_eq!(azula.mode, TriggerMode::SpellCast);
+    assert_eq!(azula.valid_card, None);
+    assert_eq!(
+        azula.condition,
+        Some(event_time(TriggerCondition::SourceIsAttacking {
+            player: None
+        })),
+        "the attack window is a condition"
+    );
+
+    assert_eq!(
+        cast_trigger("you cast another spell").valid_card,
+        Some(card_with(FilterProp::Another))
+    );
+    assert_eq!(
+        cast_trigger("you cast another creature spell").valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::Another])
+        ))
+    );
+    for head in ["you cast", "an opponent casts"] {
+        assert_eq!(
+            cast_trigger(&format!("{head} a modal spell")).valid_card,
+            Some(card_with(FilterProp::Modal)),
+            "{head}"
+        );
+    }
+}
+
+/// CR 202.3 + CR 607.2d: a chosen-number qualifier keeps the words before "spell".
+#[test]
+fn a_chosen_number_qualifier_keeps_the_type_words() {
+    let equals_chosen = || {
+        spell_with(mana_value(
+            Comparator::EQ,
+            QuantityExpr::Ref {
+                qty: QuantityRef::ChosenNumber,
+            },
+        ))
+    };
+    for head in ["you cast", "a player casts"] {
+        assert_unread_clause(&format!(
+            "{head} a frobbing spell with mana value equal to the chosen number"
+        ));
+        assert_eq!(
+            cast_trigger(&format!(
+                "{head} a creature spell with mana value equal to the chosen number"
+            ))
+            .valid_card,
+            Some(all_of(vec![typed(TypeFilter::Creature), equals_chosen()])),
+            "{head}"
+        );
+        assert_eq!(
+            cast_trigger(&format!(
+                "{head} an instant or sorcery spell with mana value equal to the chosen number"
+            ))
+            .valid_card,
+            Some(all_of(vec![instant_or_sorcery(), equals_chosen()])),
+            "{head}"
+        );
+    }
+}
+
+/// CR 108.3: "they don't own" restricts the spell's owner. Who may cast it stays
+/// what the sentence says.
+#[test]
+fn a_spell_they_dont_own_keeps_the_printed_caster() {
+    let not_owned_by_caster = || FilterProp::Not {
+        prop: Box::new(FilterProp::Owned {
+            controller: ControllerRef::TriggeringPlayer,
+        }),
+    };
+    let gonti = parse_trigger_line(
+        "Whenever a player casts a spell they don't own, that player creates a Treasure token.",
+        "Gonti, Night Minister",
+    );
+    for (def, caster) in [
+        (gonti, Some(TargetFilter::TriggeringPlayer)),
+        (
+            cast_trigger("an opponent casts a spell they don't own"),
+            opponent_caster(),
+        ),
+        (
+            cast_trigger("enchanted player casts a spell they don't own"),
+            Some(TargetFilter::AttachedTo),
+        ),
+    ] {
+        assert_eq!(def.mode, TriggerMode::SpellCast);
+        assert_eq!(def.valid_target, caster);
+        let filter = def.valid_card.expect("an ownership filter");
+        assert!(
+            filter_contains_filter_prop(&filter, &|prop| *prop == not_owned_by_caster()),
+            "{filter:?}"
+        );
+    }
+}
+
+/// CR 108.3: after a target clause, "they don't own" describes the target.
+#[test]
+fn a_target_they_dont_own_is_not_a_spell_they_dont_own() {
+    for caster in ["a player", "an opponent"] {
+        for payload in [
+            "a spell that targets a creature they don't own",
+            "a spell that targets a spell they do not own",
+        ] {
+            assert_unread_clause(&format!("{caster} casts {payload}"));
+        }
+    }
+}
+
+/// CR 115.9b + CR 115.9c: every word of "[type] or player" is read, or the clause is unread.
+#[test]
+fn a_target_disjunction_with_unread_words_is_unread() {
+    let creature_or_player = || {
+        Box::new(TargetFilter::Or {
+            filters: vec![typed(TypeFilter::Creature), TargetFilter::Player],
+        })
+    };
+    for (verb, expected) in [
+        (
+            "targets",
+            FilterProp::Targets {
+                filter: creature_or_player(),
+            },
+        ),
+        (
+            "targets only",
+            FilterProp::TargetsOnly {
+                filter: creature_or_player(),
+            },
+        ),
+    ] {
+        for (head, _) in CAST_HEADS {
+            assert_unread_clause(&format!(
+                "{head} a spell that {verb} a creature with frob or player"
+            ));
+            // CONTROL.
+            assert_eq!(
+                cast_trigger(&format!("{head} a spell that {verb} a creature or player"))
+                    .valid_card,
+                Some(spell_with(expected.clone())),
+                "{head} {verb}"
+            );
+        }
+    }
+}
+
+/// CR 707.10: a copy isn't cast, so a cast-or-copy event names no caster for "their
+/// graveyard".
+#[test]
+fn their_graveyard_is_unread_in_a_cast_or_copy_trigger() {
+    let same_name = "a spell with the same name as a card in";
+    for caster in ["a player", "an opponent"] {
+        assert_unread_clause(&format!(
+            "{caster} casts or copies {same_name} their graveyard"
+        ));
+    }
+    // CONTROL.
+    let yours = cast_trigger(&format!("you cast or copy {same_name} your graveyard"));
+    assert_eq!(yours.mode, TriggerMode::SpellCastOrCopy);
+}
+
+/// CR 603.2 + CR 108.3: "their graveyard" is the graveyard of the opponent who
+/// cast the spell, not one that follows the ability's controller.
+#[test]
+fn dragonlord_kolaghan_reads_the_casters_graveyard() {
+    let def = parse_trigger_line(
+        "Whenever an opponent casts a creature or planeswalker spell with the same name as a card in their graveyard, that player loses 10 life.",
+        "Dragonlord Kolaghan",
+    );
+    assert_eq!(def.valid_target, opponent_caster());
+    let Some(TargetFilter::And { filters }) = &def.valid_card else {
+        panic!("type and name, got {:?}", def.valid_card);
+    };
+    assert_eq!(
+        filters[0],
+        TargetFilter::Or {
+            filters: vec![typed(TypeFilter::Creature), typed(TypeFilter::Planeswalker)],
+        }
+    );
+    let TargetFilter::Typed(name) = &filters[1] else {
+        panic!("a name comparison, got {:?}", filters[1]);
+    };
+    let [FilterProp::SharesQuality {
+        quality: SharedQuality::Name,
+        reference: Some(reference),
+        ..
+    }] = name.properties.as_slice()
+    else {
+        panic!("a name comparison, got {name:?}");
+    };
+    let owned_by = |owner: ControllerRef| {
+        filter_contains_filter_prop(
+            reference,
+            &|prop| matches!(prop, FilterProp::Owned { controller } if *controller == owner),
+        )
+    };
+    assert!(owned_by(ControllerRef::TriggeringPlayer), "{reference:?}");
+    assert!(!owned_by(ControllerRef::ScopedPlayer), "{reference:?}");
+}
+
+fn nth_spell_filter(def: &TriggerDefinition) -> Option<&TargetFilter> {
+    match &def.constraint {
+        Some(TriggerConstraint::NthSpellThisTurn { filter, .. }) => filter.as_ref(),
+        other => panic!("an nth-spell constraint, got {other:?}"),
+    }
+}
+
+/// CR 102.1: an nth-spell head reads its whole caster phrase, like the other heads.
+#[test]
+fn nth_spell_triggers_read_the_whole_caster_phrase() {
+    let ordinal = "first spell each turn";
+    for clause in [
+        "a player chosen by an opponent casts their",
+        "an opponent of a player casts their",
+        "a player other than you cast your",
+    ] {
+        assert_unread_clause(&format!("{clause} {ordinal}"));
+    }
+    for (caster, expected) in [
+        ("a player", None),
+        ("an opponent", opponent_caster()),
+        ("enchanted player", Some(TargetFilter::AttachedTo)),
+    ] {
+        let def = cast_trigger(&format!("{caster} casts their {ordinal}"));
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{caster}");
+        assert_eq!(def.valid_target, expected, "{caster}");
+        assert_eq!(nth_spell_filter(&def), None, "{caster}");
+    }
+}
+
+/// CR 601.2i: an nth-spell trigger with a word it cannot read is `Unknown`, and
+/// the printed ones keep their exact count.
+#[test]
+fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
+    for head in [
+        "you cast your",
+        "an opponent casts their",
+        "a player casts their",
+    ] {
+        assert_unread_clause(&format!(
+            "{head} first frobbing spell with mana value 3 or less each turn"
+        ));
+    }
+
+    let sevinne = parse_trigger_line(
+        "Whenever you cast your first instant or sorcery spell from your graveyard each turn, copy that spell. You may choose new targets for the copy.",
+        "Sevinne, the Chronoclasm",
+    );
+    let lady_loki = parse_trigger_line(
+        "Whenever you cast your first instant, sorcery, or Villain spell each turn, exile it.",
+        "Lady Loki, Agent of Chaos",
+    );
+    let torgal = parse_trigger_line(
+        "Whenever you cast your first Human creature spell each turn, that creature enters with an additional +1/+1 counter on it for each Dog and/or Wolf you control.",
+        "Torgal, A Fine Hound",
+    );
+    let plain = cast_trigger("you cast your first spell each turn");
+    // CR 601.2a: the spell is on the stack when the trigger is checked, so the live
+    // filter reads the recorded origin too.
+    assert_eq!(
+        sevinne.spell_cast_origin,
+        OriginConstraint::Equals(Zone::Graveyard)
+    );
+    assert_eq!(sevinne.valid_card.as_ref(), nth_spell_filter(&sevinne));
+    assert_unread_clause("you cast your first spell from anywhere other than your hand each turn");
+    for (def, expected) in [
+        (
+            &sevinne,
+            Some(TargetFilter::Or {
+                filters: [TypeFilter::Instant, TypeFilter::Sorcery]
+                    .map(|spell_type| {
+                        TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
+                            FilterProp::CastFromZone {
+                                zone: Zone::Graveyard,
+                            },
+                        ]))
+                    })
+                    .to_vec(),
+            }),
+        ),
+        (
+            &lady_loki,
+            Some(TargetFilter::Or {
+                filters: vec![
+                    typed(TypeFilter::Instant),
+                    typed(TypeFilter::Sorcery),
+                    typed(TypeFilter::Subtype("Villain".to_string())),
+                ],
+            }),
+        ),
+        (
+            &torgal,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().subtype("Human".to_string()),
+            )),
+        ),
+        (&plain, None),
+    ] {
+        assert_eq!(
+            def.constraint,
+            Some(TriggerConstraint::NthSpellThisTurn {
+                n: 1,
+                comparator: Comparator::EQ,
+                filter: expected,
+            })
+        );
+    }
+}
+
+/// CR 109.5: "a spell you control" restricts the controller, so it is not "a spell".
+#[test]
+fn a_spell_you_control_keeps_its_controller() {
+    let def = cast_trigger("you cast a spell you control");
+    let Some(TargetFilter::Typed(filter)) = &def.valid_card else {
+        panic!("a controller filter, got {:?}", def.valid_card);
+    };
+    assert_eq!(filter.controller, Some(ControllerRef::You));
+    assert_eq!(cast_trigger("you cast a spell").valid_card, None);
+}
+
+/// CR 505.1: a main-phase window has no trigger-condition form, so a "leaves"
+/// trigger must not consume it and drop it. The "your turn" window has one.
+/// CONTROL: this fails if the "leaves" branch accepts every turn constraint.
+#[test]
+fn leaves_triggers_refuse_a_main_phase_window() {
+    for event in [
+        "a creature you control leaves the battlefield",
+        "a creature card leaves your graveyard",
+    ] {
+        assert_unread_clause(&format!("{event} during your main phase"));
+
+        let on_your_turn = cast_trigger(&format!("{event} during your turn"));
+        assert!(
+            !matches!(on_your_turn.mode, TriggerMode::Unknown(_)),
+            "{event}: {:?}",
+            on_your_turn.mode
+        );
+        assert_eq!(
+            on_your_turn.condition,
+            Some(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller
+            }),
+            "{event}"
+        );
+    }
+}
+
+/// CR 707.10: the cast-or-copy head reads what follows "spell".
+#[test]
+fn cast_or_copy_reads_the_text_after_spell() {
+    let mana_value_three =
+        cast_trigger("you cast or copy an instant or sorcery spell with mana value 3 or less");
+    assert_eq!(mana_value_three.mode, TriggerMode::SpellCastOrCopy);
+    assert_eq!(
+        mana_value_three.valid_card,
+        Some(all_of(vec![
+            instant_or_sorcery(),
+            spell_with(mana_value(Comparator::LE, QuantityExpr::Fixed { value: 3 })),
+        ]))
+    );
+
+    // CR 601.2a: the origin is a fact of the cast, not of the spell on the stack.
+    let from_exile = cast_trigger("you cast or copy a spell from exile");
+    assert_eq!(from_exile.mode, TriggerMode::SpellCastOrCopy);
+    assert_eq!(
+        from_exile.spell_cast_origin,
+        OriginConstraint::Equals(Zone::Exile)
+    );
+    assert_eq!(from_exile.valid_card, None);
+}
+
+/// CR 707.10: the two printed wordings keep their caster and both types. CONTROL.
+#[test]
+fn printed_cast_or_copy_lines_keep_their_filter() {
+    for (name, text, caster) in [
+        (
+            "Storm-Kiln Artist",
+            "Whenever you cast or copy an instant or sorcery spell, create a Treasure token.",
+            Some(TargetFilter::Controller),
+        ),
+        (
+            "Mage Hunter",
+            "Whenever an opponent casts or copies an instant or sorcery spell, they lose 1 life.",
+            opponent_caster(),
+        ),
+    ] {
+        let def = parse_trigger_line(text, name);
+        assert_eq!(def.mode, TriggerMode::SpellCastOrCopy, "{name}");
+        assert_eq!(def.valid_target, caster, "{name}");
+        assert_eq!(def.valid_card, Some(instant_or_sorcery()), "{name}");
+        assert_eq!(def.spell_cast_origin, OriginConstraint::Any, "{name}");
+    }
+}
+
+/// CR 601.2i: the ordinal counts cast records, so a filter that a record cannot
+/// answer leaves the trigger `Unknown` instead of counting wrongly.
+#[test]
+fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
+    for payload in [
+        "spell with a single target",
+        "spell with mana value X or less",
+        "spell with mana value equal to the chosen number",
+        "spell that has the same name as a card in your graveyard",
+        "spell with one or more blue mana symbols in its mana cost",
+        "creature spell of the chosen type",
+        "creature spell you don't own",
+    ] {
+        assert_unread_clause(&format!("you cast your first {payload} each turn"));
+    }
+
+    for (payload, expected) in [
+        (
+            "spell with mana value 3 or less",
+            mana_value(Comparator::LE, QuantityExpr::Fixed { value: 3 }),
+        ),
+        (
+            "spell with an odd mana value",
+            FilterProp::ManaValueParity {
+                parity: crate::types::ability::ParitySource::Fixed(Parity::Odd),
+            },
+        ),
+        (
+            "spell from exile",
+            FilterProp::CastFromZone { zone: Zone::Exile },
+        ),
+        (
+            "creature spell with flying",
+            FilterProp::WithKeyword {
+                value: Keyword::Flying,
+            },
+        ),
+    ] {
+        let def = cast_trigger(&format!("you cast your first {payload} each turn"));
+        let filter = nth_spell_filter(&def).expect("the printed restriction");
+        assert!(
+            filter_contains_filter_prop(filter, &|prop| *prop == expected),
+            "{payload}: {filter:?}"
+        );
+    }
+}
+
+/// The shared reader itself: nothing printed, all of it read, or the text it
+/// could not read.
+#[test]
+fn cast_spell_quality_tells_unrestricted_from_unread() {
+    assert_eq!(
+        parse_cast_spell_quality("spell"),
+        CastSpellQuality::Unrestricted
+    );
+    assert_eq!(
+        parse_cast_spell_quality("card"),
+        CastSpellQuality::Filtered(card_with(FilterProp::RepresentedByCard))
+    );
+    assert_eq!(
+        parse_cast_spell_quality("creature spell"),
+        CastSpellQuality::Filtered(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(
+        parse_cast_spell_quality("spell with frobnicating wibbles"),
+        CastSpellQuality::Unread("with frobnicating wibbles")
+    );
+    let refused_type = parse_cast_spell_quality("frobbing spell with mana value 3 or less");
+    assert!(
+        matches!(refused_type, CastSpellQuality::Unread(unread) if unread.contains("frobbing")),
+        "{refused_type:?}"
+    );
+}
+
 fn linked_shares_quality_condition(
     quality: SharedQuality,
     reference: TargetFilter,
@@ -55439,6 +56443,47 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
     for def in &defs {
         assert!(def.condition.is_none(), "got {:?}", def.condition);
         assert!(format!("{:?}", def.execute).contains("Unimplemented"));
+    }
+}
+
+/// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,
+/// verbatim. "a creature you own but don't control" is ownership without
+/// control: the attacker must be owned by Jon's controller and NOT controlled
+/// by Jon's controller. The control leg is a negated `ControllerMatches`
+/// property rather than `Opponent` so a teammate's control of the creature
+/// still counts (the opponent relation is team-aware and would reject
+/// teammates).
+#[test]
+fn jon_attack_draw_owned_but_uncontrolled() {
+    let def = parse_trigger_line(
+        "Whenever a creature you own but don't control attacks, you draw a card.",
+        "Jon Irenicus, Shattered One",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks, "got {:?}", def.mode);
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::ControllerMatches {
+                        player: Box::new(PlayerFilter::Controller),
+                    }),
+                },
+            ]
+        ))),
+        "got {:?}",
+        def.valid_card
+    );
+    let exec = def.execute.as_ref().expect("execute must be Some");
+    match &*exec.effect {
+        Effect::Draw { count, target } => {
+            assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+            assert_eq!(*target, TargetFilter::Controller);
+        }
+        other => panic!("expected Effect::Draw, got {other:?}"),
     }
 }
 

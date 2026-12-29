@@ -223,9 +223,10 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DamageRecipientBinding,
-    DemonstrativeObjectPin, PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
+    ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
+    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
+    TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -38808,12 +38809,24 @@ fn lower_subject_predicate_ast_body(
                     };
                 }
             }
-            // CR 509.3c + CR 120.1: under a bare "becomes blocked" condition
-            // "it" names the blocked attacker (`ParentTarget`, pinned by
-            // `trigger_object_pronoun_ref_for_condition`). `DamageSource` has no
-            // value naming that attacker, so "it deals N damage" would be dealt
-            // by the ability's source. Fail it closed instead.
-            if subject_is_unbindable_damage_source(&subject, &clause.effect, ctx) {
+            if subject_is_blocked_attacker_damage_source(&subject, &clause.effect, ctx) {
+                // CR 509.3c + CR 608.2k + CR 120.1: "it" is the blocked attacker,
+                // which the becomes-blocked event names as its triggering source. Only
+                // this trigger's own body resolves under that event.
+                if ctx.condition_object_antecedent
+                    == Some(ConditionObjectAntecedent::BlockedAttacker)
+                    && ctx.blocking_it_subject() == BlockItSubject::EventSubject
+                    && bind_damage_clause_source(
+                        &mut clause.effect,
+                        DamageSource::TriggeringSource,
+                        ObjectScope::EventSource,
+                    )
+                {
+                    return clause;
+                }
+                // A nearer chain object competes for "it", or a delayed body's own
+                // event does not name the attacker (CR 603.7): fail closed rather
+                // than let the ability's source deal the damage.
                 return unbindable_damage_source_clause(original_clause);
             }
             // CR 608.2c: Inject the subject's target into targeted effects that were
@@ -40114,10 +40127,11 @@ fn rebind_each_target_damage_amount(effect: &mut Effect, power_scope: ObjectScop
 }
 
 /// CR 509.3c + CR 120.1: true when the damage clause's subject is the bare
-/// "becomes blocked" condition's attacker ("it"), which no `DamageSource` value
-/// can name. Typed: the trigger condition's antecedent is the blocked attacker
-/// and the subject resolved to the matching `ParentTarget` pin.
-fn subject_is_unbindable_damage_source(
+/// "becomes blocked" condition's attacker ("it"). Typed: the trigger condition's
+/// antecedent is the blocked attacker, read from the trigger's own body or from a
+/// delayed body it creates, and the subject resolved to the matching
+/// `ParentTarget` pin.
+fn subject_is_blocked_attacker_damage_source(
     subject: &SubjectPhraseAst,
     effect: &Effect,
     ctx: &ParseContext,
@@ -40125,15 +40139,22 @@ fn subject_is_unbindable_damage_source(
     matches!(
         effect,
         Effect::DealDamage { .. } | Effect::DamageAll { .. } | Effect::DamageEachPlayer { .. }
-    ) && ctx.condition_object_antecedent
-        == Some(crate::parser::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker)
-        && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
+    ) && matches!(
+        ctx.condition_object_antecedent,
+        Some(
+            ConditionObjectAntecedent::BlockedAttacker
+                | ConditionObjectAntecedent::CreatingBlockedAttacker
+        )
+    ) && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
         && matches!(
             subject.target.as_ref().or(subject.affected.as_ref()),
             Some(TargetFilter::ParentTarget)
         )
 }
 
+/// The gap for a blocked-attacker damage clause whose "it" is not positively
+/// established as the attacker (`ParseContext::blocking_it_subject`), or whose
+/// own event does not name it (`ConditionObjectAntecedent::CreatingBlockedAttacker`).
 fn unbindable_damage_source_clause(original_clause: &str) -> ParsedEffectClause {
     parsed_clause(Effect::unimplemented(
         "blocked_attacker_damage_source",
@@ -50283,14 +50304,16 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
         )
     };
 
-    // CR 608.2c + CR 701.24a: An ordinary all-player wheel lowers each private
-    // origin as a consecutive terminal-shuffle-suppressed move. Validate the
-    // complete marked chain before changing any target so an unrelated library
-    // move or concrete/anaphoric player target cannot be partially rebound.
+    // CR 608.2c + CR 701.24a + CR 701.24d: An ordinary all-player wheel lowers
+    // each named origin (hand, graveyard, or both) as a consecutive
+    // terminal-shuffle-suppressed move, and every player's library is shuffled
+    // even if that player had no cards there. Validate the complete marked chain
+    // before changing any target so an unrelated library move or
+    // concrete/anaphoric player target cannot be partially rebound.
     if !matches!(
         def.effect.as_ref(),
         Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
+            origin: Some(_),
             destination: Zone::Library,
             target,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50337,12 +50360,20 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
                     *target = TargetFilter::ScopedPlayer;
                 }
                 if let Some(draw) = current.sub_ability.as_deref_mut() {
+                    // CR 608.2c + CR 109.5: "then draws" carries the "each player"
+                    // scope. "then you draw" is a step without it, so it stays the
+                    // controller's. A separate sentence resolves once after the loop,
+                    // so either target gives the controller the draw.
+                    let rebinds_draw = draw.player_scope == Some(PlayerFilter::All)
+                        || draw.sub_link == SubAbilityLink::SequentialSibling;
                     if let Effect::Draw {
                         count: QuantityExpr::Fixed { .. },
                         target,
                     } = draw.effect.as_mut()
                     {
-                        if matches!(target, TargetFilter::Controller | TargetFilter::Any) {
+                        if rebinds_draw
+                            && matches!(target, TargetFilter::Controller | TargetFilter::Any)
+                        {
                             *target = TargetFilter::ScopedPlayer;
                         }
                     }
