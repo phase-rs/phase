@@ -992,9 +992,9 @@ describe("AttackTargetPicker — Polish Attack All plural forms", () => {
 
   it.each([
     { count: 1, buttonName: "Atakuj Michał (Gracz — 20 życia) 1 stworem" },
-    { count: 2, buttonName: "Atakuj z 2 stworami — cel: Michał (Gracz — 20 życia)" },
-    { count: 5, buttonName: "Atakuj z 5 stworami — cel: Michał (Gracz — 20 życia)" },
-    { count: 22, buttonName: "Atakuj z 22 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 2, buttonName: "Atakuj 2 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 5, buttonName: "Atakuj 5 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 22, buttonName: "Atakuj 22 stworami — cel: Michał (Gracz — 20 życia)" },
   ])("renders the Polish Attack All label for $count creatures", async ({ count, buttonName }) => {
     await act(async () => { usePreferencesStore.getState().setLanguage("pl"); });
     await vi.waitFor(() => expect(i18n.language).toBe("pl"));

@@ -348,6 +348,9 @@ describe("locale parity", () => {
         expect(value, `${locale}:${key}`).not.toBe(source[key]);
       }
     }
+    for (const [locale, target] of catalogs) {
+      expect(target["status.seat.declareBlockers"], locale).not.toBe(target["status.seat.declareAttackers"]);
+    }
   });
 
   it("resolves_polish_stack_overflow_without_english_fallback", async () => {
