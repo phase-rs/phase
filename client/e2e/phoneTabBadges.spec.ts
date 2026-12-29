@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 import type { DungeonRoomView, WaitingFor } from "../src/adapter/types";
 import { expectReach44 } from "./hitTargetReach";
@@ -158,6 +158,14 @@ function dungeonState(seats: number): BoardState {
   return state;
 }
 
+function requestTakeback(page: Page, socket: WebSocketRoute, voters: number[]) {
+  socket.send(JSON.stringify({
+    type: "TakebackRequested",
+    data: { requester: 1, requester_name: "Opponent", voters },
+  }));
+  return page.getByRole("dialog", { name: "Opponent requests a takeback" }).getByRole("button", { name: "Decline", exact: true });
+}
+
 function pilePrompt(state: BoardState): WaitingFor {
   const [source_id, ...eligible] = state.battlefield.slice(0, 3);
   return {
@@ -273,15 +281,11 @@ test.describe("short landscape phone", () => {
     await tapRow(page, row);
     await expect(list).toBeFocused();
 
-    sockets[0].send(JSON.stringify({
-      type: "TakebackRequested",
-      data: { requester: 1, requester_name: "Opponent", voters: [0, 2, 3] },
-    }));
-    const request = page.getByRole("dialog", { name: "Opponent requests a takeback" });
-    await expect(request.getByRole("button", { name: "Decline", exact: true })).toBeFocused();
+    const decline = requestTakeback(page, sockets[0], [0, 2, 3]);
+    await expect(decline).toBeFocused();
     await page.keyboard.press("Escape");
     await expect.poll(() => takebackResponses).toEqual([false]);
-    await expect(request).toBeHidden();
+    await expect(decline).toBeHidden();
     await expect(list).toBeVisible();
     await expect(row).not.toBeFocused();
   });
@@ -304,6 +308,40 @@ test.describe("short landscape phone", () => {
     const { x, y } = await expectAboveAtOverlap(card, list);
     await page.touchscreen.tap(x, y);
     await expect(prompt.getByRole("button", { name: / — pile A$/ })).toBeVisible();
+  });
+});
+
+test.describe("phone 390x844, three players", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("when the other opponent concedes, keyboard focus stays with the surviving seat unless a prompt has it", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const state = dungeonState(3);
+    const { deliver, sockets, takebackResponses } = await openOnlineFixture(page, state, {
+      database, playerCount: 3, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tab = page.locator('[data-opponent-strip] button[data-player-hud="1"]');
+    const row = tab.locator("..").getByTestId("tab-more-badges");
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    const survivingControl = page.locator('div[data-player-hud="1"]').getByRole("button", { name: /^Venturing in Tomb of Annihilation, / });
+    const afterConcede = { ...state, eliminated_players: [2] };
+
+    await row.press("Enter");
+    await expect(list).toBeFocused();
+    deliver(afterConcede, []);
+    await expect(list).toHaveCount(0);
+    await expect(survivingControl).toBeFocused();
+
+    deliver(state, []);
+    await row.press("Enter");
+    await expect(list).toBeFocused();
+    const decline = requestTakeback(page, sockets[0], [0, 2]);
+    await expect(decline).toBeFocused();
+    deliver(afterConcede, []);
+    await expect(list).toHaveCount(0);
+    await expect(decline).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => takebackResponses).toEqual([false]);
   });
 });
 
@@ -395,6 +433,119 @@ test.describe("phone 390x844, 4 players", () => {
       await expectInside(capped.getByText("99+", { exact: true }), capped, true);
     });
 
+    test("Escape from clicked Dungeon artwork closes both badge surfaces without cancelling a cast", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const state = { ...sceneState("target", seats), derived: dungeonState(seats).derived };
+      const artPath = "/test-dungeon-map.svg";
+      const oracleId = "d2ea2605-0ca0-4782-851d-e706bd0114e4";
+      await page.route(`**${artPath}`, (route) => route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="340" height="474"><rect width="340" height="474" fill="purple"/></svg>',
+      }));
+      const { actions, sockets, takebackResponses } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+        legalActions: [{ type: "CancelCast" }],
+        images: {
+          [oracleId]: {
+            oracle_id: oracleId, name: "Tomb of Annihilation", mana_cost: "", cmc: 0, type_line: "Dungeon",
+            face_names: ["tomb of annihilation"], faces: [{ normal: artPath }], colors: [], color_identity: [], keywords: [],
+          },
+        },
+      });
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      const dungeonName = /^Venturing in Tomb of Annihilation, /;
+      const map = page.getByRole("dialog", { name: dungeonName });
+      const clickArtwork = async () => {
+        await tapRow(page, row);
+        await list.getByRole("button", { name: dungeonName }).tap();
+        await map.getByRole("img", { name: "Tomb of Annihilation" }).click();
+        await expect(list).toBeVisible();
+      };
+      const cancellations = () => actions.filter(({ action }) => action.type === "CancelCast").length;
+
+      await clickArtwork();
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+      await expect(row).toBeFocused();
+      expect(cancellations()).toBe(0);
+
+      await clickArtwork();
+      const decline = requestTakeback(page, sockets[0], [0, 2, 3]);
+      await expect(decline).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect.poll(() => takebackResponses).toEqual([false]);
+      await expect(decline).toBeHidden();
+      await expect(list).toBeVisible();
+      await expect(map).toBeVisible();
+      expect(cancellations()).toBe(0);
+
+      // The same key on the board (not on either overlay) really can cancel this cast.
+      await page.locator("[data-game-board-column]").focus();
+      await page.keyboard.press("Escape");
+      await expect.poll(cancellations).toBe(1);
+    });
+
+    test("the first badge fits after the strip is dragged to the bottom and the saved spot returns", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const state = bareState(seats);
+      const { deliver } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const board = page.locator("[data-game-board-column]");
+      const tab = page.locator('[data-opponent-strip] button[data-player-hud="1"]');
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const savedOffset = () => page.evaluate((): { dx: number; dy: number } | undefined =>
+        JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout?.opponentHudByTableSize?.multiplayer);
+      const boardBottom = async () => {
+        const box = (await board.boundingBox())!;
+        return box.y + box.height;
+      };
+      await expect(row).toHaveCount(0);
+      await page.getByRole("button", { name: "Game menu", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      await settings.getByRole("button", { name: "Visual", exact: true }).click();
+      await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+      await expect(settings).toHaveCount(0);
+
+      const box = (await tab.boundingBox())!;
+      const x = box.x + box.width / 2;
+      await page.mouse.move(x, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x, height - 1, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(async () => (await savedOffset())?.dy ?? 0).toBeGreaterThan(0);
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+      await expect.poll(async () => {
+        const tabBox = (await tab.boundingBox())!;
+        return Math.abs(await boardBottom() - tabBox.y - tabBox.height);
+      }, { message: "the badge-free tab is at the board's lower edge" }).toBeLessThanOrEqual(4);
+      const saved = await savedOffset();
+      const bottomPosition = (await tab.boundingBox())!.y;
+
+      deliver({ ...state, players: state.players.map((player, id) => id === 1 ? { ...player, poison_counters: 1 } : player) }, []);
+      await expect.poll(async () => {
+        const box = await row.boundingBox();
+        return box ? box.y + box.height - await boardBottom() : Infinity;
+      }, { message: "the entire badge face fits inside the board" }).toBeLessThanOrEqual(0);
+      expect(await savedOffset()).toEqual(saved);
+      await tapRow(page, row);
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      await expect(list.getByRole("img", { name: /^1 poison counter/ })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+
+      deliver(state, []);
+      await expect(row).toHaveCount(0);
+      await expect.poll(async () => (await tab.boundingBox())!.y).toBeCloseTo(bottomPosition, 0);
+      expect(await savedOffset()).toEqual(saved);
+    });
+
     test("the dungeon map keeps the badge list open until reconnect gates both", async ({ page }) => {
       const state = dungeonState(seats);
       const { promise: back, resolve: resume } = Promise.withResolvers<void>();
@@ -419,14 +570,6 @@ test.describe("phone 390x844, 4 players", () => {
       await map.tap();
       await expect(map).toBeVisible();
       await expect(list).toBeVisible();
-      // The map is portaled and has no tab stop; target it directly.
-      await map.dispatchEvent("keydown", { key: "Escape" });
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-
-      await tapRow(page, row);
-      await dungeonButton.tap();
-      await expect(map).toBeVisible();
       await dungeonButton.focus();
       await expect(dungeonButton).toBeFocused();
 

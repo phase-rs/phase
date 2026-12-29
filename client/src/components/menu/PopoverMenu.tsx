@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { canRestoreBoardFocus } from "../ui/FocusScope.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
 /** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
@@ -194,14 +195,13 @@ export function PopoverMenu({
     if (hadFocus) focusTrigger();
   }, [changeOpen, dismissed, focusTrigger, open]);
 
-  // Unmounting with focus inside the open menu (its host went away with it): straight to the
-  // fallback, since the trigger leaves too. Layout cleanups run before the portal leaves the
-  // DOM, so focus is still inside it here.
-  useLayoutEffect(() => {
-    const menu = menuRef;
-    return () => {
-      if (menu.current?.contains(document.activeElement)) returnFocusRef.current?.();
-    };
+  // Record ownership before removing the portal, then let the new layout and any
+  // arriving FocusScope commit before resolving the fallback.
+  useLayoutEffect(() => () => {
+    restoreFocusIfLostRef.current = menuRef.current?.contains(document.activeElement) ?? false;
+  }, []);
+  useEffect(() => () => {
+    if (restoreFocusIfLostRef.current && canRestoreBoardFocus()) returnFocusRef.current?.();
   }, []);
 
   const position = useCallback(() => {

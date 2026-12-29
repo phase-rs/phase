@@ -1,6 +1,7 @@
 import { motion, useTransform } from "framer-motion";
 
 import {
+  RefreshWidgetLimitsContext,
   useDraggableWidget,
   type DraggableTarget,
   type WidgetOffsetBounds,
@@ -69,6 +70,7 @@ export function DraggableWidget({
     x,
     y,
     scale,
+    refreshReleaseLimits,
   } = useDraggableWidget(target, offsetBounds, maxScale, releaseLimits);
   // A temporary home request takes effect only after the pointer releases.
   const useHomeOffset = offsetMode === "home" && !dragging;
@@ -112,7 +114,9 @@ export function DraggableWidget({
           className="pointer-events-none absolute inset-0 z-40 rounded-lg border-2 border-dashed border-sky-300/70 bg-sky-400/10"
         />
       )}
-      {children}
+      <RefreshWidgetLimitsContext.Provider value={refreshReleaseLimits}>
+        {children}
+      </RefreshWidgetLimitsContext.Provider>
       {dragEnabled && scaleKey && <ResizeHandle scaleKey={scaleKey} corner={resizeCorner} />}
     </motion.div>
   );

@@ -193,6 +193,35 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
   }
 }
 
+/** At the 44th pixel, the same point must hit a real control at 43px and the row at 44px. */
+async function expectNarrowDepthLimit(row: Locator) {
+  const losesTap = await row.evaluate((button) => {
+    const face = button.getBoundingClientRect();
+    const zoom = face.height / (button as HTMLElement).offsetHeight;
+    const extensionWidth = parseFloat(getComputedStyle(button, "::before").width) * zoom;
+    const center = face.left + face.width / 2;
+    const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-object-id]';
+    const tapPoints: { x: number; y: number }[] = [];
+    for (let y = face.top + 49.125 * zoom; y < face.top + 50 * zoom; y += 0.25 * zoom) {
+      for (let x = center - extensionWidth / 2 + 0.25; x < center + extensionWidth / 2; x += 0.5) {
+        const control = document.elementFromPoint(x, y)?.closest(controls);
+        if (!control || control === button || button.contains(control)) continue;
+        const box = control.getBoundingClientRect();
+        if (x >= box.left && x < box.right && y >= box.top && y < box.bottom) tapPoints.push({ x, y });
+      }
+    }
+    const style = document.createElement("style");
+    style.textContent = '[data-testid="tab-more-badges"]::before { bottom: calc(100% - 50px) !important; }';
+    document.head.append(style);
+    try {
+      return tapPoints.some(({ x, y }) => button.contains(document.elementFromPoint(x, y)));
+    } finally {
+      style.remove();
+    }
+  });
+  expect(losesTap, "the control below keeps its tap at 43px but the 44th pixel takes it").toBe(true);
+}
+
 async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: number, singleBadge: boolean) {
   const hit = await row.evaluate((button, { badgeDepth, badgeWidth }) => {
     const { left, top, width } = button.getBoundingClientRect();
@@ -238,8 +267,9 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
   const stolenAnyway = await stolenTaps(row.page(), true);
   await off.evaluate((tag) => (tag as HTMLStyleElement).remove());
   expect(await stolenTaps(row.page(), true)).toEqual(stolenAnyway);
+  if (badgeDepth === 43) await expectNarrowDepthLimit(row);
   for (const [axis, size] of [["width", hit.extensionWidth], ["depth", hit.uninterruptedDepth]] as const) {
-    if (size >= 44) continue;
+    if (size >= 44 || (axis === "depth" && badgeDepth === 43)) continue;
     const largest = await largestAllowedBadgeSize(row, axis, size, stolenAnyway);
     // The 2px sampling grid can leave one extra pixel before it sees another lost tap.
     expect.soft(largest - size, `badge ${axis}: ships ${size}px; largest allowed is ${largest}px`).toBeLessThanOrEqual(1);

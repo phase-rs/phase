@@ -1,5 +1,5 @@
 import { turnPlateStyle } from "./turnPlate.ts";
-import { type CSSProperties, type ReactElement, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactElement, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PlayerLatency } from "./PlayerLatency.tsx";
@@ -19,6 +19,8 @@ import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { formatLifeReadout, lifeReadoutTitle, lifeTierClass, useDisplayedLife } from "../../hooks/useDisplayedLife.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { RefreshWidgetLimitsContext } from "../../hooks/useDraggableWidget.ts";
+import { tabbableElements } from "../ui/focusTarget.ts";
 import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
@@ -345,6 +347,7 @@ export function OpponentHud({
     return (
       <div
         data-player-hud={String(opponentId)}
+        tabIndex={phoneBadges && allOpponents.length > 1 ? -1 : undefined}
         style={{ zoom: "var(--screen-scale)" }}
         data-phased-out={isOpponentPhasedOut ? "true" : undefined}
         className={`relative flex items-center ${compact ? "gap-1 py-0.5" : "gap-1.5 py-1"} ${
@@ -1163,6 +1166,7 @@ function OpponentTab({
       {tab}
       {phoneBadges && (
         <OpponentTabBadges
+          playerId={playerId}
           opponentName={opponentName}
           badges={companionBadge ? [...badges, companionBadge] : badges}
           tabRef={tabRef}
@@ -1179,12 +1183,14 @@ const TAB_MORE_PX = 17;
 const TAB_GAP_PX = 1;
 
 function OpponentTabBadges({
+  playerId,
   opponentName,
   badges,
   tabRef,
   auraCount,
   muted,
 }: {
+  playerId: PlayerId;
   opponentName: string;
   badges: readonly ReactElement[];
   tabRef: RefObject<HTMLButtonElement | null>;
@@ -1206,6 +1212,26 @@ function OpponentTabBadges({
 
   const stride = TAB_BADGE_PX + TAB_GAP_PX;
   const count = badges.length;
+  const hasBadges = count > 0;
+  const refreshWidgetLimits = useContext(RefreshWidgetLimitsContext);
+  useLayoutEffect(() => {
+    if (!hasBadges || !refreshWidgetLimits) return;
+    // This row is absolute: its appearance and removal don't resize the strip.
+    refreshWidgetLimits();
+    return refreshWidgetLimits;
+  }, [hasBadges, refreshWidgetLimits]);
+  const returnFocus = () => {
+    tabRef.current?.focus({ preventScroll: true });
+    if (tabRef.current === document.activeElement) return;
+    const seatHud = document.querySelector<HTMLElement>(`div[data-player-hud="${playerId}"]`);
+    if (!seatHud || seatHud.closest("[inert]")) return;
+    let control = tabbableElements(seatHud)[0];
+    if (!control) {
+      const area = seatHud.closest("[data-focused-opponent]")?.querySelector<HTMLElement>(`[data-play-surface="${playerId}"]`);
+      if (area) control = tabbableElements(area)[0];
+    }
+    (control ?? seatHud).focus({ preventScroll: true });
+  };
   const visible = count * stride - TAB_GAP_PX <= width
     ? count
     : Math.max(0, Math.floor((width - TAB_MORE_PX) / stride));
@@ -1224,9 +1250,10 @@ function OpponentTabBadges({
         right: auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length,
       } as CSSProperties}
     >
-      {count > 0 && (
+      {hasBadges && (
         <MoreBadges
           count={hidden} label={t("badges.moreTitle", { name: opponentName })} testId="tab-more-badges" tabRef={tabRef}
+          returnFocus={returnFocus}
           faces={badges.slice(0, visible).map((badge) => (
             <span aria-hidden data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
           ))}

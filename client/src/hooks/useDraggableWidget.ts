@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { type MotionStyle, type MotionValue, type PanInfo, useMotionValue } from "framer-motion";
 
 import { useUiStore } from "../stores/uiStore.ts";
@@ -35,6 +35,9 @@ export interface WidgetOffsetBounds {
  *  itself follows the pointer (unlike `WidgetOffsetBounds`). */
 export type WidgetReleaseLimits = WidgetOffsetBounds;
 
+/** Request the widget's usual limits refresh when out-of-flow controls change. */
+export const RefreshWidgetLimitsContext = createContext<(() => void) | null>(null);
+
 /** Props to spread onto the inner `motion.div` that wraps a widget's content.
  *  `x`/`y` apply the persisted offset at all times (so a customized layout
  *  survives normal play); `drag` is enabled only in Flex Layout edit mode. */
@@ -58,6 +61,7 @@ export interface DraggableWidgetProps {
    *  home-ghost must divide its counter-translate by this, since the scale
    *  composes with `x`/`y` in the same transform. */
   scale: number;
+  refreshReleaseLimits: () => void;
 }
 
 function useTargetOffset(target: DraggableTarget): WidgetOffset | undefined {
@@ -121,11 +125,11 @@ function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefin
     Math.min(...boxes.map((box) => box.left)) - dx * zoom, Math.max(...boxes.map((box) => box.right)) - dx * zoom,
     room.left, room.right, zoom,
   );
-  const [top, bottom] = keptOffsets(
-    Math.min(...boxes.map((box) => box.top)) - dy * zoom, Math.max(...boxes.map((box) => box.bottom)) - dy * zoom,
-    room.top, room.bottom, zoom,
-  );
-  return { left, right, top, bottom };
+  const from = Math.min(...boxes.map((box) => box.top)) - dy * zoom;
+  const to = Math.max(...boxes.map((box) => box.bottom)) - dy * zoom;
+  const [top, bottom] = keptOffsets(from, to, room.top, room.bottom, zoom);
+  // At the lower edge, rounding up can leave the last part of a control clipped.
+  return { left, right, top, bottom: Math.min(bottom, Math.max(0, Math.floor((room.bottom - to) / zoom))) };
 }
 
 /** `measureOwnLimits` when the widget appears, when it or the board changes size (a window resize,
@@ -133,8 +137,10 @@ function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefin
  *  and at a drop, through the returned function. Never per frame. */
 function useOwnReleaseLimits(
   ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
-): [WidgetReleaseLimits | undefined, () => WidgetReleaseLimits | undefined] {
+): [WidgetReleaseLimits | undefined, () => WidgetReleaseLimits | undefined, () => void] {
   const [limits, setLimits] = useState<WidgetReleaseLimits>();
+  const scheduleRef = useRef<(() => void) | null>(null);
+  const scheduleMeasure = useCallback(() => scheduleRef.current?.(), []);
   const measure = useCallback(() => {
     const next = measureOwnLimits(ref.current);
     setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
@@ -147,6 +153,7 @@ function useOwnReleaseLimits(
     if (!enabled || !el || !board || typeof ResizeObserver === "undefined") return;
     let frame = 0;
     const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
+    scheduleRef.current = schedule;
     const observer = new ResizeObserver(schedule);
     for (const watched of [el, board, ...el.children]) observer.observe(watched);
     // Keyboard focus only: a press focuses too, and moving the widget under the pointer loses the click.
@@ -155,12 +162,13 @@ function useOwnReleaseLimits(
     // Before the first paint, so a place saved off the board is never drawn there.
     measure();
     return () => {
+      scheduleRef.current = null;
       observer.disconnect();
       el.removeEventListener("focusin", onFocus);
       cancelAnimationFrame(frame);
     };
   }, [ref, enabled, scale, measure]);
-  return [enabled ? limits : undefined, measure];
+  return [enabled ? limits : undefined, measure, scheduleMeasure];
 }
 
 /** Widgets that support a whole-box `transform: scale()` (the ones with a scale
@@ -205,7 +213,7 @@ export function useDraggableWidget(
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
   const measuresOwn = offsetBounds === undefined && releaseLimits === undefined;
-  const [ownLimits, measureOwn] = useOwnReleaseLimits(ref, measuresOwn, scale);
+  const [ownLimits, measureOwn, refreshReleaseLimits] = useOwnReleaseLimits(ref, measuresOwn, scale);
   const limits = releaseLimits ?? ownLimits;
   const limitLeft = limits?.left;
   const limitRight = limits?.right;
@@ -392,6 +400,7 @@ export function useDraggableWidget(
     x,
     y,
     scale,
+    refreshReleaseLimits,
   };
 }
 

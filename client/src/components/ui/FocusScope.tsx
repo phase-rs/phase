@@ -105,6 +105,12 @@ export function isInFocusScope(node: Node | null): boolean {
   return false;
 }
 
+/** A retiring board surface must leave handback to any prompt that has claimed focus. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function canRestoreBoardFocus(): boolean {
+  return document.activeElement === document.body && registeredManagers.size === 0;
+}
+
 function activeElement(): FocusTarget | null {
   const focused = document.activeElement;
   return focused instanceof HTMLElement || focused instanceof SVGElement
