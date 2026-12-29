@@ -202,6 +202,7 @@ function deliverPrompt(
   type: typeof drawerPromptTypes[number],
   viewer: "spectate" | 0 | 1,
   submitter: 0 | 1 = 1,
+  turn = 10,
 ) {
   const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type, viewer);
   const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
@@ -213,10 +214,12 @@ function deliverPrompt(
       ...extras,
       waiting_for: waitingFor,
       has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
+      // CR 724.5: whoever controls seat 1 this turn answers for it, and sees its hand.
+      turn_decision_controller: submitter === 1 ? null : submitter,
       derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
       active_player: 1,
       priority_player: 1,
-      turn_number: 10,
+      turn_number: turn,
       players: s.gameState.players.map((player) =>
         player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
       battlefield: permanents.map((card) => card.id),
@@ -425,18 +428,17 @@ describe("the hand of a player who is being watched", () => {
     }
   });
 
-  it("closes the drawer of the seat that answers for a controlled player, and the player's own once the answer is theirs", () => {
+  it("closes the drawer of the seat that controls the player asked, and the player's own on a later turn of theirs", () => {
     for (const viewer of [0, 1] as const) {
       setHands("online", viewer);
       useUiStore.getState().setMobileHandOpen(true);
       const view = render(<MobileHandDrawer />);
 
-      // CR 724.5: the prompt names seat 1, whose decisions seat 0 makes this turn.
       deliverPrompt("TriggerTargetSelection", viewer, 0);
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
 
       act(() => useUiStore.getState().setMobileHandOpen(true));
-      deliverPrompt("TriggerTargetSelection", viewer, 1);
+      deliverPrompt("TriggerTargetSelection", viewer, 1, 12);
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 0);
       view.unmount();
     }
