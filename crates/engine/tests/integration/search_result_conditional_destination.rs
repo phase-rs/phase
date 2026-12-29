@@ -4417,3 +4417,267 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
         assert_settled(&runner);
     }
 }
+
+// ---- Transmute Artifact ----
+
+const MILLSTONE: &str = "{2}, {T}: Target player mills two cards.";
+const CRYSTAL_BALL: &str = "{1}, {T}: Scry 2.";
+const JAYEMDAE_TOME: &str = "{4}, {T}: Draw a card.";
+const COAT_OF_ARMS: &str = "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it.";
+const DIRE_MIMIC: &str = "Flash\n{T}, Sacrifice this artifact: Add one mana of any color.\n{3}: This artifact becomes a Shapeshifter artifact creature with base power and toughness 5/5 until end of turn.";
+const TREASURE: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
+
+type ArtifactSpec = (&'static str, &'static str, u32);
+
+struct TransmuteTable {
+    runner: GameRunner,
+    spell: ObjectId,
+    board: Vec<ObjectId>,
+    found: ObjectId,
+    cover: ObjectId,
+    lands: Vec<ObjectId>,
+}
+
+fn transmute_setup(
+    oracle: &str,
+    board: &[ArtifactSpec],
+    found: ArtifactSpec,
+    lands: usize,
+) -> TransmuteTable {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Transmute Artifact", false, oracle)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .id();
+    fund(&mut scenario, 0, &[ManaType::Blue, ManaType::Blue]);
+    let cost = |generic| ManaCost::Cost {
+        generic,
+        shards: vec![],
+    };
+    let board = board
+        .iter()
+        .map(|&(name, text, mv)| {
+            scenario
+                .add_artifact_from_oracle(P0, name, text)
+                .with_mana_cost(cost(mv))
+                .id()
+        })
+        .collect();
+    let found = scenario
+        .add_artifact_to_hand_from_oracle(P0, found.0, found.1)
+        .with_mana_cost(cost(found.2))
+        .id();
+    let lands = (0..lands)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
+        .collect();
+    let cover = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    for id in [cover, found] {
+        assert!(!move_object_for_test(
+            runner.state_mut(),
+            ZoneMoveRequest::pregame(id, Zone::Library),
+            &mut Vec::new()
+        ));
+    }
+    TransmuteTable {
+        runner,
+        spell,
+        board,
+        found,
+        cover,
+        lands,
+    }
+}
+
+#[derive(Debug, Default)]
+struct TransmuteRun {
+    events: Vec<GameEvent>,
+    sacrifice_prompts: u32,
+    search_prompts: u32,
+    optional_prompts: u32,
+}
+
+/// Casts the spell and answers only the sacrifice, search and optional prompts;
+/// any other prompt (an amount choice, say) fails the test.
+fn transmute_drive(
+    table: &mut TransmuteTable,
+    sacrifice: Option<ObjectId>,
+    take: bool,
+    accept: bool,
+) -> TransmuteRun {
+    let mut run = TransmuteRun::default();
+    table.runner.cast(table.spell).commit();
+    for _ in 0..32 {
+        let action = match &table.runner.state().waiting_for {
+            WaitingFor::Priority { .. } if table.runner.state().stack.is_empty() => return run,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::EffectZoneChoice { .. } => {
+                run.sacrifice_prompts += 1;
+                GameAction::SelectCards {
+                    cards: sacrifice.into_iter().collect(),
+                }
+            }
+            WaitingFor::SearchChoice { .. } => {
+                run.search_prompts += 1;
+                GameAction::SelectCards {
+                    cards: take.then_some(table.found).into_iter().collect(),
+                }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                run.optional_prompts += 1;
+                GameAction::DecideOptionalEffect { accept }
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        run.events.extend(table.runner.act(action).unwrap().events);
+    }
+    panic!("transmute did not settle");
+}
+
+const TRANSMUTE: &str = "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.";
+
+const MILLSTONE_MV2: ArtifactSpec = ("Millstone", MILLSTONE, 2);
+const COAT_MV5: ArtifactSpec = ("Coat of Arms", COAT_OF_ARMS, 5);
+
+fn tapped(table: &TransmuteTable, ids: &[ObjectId]) -> usize {
+    ids.iter()
+        .filter(|id| table.runner.state().objects[id].tapped)
+        .count()
+}
+
+fn entered_battlefield(run: &TransmuteRun, id: ObjectId) -> bool {
+    run.events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == id
+        )
+    })
+}
+
+/// Every run that reaches the search ends settled, sacrificed and shuffled.
+fn assert_transmute(
+    table: &TransmuteTable,
+    run: &TransmuteRun,
+    found_zone: Zone,
+    optional_prompts: u32,
+    tapped_lands: usize,
+) {
+    assert_settled(&table.runner);
+    let state = table.runner.state();
+    assert!(state.pending_library_search_delivery.is_none());
+    assert_eq!(run.search_prompts, 1);
+    assert_eq!(state.objects[&table.found].zone, found_zone);
+    assert_eq!(run.optional_prompts, optional_prompts);
+    assert_eq!(tapped(table, &table.lands), tapped_lands);
+    assert_eq!(shuffle_count(&run.events), 1);
+}
+
+/// CR 608.2c + CR 202.3: a card no greater than the sacrificed artifact enters free.
+#[test]
+fn transmute_artifact_cheaper_or_equal_enters_without_payment() {
+    for found in [("Bonesplitter", BONESPLITTER, 1), MILLSTONE_MV2] {
+        let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], found, 4);
+        let run = transmute_drive(&mut t, None, true, false);
+        assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+        assert_transmute(&t, &run, Zone::Battlefield, 0, 0);
+    }
+}
+
+/// CR 608.2g + CR 118.12: a greater card costs exactly the difference.
+#[test]
+fn transmute_artifact_greater_pays_exactly_the_difference() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 3);
+}
+
+#[test]
+fn transmute_artifact_declined_payment_goes_to_graveyard_without_entering() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, false);
+    assert_transmute(&t, &run, Zone::Graveyard, 1, 0);
+    assert!(!entered_battlefield(&run, t.found));
+}
+
+/// CR 118.3: with fewer resources than the difference, nothing is offered.
+#[test]
+fn transmute_artifact_unaffordable_difference_goes_to_graveyard() {
+    for lands in [0, 2] {
+        let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, lands);
+        let run = transmute_drive(&mut t, None, true, true);
+        assert_transmute(&t, &run, Zone::Graveyard, 0, 0);
+        assert!(!entered_battlefield(&run, t.found));
+    }
+}
+
+/// CR 608.2c: regression guard, nothing to sacrifice means no search.
+#[test]
+fn transmute_artifact_without_an_artifact_does_not_search() {
+    let mut t = transmute_setup(TRANSMUTE, &[], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_settled(&t.runner);
+    assert_eq!(run.search_prompts, 0);
+    assert_library_order(&t.runner, &[t.cover, t.found]);
+    assert_eq!(t.runner.state().objects[&t.spell].zone, Zone::Graveyard);
+}
+
+/// CR 701.23b + CR 609.3: finding nothing moves nothing and offers no payment.
+#[test]
+fn transmute_artifact_failed_search_only_shuffles() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, false, true);
+    assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Library, 0, 0);
+}
+
+/// CR 608.2h: the comparison reads whichever artifact was chosen to sacrifice.
+#[test]
+fn transmute_artifact_compares_the_chosen_artifact() {
+    let board = [
+        ("Bonesplitter", BONESPLITTER, 1),
+        ("Jayemdae Tome", JAYEMDAE_TOME, 4),
+    ];
+    for (chosen, paid) in [(1, 0), (0, 2)] {
+        let mut t = transmute_setup(TRANSMUTE, &board, ("Crystal Ball", CRYSTAL_BALL, 3), 4);
+        let sacrifice = t.board[chosen];
+        let run = transmute_drive(&mut t, Some(sacrifice), true, chosen == 0);
+        assert_eq!(run.sacrifice_prompts, 1);
+        let state = t.runner.state();
+        assert_eq!(state.objects[&sacrifice].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&t.board[1 - chosen]].zone, Zone::Battlefield);
+        assert_transmute(&t, &run, Zone::Battlefield, u32::from(chosen == 0), paid);
+    }
+}
+
+#[test]
+fn transmute_artifact_difference_can_be_paid_with_a_treasure() {
+    let board = [MILLSTONE_MV2, ("Treasure", TREASURE, 0)];
+    let mut t = transmute_setup(TRANSMUTE, &board, COAT_MV5, 2);
+    let sacrifice = t.board[0];
+    let run = transmute_drive(&mut t, Some(sacrifice), true, true);
+    assert_eq!(t.runner.state().objects[&t.board[1]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 2);
+}
+
+/// CR 605.3a: a mana source sacrificed for the payment does not become "the
+/// sacrificed artifact" (Dire Mimic has the same mana value as the found card).
+#[test]
+fn transmute_artifact_sacrificed_mana_source_is_not_the_compared_artifact() {
+    let board = [
+        ("Bonesplitter", BONESPLITTER, 1),
+        ("Dire Mimic", DIRE_MIMIC, 2),
+    ];
+    let mut t = transmute_setup(TRANSMUTE, &board, MILLSTONE_MV2, 0);
+    let sacrifice = t.board[0];
+    let run = transmute_drive(&mut t, Some(sacrifice), true, true);
+    assert_eq!(t.runner.state().objects[&t.board[1]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 0);
+}
