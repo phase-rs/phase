@@ -742,12 +742,12 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
             spec: deferred(
-                // Phyrexian Altar sacrifices one Goblin token for one red mana ([W, U, B, R, G, C]).
+                // Phyrexian Altar sacrifices one Goblin token for one red mana.
                 Deferral::OfferedOther {
                     count: IterationCount::Fixed(3),
                     win_kind: None,
                     delta: Box::new(ResourceVector {
-                        mana: [0, 0, 0, 1, 0, 0],
+                        mana: std::collections::BTreeMap::from([((P0, ManaType::Red), 1)]),
                         ..ResourceVector::default()
                     }),
                     residual: BoardDelta {
@@ -861,7 +861,7 @@ pub(crate) fn family_matches_axis(
     use ResourceFamily as F;
     match family {
         F::Mana => match axis {
-            A::Mana(_) => true,
+            A::Mana(..) => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -882,7 +882,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Tokens => match axis {
             A::TokensCreated => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -905,7 +905,7 @@ pub(crate) fn family_matches_axis(
         F::Damage | F::DrawDamage => match axis {
             A::DamageDealt(_) => true,
             A::Life(seat) => *seat != proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -924,7 +924,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Drain => match axis {
             A::Life(_) | A::DamageDealt(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -943,7 +943,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Mill => match axis {
             A::LibraryDelta(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::Counter(_, _)
@@ -968,7 +968,7 @@ pub(crate) fn family_matches_axis(
             | A::DeathTriggers
             | A::LtbTriggers
             | A::SacTriggers => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -982,7 +982,7 @@ pub(crate) fn family_matches_axis(
             | A::Energy(_) => false,
         },
         F::Landfall => match axis {
-            A::Mana(_) | A::LandfallTriggers | A::EtbTriggers => true,
+            A::Mana(..) | A::LandfallTriggers | A::EtbTriggers => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1004,7 +1004,7 @@ pub(crate) fn family_matches_axis(
         F::Draw => match axis {
             A::DamageDealt(_) | A::CardsDrawn => true,
             A::LibraryDelta(seat) => *seat == proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -1022,7 +1022,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Combat => match axis {
             A::CombatPhases => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1042,7 +1042,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Turns => match axis {
             A::ExtraTurns => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1062,7 +1062,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Counters => match axis {
             A::Life(_) | A::Counter(_, _) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
             | A::Trigger(_)
@@ -1081,7 +1081,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Proliferate => match axis {
             A::Trigger(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)

@@ -4804,7 +4804,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
