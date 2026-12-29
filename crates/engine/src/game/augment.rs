@@ -84,6 +84,7 @@ pub fn resolve_combine_host(
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: ability.controller,
                 cards: hosts,
@@ -152,6 +153,7 @@ pub fn resolve_choose_augment_and_combine(
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: ability.controller,
                 cards: candidates,

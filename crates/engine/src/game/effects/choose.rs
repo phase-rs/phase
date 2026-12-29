@@ -966,8 +966,8 @@ fn per_player_type_return(ability: &ResolvedAbility) -> Option<&TargetFilter> {
     .then_some(target)
 }
 
-/// CR 101.4 + CR 608.2c + CR 608.2f: Collect each seat's type, then each
-/// seat's public picks, before moving the selected cards as one event.
+/// CR 101.4 + CR 608.2e + CR 608.2f: Finish the type choices in APNAP order
+/// before collecting card picks in APNAP order, then move the cards together.
 pub(super) fn split_player_scope_type_return(
     ability: &ResolvedAbility,
 ) -> Option<(ResolvedAbility, Option<Box<ResolvedAbility>>)> {

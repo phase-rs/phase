@@ -2146,6 +2146,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
     scenario.add_creature_to_exile(P0, "Zone Opponent Chooser Card", 1, 1);
     let mut runner = scenario.build();
     runner.state_mut().waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: P0,
         candidates: vec![P1, PlayerId(2)],

@@ -1524,6 +1524,7 @@ fn build_outside_game_subset_opponent_chooser(
     subset: crate::types::game_state::PendingOutsideGameSubset,
 ) -> WaitingFor {
     WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: owner,
         candidates,
@@ -1577,6 +1578,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
             suspended_vote: _,
             prior_choices,
             ability,
+            ..
         } => {
             let owner = outside_game_subset
                 .as_ref()
@@ -1627,6 +1629,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
                 _ => {
                     if surviving.len() != orig_len {
                         state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                            prior_quality_choices: Default::default(),
                             prior_choices,
                             player,
                             candidates: surviving,
@@ -4067,6 +4070,7 @@ impl VoteRoundState {
             return None;
         };
         Some(WaitingFor::ChooseFromZoneOpponentChooser {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: election.elector,
             candidates: election.candidates,

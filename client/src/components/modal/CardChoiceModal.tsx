@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
+import { PriorQualityChoices } from "./PriorQualityChoices.tsx";
 import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { CardImage } from "../card/CardImage.tsx";
 import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
@@ -1312,6 +1313,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
+      <PriorQualityChoices choices={data.prior_quality_choices} />
       <PriorZoneChoices choices={data.prior_choices} />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {

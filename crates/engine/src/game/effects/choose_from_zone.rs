@@ -335,6 +335,7 @@ pub fn resolve(
             .collect();
         if candidates.len() >= 2 {
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
@@ -387,6 +388,7 @@ pub(crate) fn seat_living_chooser(
         return Some(only);
     }
     state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,
@@ -701,6 +703,7 @@ fn present_zone_choice(
     }
 
     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: choosing_player,
         cards,
@@ -837,6 +840,7 @@ fn prompt_next_category_member(
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
         state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: choosing_player,
             cards,
@@ -1775,11 +1779,13 @@ fn advance_per_player_iteration(
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
                     let mut display_ability = ability.clone();
+                    let prior_quality_choices =
+                        std::mem::take(&mut display_ability.context.graveyard_return_types);
                     if is_graveyard_type_picker(&ability.effect) {
-                        display_ability.context.graveyard_return_types.clear();
                         display_ability.target_incarnations.clear();
                     }
                     state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                        prior_quality_choices,
                         prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
@@ -1856,6 +1862,7 @@ fn advance_per_player_iteration(
         Some(maker) => {
             let cards = spec.reduced_pool(state, ability, owner, cursor.iteration());
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: ability.context.graveyard_return_types.clone(),
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
@@ -1886,6 +1893,7 @@ fn advance_per_player_iteration(
                 );
             }
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_quality_choices: Default::default(),
                 prior_choices: cursor.prior_choices.clone(),
                 player: election.elector,
                 candidates: election.candidates,
@@ -2099,7 +2107,8 @@ pub(crate) fn answer_substitute_chooser(
     advance_per_player_iteration(state, &ability, cursor, events)
 }
 
-/// Recheck the active distributed instruction before accepting a public answer.
+/// CR 107.1c + CR 608.2d: Recheck that a public answer picks a legal number of
+/// eligible cards, including zero when the instruction allows any number.
 /// The parked prompt identifies what was offered; the frame owns the live pool.
 pub(crate) fn validate_public_answer(
     state: &GameState,

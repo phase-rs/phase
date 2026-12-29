@@ -4441,6 +4441,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::ChooseFromZoneChoice {
+        ref prior_quality_choices,
         ref prior_choices,
         player,
         ref cards,
@@ -4453,6 +4454,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         if !can_view_private_for_player(player) {
             filtered.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: prior_quality_choices.clone(),
                 prior_choices: prior_choices.clone(),
                 player,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
@@ -10738,6 +10740,7 @@ mod tests {
                 "/waiting_for/".to_string(),
                 2,
                 prompt(WaitingFor::ChooseFromZoneOpponentChooser {
+                    prior_quality_choices: Default::default(),
                     prior_choices: Default::default(),
                     player: owner,
                     candidates: vec![opponent_id],
@@ -16028,6 +16031,7 @@ mod tests {
         state.active_player = PlayerId(1);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: PlayerId(1),
             cards: vec![card_id],
@@ -16082,6 +16086,7 @@ mod tests {
         state.active_player = PlayerId(0);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![card_id],

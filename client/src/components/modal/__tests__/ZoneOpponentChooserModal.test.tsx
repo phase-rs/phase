@@ -88,10 +88,12 @@ describe("ZoneOpponentChooserModalContent", () => {
     const prompt = zoneOpponentChooserWaitingFor();
     prompt.data.purpose = "PerPlayerChoiceOrder";
     prompt.data.candidates = [2, 0];
+    prompt.data.prior_quality_choices = [[0, "Bear"], [1, "Giant"]];
     prompt.data.prior_choices = [{ player: 1, chosen: { id: 37, public_name: null } }];
     const dispatch = renderModal(prompt);
 
     expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    expect(screen.getByText("Seat 2 · Giant")).toBeInTheDocument();
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Seat 3", "You"]);
     const prior = screen.getByRole("list", { name: "Previous choices" });
     expect(within(prior).getByRole("listitem")).toHaveTextContent("Seat 2 — Object #37");

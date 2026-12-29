@@ -23,7 +23,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::log::{GameLogEntry, LogSegment, LogVisibility};
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -48,13 +48,12 @@ const P3: PlayerId = PlayerId(3);
 fn add_grave_sifter(scenario: &mut GameScenario, caster: PlayerId) -> ObjectId {
     scenario.at_phase(Phase::PreCombatMain);
 
-    let grave_sifter = scenario
-        .add_creature_to_hand_from_oracle(caster, "Grave Sifter", 5, 7, GRAVE_SIFTER_ORACLE)
-        .with_mana_cost(ManaCost::Cost {
-            generic: 5,
-            shards: vec![ManaCostShard::Green],
-        })
-        .id();
+    let grave_sifter = scenario.add_real_card(
+        caster,
+        "Grave Sifter",
+        Zone::Hand,
+        shared_card_db().unwrap(),
+    );
 
     scenario.with_mana_pool(
         caster,
@@ -261,25 +260,13 @@ fn grave_sifter_etb_prompts_creature_type_choice() {
 fn grave_sifter_each_player_creature_type_return_from_graveyard() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     let sifter = add_grave_sifter(&mut scenario, P0);
-    let bears = scenario
-        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
-        .with_subtypes(vec!["Bear"])
-        .id();
+    let db = shared_card_db().unwrap();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
     // CR 205.3m + CR 702.73a: Crib Swap is a Kindred instant with changeling.
-    let crib_swap =
-        scenario.add_real_card(P0, "Crib Swap", Zone::Graveyard, shared_card_db().unwrap());
-    let giant = scenario
-        .add_creature_to_graveyard(P1, "Hill Giant", 3, 3)
-        .with_subtypes(vec!["Giant"])
-        .id();
-    let other_bear = scenario
-        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
-        .with_subtypes(vec!["Bear"])
-        .id();
-    let elf = scenario
-        .add_creature_to_graveyard(P2, "Llanowar Elves", 1, 1)
-        .with_subtypes(vec!["Elf", "Druid"])
-        .id();
+    let crib_swap = scenario.add_real_card(P0, "Crib Swap", Zone::Graveyard, db);
+    let giant = scenario.add_real_card(P1, "Hill Giant", Zone::Graveyard, db);
+    let other_bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let elf = scenario.add_real_card(P2, "Llanowar Elves", Zone::Graveyard, db);
     let mut runner = build(scenario);
 
     cast_sifter(&mut runner, sifter);
@@ -342,6 +329,15 @@ fn grave_sifter_each_player_creature_type_return_from_graveyard() {
         assert!(moved.contains(&id));
         assert_eq!(runner.state().objects[&id].zone, Zone::Hand);
     }
+    for (seat, expected) in [
+        (P0, &[bears, crib_swap][..]),
+        (P1, &[giant][..]),
+        (P2, &[][..]),
+    ] {
+        let hand = &runner.state().players[usize::from(seat.0)].hand;
+        assert_eq!(hand.len(), expected.len());
+        assert!(expected.iter().all(|id| hand.contains(id)));
+    }
     for id in [other_bear, elf] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
     }
@@ -352,24 +348,14 @@ fn grave_sifter_each_player_creature_type_return_from_graveyard() {
 fn grave_sifter_allows_two_when_only_the_last_seat_has_a_pool() {
     let mut scenario = GameScenario::new();
     let sifter = add_grave_sifter(&mut scenario, P0);
-    let giants = ["Hill Giant", "Craw Giant"].map(|name| {
-        scenario
-            .add_creature_to_graveyard(P1, name, 3, 3)
-            .with_subtypes(vec!["Giant"])
-            .id()
-    });
+    let db = shared_card_db().unwrap();
+    let giants = ["Hill Giant", "Lowland Giant"]
+        .map(|name| scenario.add_real_card(P1, name, Zone::Graveyard, db));
     let mut runner = build(scenario);
     cast_sifter(&mut runner, sifter);
     choose_type(&mut runner, P0, "Bear");
     choose_type(&mut runner, P1, "Giant");
-    match &runner.state().waiting_for {
-        WaitingFor::ChooseFromZoneChoice { player, cards, .. }
-        | WaitingFor::EffectZoneChoice { player, cards, .. } => {
-            assert_eq!(*player, P1);
-            assert!(giants.iter().all(|id| cards.contains(id)));
-        }
-        prompt => panic!("expected P1's graveyard pick, got {prompt:?}"),
-    }
+    assert_pool(&runner, P1, &giants);
     let actions = legal_actions(runner.state());
     select(&mut runner, &giants);
     assert!(actions.iter().any(|action| matches!(
@@ -385,10 +371,12 @@ fn grave_sifter_allows_two_when_only_the_last_seat_has_a_pool() {
 fn grave_sifter_first_picker_sees_the_last_type_answer() {
     let mut scenario = GameScenario::new();
     let sifter = add_grave_sifter(&mut scenario, P1);
-    let bear = scenario
-        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
-        .with_subtypes(vec!["Bear"])
-        .id();
+    let bear = scenario.add_real_card(
+        P1,
+        "Grizzly Bears",
+        Zone::Graveyard,
+        shared_card_db().unwrap(),
+    );
     let mut runner = build(scenario);
     let state = runner.state_mut();
     state.active_player = P1;
@@ -396,16 +384,20 @@ fn grave_sifter_first_picker_sees_the_last_type_answer() {
     state.waiting_for = WaitingFor::Priority { player: P1 };
     cast_sifter(&mut runner, sifter);
     choose_type(&mut runner, P1, "Bear");
-    let last_answer = choose_type(&mut runner, P0, "Giant");
+    choose_type(&mut runner, P0, "Giant");
 
     // CR 101.4b + CR 608.2e: the first picker knows the last type answer.
     let view = filter_state_for_viewer(runner.state(), P1);
     assert!(
-        matches!(view.waiting_for, WaitingFor::ChooseFromZoneChoice {
+        matches!(&view.waiting_for, WaitingFor::ChooseFromZoneChoice {
         player: P1, cards, ..
-    } if cards == [bear])
+    } if cards == &[bear])
     );
-    assert_announced(&last_answer, P0, "Giant");
+    assert_eq!(
+        json!(view.waiting_for)["data"]["prior_quality_choices"],
+        json!([(P1, "Bear"), (P0, "Giant")])
+    );
+    assert!(view.resolution_stack.is_empty());
     select(&mut runner, &[bear]);
     assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
     assert_settled(&runner);
@@ -427,20 +419,17 @@ fn restore(runner: &GameRunner) -> GameRunner {
 fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
     let sifter = add_grave_sifter(&mut scenario, P0);
-    let types = ["Bear", "Giant", "Bear", "Bear"];
-    let pools = [P0, P1, P2, P3].map(|seat| {
-        let creature_type = types[usize::from(seat.0)];
+    let db = shared_card_db().unwrap();
+    let seats = [P0, P1, P2, P3];
+    let types = ["Giant", "Elf", "Giant", "Giant"];
+    let names = ["Hill Giant", "Lowland Giant"];
+    let pools = seats.map(|seat| {
         let names = if seat == P1 {
-            ["Hill Giant", "Craw Giant"]
+            ["Llanowar Elves", "Llanowar Elves"]
         } else {
-            ["Grizzly Bears", "Runeclaw Bear"]
+            names
         };
-        names.map(|name| {
-            scenario
-                .add_creature_to_graveyard(seat, name, 2, 2)
-                .with_subtypes(vec![creature_type])
-                .id()
-        })
+        names.map(|name| scenario.add_real_card(seat, name, Zone::Graveyard, db))
     });
     let mut runner = build(scenario);
     cast_sifter(&mut runner, sifter);
@@ -456,8 +445,8 @@ fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
             view.waiting_for
         );
         if representative == P2 {
-            assert_announced(&announcements, P1, "Giant");
-            assert_announced(&announcements, P0, "Bear");
+            assert_announced(&announcements, P1, "Elf");
+            assert_announced(&announcements, P0, "Giant");
         }
         runner
             .act(GameAction::ChooseOption {
@@ -482,6 +471,10 @@ fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
         assert_eq!(*player, representative);
         assert_eq!(candidates, &[representative, second]);
         let prompt = json!(view.waiting_for);
+        assert_eq!(
+            prompt["data"]["prior_quality_choices"],
+            json!([(P1, "Elf"), (P0, "Giant"), (P3, "Giant"), (P2, "Giant")])
+        );
         assert!(!prompt.to_string().contains("graveyard_return_types"));
         assert!(prompt["data"]["ability"]["target_incarnations"].is_null());
         if representative == P2 {
@@ -505,7 +498,66 @@ fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
             representative
         };
         assert_pool(&runner, next, &pools[usize::from(next.0)]);
-        select(&mut runner, &[]);
+        if next == P1 {
+            select(&mut runner, &[]);
+        }
+    }
+
+    // CR 101.4b: later pickers see each exact answer, including a decline.
+    let view = filter_state_for_viewer(runner.state(), P2);
+    assert_eq!(
+        json!(view.waiting_for)["data"]["prior_choices"],
+        json!([
+            {"player": P0, "chosen": {"id": pools[0][0], "public_name": names[0]},
+             "additional_cards": [{"id": pools[0][1], "public_name": names[1]}]},
+            {"player": P1, "chosen": null},
+            {"player": P3, "chosen": {"id": pools[3][0], "public_name": names[0]},
+             "additional_cards": [{"id": pools[3][1], "public_name": names[1]}]},
+        ])
+    );
+    // CR 101.4 + CR 608.2e: all cards stay put until the final answer.
+    for (seat, pool) in seats.into_iter().zip(pools) {
+        assert!(runner.state().players[usize::from(seat.0)].hand.is_empty());
+        for id in pool {
+            assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+        }
+    }
+    let next_group = runner.state().next_logical_zone_change_group_id;
+    let events = select(&mut runner, &pools[2][..1]);
+    assert_eq!(
+        runner.state().next_logical_zone_change_group_id,
+        next_group + 1
+    );
+    let moved: Vec<_> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Graveyard),
+                to: Zone::Hand,
+                ..
+            } => Some(object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 5);
+    // CR 400.3: each return goes to the card's owner's hand.
+    for (seat, pool, count) in [
+        (P0, pools[0], 2),
+        (P1, pools[1], 0),
+        (P2, pools[2], 1),
+        (P3, pools[3], 2),
+    ] {
+        let hand = &runner.state().players[usize::from(seat.0)].hand;
+        assert_eq!(hand.len(), count);
+        for id in &pool[..count] {
+            assert!(moved.contains(id));
+            assert!(hand.contains(id));
+            assert_eq!(runner.state().objects[id].zone, Zone::Hand);
+        }
+        for id in &pool[count..] {
+            assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+        }
     }
     assert_settled(&runner);
 }
@@ -526,18 +578,10 @@ fn grave_sifter_copy_and_original_restore_their_own_choices_after_source_leaves(
         P1,
         vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 8],
     );
-    let bears = ["Grizzly Bears", "Runeclaw Bear"].map(|name| {
-        scenario
-            .add_creature_to_graveyard(P0, name, 2, 2)
-            .with_subtypes(vec!["Bear"])
-            .id()
-    });
-    let remaining = [P0, P1, P2].map(|seat| {
-        scenario
-            .add_creature_to_graveyard(seat, "Hill Giant", 3, 3)
-            .with_subtypes(vec!["Giant"])
-            .id()
-    });
+    let bears = ["Grizzly Bears", "Runeclaw Bear"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+    let remaining =
+        [P0, P1, P2].map(|seat| scenario.add_real_card(seat, "Hill Giant", Zone::Graveyard, db));
     let mut runner = build(scenario);
 
     runner.act(GameAction::PassPriority).unwrap();
@@ -594,12 +638,9 @@ fn grave_sifter_copy_and_original_restore_their_own_choices_after_source_leaves(
 fn grave_sifter_substitutes_for_a_type_and_prunes_departed_picks() {
     let mut scenario = GameScenario::new_n_player(4, 42);
     let sifter = add_grave_sifter(&mut scenario, P0);
-    let bears = [P0, P1, P2, P3].map(|seat| {
-        scenario
-            .add_creature_to_graveyard(seat, "Grizzly Bears", 2, 2)
-            .with_subtypes(vec!["Bear"])
-            .id()
-    });
+    let db = shared_card_db().unwrap();
+    let bears = [P0, P1, P2, P3]
+        .map(|seat| scenario.add_real_card(seat, "Grizzly Bears", Zone::Graveyard, db));
     let mut runner = build(scenario);
     cast_sifter(&mut runner, sifter);
     choose_type(&mut runner, P0, "Bear");
@@ -670,10 +711,7 @@ fn grave_sifter_choice_returns_to_the_seat_when_its_decision_controller_leaves()
         for seat in [P0, P1, P2] {
             scenario.with_library_top(seat, &["Forest", "Forest"]);
         }
-        let bear = scenario
-            .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
-            .with_subtypes(vec!["Bear"])
-            .id();
+        let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
         let mut runner = build(scenario);
         runner.act(GameAction::PassPriority).unwrap();
         runner

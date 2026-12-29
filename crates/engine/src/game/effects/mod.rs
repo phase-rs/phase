@@ -6405,6 +6405,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 state,
             ));
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: else_resolved.controller,
                 cards: candidates,
@@ -19518,6 +19519,7 @@ fn park_resolution_object_choice(
     };
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player,
         cards,
@@ -23395,6 +23397,7 @@ fn drive_empty_reciprocal_producer(
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates: opponents,
@@ -35170,6 +35173,7 @@ fn resolve_chain_body(
                                     state,
                                 ));
                                 state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                                    prior_quality_choices: Default::default(),
                                     prior_choices: Default::default(),
                                     player: chosen,
                                     cards: candidates,
@@ -36245,6 +36249,7 @@ fn resolve_chain_body(
                         state,
                     ));
                     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                        prior_quality_choices: Default::default(),
                         prior_choices: Default::default(),
                         player: chooser,
                         cards: candidates,

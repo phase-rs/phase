@@ -370,6 +370,7 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
     resume.repeat_for = None;
     super::append_to_pending_continuation(state, Some(Box::new(resume)));
     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: ability.controller,
         cards: copies,
