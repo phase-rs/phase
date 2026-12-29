@@ -3031,7 +3031,7 @@ fn a_parked_mana_ability_without_its_boundary_is_refused() {
 fn a_game_saved_at_priority_by_the_previous_version_loads() {
     let (mut runner, puzzlebox) = board(false, false);
     let mut saved = save(&runner);
-    saved["state"]["resolution_state_version"] = 34.into();
+    saved["state"]["resolution_state_version"] = 35.into();
     runner = load(saved).expect("the save loads");
     let results = rolled(&tap_for_red(&mut runner, puzzlebox));
     finishes_at_priority(&mut runner, puzzlebox, results[0]);

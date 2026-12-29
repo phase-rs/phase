@@ -22334,7 +22334,7 @@ pub(crate) fn validate_retarget_submission(
     validate_target_assignment(state, entry, proposal, None)
 }
 
-/// CR 707.10e: Specify the same live object for every instance of “target”.
+/// CR 707.10d + CR 707.10e: Assign the same live object to every instance of “target”.
 pub(crate) fn mandatory_object_assignment(
     state: &GameState,
     entry: &StackEntry,

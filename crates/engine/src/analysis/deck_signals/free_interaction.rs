@@ -256,6 +256,7 @@ mod tests {
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
                 filter: TargetFilter::Any,
                 count: QuantityExpr::Fixed { value: 1 },

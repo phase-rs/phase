@@ -393,6 +393,11 @@ fn source_counter_rider_sacrifices_source_not_triggering_object() {
         }
     }
 
+    // CR 608.2d: the search asks for its zones first; branch 0 is every listed zone.
+    runner
+        .act(GameAction::ChooseBranch { index: 0 })
+        .expect("the zone choice is answered");
+
     // Reach-guard: the trigger body ran through the counter placement AND the
     // sacrifice gate — the "If you do" search prompt only surfaces after a
     // sacrifice was performed, so neither zone assertion below is vacuous.
