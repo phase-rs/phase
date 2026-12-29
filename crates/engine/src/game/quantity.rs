@@ -5860,8 +5860,8 @@ fn resolve_ref(
 }
 
 /// CR 107.1: a quantity reference's exact value. The power/toughness Sum
-/// aggregates and the event-context amount are exact; every other arm is its
-/// i32 value, widened.
+/// aggregates, the event-context amount and a single player's chosen number are
+/// exact; every other arm is its i32 value, widened.
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref_exact(
     state: &GameState,
