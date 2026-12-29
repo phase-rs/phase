@@ -4918,6 +4918,7 @@ function OptionalEffectModal() {
   return (
     <OptionalEffectModalContent
       waitingFor={waitingFor}
+      submitter={derived?.unique_authorized_submitter}
       objects={objects}
       dispatch={dispatch}
       presentation={derived?.choice_presentation}

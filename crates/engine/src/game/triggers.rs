@@ -23148,6 +23148,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         }
         FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
+        | FilterProp::CastFromZone { owner: controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .is_some_and(|controller| controller_ref_binding_diverges(controller, reader)),
@@ -23323,7 +23324,6 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 608.2c: per-TURN history keyed by the OBJECT, not by a resolution —
         // both legs read the same turn's record.
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::WasKicked
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::DealtDamageThisTurn { .. }
@@ -28660,13 +28660,17 @@ pub(crate) fn indicated_action_limit(
 ) -> Option<Cow<'_, TriggerDefinitionRef>> {
     let key = ability.trigger_definition_ref.as_ref()?;
     let definition = ability.triggered_definition()?;
+    has_indicated_action_limit(definition).then(|| key.limit_ledger_ref(definition))
+}
+
+/// CR 603.2h: "Do this only once each turn" limits taking the indicated action.
+pub(super) fn has_indicated_action_limit(definition: &TriggerDefinition) -> bool {
     matches!(
         definition.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::IndicatedAction
         })
     )
-    .then(|| key.limit_ledger_ref(definition))
 }
 
 /// CR 603.2h + CR 608.2d: has this instance's controller already taken the indicated
@@ -36093,6 +36097,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -36111,6 +36116,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -46596,6 +46602,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -46614,6 +46621,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53727,6 +53735,7 @@ pub mod tests {
                 has_x_in_cost: true,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53754,6 +53763,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53782,6 +53792,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53800,6 +53811,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53831,6 +53843,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53849,6 +53862,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53878,6 +53892,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53896,6 +53911,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53914,6 +53930,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53943,6 +53960,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
