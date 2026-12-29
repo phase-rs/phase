@@ -3876,8 +3876,9 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
 /// every card in the zone.
 ///
 /// The referent is read without its sentence's context, so it is always the
-/// trigger event's spell. No printed card puts this phrase after a targeted
-/// spell; one that did would need its own antecedent here.
+/// trigger event's spell. The printed cards that use these words for a targeted
+/// spell (Counterbore, Teferi's Contingency) do not count cards in a zone; a
+/// card that did would need its own antecedent here.
 fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
     let (rest, head) = opt(tag(" with the same name as ")).parse(input)?;
     let Some(_) = head else {
