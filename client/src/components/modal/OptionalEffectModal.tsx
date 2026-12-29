@@ -4,11 +4,13 @@ import { useTranslation } from "react-i18next";
 import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PaymentConsequence, PlayerId, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { useTriggerContext } from "../../hooks/useTriggerContext.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { isDisplayableManaCost, manaCostToShards } from "../../viewmodel/costLabel.ts";
+import { isTriggerContextDisplay } from "../../viewmodel/triggerContext.ts";
 import { promptOccurrence } from "../../viewmodel/promptOccurrence.ts";
 import { fields, text, validId, validPlayer, validPlayerId } from "./choiceFields.ts";
 import { fill, slots } from "./choiceSlots.tsx";
@@ -158,9 +160,7 @@ function validateOptionalPrompt(props: OptionalEffectModalProps): ValidatedPromp
         && validConsequence(question.consequence, question.payer, authorized)
         && fields(question.cost, "type", "generic", "shards") && isDisplayableManaCost(question.cost)
         && !question.cost.shards.includes("X"))
-    && Array.isArray(view.trigger_events) && view.trigger_events.every(event =>
-      text(event?.label) && fields(event, "label", ...(validId(event.object_id) ? ["object_id"] : []),
-        ...(validPlayerId(event.player) ? ["player"] : [])))
+    && Array.isArray(view.trigger_events) && view.trigger_events.every(isTriggerContextDisplay)
     && Array.isArray(view.done_steps) && !view.done_steps.length
     && Array.isArray(view.later_steps) && !view.later_steps.length && view.default_answer === null
     && Array.isArray(outcomes) && outcomes.length === 2
@@ -192,6 +192,7 @@ function OptionalEffectPrompt({
   dispatch,
 }: ValidatedPrompt) {
   const { t } = useTranslation("game");
+  const { contextLabels } = useTriggerContext(t);
   const isShortLandscape = useMediaQuery(SHORT_LANDSCAPE_QUERY);
   const [remember, setRemember] = useState(false);
   const [sameCard, setSameCard] = useState(false);
@@ -344,7 +345,7 @@ function OptionalEffectPrompt({
       header={presentation && {
         sourceName: presentation.source?.name,
         steps: [
-          ...presentation.trigger_events.map(({ label }) => ({ label, state: "done" as const })),
+          ...contextLabels(presentation.trigger_events).map((label) => ({ label, state: "done" as const })),
           ...(presentation.done_steps ?? []).map(({ library, count }) => ({
             label: library.type === "You"
               ? t("choicePrompt.step.lookAtTop", { count })

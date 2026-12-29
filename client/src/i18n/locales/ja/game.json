@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "非公開のカード",
+    "Unknown": "オブジェクト",
+    "source": "発生源",
+    "object": "オブジェクト",
+    "zone": {
+      "Battlefield": "{{card}}が戦場に出た",
+      "Graveyard": "{{card}}が墓地に置かれた",
+      "Exile": "{{card}}が追放された",
+      "Hand": "{{card}}がオーナーの手札に加わった",
+      "Library": "{{card}}がライブラリーに置かれた",
+      "Command": "{{card}}が統率領域に置かれた",
+      "Stack": "{{card}}がスタックに置かれた"
+    },
+    "activatedSource": "{{source}}の能力が起動された",
+    "activated": "能力が起動された",
+    "other": {
+      "cast": "{{player}}が{{spell}}を唱えた",
+      "castSpell": "{{player}}が呪文を唱えた",
+      "reveal": "{{player}}が{{card}}を公開した",
+      "mill": {
+        "Battlefield": "{{player}}がカードを１枚切削し、そのカードが戦場に出た",
+        "Graveyard": "{{player}}がカードを１枚切削した",
+        "Exile": "{{player}}がカードを１枚切削し、そのカードが追放された",
+        "Hand": "{{player}}がカードを１枚切削し、そのカードがオーナーの手札に加わった",
+        "Library": "{{player}}がカードを１枚切削し、そのカードがライブラリーに置かれた",
+        "Command": "{{player}}がカードを１枚切削し、そのカードが統率領域に置かれた",
+        "Stack": "{{player}}がカードを１枚切削し、そのカードがスタックに置かれた"
+      },
+      "Combat_one": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_few": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_many": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_other": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Noncombat_one": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_few": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_many": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_other": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "revealCards_one": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_few": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_many": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_other": "{{player}}がカード{{count}}枚を公開した"
+    },
+    "self": {
+      "cast": "あなたは{{spell}}を唱えた",
+      "castSpell": "あなたは呪文を唱えた",
+      "reveal": "あなたは{{card}}を公開した",
+      "mill": {
+        "Battlefield": "あなたはカードを１枚切削し、そのカードが戦場に出た",
+        "Graveyard": "あなたはカードを１枚切削した",
+        "Exile": "あなたはカードを１枚切削し、そのカードが追放された",
+        "Hand": "あなたはカードを１枚切削し、そのカードがオーナーの手札に加わった",
+        "Library": "あなたはカードを１枚切削し、そのカードがライブラリーに置かれた",
+        "Command": "あなたはカードを１枚切削し、そのカードが統率領域に置かれた",
+        "Stack": "あなたはカードを１枚切削し、そのカードがスタックに置かれた"
+      },
+      "Combat_one": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_few": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_many": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_other": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Noncombat_one": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_few": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_many": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_other": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "revealCards_one": "あなたはカード{{count}}枚を公開した",
+      "revealCards_few": "あなたはカード{{count}}枚を公開した",
+      "revealCards_many": "あなたはカード{{count}}枚を公開した",
+      "revealCards_other": "あなたはカード{{count}}枚を公開した"
+    },
+    "VehicleCrewed": {
+      "Permanent": "機体に搭乗した",
+      "CostOnly": "搭乗コストを支払った",
+      "PermanentBy_one": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_few": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_many": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_other": "クリーチャー{{count}}体で機体に搭乗した",
+      "CostOnlyBy_one": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_few": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_many": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_other": "クリーチャー{{count}}体で搭乗コストを支払った"
+    },
+    "Saddled": {
+      "Permanent": "パーマネントに騎乗した",
+      "CostOnly": "騎乗コストを支払った",
+      "PermanentBy_one": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_few": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_many": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_other": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "CostOnlyBy_one": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_few": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_many": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_other": "クリーチャー{{count}}体で騎乗コストを支払った"
+    }
+  },
   "placementOrder": {
     "title": "配置順",
     "top": "1番目のカードがライブラリーの一番上になります。",

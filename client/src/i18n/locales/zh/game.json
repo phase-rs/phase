@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "一张隐藏的牌",
+    "Unknown": "一个物件",
+    "source": "一个来源",
+    "object": "一个物件",
+    "zone": {
+      "Battlefield": "{{card}}进战场",
+      "Graveyard": "{{card}}进入坟墓场",
+      "Exile": "{{card}}被放逐",
+      "Hand": "{{card}}进入其拥有者的手牌",
+      "Library": "{{card}}进入牌库",
+      "Command": "{{card}}进入统帅区",
+      "Stack": "{{card}}被放进堆叠"
+    },
+    "activatedSource": "{{source}}的一个异能已起动",
+    "activated": "一个异能已起动",
+    "other": {
+      "cast": "{{player}}施放了{{spell}}",
+      "castSpell": "{{player}}施放了一个咒语",
+      "reveal": "{{player}}展示了{{card}}",
+      "mill": {
+        "Battlefield": "{{player}}磨了一张牌，该牌进了战场",
+        "Graveyard": "{{player}}磨了一张牌",
+        "Exile": "{{player}}磨了一张牌，该牌被放逐",
+        "Hand": "{{player}}磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "{{player}}磨了一张牌，该牌进入牌库",
+        "Command": "{{player}}磨了一张牌，该牌进入统帅区",
+        "Stack": "{{player}}磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "revealCards_one": "{{player}}展示了{{count}}张牌",
+      "revealCards_few": "{{player}}展示了{{count}}张牌",
+      "revealCards_many": "{{player}}展示了{{count}}张牌",
+      "revealCards_other": "{{player}}展示了{{count}}张牌"
+    },
+    "self": {
+      "cast": "你施放了{{spell}}",
+      "castSpell": "你施放了一个咒语",
+      "reveal": "你展示了{{card}}",
+      "mill": {
+        "Battlefield": "你磨了一张牌，该牌进了战场",
+        "Graveyard": "你磨了一张牌",
+        "Exile": "你磨了一张牌，该牌被放逐",
+        "Hand": "你磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "你磨了一张牌，该牌进入牌库",
+        "Command": "你磨了一张牌，该牌进入统帅区",
+        "Stack": "你磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对你造成了{{amount}}点伤害",
+      "revealCards_one": "你展示了{{count}}张牌",
+      "revealCards_few": "你展示了{{count}}张牌",
+      "revealCards_many": "你展示了{{count}}张牌",
+      "revealCards_other": "你展示了{{count}}张牌"
+    },
+    "VehicleCrewed": {
+      "Permanent": "已搭载载具",
+      "CostOnly": "已支付搭载费用",
+      "PermanentBy_one": "已用{{count}}个生物搭载载具",
+      "PermanentBy_few": "已用{{count}}个生物搭载载具",
+      "PermanentBy_many": "已用{{count}}个生物搭载载具",
+      "PermanentBy_other": "已用{{count}}个生物搭载载具",
+      "CostOnlyBy_one": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付搭载费用"
+    },
+    "Saddled": {
+      "Permanent": "已乘驾永久物",
+      "CostOnly": "已支付乘驾费用",
+      "PermanentBy_one": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_few": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_many": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_other": "已用{{count}}个生物乘驾永久物",
+      "CostOnlyBy_one": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付乘驾费用"
+    }
+  },
   "placementOrder": {
     "title": "放置顺序",
     "top": "第1张牌将位于牌库顶。",
