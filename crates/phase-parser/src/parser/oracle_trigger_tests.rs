@@ -42132,6 +42132,126 @@ fn septic_rats_defending_player_poisoned_gates_the_pump() {
     assert_eq!(execute.duration, Some(Duration::UntilEndOfTurn));
 }
 
+/// Norn's Decree, second trigger: "Whenever a player attacks, if one or more
+/// players being attacked are poisoned, the attacking player draws a card."
+/// CR 603.4: the guard hoists as an intervening-if over the live attacked
+/// population (CR 508.6) intersected with the poisoned predicate (CR 122.1f);
+/// "the attacking player" is the player who declared the attack — the
+/// triggering player (CR 506.2 + CR 508.3d).
+/// Before the fix the whole clause stayed `Unimplemented{unparsed_condition}`.
+#[test]
+fn norns_decree_attack_trigger_hoists_poisoned_attacked_player_condition() {
+    let def = parse_trigger_line(
+        "Whenever a player attacks, if one or more players being attacked are poisoned, the attacking player draws a card.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks);
+    assert_eq!(
+        def.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }),
+        "the guard must hoist as the poisoned-attacked-player count, got {:?}",
+        def.condition
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringPlayer,
+        },
+        "the attacking player draws"
+    );
+    assert!(!has_unimplemented(execute));
+}
+
+/// CR 506.2 + CR 508.3d: only an attack head rebinds "the attacking player"
+/// to the declaring player. A damage-done head also sets the triggering-player
+/// scope (that player is the damaged one), so "the attacking player" there
+/// keeps its event-context reading, the damage source's controller. No
+/// printed card has this shape; it pins the boundary of Norn's Decree's
+/// binding.
+#[test]
+fn attacking_player_keeps_source_controller_after_damage_done_head() {
+    let def = parse_trigger_line(
+        "Whenever ~ deals combat damage to a player, the attacking player draws a card.",
+        "Test Source",
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringSourceController,
+        },
+        "a damage head is not an attack head"
+    );
+}
+
+/// Norn's Decree, first trigger: "Whenever one or more creatures an opponent
+/// controls deal combat damage to you, that opponent gets a poison counter."
+/// CR 120.1 + CR 510.2 + CR 603.2c: the simultaneous combat damage is one
+/// batched event and "that opponent" is the controller of the creatures that
+/// dealt it (`ParentTargetController`), not the defending player.
+#[test]
+fn norns_decree_batched_damage_trigger_binds_that_opponent_to_source_controller() {
+    let def = parse_trigger_line(
+        "Whenever one or more creatures an opponent controls deal combat damage to you, that opponent gets a poison counter.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDoneOnceByController);
+    assert!(def.batched);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::GivePlayerCounter {
+            counter_kind: PlayerCounterKind::Poison,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::ParentTargetController,
+        },
+        "\"that opponent\" is the damage sources' controller"
+    );
+    assert_eq!(
+        relative_player_scope_for_condition(
+            "whenever one or more creatures an opponent controls deal combat damage to you"
+        ),
+        Some(ControllerRef::ParentTargetController)
+    );
+    // Hostile: batched heads whose sources are not opponent-controlled, or
+    // whose recipient is not "you", introduce no damage-source controller.
+    for cond in [
+        "whenever one or more pirates you control deal damage to your opponents",
+        "whenever one or more creatures you control deal combat damage to a player",
+    ] {
+        assert_ne!(
+            relative_player_scope_for_condition(cond),
+            Some(ControllerRef::ParentTargetController),
+            "{cond:?} must not bind the damage-source controller"
+        );
+    }
+}
+
 /// Siege Dragon: "Whenever this creature attacks, if defending player
 /// controls no Walls, it deals 2 damage to each creature without flying
 /// that player controls." A before/after parse-diff audit of every printed

@@ -1078,6 +1078,11 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// CR 506.2 + CR 508.3d: the referent of "the attacking player" that a
+    /// trigger head naming an attacking actor ("whenever a player attacks")
+    /// establishes — the player who declared the attack. `None` keeps the
+    /// event-context reading (Contested Game Ball's damage head).
+    pub attacking_player_ref: Option<TargetFilter>,
     /// CR 110.2a: the player instructed to put an object onto the battlefield
     /// when no control clause is printed. None keeps each object's owner.
     pub instructed_entry_controller: Option<ControllerRef>,
@@ -1860,6 +1865,7 @@ impl ParseContext {
         Self {
             life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
+            attacking_player_ref: self.attacking_player_ref.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
             plural_opponent_antecedent: self.plural_opponent_antecedent,
             declared_player_scope: self.declared_player_scope.clone(),
