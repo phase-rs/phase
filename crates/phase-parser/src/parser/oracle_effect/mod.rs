@@ -63006,6 +63006,24 @@ fn parse_effect_chain_ir_body(
                 replace_target_with_parent(&mut clause.effect);
             }
         }
+        // CR 608.2c: outside a triggered or delayed body there is no triggering
+        // object, so a damage recipient still left as one after the rewrites above
+        // ("Choose target creature. You get {E}. ~ deals that much damage to that
+        // creature.") names the declared target slot.
+        if ctx.effective_spell_anaphor_binding() == SpellAnaphorBinding::ParentTarget {
+            if let Effect::DealDamage { target, .. } = &mut clause.effect {
+                if matches!(target, TargetFilter::TriggeringSource) {
+                    if let Some(index) =
+                        nom_primitives::scan_at_word_boundaries(&text_lower, |input| {
+                            preceded(tag("to "), |i| parse_damage_recipient_slot_anaphor(i, ctx))
+                                .parse(input)
+                        })
+                    {
+                        *target = TargetFilter::ParentTargetSlot { index };
+                    }
+                }
+            }
+        }
         crate::parser::oracle_ir::history_provenance::capture_own_history(
             &mut clause,
             &text_lower,

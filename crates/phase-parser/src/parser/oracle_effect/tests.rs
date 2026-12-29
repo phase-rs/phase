@@ -136004,3 +136004,117 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         "expected that permanent's mana value, got {amount:?}"
     );
 }
+
+fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilter> {
+    printed_ability_nodes(name, core_type, text)
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::DealDamage { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
+/// announced target, not an event object. Three cards the fallback leaves alone:
+/// Guilty Conscience (a trigger naming its event object), Trial of Agony (two
+/// matching slots) and Ashuza's Breath (no slot). The last two are still
+/// misparsed and keep their census rows.
+#[test]
+fn spell_damage_anaphor_binds_the_declared_target_slot() {
+    for (name, core_type, text) in [
+        (
+            "Galvanic Discharge",
+            "Instant",
+            "Choose target creature or planeswalker. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Galvanic Discharge deals that much damage to that permanent.",
+        ),
+        (
+            "Harnessed Lightning",
+            "Instant",
+            "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
+        ),
+        (
+            "Judge Unworthy",
+            "Instant",
+            "Choose target attacking or blocking creature. Scry 3, then reveal the top card of your library. Judge Unworthy deals damage equal to that card's mana value to that creature.",
+        ),
+        (
+            "Spark of Creativity",
+            "Sorcery",
+            "Choose target creature. Exile the top card of your library. You may have Spark of Creativity deal damage to that creature equal to the exiled card's mana value. If you don't, you may play that card until end of turn.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::ParentTargetSlot { index: 0 }],
+            "{name}"
+        );
+    }
+
+    for (name, core_type, text) in [
+        (
+            "Guilty Conscience",
+            "Enchantment",
+            "Enchant creature\nWhenever enchanted creature deals damage, this Aura deals that much damage to that creature.",
+        ),
+        (
+            "Trial of Agony",
+            "Sorcery",
+            "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+        ),
+        (
+            "Ashuza's Breath",
+            "Sorcery",
+            "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::TriggeringSource],
+            "{name}"
+        );
+    }
+}
+
+/// Parser scope, not a rules limit: CR 608.2c lets a triggered ability's "that
+/// creature" name its own announced target too (Case of the Gateway Express,
+/// bound on the each-source path). This fallback stays out of trigger and
+/// delayed bodies, where `TriggeringSource` can be a real referent. The text is
+/// synthetic; the nearest printed cards are Case of the Gateway Express and, for
+/// a spell, Harnessed Lightning.
+#[test]
+fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
+    use crate::parser::oracle_ir::context::SpellAnaphorBinding;
+
+    let text = "Choose target creature. You get {E}. ~ deals 2 damage to that creature.";
+    let recipient = |in_trigger, spell_anaphor_binding| {
+        let mut ctx = ParseContext {
+            in_trigger,
+            spell_anaphor_binding,
+            ..ParseContext::default()
+        };
+        let def = parse_effect_chain_with_context(text, AbilityKind::Spell, &mut ctx);
+        let mut node = Some(&def);
+        while let Some(current) = node {
+            if let Effect::DealDamage { target, .. } = current.effect.as_ref() {
+                return target.clone();
+            }
+            node = current.sub_ability.as_deref();
+        }
+        panic!("expected DealDamage, got {def:?}")
+    };
+
+    assert_eq!(
+        recipient(false, SpellAnaphorBinding::default()),
+        TargetFilter::ParentTargetSlot { index: 0 }
+    );
+    for observed in [
+        recipient(true, SpellAnaphorBinding::default()),
+        recipient(false, SpellAnaphorBinding::EventSource),
+    ] {
+        assert!(
+            !matches!(observed, TargetFilter::ParentTargetSlot { .. }),
+            "{observed:?}"
+        );
+    }
+}
