@@ -20,6 +20,8 @@ describe("distinctSeatNames", () => {
     ["spacing", "Alex  Lee", " Alex Lee"],
     ["accent encoding", "Jos\u00e9", "Jose\u0301"],
     ["an invisible character", "Alex", "Alex\u200b"],
+    ["a control character", "Alex", "Al\u0007ex"],
+    ["a blank Braille pattern", "Alex", "Alex\u2800"],
     ["an invisible character inside", "Jos\u00e9", "Jo\ufeffse\u200b\u0301"],
   ])("tells names apart that differ only in %s, and shows them as typed", (_, first, second) => {
     const table = new Map([[1, first], [2, second]]);

@@ -11,7 +11,11 @@ type IntlWithListFormat = typeof Intl & {
 
 /** Equal for two names that look the same: spacing, accent encoding and invisible characters do not count. */
 function shownAs(name: string): string {
-  return name.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").normalize("NFC").replace(/\s+/g, " ").trim();
+  return name.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]|(?!\s)\p{Cc}/gu, "")
+    .normalize("NFC")
+    // U+2800 is a Braille pattern without dots: a blank that is not white space.
+    .replace(/[\s\u2800]+/g, " ")
+    .trim();
 }
 
 /**
