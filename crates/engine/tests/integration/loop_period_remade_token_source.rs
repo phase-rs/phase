@@ -735,7 +735,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     let (certificate, schema) = offer(&live);
     assert_eq!(
         certificate.unbounded,
-        [ResourceAxis::Mana(ManaType::Red)],
+        [ResourceAxis::Mana(P0, ManaType::Red)],
         "{mode:?}"
     );
     // CR 111.10a + CR 733.2a: one repetition adds one red mana and nothing else, every time.
@@ -747,7 +747,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     assert_eq!(
         signature.period.delta,
         ResourceVector {
-            mana: [0, 0, 0, 1, 0, 0],
+            mana: std::collections::BTreeMap::from([((P0, ManaType::Red), 1)]),
             ..Default::default()
         }
     );
@@ -779,7 +779,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
             element.entries,
             [InteractionShortcutPreviewEntry {
                 family: InteractionShortcutPreviewFamily::Mana,
-                player: None,
+                player: Some(P0.0),
                 amount: element.count as i32,
             }],
             "count {}",
@@ -799,7 +799,7 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     assert!(
         live.unbounded_resources
             .get(&P0)
-            .is_some_and(|axes| axes.contains(&ResourceAxis::Mana(ManaType::Red))),
+            .is_some_and(|axes| axes.contains(&ResourceAxis::Mana(P0, ManaType::Red))),
         "an unbounded take marks its axis: {:?}",
         live.unbounded_resources
     );
@@ -894,7 +894,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
         period.entries,
         Some(vec![InteractionShortcutPreviewEntry {
             family: InteractionShortcutPreviewFamily::Mana,
-            player: None,
+            player: Some(P0.0),
             amount: 1,
         }])
     );
@@ -1291,7 +1291,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
             [
                 InteractionShortcutPreviewEntry {
                     family: InteractionShortcutPreviewFamily::Mana,
-                    player: None,
+                    player: Some(P0.0),
                     amount: n,
                 },
                 life(2),
@@ -1657,7 +1657,7 @@ fn a_spawn_remade_by_broodscale_is_offered_and_taken() {
     assert_eq!(
         certificate.unbounded,
         [
-            ResourceAxis::Mana(ManaType::Colorless),
+            ResourceAxis::Mana(P0, ManaType::Colorless),
             ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
         ],
         "{mode:?}"
@@ -2035,7 +2035,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
     assert_eq!(
         certificate.unbounded,
         [
-            ResourceAxis::Mana(ManaType::Red),
+            ResourceAxis::Mana(P0, ManaType::Red),
             ResourceAxis::Life(PlayerId(1)),
         ],
         "{context}"
@@ -2396,7 +2396,7 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
     let (certificate, _) = offer(&live);
     assert_eq!(
         certificate.unbounded,
-        [ResourceAxis::Mana(ManaType::Colorless)],
+        [ResourceAxis::Mana(P0, ManaType::Colorless)],
         "{context}"
     );
     assert!(tokens(&live, "Sliver").is_empty(), "{context}");
@@ -2529,7 +2529,7 @@ fn a_sliver_that_fought_before_it_was_sacrificed_is_offered_and_taken() {
     let (certificate, _) = offer(&live);
     assert_eq!(
         certificate.unbounded,
-        [ResourceAxis::Mana(ManaType::Colorless)]
+        [ResourceAxis::Mana(P0, ManaType::Colorless)]
     );
     assert_eq!(tokens(&live, "Sliver").len(), 1);
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
@@ -2748,7 +2748,7 @@ fn a_shield_left_unused_each_period_keeps_its_offer_and_take() {
     assert_eq!(
         certificate.unbounded,
         [
-            ResourceAxis::Mana(ManaType::Green),
+            ResourceAxis::Mana(P0, ManaType::Green),
             ResourceAxis::Life(P0),
             ResourceAxis::Life(PlayerId(1)),
         ],
@@ -3256,7 +3256,7 @@ fn an_unsampled_smaug_draft_states_its_partition_only() {
     treasure_cycle(&mut live, &answers);
     let mana = |amount| InteractionShortcutPreviewEntry {
         family: InteractionShortcutPreviewFamily::Mana,
-        player: None,
+        player: Some(P0.0),
         amount,
     };
     let (_, published, _) = p0_shortcut(&live);

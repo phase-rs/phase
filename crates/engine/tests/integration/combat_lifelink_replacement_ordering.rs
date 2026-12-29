@@ -2073,7 +2073,9 @@ fn legacy_lifelink_ambiguous_loss_requires_a_first_loss_observer_to_refuse() {
     };
     let error = decode(Some(First)).unwrap_err();
     assert!(
-        error.to_string().contains("incompatible life change"),
+        error
+            .to_string()
+            .contains("RESTORE_INCOMPATIBLE_LIFE_CHANGE_HISTORY: incompatible life change"),
         "{error}"
     );
     let mut r = GameRunner::from_state(decode(None).unwrap().into_game_state().unwrap());

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SpellContext gains instructed_token_name, the Role a spell was instructed to create, kept while a replacement choice pauses it (CR 603.2g). It is serialized with the parked resolution, defaulted and omitted when empty, so an older peer reading a newer state drops it without an error and creates no fight after the choice: Curse of the Werefox's creature does not fight. Lobby, draft and directory surfaces are unchanged."
+}

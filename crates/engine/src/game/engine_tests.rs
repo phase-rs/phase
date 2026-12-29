@@ -1420,6 +1420,7 @@ fn dragonstorm_globe_counters_created_dragon_token() {
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Dragon".to_string(),
                 power: crate::types::ability::PtValue::Fixed(4),
@@ -9450,6 +9451,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         origin_zone: crate::types::zones::Zone::Hand,
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
+        unpaid_spell_costs: Default::default(),
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
@@ -9914,6 +9916,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         origin_zone: crate::types::zones::Zone::Hand,
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
+        unpaid_spell_costs: Default::default(),
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
@@ -12820,6 +12823,7 @@ fn mint_copy(
         owner,
         count: 1,
         copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(profile.clone()),

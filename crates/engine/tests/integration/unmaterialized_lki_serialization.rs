@@ -240,7 +240,7 @@ fn legacy_zone_change_trigger_records_restore_before_client_serialization() {
         .expect_err("a legacy journal record must not borrow a live object's trigger base");
     assert!(
         error.to_string().contains(
-            "legacy journal zone-change record has no record-owned trigger source context"
+            "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy journal zone-change record has no record-owned trigger source context"
         ),
         "journal migration rejects context-free legacy trigger payloads"
     );
@@ -257,7 +257,7 @@ fn legacy_zone_change_trigger_records_restore_before_client_serialization() {
     assert!(
         error
             .to_string()
-            .contains("legacy zone-change record requires the initial printed trigger base set"),
+            .contains("RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record requires the initial printed trigger base set"),
         "live fallback rejects noninitial trigger base generations"
     );
 
@@ -380,7 +380,7 @@ fn legacy_ceased_token_trigger_payloads_restore_after_trigger_is_stacked() {
     assert!(
         error
             .to_string()
-            .contains("legacy zone-change record has no same-id persisted object base set"),
+            .contains("RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record has no same-id persisted object base set"),
         "only historical ledgers and stacked triggers may prune a ceased source payload"
     );
 
