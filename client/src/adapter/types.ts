@@ -2817,7 +2817,12 @@ export type CastingCostOperand =
   | { type: "Energy"; amount: number }
   | { type: "CollectEvidence"; amount: number };
 
+export interface VisibleCard { object_id: ObjectId; name: string }
+export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
+export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
+
 export type ChoiceQuestion =
+  | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
@@ -2833,6 +2838,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
@@ -2942,12 +2948,12 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
-  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
-  // after the mana-ability window. Absent when none.
+  // CR 601.2b + CR 601.2h: pitch cards defining X or held exiles from older saves.
   deferred_exiled_objects?: {
     object_ids: ObjectId[];
     source_zone: string;
     filter?: TargetFilter;
+    // Saved forage payments from v0.151.0. New casts leave this unset.
     completed_action?: PlayerActionKind;
     origin?: AdditionalCostOrigin;
   }[];
@@ -3169,12 +3175,13 @@ export type CastOpponentChoicePurpose =
   | { type: "EffectCost"; cost: SerializedAbilityCost };
 
 /**
- * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * CR 508.1d + CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
  * engine-provided purpose; absent = EnterAttacking (serde default).
  */
 export type AttackTargetChoicePurpose =
   | { type: "EnterAttacking" }
-  | { type: "Reselect" };
+  | { type: "Reselect" }
+  | { type: "MustAttack" };
 
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
@@ -4804,7 +4811,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
@@ -5247,6 +5255,24 @@ export interface DepartedPlayer {
   /** The commander whose combat damage they lost to and who controlled it then. Absent unless
    *  it is certain which one it was, and every player could see it. */
   commander?: { name: string; controller: PlayerId };
+  /** The one card that made them lose. Absent when more than one did, when it is not certain
+   *  that one did alone, and when not every player could see it. */
+  final_blow?: FinalBlow;
+}
+
+/** The same for all shared-life teammates who leave together. */
+export interface FinalBlow {
+  card: ShownCard;
+  /** Who controlled it then. */
+  controller: PlayerId;
+  /** `LifeLoss` and `Poison` are not sent yet. */
+  cause: "Damage" | "LifeLoss" | "Poison" | "CommanderDamage";
+  /** What it did since the last check for a loss, not its total: for `Damage` the damage it
+   *  dealt, whatever life that cost; for `CommanderDamage` only the damage to each player it
+   *  reached the limit on, leaving out a teammate still below the limit. */
+  amount: number;
+  /** Who took that amount. Absent when several teammates did. */
+  taken_by?: PlayerId;
 }
 
 /** One life total's place; tied standings share a place. */
@@ -5280,15 +5306,19 @@ export interface FinishedGame {
   damage_partial?: boolean;
 }
 
-/** The damage all cards of one name dealt to opponents of the player who controlled them. */
-export interface TopCard {
-  player: PlayerId;
+/** What every player could see of a card when it dealt damage. */
+export interface ShownCard {
   name: string;
   display_source?: "Card" | "Token";
   printed_ref?: PrintedCardRef;
   printing?: CardPrinting;
   token_image_ref?: TokenImageRef;
   token_art?: TokenArtDescriptor;
+}
+
+/** The damage all cards of one name dealt to opponents of the player who controlled them. */
+export interface TopCard extends ShownCard {
+  player: PlayerId;
   damage: number;
 }
 

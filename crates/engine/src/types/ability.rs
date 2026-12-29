@@ -1012,6 +1012,15 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             scope: EffectScope::All,
             target,
         }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in population filter.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
@@ -4606,6 +4615,9 @@ pub struct ResolvedAbility {
     /// accidentally bind to an amass-specific referent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amassed_army_object: Option<CostPaidObjectSnapshot>,
+    /// CR 603.12 + CR 608.2i: The permanent sacrificed to create this reflexive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sacrificed_object: Option<CostPaidObjectSnapshot>,
     /// CR 608.2c: Index of the printed ability this resolution came from on the
     /// source object's ability list; an ability without one has no
     /// `AbilityCondition::AbilityUseCountThisTurn` count (CR 603.4 does not apply:
@@ -4897,6 +4909,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: a_cost_paid_objects,
             effect_context_object: a_effect_context_object,
             amassed_army_object: a_amassed_army_object,
+            sacrificed_object: a_sacrificed_object,
             ability_index: a_ability_index,
             may_trigger_origin: a_may_trigger_origin,
             target_selection_mode: a_target_selection_mode,
@@ -4986,6 +4999,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: b_cost_paid_objects,
             effect_context_object: b_effect_context_object,
             amassed_army_object: b_amassed_army_object,
+            sacrificed_object: b_sacrificed_object,
             ability_index: b_ability_index,
             may_trigger_origin: b_may_trigger_origin,
             target_selection_mode: b_target_selection_mode,
@@ -5085,6 +5099,7 @@ impl PartialEq for ResolvedAbility {
             }
             && a_effect_context_object == b_effect_context_object
             && a_amassed_army_object == b_amassed_army_object
+            && a_sacrificed_object == b_sacrificed_object
             && a_ability_index == b_ability_index
             && a_may_trigger_origin == b_may_trigger_origin
             && a_target_selection_mode == b_target_selection_mode
@@ -5668,6 +5683,7 @@ impl ResolvedAbility {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: TargetSelectionMode::Chosen,
@@ -6314,6 +6330,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -6351,6 +6368,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -7487,6 +7505,30 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.clear_prior_effect_result_recursive();
         }
+    }
+
+    /// CR 603.12: Repeated creation markers belong to the same reflexive
+    /// body. A later sacrifice starts its own history.
+    pub(crate) fn set_sacrificed_object_recursive(
+        &mut self,
+        snapshot: Option<&CostPaidObjectSnapshot>,
+    ) {
+        self.sacrificed_object = snapshot.cloned();
+        let inherited = if matches!(self.effect, Effect::Sacrifice { .. }) {
+            None
+        } else {
+            snapshot
+        };
+        for (_, child) in self.child_links_mut() {
+            child.set_sacrificed_object_recursive(inherited);
+        }
+    }
+
+    /// CR 608.2i: A reflexive reads its own sacrifice before any inherited payment.
+    pub(crate) fn sacrificed_or_cost_paid_object(&self) -> Option<&CostPaidObjectSnapshot> {
+        self.sacrificed_object
+            .as_ref()
+            .or(self.cost_paid_object.as_ref())
     }
 
     /// CR 701.47c + CR 608.2c: Stamp the Army chosen by an amass instruction

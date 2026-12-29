@@ -2097,12 +2097,13 @@ pub(super) fn resolve_with_arrivals(
         }
     }
     let target_filter = &effective_target_filter;
-    let origin = expected_move_origin(state, origin, target_filter);
-    let filter_controller =
-        crate::game::effects::controller_for_relative_filter(state, ability, target_filter);
-    let performer = instruction_performer(state, ability, filter_controller);
-    let track_exiled_by_source =
-        crate::game::exile_links::should_track_exiled_by_source(state, ability.source_id, ability);
+    let binding = BoundMoveInputs::resolve(state, ability, origin, target_filter);
+    let BoundMoveInputs {
+        origin,
+        filter_controller,
+        performer,
+        track_exiled_by_source,
+    } = binding;
 
     // CR 608.2c + CR 609.3 (issue #8798): the immediate parent handed this
     // "that card" move nothing to act on (an ExileTop/Dig on an empty library,
@@ -2545,38 +2546,17 @@ pub(super) fn resolve_with_arrivals(
             forward_result_entry_host_request(state, ability),
         ),
     };
-    let ctx = ChangeZoneIterationCtx {
-        source_id: ability.source_id,
-        // CR 601.2c + CR 608.2c: announced targets are moved by the controller
-        // who announced them (Froghemoth: "exile up to that many target cards
-        // from their graveyard" is your exile, not theirs). Known limits, both
-        // the same without this change: (1) this path also moves bound
-        // referents that were not announced as targets, and a referent move
-        // with a named subject still records the controller — Ghastlord of
-        // Fugue's "That player exiles that card." and Knowledge Pool's "that
-        // player exiles it" lower to `ChangeZone { target: ParentTarget |
-        // TriggeringSource }`, which carries no actor; (2) under a
-        // `player_scope` fan-out `ability.controller` is the seat
-        // (`bind_scoped_seat`), so Battle at the Helvault's "For each player,
-        // exile up to one target … that player controls" records each seat
-        // rather than the Saga's controller (CR 608.2c).
-        controller: ability.controller,
-        performed_by: performer,
-        origin,
-        destination: dest_zone,
-        enter_transformed: effect_enter_transformed,
-        enters_under_player,
-        duration: ability.duration.clone(),
-        track_exiled_by_source,
-        face_down_in_exile: ability.context.face_down_in_exile,
-        face_down_profile: face_down_profile.clone(),
-        with_entry_effect,
-        // CR 303.4f: a targeted ChangeZone names no host restriction.
-        host_restriction: None,
-        library_placement,
-        library_shuffle,
-        enter_attached_to: entry_host_request.bound(),
-    };
+    let ctx = binding.iteration(
+        ability,
+        entry_spec.entry,
+        MoveIterationOptions {
+            face_down_profile: face_down_profile.clone(),
+            with_entry_effect,
+            library_placement,
+            library_shuffle,
+            enter_attached_to: entry_host_request.bound(),
+        },
+    );
     let _ = owner_library; // routing handled by move_to_zone (CR 400.7)
 
     // CR 603.2c + CR 608.2c: Detention Sphere pattern — "exile target [X] and all
@@ -3639,6 +3619,201 @@ pub(crate) fn change_zone_member_requests(
         .collect()
 }
 
+struct BoundMoveInputs {
+    origin: Option<Zone>,
+    filter_controller: PlayerId,
+    performer: PlayerId,
+    track_exiled_by_source: bool,
+}
+
+struct MoveIterationOptions {
+    face_down_profile: Option<crate::types::ability::FaceDownProfile>,
+    with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    library_placement: Option<LibraryPosition>,
+    library_shuffle: LibraryShuffleMode,
+    enter_attached_to: Option<AttachTarget>,
+}
+
+impl BoundMoveInputs {
+    fn resolve(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        origin: Option<Zone>,
+        target_filter: &TargetFilter,
+    ) -> Self {
+        let origin = expected_move_origin(state, origin, target_filter);
+        let filter_controller =
+            crate::game::effects::controller_for_relative_filter(state, ability, target_filter);
+        let performer = instruction_performer(state, ability, filter_controller);
+        let track_exiled_by_source = crate::game::exile_links::should_track_exiled_by_source(
+            state,
+            ability.source_id,
+            ability,
+        );
+        Self {
+            origin,
+            filter_controller,
+            performer,
+            track_exiled_by_source,
+        }
+    }
+
+    fn iteration(
+        &self,
+        ability: &ResolvedAbility,
+        entry: EntryGateContext,
+        options: MoveIterationOptions,
+    ) -> ChangeZoneIterationCtx {
+        ChangeZoneIterationCtx {
+            source_id: ability.source_id,
+            // CR 601.2c + CR 608.2c: announced targets are moved by the controller
+            // who announced them (Froghemoth: "exile up to that many target cards
+            // from their graveyard" is your exile, not theirs). Known limits, both
+            // the same without this change: (1) this path also moves bound
+            // referents that were not announced as targets, and a referent move
+            // with a named subject still records the controller — Ghastlord of
+            // Fugue's "That player exiles that card." and Knowledge Pool's "that
+            // player exiles it" lower to `ChangeZone { target: ParentTarget |
+            // TriggeringSource }`, which carries no actor; (2) under a
+            // `player_scope` fan-out `ability.controller` is the seat
+            // (`bind_scoped_seat`), so Battle at the Helvault's "For each player,
+            // exile up to one target … that player controls" records each seat
+            // rather than the Saga's controller (CR 608.2c).
+            controller: ability.controller,
+            performed_by: self.performer,
+            origin: self.origin,
+            destination: entry.destination,
+            enter_transformed: entry.enter_transformed,
+            enters_under_player: entry.controller_override,
+            duration: ability.duration.clone(),
+            track_exiled_by_source: self.track_exiled_by_source,
+            face_down_in_exile: ability.context.face_down_in_exile,
+            face_down_profile: options.face_down_profile,
+            with_entry_effect: options.with_entry_effect,
+            // CR 303.4f: a targeted ChangeZone names no host restriction.
+            host_restriction: None,
+            library_placement: options.library_placement,
+            library_shuffle: options.library_shuffle,
+            enter_attached_to: options.enter_attached_to,
+        }
+    }
+}
+
+pub(crate) struct ReturnDelivery {
+    pub destination: Zone,
+    pub controller: PlayerId,
+}
+
+/// CR 400.6 + CR 614.6: a replacement can change or prevent the proposed move.
+pub(crate) fn bound_return_delivery(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    id: ObjectId,
+    expected_controller: Option<PlayerId>,
+) -> Option<ReturnDelivery> {
+    use crate::game::{replacement, zone_pipeline, zones};
+    use crate::types::ability::LibraryInstructionActor;
+    use crate::types::proposed_event::TokenHostRequest;
+    let Effect::ChangeZone {
+        actor: LibraryInstructionActor::Controller,
+        origin: Some(Zone::Graveyard),
+        destination,
+        target,
+        owner_library: false,
+        library_shuffle: library_shuffle @ LibraryShuffleMode::PerObject,
+        enter_transformed: false,
+        enters_under: _,
+        enter_tapped: enter_tapped @ EtbTapState::Unspecified,
+        enters_attacking: enters_attacking @ false,
+        up_to: false,
+        enter_with_counters,
+        conditional_enter_with_counters,
+        face_down_profile: face_down_profile @ None,
+        enters_modified_if: enters_modified_if @ None,
+    } = &ability.effect
+    else {
+        return None;
+    };
+    if !enter_with_counters.is_empty()
+        || !conditional_enter_with_counters.is_empty()
+        || !matches!(
+            forward_result_entry_host_request(state, ability),
+            TokenHostRequest::NotRequested
+        )
+    {
+        return None;
+    }
+    let object = state.objects.get(&id)?;
+    let requests = match destination {
+        Zone::Hand => return_to_hand_slot_requests(state, ability),
+        Zone::Battlefield => {
+            // CR 303.4g: an Aura may stay in its zone. Leave host selection to resolution.
+            if object.card_types.subtypes.iter().any(|s| s == "Aura")
+                || !zones::can_enter_battlefield(state, id, false)
+                || bound_move_members(state, ability, target) != [id]
+                || zone_move_member_cannot_move(state, id, Some(Zone::Graveyard))
+            {
+                return None;
+            }
+            let entry = EntryGateContext::from_change_zone(state, ability)?;
+            let spec = ChangeZoneEntrySpec {
+                entry,
+                source_id: ability.source_id,
+                enter_with_counters: &[],
+                conditional_enter_with_counters,
+                enter_tapped: *enter_tapped,
+                enters_attacking: *enters_attacking,
+                enters_modified_if: enters_modified_if.as_ref(),
+            };
+            let binding = BoundMoveInputs::resolve(state, ability, Some(Zone::Graveyard), target);
+            let ctx = binding.iteration(
+                ability,
+                entry,
+                MoveIterationOptions {
+                    face_down_profile: face_down_profile.clone(),
+                    with_entry_effect: None,
+                    library_placement: member_library_placement(
+                        *destination,
+                        None,
+                        *library_shuffle,
+                    ),
+                    library_shuffle: *library_shuffle,
+                    enter_attached_to: None,
+                },
+            );
+            let member = resolve_change_zone_member_entry(state, Some(ability), &spec, id);
+            change_zone_member_requests(&ctx, &[member])
+        }
+        Zone::Library | Zone::Graveyard | Zone::Stack | Zone::Exile | Zone::Command => return None,
+    };
+    let [request] = requests.as_slice() else {
+        return None;
+    };
+    let proposal = zone_pipeline::single_move_proposal(state, request)?;
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to,
+        controller_override,
+        enter_with_counters,
+        ..
+    } = &proposal
+    else {
+        return None;
+    };
+    if *object_id != id
+        || zones::horde_hand_redirect_destination(state, object.owner, *to) != *destination
+        || *controller_override != expected_controller
+        || !enter_with_counters.is_empty()
+        || replacement::graveyard_return_may_be_replaced(state, &proposal)
+    {
+        return None;
+    }
+    Some(ReturnDelivery {
+        destination: *destination,
+        controller: controller_override.unwrap_or(object.owner),
+    })
+}
+
 /// CR 608.2b + CR 400.7: the moves of one `ChangeZone { destination: Hand }` slot
 /// of a joined return (`bounce::prepare_joined_return_run`), with the values
 /// [`resolve_with_arrivals`] passes for a move to a hand. The entry and library
@@ -3657,15 +3832,13 @@ pub(super) fn return_to_hand_slot_requests(
     else {
         return Vec::new();
     };
-    let expected_origin = expected_move_origin(state, *origin, target);
-    let filter_controller =
-        crate::game::effects::controller_for_relative_filter(state, ability, target);
-    let performer = instruction_performer(state, ability, filter_controller);
-    let tracking = if crate::game::exile_links::should_track_exiled_by_source(
-        state,
-        ability.source_id,
-        ability,
-    ) {
+    let BoundMoveInputs {
+        origin: expected_origin,
+        performer,
+        track_exiled_by_source,
+        ..
+    } = BoundMoveInputs::resolve(state, ability, *origin, target);
+    let tracking = if track_exiled_by_source {
         ZoneDeliveryExileTracking::TrackBySource
     } else {
         ZoneDeliveryExileTracking::None
@@ -10564,6 +10737,7 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -18001,6 +18175,7 @@ mod tests {
         //     └─ Token{name:"Plant", count: EventContextAmount}
         let create_tokens = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Plant".to_string(),
                 power: PtValue::Fixed(4),

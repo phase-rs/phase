@@ -356,7 +356,7 @@ describe("PlayerHud designations", () => {
         // Engine says: no mana family unbounded. The axis list says the opposite.
         useGameStore.setState({
           gameState: withPool({
-            unbounded_resources: [{ player: 0, axis: { Mana: "Blue" } }],
+            unbounded_resources: [{ player: 0, axis: { Mana: [0, "Blue"] } }],
             unbounded_families: [],
           }),
         });

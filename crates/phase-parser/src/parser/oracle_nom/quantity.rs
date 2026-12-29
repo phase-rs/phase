@@ -6943,6 +6943,16 @@ pub(crate) fn parse_event_context_opponent_dealt_damage(
     ))
 }
 
+/// CR 107.14 + CR 608.2c: "for each {E} paid this way" reads the energy paid
+/// by the earlier instruction of the same resolution.
+fn parse_for_each_energy_paid_this_way(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::EventContextAmount,
+        (tag_no_case("{e}"), tag(" paid this way")),
+    )
+    .parse(input)
+}
+
 /// CR 107.14 + CR 122.1: "{E} you've paid or lost this turn" counts the energy
 /// counters the controller removed from themselves this turn (Blaster Hulk).
 /// `multispace1` absorbs the double space left where the "(energy counter)"
@@ -7390,6 +7400,7 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         alt((
             parse_for_each_unspent_mana,
             parse_for_each_energy_paid_or_lost_this_turn,
+            parse_for_each_energy_paid_this_way,
         )),
         parse_for_each_distinct_colors_among_permanents,
         // CR 122.1: "kind of counter on/among <filter>" (Bribe Taker). Placed

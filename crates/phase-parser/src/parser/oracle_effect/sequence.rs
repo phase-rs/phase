@@ -681,7 +681,10 @@ pub(super) fn parse_rest_cards_reference(
 /// CR 701.20a: "onto the battlefield" / "into your <zone>" / "into <zone>" kept-zone phrase.
 fn parse_reveal_until_kept_zone_phrase(i: &str) -> OracleResult<'_, Zone> {
     let (i, zone) = preceded(
-        alt((tag("onto the "), tag("into your "), tag("into "))),
+        alt((
+            value((), tag("onto the ")),
+            value((), (tag("into "), opt(parse_partition_owner_possessive))),
+        )),
         crate::parser::oracle_target::parse_zone_word,
     )
     .parse(i)?;
@@ -806,6 +809,97 @@ fn parse_reveal_until_all_to_zone_continuation(input: &str) -> OracleResult<'_, 
         parse_reveal_until_all_to_zone_that_player,
     ))
     .parse(input)
+}
+
+// CR 608.2c + CR 701.20a: both inline and separate instructions refine the same reveal.
+pub(super) fn apply_reveal_until_kept(effect: &mut Effect, continuation: ContinuationAst) {
+    let ContinuationAst::RevealUntilKept {
+        destination,
+        enter_tapped: tapped,
+        enters_attacking: attacking,
+        any_number,
+        rest_destination: rest_dest,
+        rest_order: rest_ord,
+        enters_under,
+        optional_decline,
+    } = continuation
+    else {
+        unreachable!("only a kept-card continuation refines the reveal")
+    };
+    if let Effect::RevealUntil {
+        kept_destination,
+        enter_tapped,
+        enters_attacking,
+        rest_destination,
+        rest_order,
+        kept_optional_to,
+        matched_disposition,
+        enters_under: effect_enters_under,
+        ..
+    } = effect
+    {
+        if any_number {
+            *matched_disposition = RevealUntilDisposition::ChooseAnyNumber;
+        }
+        // A later decline instruction can refine the destination of an earlier optional keep.
+        *kept_destination = match optional_decline {
+            Some(decline) if !any_number => {
+                *kept_optional_to = Some(destination);
+                decline
+            }
+            Some(_) | None => destination,
+        };
+        if destination == Zone::Battlefield {
+            *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
+            *enters_attacking = attacking;
+        }
+        if let Some(rest) = rest_dest {
+            *rest_destination = rest;
+        }
+        *rest_order = rest_ord;
+        *effect_enters_under = enters_under;
+    }
+}
+
+pub(super) fn parse_inline_reveal_until_kept(input: &str) -> OracleResult<'_, ContinuationAst> {
+    let (input, _) = (
+        tag(", "),
+        opt(tag("then ")),
+        parse_reveal_until_put_verb,
+        tag("that card "),
+    )
+        .parse(input)?;
+    let (input, destination) = parse_reveal_until_kept_zone_phrase(input)?;
+    let (input, _) = (tag(", then "), parse_reveal_until_put_verb).parse(input)?;
+    let (input, (rest, order)) = terminated(
+        alt((
+            map(parse_rest_on_bottom, |order| (Zone::Library, order)),
+            map(
+                preceded(tag("the rest"), parse_reveal_until_graveyard_destination),
+                |zone| (zone, DigRestOrder::Preserve),
+            ),
+        )),
+        dig_clause_end,
+    )
+    .parse(input)?;
+    // CR 401.4: the owner orders a library pile unless the spell randomizes it.
+    let rest_order = match (rest, order) {
+        (Zone::Library, DigRestOrder::Preserve) => DigRestOrder::PlayerChoice,
+        (_, order) => order,
+    };
+    Ok((
+        input,
+        ContinuationAst::RevealUntilKept {
+            destination,
+            enter_tapped: false,
+            enters_attacking: false,
+            any_number: false,
+            rest_destination: Some(rest),
+            rest_order,
+            enters_under: None,
+            optional_decline: None,
+        },
+    ))
 }
 
 fn parse_reveal_until_put_verb(input: &str) -> OracleResult<'_, &str> {
@@ -4505,6 +4599,12 @@ fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> 
 
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
+    // CR 119.7 + CR 119.8 + CR 608.2c: "<instruction> and <possessor> life
+    // total(s) can't/cannot change" is two instructions; the second is a
+    // subject-predicate life-lock clause, not a continuation of the first.
+    if super::subject::starts_life_lock_clause(s) {
+        return true;
+    }
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
     // were mana of any color to cast that spell" (Curse of Hospitality) — the
     // mana rider joined without a comma is the same conjunct the comma path cuts
@@ -5794,13 +5894,7 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         return None;
     }
     let whole = super::parse_effect_clause(body, &mut ctx.clone());
-    // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
-    // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
-    // so two different bodies reaching it compare EQUAL. "The parser did not understand
-    // the body" is not evidence of prefix consumption — decline.
-    if matches!(whole.effect, Effect::Unimplemented { .. }) {
-        return None;
-    }
+    let whole_is_unimplemented = matches!(whole.effect, Effect::Unimplemented { .. });
     (0..sub.len() - 1).find_map(|k| {
         let end = chunk_end_offset(body, sub, k)?;
         let head = body.get(..end)?;
@@ -5813,9 +5907,31 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         {
             return None; // CR 608.2c
         }
-        let pre = super::parse_effect_clause(head, &mut ctx.clone());
-        if !same_consumption(&pre, &whole) {
-            return None;
+        // CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: a complete life-lock head
+        // followed by separately chunked instructions (Flare of Fortitude:
+        // "your life total can't change, and permanents you control gain
+        // hexproof and indestructible") cannot rely on same_consumption: the
+        // all-consuming life-lock parser rejects the whole body, so its
+        // whole-body parse is a different fallback reading or Unimplemented.
+        // Recover the head only when the head itself is a complete life-lock
+        // clause; the recovered-conjunct guard below still requires every tail
+        // chunk to be a separately parseable instruction. Direct
+        // parse_effect_clause keeps rejecting trailing text ("their life total
+        // can't change and draw a card") because try_parse_life_lock_clause
+        // remains all-consuming.
+        let head_is_complete_life_lock = super::subject::is_complete_life_lock_clause(head, ctx);
+        if !head_is_complete_life_lock {
+            // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
+            // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
+            // so two different bodies reaching it compare EQUAL. "The parser did not
+            // understand the body" is not evidence of prefix consumption — decline.
+            if whole_is_unimplemented {
+                return None;
+            }
+            let pre = super::parse_effect_clause(head, &mut ctx.clone());
+            if !same_consumption(&pre, &whole) {
+                return None;
+            }
         }
         // G5 — same rule, recovered-conjunct side. LAST because it is the only guard
         // that costs a parse per conjunct: reached only where the boundary would
@@ -8228,82 +8344,9 @@ pub(super) fn apply_clause_continuation(
                 *recipient = CopyRecipient::Exchange;
             }
         }
-        ContinuationAst::RevealUntilKept {
-            destination,
-            enter_tapped: tapped,
-            enters_attacking: attacking,
-            any_number,
-            rest_destination: rest_dest,
-            rest_order: rest_ord,
-            enters_under,
-            optional_decline,
-        } => {
-            let Some(previous) = defs.last_mut() else {
-                return;
-            };
-            if let Effect::RevealUntil {
-                kept_destination,
-                enter_tapped,
-                enters_attacking,
-                rest_destination,
-                rest_order,
-                kept_optional_to,
-                matched_disposition,
-                enters_under: effect_enters_under,
-                ..
-            } = &mut *previous.effect
-            {
-                // CR 701.20a + CR 608.2c: "put any number of those [filter] cards
-                // onto [destination]" dispenses the *matched set* through a
-                // controller choice (Aurora Awakener). Set the disposition and the
-                // kept/rest destinations directly — the single-hit optional/decline
-                // refinement below does not apply to a set selection.
-                if any_number {
-                    *matched_disposition = RevealUntilDisposition::ChooseAnyNumber;
-                    *kept_destination = destination;
-                    if destination == Zone::Battlefield {
-                        *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                        *enters_attacking = attacking;
-                    }
-                    if let Some(rest) = rest_dest {
-                        *rest_destination = rest;
-                    }
-                    *rest_order = rest_ord;
-                    *effect_enters_under = enters_under;
-                    return;
-                }
-                match optional_decline {
-                    // CR 701.20a + CR 608.2c: optional kept clause ("you may put
-                    // that card onto the battlefield"). `destination` is the
-                    // accept zone, `decline` the decline zone. `enter_tapped`
-                    // applies to the accept zone (always Battlefield).
-                    Some(decline) => {
-                        *kept_optional_to = Some(destination);
-                        *kept_destination = decline;
-                        *enter_tapped = crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                        // CR 508.4: accept zone is the battlefield here.
-                        *enters_attacking = attacking;
-                    }
-                    // Mandatory kept clause. Refine `kept_destination` without
-                    // clobbering a `kept_optional_to` set by a prior chunk (the
-                    // GAP-1 fix: Songbirds' Blessing's "If you don't, put it into
-                    // your hand" sentence refines the decline zone to Hand).
-                    None => {
-                        *kept_destination = destination;
-                        if destination == Zone::Battlefield {
-                            *enter_tapped =
-                                crate::types::zones::EtbTapState::from_legacy_bool(tapped);
-                            // CR 508.4: "put that card onto the battlefield
-                            // tapped and attacking" (Raph & Mikey, Fireflux Squad).
-                            *enters_attacking = attacking;
-                        }
-                    }
-                }
-                if let Some(rest) = rest_dest {
-                    *rest_destination = rest;
-                }
-                *rest_order = rest_ord;
-                *effect_enters_under = enters_under;
+        kept @ ContinuationAst::RevealUntilKept { .. } => {
+            if let Some(previous) = defs.last_mut() {
+                apply_reveal_until_kept(&mut previous.effect, kept);
             }
         }
         ContinuationAst::GrantExtraTurnAfterControlledTurn => {
@@ -11938,7 +11981,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             Some(ContinuationAst::ChooseFromExile { count, chooser })
         }
         Effect::ChangeZone {
-            origin: Some(Zone::Library),
+            origin: None | Some(Zone::Library),
             destination: Zone::Hand,
             ..
         } if matches!(
@@ -13172,6 +13215,32 @@ mod tests {
     use super::*;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{QuantityExpr, SearchSelectionConstraint, ZoneChoiceChooser};
+
+    /// CR 608.2c: the "put it into your hand" of a search clause is one move, also when the
+    /// search looks through several zones.
+    #[test]
+    fn restated_put_into_your_hand_after_a_search_is_one_move() {
+        for text in [
+            "Destroy target creature. You may search your library and/or graveyard for a card named Liliana, Death Mage, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+            "Search your library for a card, put that card into your hand, then shuffle.",
+        ] {
+            let parsed = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let mut node = Some(&parsed);
+            let (mut searches, mut hand_moves) = (0, 0);
+            while let Some(def) = node {
+                match &*def.effect {
+                    Effect::SearchLibrary { .. } => searches += 1,
+                    Effect::ChangeZone {
+                        destination: Zone::Hand,
+                        ..
+                    } => hand_moves += 1,
+                    _ => {}
+                }
+                node = def.sub_ability.as_deref();
+            }
+            assert_eq!((searches, hand_moves), (1, 1), "{text:?}: {parsed:?}");
+        }
+    }
 
     #[test]
     fn comma_and_splits_only_a_complete_phase_grant_inside_a_condition() {
@@ -15876,6 +15945,7 @@ mod tests {
     #[test]
     fn tokens_goaded_continuation_after_create_token() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -15912,6 +15982,7 @@ mod tests {
     #[test]
     fn tokens_goaded_continuation_after_create_token_while_host_on_battlefield() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -15946,6 +16017,7 @@ mod tests {
     #[test]
     fn token_goaded_continuation_after_create_token() {
         let token_effect = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -19736,6 +19808,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19760,6 +19833,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19779,6 +19853,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         };
         assert_eq!(
@@ -22454,6 +22529,40 @@ mod leading_duration_guard_tests_7923 {
             .len(),
             1,
             "a serial-list subject is one clause"
+        );
+    }
+
+    /// CR 611.2a: the leading-duration conjunct guard fires only when the
+    /// conjunct actually opens with a parseable leading duration.
+    #[test]
+    fn leading_duration_window_guard_requires_a_leading_window() {
+        assert!(starts_leading_duration_conjunct(
+            "and until your next turn, your life total can't change"
+        ));
+        assert!(!starts_leading_duration_conjunct(
+            "and your life total can't change"
+        ));
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss life-lock
+    /// conjunct ("can't be changed") is not cut by the leading-duration guard
+    /// and is not a life-lock clause; the genuine windowed positive still splits.
+    #[test]
+    fn windowless_near_miss_life_lock_conjunct_stays_one_chunk() {
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and their life total can't be changed"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and until your next turn, your life \
+                 total can't change"
+            )
+            .len(),
+            2
         );
     }
 }

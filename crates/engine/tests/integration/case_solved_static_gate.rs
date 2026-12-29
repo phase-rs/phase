@@ -4,6 +4,10 @@
 //! until it leaves the battlefield. CR 720.3c: only then may the static ability
 //! affect the game.
 //!
+//! CR 702.169c: for a triggered ability, "Solved — [Ability text]" means
+//! "[Ability text]. This ability triggers only if this Case is solved." The
+//! last two tests cover that form.
+//!
 //! Each test builds a printed Case from its verbatim Oracle text, checks that
 //! its Solved ability does nothing while the Case is unsolved, and that the
 //! same permanent's ability applies once it is solved. Three Cases are solved
@@ -20,6 +24,7 @@
 //! the moment they entered, and Case of the Gorgon's Kiss, put onto the
 //! battlefield without being cast as it is here, never applied it.
 
+use engine::game::combat::AttackTarget;
 use engine::game::derived::derive_display_state;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
@@ -359,4 +364,104 @@ fn case_of_the_pilfered_proof_adds_a_clue_only_once_solved() {
         1,
         "the solved Case adds exactly one Clue to the token creation"
     );
+}
+
+const CASE_OF_THE_RANSACKED_LAB: &str = "Instant and sorcery spells you cast cost {1} less to cast.\nTo solve \u{2014} You've cast four or more instant and sorcery spells this turn. (If unsolved, solve at the beginning of your end step.)\nSolved \u{2014} Whenever you cast an instant or sorcery spell, draw a card.";
+
+const CASE_OF_THE_TRAMPLED_GARDEN: &str = "When this Case enters, distribute two +1/+1 counters among one or two target creatures you control.\nTo solve \u{2014} Creatures you control have total power 8 or greater. (If unsolved, solve at the beginning of your end step.)\nSolved \u{2014} Whenever you attack, put a +1/+1 counter on target attacking creature. It gains trample until end of turn.";
+
+/// Case of the Ransacked Lab: "Solved — Whenever you cast an instant or sorcery
+/// spell, draw a card." Four instants cast while the Case is unsolved draw
+/// nothing, including the fourth, which meets the solve condition before the
+/// end step solves the Case. A fifth, cast after it solves, draws one card.
+#[test]
+fn case_of_the_ransacked_lab_draws_only_once_solved() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let second_card = scenario.add_card_to_library_top(P0, "Second Card");
+    let top_card = scenario.add_card_to_library_top(P0, "Top Card");
+    let case = add_case(
+        &mut scenario,
+        "Case of the Ransacked Lab",
+        CASE_OF_THE_RANSACKED_LAB,
+    );
+    let alarms: Vec<ObjectId> = (0..5)
+        .map(|_| {
+            scenario
+                .add_spell_to_hand_from_oracle(P0, "Raise the Alarm", true, RAISE_THE_ALARM)
+                .id()
+        })
+        .collect();
+    let mut runner = scenario.build();
+
+    for &alarm in &alarms[..4] {
+        runner.cast(alarm).resolve();
+        runner.advance_until_stack_empty();
+    }
+    assert_eq!(
+        tokens_named(&runner, "Soldier"),
+        8,
+        "REACH-GUARD: four instants were cast and resolved"
+    );
+    assert!(!is_solved(&runner, case));
+    assert_eq!(
+        runner.state().objects[&top_card].zone,
+        Zone::Library,
+        "CR 702.169c: an unsolved Case's Solved ability does not trigger"
+    );
+
+    pass_to_p0_end_step_and_resolve(&mut runner);
+    assert!(
+        is_solved(&runner, case),
+        "REACH-GUARD: the Case solves at its controller's end step (CR 720.3a)"
+    );
+
+    runner.cast(alarms[4]).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&top_card].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&second_card].zone, Zone::Library);
+}
+
+/// Case of the Trampled Garden: "Solved — Whenever you attack, put a +1/+1
+/// counter on target attacking creature. It gains trample until end of turn."
+/// The same attack is made with the Case unsolved and solved. The designation
+/// is set on the permanent directly: the test above covers the real solve path.
+#[test]
+fn case_of_the_trampled_garden_triggers_on_attack_only_once_solved() {
+    for solved in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let case = add_case(
+            &mut scenario,
+            "Case of the Trampled Garden",
+            CASE_OF_THE_TRAMPLED_GARDEN,
+        );
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&case)
+            .and_then(|obj| obj.case_state.as_mut())
+            .expect("REACH-GUARD: the Case carries its solve state")
+            .is_solved = solved;
+
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+            .expect("REACH-GUARD: the Bear attacks");
+        runner.advance_until_stack_empty();
+        settle(&mut runner);
+
+        let expected = if solved { 3 } else { 2 };
+        assert_eq!(
+            power_toughness(&runner, bear),
+            (Some(expected), Some(expected)),
+            "CR 702.169c: solved = {solved}"
+        );
+        assert_eq!(
+            runner.state().objects[&bear].has_keyword(&Keyword::Trample),
+            solved
+        );
+    }
 }
