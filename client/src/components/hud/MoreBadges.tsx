@@ -8,6 +8,11 @@ import { BadgeDisplayContext } from "./HudBadges.tsx";
 
 const countClass = "flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200";
 
+// A full-width extension steals card taps; 17px fits even in short landscape, where the card is closer.
+const tabRowClass = "flex w-max shrink-0 items-center gap-px touch-phone:relative "
+  + "touch-phone:before:absolute touch-phone:before:top-full touch-phone:before:left-1/2 touch-phone:before:-translate-x-1/2 "
+  + "touch-phone:before:w-[17px] touch-phone:before:bottom-[calc(100%-44px)] touch-phone:landscape:max-sm:before:bottom-[calc(100%-23px)]";
+
 function isOwnedDungeonMap(target: Element, panel: HTMLElement): boolean {
   const anchorId = target.closest("[data-dungeon-map-for]")?.getAttribute("data-dungeon-map-for");
   return !!anchorId && panel.contains(document.getElementById(anchorId));
@@ -51,7 +56,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
           aria-expanded={open}
           onClick={(event) => { event.stopPropagation(); toggle(event); }}
           onKeyDown={keepActivationKeysLocal}
-          className={tabRef ? "flex w-max shrink-0 items-center gap-px" : countClass}
+          className={tabRef ? tabRowClass : countClass}
         >
           {tabRef ? (
             <BadgeDisplayContext.Provider value="face">

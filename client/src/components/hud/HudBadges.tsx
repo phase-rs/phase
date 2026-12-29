@@ -354,6 +354,13 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
   const chipClass = "relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200";
   if (mode === "face") return <span role="img" className={chipClass}>{glyph}</span>;
 
+  const contents = (
+    <>
+      {glyph}
+      <span className="relative truncate">{room.dungeon_name}</span>
+      <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
+    </>
+  );
   const tooltip = t("badges.dungeonTooltip", labelArgs);
   return (
     <>
@@ -369,11 +376,9 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
         onFocus={onEnter}
         onBlur={onLeave}
         onClick={() => setPinned((wasPinned) => !wasPinned)}
-        className={mode === "inline" ? `${chipClass} max-w-full` : chipClass}
+        className={mode === "inline" ? "inline-flex max-w-full shrink-0 items-center touch-phone:min-h-[44px]" : chipClass}
       >
-        {glyph}
-        <span className="relative truncate">{room.dungeon_name}</span>
-        <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
+        {mode === "inline" ? <span className={`${chipClass} max-w-full`}>{contents}</span> : contents}
       </button>
       {mode === "inline" && (
         <BadgeExplanation text={[tooltip, t("badges.dungeonRoomTooltip", labelArgs), room.room.text].filter(Boolean).join("\n")} />

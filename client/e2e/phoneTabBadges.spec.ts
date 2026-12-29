@@ -2,6 +2,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { DungeonRoomView, WaitingFor } from "../src/adapter/types";
+import { expectReach44 } from "./hitTargetReach";
 import { openOnlineFixture } from "./onlineGameFixture";
 import { database, openSave, sceneState } from "./phoneLayoutState";
 
@@ -163,6 +164,24 @@ function pilePrompt(state: BoardState): WaitingFor {
     type: "SeparatePilesPartition",
     data: { player: 0, eligible, remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id },
   };
+}
+
+for (const [width, height] of [[375, 812], [390, 844]] as const) {
+  test.describe(`badge list ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
+
+    test("the Dungeon button takes taps across 44px in the list", async ({ page }) => {
+      await openOnlineFixture(page, dungeonState(4), {
+        database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const tab = await onScreenTab(page);
+      await tapRow(page, tab.locator("..").getByTestId("tab-more-badges"));
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      const dungeon = list.getByRole("button", { name: /^Venturing in Tomb of Annihilation, / });
+      await expect(dungeon).toBeVisible();
+      await expectReach44(dungeon);
+    });
+  });
 }
 
 test.describe("phone 320x568, 5 players", () => {

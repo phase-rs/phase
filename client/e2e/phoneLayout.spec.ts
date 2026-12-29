@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
+import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame, sceneState } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -160,6 +160,45 @@ async function stolenTaps(page: Page): Promise<string[]> {
       if (taken > all / 5 || taken > points / 3) stolen.add(`added tap areas take too much of ${name(control)}`);
     }
     return [...stolen];
+  });
+}
+
+async function expectNoStolenTaps(page: Page) {
+  // The approved overlap: an opponent's tab keeps the taps where its 44px area meets its own badge row.
+  expect((await stolenTaps(page)).filter((theft) => !/^View (.+)'s board takes taps from More badges for \1$/.test(theft))).toEqual([]);
+}
+
+for (const { width, height } of PHONES.filter(({ width, height }) => width < height)) {
+  test.describe(`badge taps ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
+    for (const count of [1, 3]) {
+      test(`${count} badge(s): the row reaches down to 44px without stealing taps`, async ({ page }) => {
+        const state = sceneState("board", 4);
+        if (count === 3) Object.assign(state, { initiative: 1, city_blessing: [1] });
+        await openSave(page, JSON.stringify(state), "auto", { multiplayerBoardLayout: "focused" });
+        const row = page.getByTestId("tab-more-badges");
+        await expect(row.locator("[data-hud-badge]")).toHaveCount(count);
+        await settled(page);
+        await expectNoStolenTaps(page);
+
+        const hits = await row.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          const tab = button.closest("[data-hud-tab-badges]")!.parentElement!.querySelector(":scope > button[data-player-hud]")!;
+          const x = box.left + box.width / 2;
+          return Array.from({ length: 44 }, (_, dy) => {
+            const hit = document.elementFromPoint(x, box.top + dy + 0.5);
+            return tab.contains(hit) ? "tab" : button.contains(hit) ? "row" : "miss";
+          });
+        });
+        // The compact tab's 44px target extends 7px below its 30px face. After the 1px gap it can
+        // take at most 6px; the row must answer at least 38 consecutive pixels through pixel 44.
+        const overlap = hits.indexOf("row");
+        expect(overlap).toBeGreaterThan(0);
+        expect(overlap).toBeLessThanOrEqual(6);
+        expect(hits.slice(0, overlap).every((hit) => hit === "tab")).toBe(true);
+        expect(hits.slice(overlap).every((hit) => hit === "row")).toBe(true);
+      });
+    }
   });
 }
 
@@ -612,8 +651,7 @@ for (const { width, height } of PHONES) {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
         await settled(page);
-        // The approved overlap: an opponent's tab keeps the taps where its 44px area meets its own badge row.
-        expect((await stolenTaps(page)).filter((theft) => !/^View (.+)'s board takes taps from More badges for \1$/.test(theft))).toEqual([]);
+        await expectNoStolenTaps(page);
         // The row stays tappable below the overlap.
         if (scene !== "board") return;
         for (const row of await page.getByTestId("tab-more-badges").all()) {
