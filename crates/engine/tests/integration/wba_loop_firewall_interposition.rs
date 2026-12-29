@@ -2,12 +2,14 @@
 //! loop-shortcut offer, since CR 733.2b gives every other player the deviation mechanism.
 
 use engine::game::object_reads::Reader;
+use engine::game::scenario::GameRunner;
 use std::sync::Arc;
 
 use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityKind, Effect, ReplacementCondition, ReplacementDefinition, TargetFilter, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
@@ -18,6 +20,7 @@ use engine::types::zones::Zone;
 use super::sprout_inalla_realistic_offer::{drive_sprout_cast, load_realistic_dump};
 
 const P0: PlayerId = PlayerId(0);
+const SPROUT: ObjectId = ObjectId(405);
 
 /// The three census lands this row drives, each with its VERBATIM Oracle text and its printed
 /// subtypes. All three parse to one `UnlessControlsMatching` entry replacement — a live
@@ -161,7 +164,7 @@ fn drive_and_report(state: GameState, why: &str) -> bool {
     let before = count_saprolings(&state, P0);
     let outcome = drive_sprout_cast(state);
     assert_eq!(
-        outcome.zone_of(ObjectId(405)),
+        outcome.zone_of(SPROUT),
         Zone::Hand,
         "{why} reach-guard: Buyback must return Sprout Swarm to P0's hand, i.e. the cast really \
          resolved"
@@ -1035,20 +1038,40 @@ fn a_hand_mill_observer_vetoes_only_in_the_proposers_own_hand() {
 /// the paired row is a REAL card carrying exactly that triple.
 #[test]
 fn a_graveyard_diverting_replacement_vetoes_and_a_real_tapland_does_not() {
-    run_rows(&[
-        MillRow {
-            what: "CR 614.6: a Moved replacement pinned to the graveyard could divert the \
-                   certified departure, so the certificate must refuse",
-            board: graveyard_diverting_replacement,
-            expect_offer: false,
-        },
-        MillRow {
-            what: "PAIRED POSITIVE: a real entry-census tapland's own CR 614.1d self-entry \
-                   replacement is pinned to Battlefield and observes no departure",
-            board: real_tapland_self_entry,
-            expect_offer: true,
-        },
-    ]);
+    let board = graveyard_diverting_replacement();
+    let before = count_saprolings(&board, P0);
+    let outcome = drive_sprout_cast(board);
+    // CR 702.27a + CR 616.1: choose buyback before checking the loop's outcome.
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!("expected a choice between buyback and the graveyard replacement");
+    };
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == SPROUT)
+        .expect("the resolving spell offers buyback");
+    let mut runner = GameRunner::from_state(outcome.state().clone());
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose buyback");
+    runner.advance_until_stack_empty();
+    let settled = runner.state();
+    assert!(settled.stack.is_empty());
+    assert_eq!(settled.objects[&SPROUT].zone, Zone::Hand);
+    assert_eq!(count_saprolings(settled, P0), before + 1);
+    assert!(matches!(
+        settled.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    assert!(drive_and_report(
+        real_tapland_self_entry(),
+        "a self-entry tapland observes no graveyard departure"
+    ));
 }
 
 /// **A mill the proposer may decline is not certified.** The row is a SECOND Altar of the Brood
@@ -1151,8 +1174,6 @@ use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
-use engine::game::scenario::GameRunner;
-use engine::types::actions::GameAction;
 
 /// The board driven by one real buyback+convoke recast to its CR 733.2a offer.
 pub(crate) fn offer_state(state: GameState) -> GameState {

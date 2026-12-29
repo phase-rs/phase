@@ -9,7 +9,7 @@
 //! caching so scrubbing to an arbitrary point doesn't re-simulate the whole
 //! game from turn 1 every time.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -461,7 +461,7 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
-            let hinder_sources = stack_exit_replay_hinder_sources(self.log.format_version, &state);
+            let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -561,7 +561,7 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_stack_exit_exile_recording(
-                hinder_sources.as_ref(),
+                stack_exit_before,
                 &state,
                 &applied.events,
                 recorded.seq,
@@ -592,8 +592,8 @@ impl ReplayPlayer {
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
                 let flips_before = FlipStepContext::capture(&state);
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
-                let hinder_sources =
-                    stack_exit_replay_hinder_sources(self.log.format_version, &state);
+                let stack_exit_before =
+                    StackExitReplayStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -640,7 +640,7 @@ impl ReplayPlayer {
                     recorded.seq,
                 )?;
                 reject_pre_stack_exit_exile_recording(
-                    hinder_sources.as_ref(),
+                    stack_exit_before,
                     &state,
                     &fast_forward.events,
                     recorded.seq,
@@ -1186,26 +1186,22 @@ fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
         })
 }
 
-fn stack_exit_replay_hinder_sources(
-    format_version: Option<u32>,
-    state: &GameState,
-) -> Option<HashSet<ObjectId>> {
-    (format_version? < STACK_EXIT_EXILE_FORMAT_VERSION).then(|| {
-        state
-            .objects
-            .iter()
-            .filter_map(|(&id, object)| {
-                spell_effects(object)
-                    .any(|effect| {
-                        matches!(
-                            effect, Effect::Unimplemented { name, .. }
-                            if name == "put_destination_instead_of"
-                        )
-                    })
-                    .then_some(id)
-            })
-            .collect()
-    })
+struct StackExitReplayStep {
+    hinder_sources: HashSet<ObjectId>,
+    spell_cast_counts: HashMap<PlayerId, u32>,
+}
+
+impl StackExitReplayStep {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        (format_version? < STACK_EXIT_EXILE_FORMAT_VERSION).then(|| Self {
+            hinder_sources: state
+                .objects
+                .iter()
+                .filter_map(|(&id, object)| (object.name == "Hinder").then_some(id))
+                .collect(),
+            spell_cast_counts: state.spells_cast_this_game.clone(),
+        })
+    }
 }
 
 /// Reject the first step affected by stack-exit replacement ordering or by a
@@ -1214,16 +1210,35 @@ fn stack_exit_replay_hinder_sources(
 /// moves of graveyard casts, encoded or countered cipher spells and countered
 /// self-moving spells from a graveyard, and any spell countered by Hinder.
 fn reject_pre_stack_exit_exile_recording(
-    hinder_sources: Option<&HashSet<ObjectId>>,
+    before: Option<StackExitReplayStep>,
     state: &GameState,
     events: &[GameEvent],
     index: u32,
 ) -> Result<(), ReplayError> {
-    let Some(hinder_sources) = hinder_sources else {
+    let Some(StackExitReplayStep {
+        mut hinder_sources,
+        spell_cast_counts,
+    }) = before
+    else {
         return Ok(());
     };
-    let change = if super::replacement::pending_has_stack_exit_exile(state) {
-        Some("a stack-exit exile choice is now offered")
+    // CR 400.1 + CR 601.2a: use the zone's owner at the cast, even if the
+    // spell has already resolved or was itself a cast copy of a card.
+    let cast_from_another_players_zone =
+        state
+            .spells_cast_this_game_by_player
+            .iter()
+            .any(|(caster, casts)| {
+                let already_cast = spell_cast_counts.get(caster).copied().unwrap_or(0);
+                casts.iter().skip(already_cast as usize).any(|cast| {
+                    matches!(cast.from_zone, Zone::Graveyard | Zone::Library)
+                        && cast.from_zone_owner.is_some_and(|owner| owner != *caster)
+                })
+            });
+    let change = if cast_from_another_players_zone {
+        Some("a spell was cast from another player's graveyard or library")
+    } else if super::replacement::pending_has_stack_exit_replacement(state) {
+        Some("a stack-exit replacement choice is now offered")
     } else {
         events.iter().find_map(|event| match event {
             GameEvent::ZoneChanged {
@@ -1250,10 +1265,18 @@ fn reject_pre_stack_exit_exile_recording(
                 changed_destination
                     .then_some("a spell cast from a graveyard may leave for a different zone")
             }
+            // CR 707.10 + CR 704.5e: a copy can counter a spell and cease to
+            // exist in the same step. Follow its copy event while it is known.
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                ..
+            } if hinder_sources.contains(original_id) => {
+                hinder_sources.insert(*object_id);
+                None
+            }
             GameEvent::SpellCountered { countered_by, .. }
-                if hinder_sources.contains(countered_by)
-                    || (!hinder_sources.is_empty()
-                        && !state.objects.contains_key(countered_by)) =>
+                if hinder_sources.contains(countered_by) =>
             {
                 Some("the countered spell may stay in a different zone after Hinder resolves")
             }

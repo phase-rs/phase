@@ -25120,7 +25120,9 @@ fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
     use crate::types::ability::ReplacementPurpose;
 
     match replacement.purpose {
-        Some(ReplacementPurpose::CastGrantedGraveyardRedirect) => true,
+        Some(
+            ReplacementPurpose::CastGrantedGraveyardRedirect | ReplacementPurpose::PaidBuyback,
+        ) => true,
         // Saved riders from before purpose was serialized used this label.
         None => {
             replacement.event == ReplacementEvent::Moved
@@ -25147,7 +25149,7 @@ const SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX: &str =
 /// `valid_card: SelfRef`. The `execute` ability carries the destination-correct
 /// move: a `ChangeZone` for exile/hand, a `PutAtLibraryPosition` (no shuffle,
 /// CR 401.7) for a library position.
-fn spell_graveyard_replacement_def(
+pub(super) fn spell_graveyard_replacement_def(
     dest: SpellStackToGraveyardReplacement,
 ) -> ReplacementDefinition {
     let (execute_effect, description) = match dest {

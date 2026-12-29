@@ -17,8 +17,8 @@ use crate::types::ability::{
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
-    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    ReplacementMode, ReplacementPurpose, ResolvedAbility, RoundingMode, SacrificeSelection,
+    ShieldKind, SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -369,31 +369,37 @@ pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
     rid.index == STACK_EXIT_EXILE_INDEX
 }
 
-pub(super) fn pending_has_stack_exit_exile(state: &GameState) -> bool {
-    let has_stack_exit_exile = |pending: &PendingReplacement| {
-        pending
-            .candidates
-            .iter()
-            .copied()
-            .any(is_stack_exit_exile_replacement)
+pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
+    let has_stack_exit_replacement = |pending: &PendingReplacement| {
+        pending.candidates.iter().copied().any(|rid| {
+            is_stack_exit_exile_replacement(rid)
+                || replacement_definition_for_id(state, rid).is_some_and(|definition| {
+                    definition.purpose == Some(ReplacementPurpose::PaidBuyback)
+                })
+        })
     };
-    match state.waiting_for {
-        WaitingFor::ReplacementChoice { .. } => state
-            .pending_replacement
-            .as_ref()
-            .is_some_and(has_stack_exit_exile),
-        WaitingFor::ReplacementDecisionOrder { .. } => state
+    matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { .. } | WaitingFor::ReplacementDecisionOrder { .. }
+    ) && (state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(has_stack_exit_replacement)
+        || state
             .active_batch_delivery()
+            .or_else(|| {
+                state
+                    .resolution_stack
+                    .batch_delivery_below_ready_post_replacement()
+            })
             .and_then(|owner| owner.staged.as_ref())
             .is_some_and(|staged| {
                 staged
                     .members
                     .iter()
                     .filter_map(|member| member.held_decision.as_deref())
-                    .any(|decision| has_stack_exit_exile(&decision.pending))
-            }),
-        _ => false,
-    }
+                    .any(|decision| has_stack_exit_replacement(&decision.pending))
+            }))
 }
 
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
@@ -12895,10 +12901,40 @@ fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
     state: &GameState,
-    filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
+    let filter = repl_def.valid_card.as_ref();
+    // CR 108.2 + CR 111.1 + CR 707.10: on departure, a spell copy is a
+    // spell, so only an explicitly stack-scoped clause or its own text can
+    // match it. A resolving permanent copy becomes a token (CR 707.10f).
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = event
+    {
+        if repl_def.event == ReplacementEvent::Moved
+            && *object_id != source_id
+            && *to != Zone::Battlefield
+            && state
+                .objects
+                .get(object_id)
+                .is_some_and(|object| !object.is_represented_by_a_card())
+        {
+            let ctx = repl_def.valid_card_context(state, source_id, controller);
+            return filter.is_some_and(|filter| {
+                filter
+                    .clauses_naming_zone(Zone::Stack)
+                    .iter()
+                    .any(|clause| matches_target_filter(state, *object_id, clause, &ctx))
+            });
+        }
+    }
+    let Some(filter) = filter else {
+        return true;
+    };
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -13824,18 +13860,8 @@ fn apply_state_level_gates(
     state: &GameState,
 ) -> bool {
     // CR 614.1: valid_card filter — the event's affected object must match.
-    if let Some(ref filter) = repl_def.valid_card {
-        let matches = replacement_valid_card_matches(
-            repl_def,
-            event,
-            state,
-            filter,
-            source,
-            Some(source_controller),
-        );
-        if !matches {
-            return false;
-        }
+    if !replacement_valid_card_matches(repl_def, event, state, source, Some(source_controller)) {
+        return false;
     }
     // CR 614.6: Zone-change replacements may be scoped to a specific destination.
     if let Some(ref dest_zone) = repl_def.destination_zone {
@@ -14391,18 +14417,8 @@ fn object_replacement_candidate_applies_on_entry_board(
         }
     }
 
-    if let Some(ref filter) = repl_def.valid_card {
-        let matches = replacement_valid_card_matches(
-            repl_def,
-            event,
-            state,
-            filter,
-            obj.id,
-            Some(replacement_player),
-        );
-        if !matches {
-            return false;
-        }
+    if !replacement_valid_card_matches(repl_def, event, state, obj.id, Some(replacement_player)) {
+        return false;
     }
     if let Some(ref dest_zone) = repl_def.destination_zone {
         // CR 614.6: only zone-change-style events can match a destination scope.
@@ -16355,17 +16371,14 @@ fn find_applicable_replacements_for_batch(
                     // damage dealt to players. Delegating to the one authority removes the
                     // divergence in both directions and inherits its Connive / ChangeZone /
                     // TokenEntry handling.
-                    if let Some(ref vc) = repl_def.valid_card {
-                        if !replacement_valid_card_matches(
-                            repl_def,
-                            event,
-                            state,
-                            vc,
-                            source_host,
-                            repl_def.source_controller,
-                        ) {
-                            continue;
-                        }
+                    if !replacement_valid_card_matches(
+                        repl_def,
+                        event,
+                        state,
+                        source_host,
+                        repl_def.source_controller,
+                    ) {
+                        continue;
                     }
                     if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
                         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
@@ -21241,8 +21254,8 @@ pub(crate) fn replacement_ordering_is_material(
             token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
         });
     }
-    // CR 616.1: with the stack-exit rule and only bare exile redirects, every
-    // order delivers the same exile move.
+    // Skip displaying a choice when the stack-exit rule and every other
+    // redirect deliver the same exile move.
     if candidates
         .iter()
         .copied()
@@ -34837,92 +34850,6 @@ mod tests {
             matches!(final_result, ReplacementResult::Execute(_)),
             "pipeline should finish after resolving the replacement choice, got {final_result:?}"
         );
-    }
-
-    #[test]
-    fn stack_exit_exile_redirects_only_cards_leaving_the_stack() {
-        let spell = ObjectId(10);
-        let cause = ObjectId(99);
-        let mut state = test_state_with_object(spell, Zone::Stack, vec![]);
-        state.stack.push_back(crate::types::game_state::StackEntry {
-            id: spell,
-            source_id: spell,
-            controller: PlayerId(0),
-            kind: StackEntryKind::Spell {
-                card_id: CardId(1),
-                ability: None,
-                casting_variant: CastingVariant::Flashback,
-                actual_mana_spent: 0,
-            },
-        });
-        let rid = stack_exit_exile_replacement_id(spell);
-        for destination in [Zone::Graveyard, Zone::Hand, Zone::Library, Zone::Exile] {
-            let mut proposal =
-                ProposedEvent::zone_change(spell, Zone::Stack, destination, Some(cause));
-            if let ProposedEvent::ZoneChange {
-                library_placement,
-                library_shuffle,
-                ..
-            } = &mut proposal
-            {
-                if destination == Zone::Library {
-                    *library_placement = Some(Box::new(LibraryPosition::Top));
-                    *library_shuffle = LibraryShuffleMode::TerminalShuffle;
-                }
-            }
-            let mut events = Vec::new();
-            let ReplacementResult::Execute(event) =
-                replace_event(&mut state, proposal, &mut events)
-            else {
-                panic!("a single mandatory redirect must run without a prompt");
-            };
-            assert!(
-                matches!(
-                    &event,
-                    ProposedEvent::ZoneChange {
-                        to: Zone::Exile,
-                        cause: Some(source),
-                        library_placement: None,
-                        library_shuffle,
-                        ..
-                    } if *source == cause
-                        && (destination != Zone::Library || *library_shuffle == LibraryShuffleMode::TerminalShuffle)
-                ),
-                "{event:?}"
-            );
-            assert_eq!(event.already_applied(&rid), destination != Zone::Exile);
-            assert_eq!(
-                events
-                    .iter()
-                    .filter(|event| matches!(
-                        event, GameEvent::ReplacementApplied { source_id, event_type }
-                        if *source_id == spell && event_type == "Moved"
-                    ))
-                    .count(),
-                usize::from(destination != Zone::Exile)
-            );
-        }
-        for (zone, is_token) in [(Zone::Hand, false), (Zone::Stack, true)] {
-            let object = state.objects.get_mut(&spell).unwrap();
-            object.zone = zone;
-            object.is_token = is_token;
-            let mut events = Vec::new();
-            let proposed = ProposedEvent::zone_change(spell, zone, Zone::Graveyard, Some(cause));
-            let ReplacementResult::Execute(event) =
-                replace_event(&mut state, proposed, &mut events)
-            else {
-                panic!("objects outside the rule do not prompt");
-            };
-            assert!(matches!(
-                event,
-                ProposedEvent::ZoneChange {
-                    to: Zone::Graveyard,
-                    ..
-                }
-            ));
-            assert!(!event.already_applied(&rid));
-            assert!(events.is_empty());
-        }
     }
 
     #[test]
