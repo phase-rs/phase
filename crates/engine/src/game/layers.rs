@@ -1298,7 +1298,7 @@ pub(crate) fn prune_lapsed_host_bound_casting_permissions(state: &mut GameState)
     // collect the lapsed identities first and mutate afterwards — the same
     // read/mutate split as `prune_lapsed_controller_controls_source`.
     let mut lapsed: Vec<(ObjectId, usize)> = Vec::new();
-    for (obj_id, obj) in state.objects.iter() {
+    for (obj_id, obj) in state.objects.walk_candidates() {
         for (idx, p) in obj.casting_permissions.iter().enumerate() {
             let lifetime = p.lifetime();
             let (Some(duration), Some(source)) = (lifetime.duration, lifetime.source_id) else {
@@ -1462,7 +1462,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
     let stored_face_cleanup = state.stored_face_cleanup_rules;
 
     // READ pass.
-    for (host_id, obj) in state.objects.iter() {
+    for (host_id, obj) in state.objects.walk_candidates() {
         let mut host_has_lapsed = false;
         let mut scan = |def: &crate::types::ability::ReplacementDefinition| {
             if let Some(ReplacementCondition::ControllerControlsSource { source, controller }) =
@@ -3663,10 +3663,10 @@ fn record_active_effect_collection() {
     ACTIVE_EFFECT_COLLECTION_COUNT.with(|count| count.set(count.get() + 1));
 }
 
-// Test-only counter of walks of `state.objects` for static sources outside the
+// Test-only counter of scans of `state.objects` for static sources outside the
 // battlefield and command zone (`off_zone_static_effect_source_candidates`).
-// Each walk visits every object in every library, hand, graveyard and exile, so
-// it is the unit an off-zone keyword scope's shared source list saves.
+// Each scan opens every walk candidate of the object map, so it is the unit an
+// off-zone keyword scope's shared source list saves.
 // Thread-local for the same reason as its siblings.
 #[cfg(test)]
 thread_local! {
@@ -9263,8 +9263,8 @@ fn gather_ring_emblem_continuous_effects(
 }
 
 /// The objects outside the battlefield and command zone that can be static
-/// effect sources (CR 113.6b opt-in zones, CR 604.3 CDAs), as one walk of one
-/// state's object map found them, in that walk's visit order. Built only by
+/// effect sources (CR 113.6b opt-in zones, CR 604.3 CDAs), as one scan of one
+/// state's walk candidates found them, in that scan's visit order. Built only by
 /// [`OffZoneStaticSourceIds::scan`]; valid only for the state it was scanned
 /// from, and only while that state is unchanged. The list holds no borrow of
 /// that state, and its recorded address confirms only that a read is against
@@ -9281,7 +9281,8 @@ pub(crate) struct OffZoneStaticSourceIds {
 }
 
 impl OffZoneStaticSourceIds {
-    /// Walks `state`'s object map once for the off-zone static-effect sources.
+    /// Scans `state`'s walk candidates once for the off-zone static-effect
+    /// sources.
     pub(crate) fn scan(state: &GameState) -> Self {
         Self {
             ids: off_zone_static_effect_source_candidates(state)
@@ -9296,7 +9297,7 @@ impl OffZoneStaticSourceIds {
 /// command zone.
 #[derive(Clone, Copy)]
 pub(crate) enum OffZoneStaticSources<'a> {
-    /// Walk the object map for them.
+    /// Look for them among the object map's walk candidates.
     Scan,
     /// Read them from a scan of this same, unchanged state.
     Known(&'a OffZoneStaticSourceIds),
@@ -9307,7 +9308,7 @@ pub(crate) enum OffZoneStaticSources<'a> {
 /// are empty, a direct scan of both zones that visits every battlefield object
 /// and every command-zone object `object_sources_static_from_command_zone`
 /// admits, skipping phased-out battlefield objects either way (CR 702.26b);
-/// then the off-zone sources found by walking the object map.
+/// then the off-zone sources found among the object map's walk candidates.
 pub(crate) fn for_each_static_effect_source(
     state: &GameState,
     visit: impl FnMut(&GameState, &crate::game::game_object::GameObject),
@@ -9410,7 +9411,7 @@ fn for_each_static_effect_source_from(
     // (CR 604.3) rather than through an opt-in `active_zones` list.
     // `active_continuous_effects_from_static_definitions` applies the
     // zone-of-function gate per-static (including the CDA all-zones rule via
-    // `static_functions_in_zone`), so scanning every object outside the
+    // `static_functions_in_zone`), so visiting every such source outside the
     // battlefield / command-zone passes already covered above is safe:
     // battlefield-default statics filter themselves out.
     match off_zone {
@@ -9436,8 +9437,8 @@ fn for_each_static_effect_source_from(
     }
 }
 
-/// The one walk of `state`'s object map for off-zone static-effect sources, in
-/// map order. Both [`OffZoneStaticSources`] strategies come from it.
+/// The one scan of `state`'s walk candidates for off-zone static-effect
+/// sources, in map order. Both [`OffZoneStaticSources`] strategies come from it.
 fn off_zone_static_effect_source_candidates(
     state: &GameState,
 ) -> impl Iterator<Item = &crate::game::game_object::GameObject> {
@@ -9445,7 +9446,8 @@ fn off_zone_static_effect_source_candidates(
     record_off_zone_static_source_scan();
     state
         .objects
-        .values()
+        .walk_candidates()
+        .map(|(_, obj)| obj)
         .filter(|obj| is_off_zone_static_effect_source(obj))
 }
 
@@ -9453,7 +9455,7 @@ fn off_zone_static_effect_source_candidates(
 /// arm of [`for_each_static_effect_source`] visits. Reads only the object's
 /// zone, phasing and static definitions, never a filter or condition, so the
 /// answer is a pure function of the object.
-fn is_off_zone_static_effect_source(obj: &crate::game::game_object::GameObject) -> bool {
+pub(crate) fn is_off_zone_static_effect_source(obj: &crate::game::game_object::GameObject) -> bool {
     // Battlefield objects were already processed above (phased-out gate
     // included). Command-zone sources (emblems, face-up conspiracies, active
     // planes/phenomena, and any other object with a CDA or a static that
@@ -11328,6 +11330,16 @@ fn is_combat_assignment_rule_modification(modification: &ContinuousModification)
     )
 }
 
+/// CR 613.11: Whether some static of `object` modifies how combat damage is
+/// assigned, whether or not that static functions now.
+pub(crate) fn has_combat_assignment_rule_static(object: &GameObject) -> bool {
+    object.static_definitions.iter_all().any(|def| {
+        def.modifications
+            .iter()
+            .any(is_combat_assignment_rule_modification)
+    })
+}
+
 fn apply_combat_assignment_rule_effects(state: &mut GameState) {
     apply_combat_assignment_rule_effects_filtered(state, None);
 }
@@ -11451,8 +11463,10 @@ fn collect_active_combat_assignment_rule_effects(
 ) -> Vec<ActiveCombatAssignmentRuleEffect> {
     let mut effects = state
         .objects
-        .values()
-        .flat_map(active_combat_assignment_rule_effects_from_static_definitions)
+        .walk_candidates()
+        .flat_map(|(_, source)| {
+            active_combat_assignment_rule_effects_from_static_definitions(source)
+        })
         .collect();
 
     collect_transient_combat_assignment_rule_effects(state, &mut effects);
@@ -21749,6 +21763,65 @@ mod tests {
         );
     }
 
+    /// CR 604.3: a characteristic-defining ability makes its card an off-zone
+    /// source once the card leaves the battlefield, and the scan finds it
+    /// without walking the whole object map.
+    #[test]
+    fn off_zone_static_source_scan_reads_only_walk_candidates() {
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let tarmogoyf = scenario.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, db);
+        let turtle = scenario.add_real_card(P0, "Horned Turtle", Zone::Battlefield, db);
+        let state = &mut scenario.state;
+        let sources = |state: &mut GameState| {
+            off_zone_static_effect_source_candidates(state)
+                .map(|obj| obj.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(assert_only_first_call_walks(state, sources), []);
+
+        for id in [tarmogoyf, turtle] {
+            crate::game::zones::move_to_zone(state, id, Zone::Graveyard, &mut Vec::new());
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        }
+        assert_eq!(assert_only_first_call_walks(state, sources), [tarmogoyf]);
+    }
+
+    /// CR 510.1a + CR 613.11: Assault Formation changes what its controller's
+    /// creature assigns only while it is on the battlefield, and the collector
+    /// finds it without walking the whole object map.
+    #[test]
+    fn combat_assignment_collector_reads_only_walk_candidates() {
+        use crate::game::combat_damage::combat_damage_amount;
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let turtles = [P0, P1]
+            .map(|player| scenario.add_real_card(player, "Horned Turtle", Zone::Battlefield, db));
+        let assigned = |state: &mut GameState| {
+            evaluate_layers(state);
+            turtles.map(|id| combat_damage_amount(&state.objects[&id]))
+        };
+        assert_eq!(assigned(&mut scenario.state), [1, 1]);
+
+        let formation = scenario.add_real_card(P0, "Assault Formation", Zone::Battlefield, db);
+        let state = &mut scenario.state;
+        assert_eq!(assigned(state), [4, 1]);
+        let sources = assert_only_first_call_walks(state, |state| {
+            collect_active_combat_assignment_rule_effects(state)
+                .iter()
+                .map(|effect| effect.source_id)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(sources, [formation]);
+
+        crate::game::zones::move_to_zone(state, formation, Zone::Graveyard, &mut Vec::new());
+        assert_eq!(assigned(state), [1, 1]);
+    }
+
     /// A `Known` scan of a state visits exactly what the walk visits, in the
     /// same order, without walking the object map again. The off-zone list
     /// leaves out a command-zone source (here a CDA), which the command loop
@@ -31585,6 +31658,42 @@ mod tests {
             state.objects[&exiled].casting_permissions.is_empty(),
             "CR 702.26f: the host phased out, so the tracking duration ended"
         );
+    }
+
+    /// CR 702.26f: the same board as above; the prune finds the holder of the
+    /// permission without walking the whole object map.
+    #[test]
+    fn host_bound_permission_prune_reads_only_walk_candidates() {
+        use crate::types::object_map::sweep_test_support::{
+            assert_only_first_call_walks, counting_walks, object_mut,
+        };
+
+        let mut state = setup();
+        let host = create_object(
+            &mut state,
+            CardId(7),
+            PlayerId(0),
+            "Presence Host".to_string(),
+            Zone::Battlefield,
+        );
+        let exiled = make_exiled_card(&mut state, PlayerId(0));
+        object_mut(&mut state, exiled).casting_permissions = vec![alt_cost_permission(
+            Some(Duration::WhileHostOnBattlefield),
+            Some(host),
+        )];
+        let prune = |state: &mut GameState| {
+            prune_lapsed_host_bound_casting_permissions(state);
+            state.objects[&exiled].casting_permissions.len()
+        };
+        assert_eq!(assert_only_first_call_walks(&mut state, prune), 1);
+
+        crate::game::phasing::phase_out_object(
+            &mut state,
+            host,
+            crate::game::game_object::PhaseOutCause::Directly,
+            &mut Vec::new(),
+        );
+        assert_eq!(counting_walks(|| prune(&mut state)), (0, 0));
     }
 
     /// CR 702.26d: the EVENT deadline ("until ~ leaves the battlefield") is
@@ -44039,6 +44148,41 @@ mod object_sweep_sharing_tests {
             serde_json::to_value(&actual).unwrap(),
             serde_json::to_value(&reference).unwrap()
         );
+    }
+
+    /// CR 611.2b: `prune_lapsed_controller_controls_source` finds a lock in the
+    /// live, the base or the stored-face replacements without walking the whole
+    /// object map, and ends it when its source changes controller.
+    #[test]
+    fn controls_source_lapse_reads_only_walk_candidates() {
+        use crate::types::object_map::sweep_test_support::{
+            assert_only_first_call_walks, counting_walks,
+        };
+
+        let installs: [fn(&mut GameObject, ReplacementDefinition); 3] = [
+            |host, lock| host.replacement_definitions.push(lock),
+            |host, lock| Arc::make_mut(&mut host.base_replacement_definitions).push(lock),
+            store_face_with,
+        ];
+        for install in installs {
+            let (mut state, ids) = controls_source_fixture();
+            let (host, source) = (ids[2], ids[1]);
+            install(object_mut(&mut state, host), controls_source(source));
+            let prune = |state: &mut GameState| {
+                prune_lapsed_controller_controls_source(state);
+                let host = &state.objects[&host];
+                host.replacement_definitions.len()
+                    + host.base_replacement_definitions.len()
+                    + host
+                        .back_face
+                        .as_ref()
+                        .map_or(0, |face| face.replacement_definitions.len())
+            };
+            assert_eq!(assert_only_first_call_walks(&mut state, prune), 1);
+
+            object_mut(&mut state, source).controller = P1;
+            assert_eq!(counting_walks(|| prune(&mut state)), (0, 0));
+        }
     }
 
     // ---- S13: retire_absent_trigger_grants ----

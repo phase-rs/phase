@@ -118,7 +118,7 @@ pub fn legal_pair_choice_refs(
 pub fn cleanup_invalid_pairs(state: &mut GameState) {
     let to_break: Vec<ObjectId> = state
         .objects
-        .iter()
+        .walk_candidates()
         .filter_map(|(&id, obj)| {
             let partner_id = obj.paired_with?;
             let Some(partner) = state.objects.get(&partner_id) else {
@@ -140,5 +140,44 @@ pub fn cleanup_invalid_pairs(state: &mut GameState) {
 
     for id in to_break {
         break_pair(state, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::object_map::sweep_test_support::{
+        assert_only_first_call_walks, counting_walks, object_mut,
+    };
+
+    /// CR 702.95e: the clean-up finds the paired creatures without walking the
+    /// whole object map, and ends a pair one half of which changed controller.
+    #[test]
+    fn pair_cleanup_reads_only_walk_candidates() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let wolfir = scenario.add_real_card(P0, "Wolfir Silverheart", Zone::Battlefield, db);
+        let turtle = scenario.add_real_card(P0, "Horned Turtle", Zone::Battlefield, db);
+        let state = &mut scenario.state;
+        let clean_up = |state: &mut GameState| {
+            cleanup_invalid_pairs(state);
+            [wolfir, turtle].map(|id| state.objects[&id].paired_with)
+        };
+        assert_eq!(clean_up(state), [None, None]);
+
+        pair_objects(state, wolfir, turtle, P0);
+        assert_eq!(
+            assert_only_first_call_walks(state, clean_up),
+            [Some(turtle), Some(wolfir)]
+        );
+
+        object_mut(state, turtle).controller = P1;
+        assert_eq!(
+            counting_walks(|| clean_up(state)),
+            ([None, None], 0),
+            "CR 702.95e: another player controls one of the two creatures"
+        );
     }
 }
