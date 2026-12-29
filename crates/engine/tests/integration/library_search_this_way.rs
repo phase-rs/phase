@@ -12,8 +12,8 @@
 //! An "and/or" search asks which of its zones to search (CR 608.2d). The per-card tables answer
 //! with every listed zone; the tests at the end of the file choose fewer.
 //!
-//! Arachnus Spinner is not claimed: its printed found card is Arachnus Web, which the committed
-//! card data does not faithfully parse (`confirmed-misparses.toml`: `wrong_object`).
+//! Arachnus Spinner is not claimed here: its parse still carries an extra battlefield move
+//! (`confirmed-misparses.toml`: `extra_effect`). `reported_card_regressions.rs` covers its search.
 //!
 //! Gideon's Resolve, Liberating Combustion and Chandra's Outburst are not claimed either: their
 //! printed found planeswalkers (Gideon, Martial Paragon; Chandra, Pyrogenius; Chandra, Bold
