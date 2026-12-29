@@ -531,8 +531,8 @@ pub enum ShortcutResponse {
 ///
 /// Otherwise returns `None`. The `controller` and `mandatory` flags are both
 /// caller-supplied facts the detector cannot infer from two states alone:
-/// `controller` is the loop's controlling player (so the consumed-axis constraint
-/// is scoped to *their* life/mana and opponent depletion reads as progress, and
+/// `controller` is the loop's controlling player (so only *their* life
+/// may not fall and an opponent's life or library loss reads as progress, and
 /// the win classifier can tell an opponent loss from self-mill/lifegain), and
 /// `mandatory` records whether no living player had a meaningful priority action that
 /// could break the loop (CR 733.5). The
@@ -564,15 +564,15 @@ pub fn detect_loop(
     {
         return None;
     }
-    // CR 733.2a: and a resource must have strictly advanced without an
-    // unsustainable consumed-axis deficit for the loop's controller — otherwise
+    // CR 733.2a: and a resource must have strictly advanced with no
+    // player's mana falling and the controller's life not falling — otherwise
     // nothing goes unbounded. This is controller-aware (see `net_progress_for`):
-    // PR-0's `ResourceVector::is_net_progress` treats *any* player's life/mana
+    // PR-0's `ResourceVector::is_net_progress` treats *any* player's life
     // going negative as disqualifying, which is correct for a self-sustainability
     // question but wrongly rejects a damage/drain/mill loop whose entire point is
     // to drive an OPPONENT's life or library down. The caller supplies the loop's
-    // `controller`, so the consumed-axis constraint is scoped to that player and
-    // opponent depletion is treated as progress.
+    // `controller`, so the life constraint is scoped to that player and an
+    // opponent's life or library loss is treated as progress.
     if !delta.net_progress_for(controller) {
         return None;
     }
@@ -711,8 +711,8 @@ pub(crate) fn live_mandatory_loop_winner(
         return None;
     }
 
-    // CR 733.2a: net progress for the winner (≥1 unbounded axis, no consumed-axis
-    // deficit on the winner's own life/mana). Replaces the former `detect_loop(...)`
+    // CR 733.2a: net progress for the winner (≥1 unbounded axis, no player's
+    // mana falls, the winner's own life does not fall). Replaces the former `detect_loop(...)`
     // delegation, which re-ran only the exact-depth equality and would reject the
     // growing-cascade board the gate above just accepted.
     //
@@ -1128,11 +1128,11 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(cert.win_kind, Some(WinKind::Advantage));
-        assert!(cert.covers(&[ResourceAxis::Mana(ManaType::Colorless)]));
+        assert!(cert.covers(&[ResourceAxis::Mana(pid(0), ManaType::Colorless)]));
     }
 
     /// An infinite-tokens loop classifies `Advantage`, naming the tokens axis.
@@ -1282,7 +1282,7 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[1] = -1; // net spent 1 blue
+        delta.mana.insert((pid(0), ManaType::Blue), -1); // net spent 1 blue
         delta.tokens_created.insert(pid(0), 1); // ...to make a token
 
         assert!(
@@ -1391,7 +1391,7 @@ mod tests {
         let end = start.clone(); // identical board (the detect_loop equal-board gate)
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle — a confirmed mana loop
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle — a confirmed mana loop
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(
@@ -1685,7 +1685,7 @@ mod tests {
         let end = GameState::new_two_player(7);
         let start = end.clone();
         let delta = ResourceVector {
-            mana: [0, 0, 0, 0, 0, 1],
+            mana: std::collections::BTreeMap::from([((pid(0), ManaType::Colorless), 1)]),
             ..Default::default()
         };
         assert_eq!(live_mandatory_loop_winner(&start, &end, &delta), None);

@@ -32,14 +32,14 @@ use crate::types::game_state::{
     LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries,
     PendingChangeZoneIteration, PendingChooseOneOf, PendingComponentDeliveryParent,
     PendingConniveReentry, PendingContinuation, PendingCopyTokenResolution,
-    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterRemoval,
-    PendingCounterRemovalQueue, PendingDebugCardEntries, PendingEachPlayerCopyChosen,
-    PendingLifeTotalAssignment, PendingMultiDraw, PendingPerCategoryZoneChoice,
-    PendingPerPlayerZoneChoice, PendingRepeatIteration, PendingRepeatUntil, PendingSpellResolution,
-    PendingVoteBallotIteration, PendingZoneChangeDelivery, PostReplacementDrain,
-    PostReplacementDrainDispatch, PostReplacementDrainStack, PostReplacementFrameId,
-    RepeatIterationChoice, ResidentDrainPolicy, ResolvingTriggerContext, StagedBatchMemberState,
-    WaitingFor, ABILITY_ONSET_RECORD_FIELD,
+    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterPostAction,
+    PendingCounterRemoval, PendingCounterRemovalQueue, PendingDebugCardEntries,
+    PendingEachPlayerCopyChosen, PendingLifeTotalAssignment, PendingMultiDraw,
+    PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice, PendingRepeatIteration,
+    PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
+    PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
+    PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
+    ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
 };
 use crate::types::identifiers::{
     DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -1755,6 +1755,31 @@ impl ResolutionStack {
         {
             Some(ResolutionFrame::CoinFlip(frame)) if frame.kind.follows_a_branch() => Some(frame),
             Some(_) | None => None,
+        }
+    }
+
+    /// CR 608.2c: does a producer's child stack rest on the undelivered batches of its
+    /// own compound CreateToken event? The next instruction must then wait below them.
+    pub fn token_event_delivery_at_child_boundary(
+        &self,
+        child_stack_start: ChildStackDepth,
+    ) -> bool {
+        match self
+            .frames
+            .slot_at_captured_depth(child_stack_start)
+            .and_then(|slot| self.frames.get(slot))
+        {
+            Some(ResolutionFrame::CounterAdditions(queue)) => {
+                queue.completion.as_ref().is_some_and(|completion| {
+                    completion.post_actions.iter().any(|action| {
+                        matches!(
+                            action,
+                            PendingCounterPostAction::ContinueTokenEventDelivery { .. }
+                        )
+                    })
+                })
+            }
+            Some(_) | None => false,
         }
     }
 
@@ -3831,6 +3856,17 @@ impl ResolutionStack {
             Some(ResolutionFrame::CounterAdditions(frame)) => Some(frame),
             Some(_) | None => None,
         }
+    }
+
+    /// Every parked counter-additions queue, for load migrations that repair a
+    /// legacy post-action payload in place.
+    pub(crate) fn counter_additions_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut PendingCounterAdditionQueue> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::CounterAdditions(frame) => Some(frame),
+            _ => None,
+        })
     }
 
     /// Mutable top-only access to the active CounterAdditions queue.
@@ -7781,7 +7817,7 @@ fn reject_ambiguous_legacy_paused_draw_result(value: &Value, version: u64) -> Re
     });
     if has_related_post_replacement_continuation {
         return Err(format!(
-            "legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
+            "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
         ));
     }
     Ok(())
@@ -8274,7 +8310,7 @@ pub(crate) fn declare_raw_resolution_wire(value: &mut Value) -> Result<(), Strin
         .flatten();
     if crate::types::game_state::contains_ambiguous_serialized_exploited_trigger_definition(value) {
         return Err(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
                 .to_string(),
         );
     }
@@ -9012,7 +9048,7 @@ impl ResolutionStateWire {
                 })?;
                 if has_removed_batched_repeated_optional_payment(frames_value) {
                     return Err(
-                        "v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
+                        "RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT: v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
                             .to_string(),
                     );
                 }
@@ -10286,7 +10322,7 @@ impl LegacyReplacementTailsWire {
                 Some(DrainStatus::Paused)
             ) {
                 return Err(
-                    "legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
+                    "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
                         .to_string(),
                 );
             }
@@ -10823,7 +10859,7 @@ mod tests {
                 .to_string();
             assert!(
                 error.contains(
-                    "CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
+                    "RESTORE_INCOMPATIBLE_EXPLOIT_EVIDENCE: CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
                 ),
                 "{error}"
             );
@@ -10848,6 +10884,23 @@ mod tests {
                 "data": { "pending": { "batched": false } }
             }])
         ));
+    }
+
+    #[test]
+    fn removed_batched_repeated_payment_snapshot_is_refused_as_an_earlier_versions() {
+        let state = GameState::new_two_player(80);
+        let mut wire = serde_json::to_value(ResolutionStateWire::from_game_state(state)).unwrap();
+        wire["resolution_frames"]["frames"] = serde_json::json!([{
+            "type": "RepeatedOptionalPayment",
+            "data": { "pending": { "batched": true } }
+        }]);
+        let error = serde_json::from_value::<ResolutionStateWire>(wire)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT"),
+            "{error}"
+        );
     }
 
     #[test]

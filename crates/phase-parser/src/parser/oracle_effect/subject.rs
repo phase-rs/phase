@@ -848,8 +848,9 @@ fn try_parse_contracted_subject_additive_type_clause(
     // CR 205.1a: an explicit gendered contracted copula is a type-setting
     // instruction, not an additive animation shorthand. Preserve supertypes
     // such as Legendary, but replace the core card-type set ("She's a land" ->
-    // Land, not Creature Land). The context-sensitive `it's` branch keeps the
-    // established antecedent-bound animation semantics (Sauron, Dino Devotee).
+    // Land, not Creature Land). A written card type is already set by the
+    // animation builder; this loop also covers an inferred Creature, which the
+    // context-sensitive `it's` branch leaves additive (Sauron, Dino Devotee).
     // Explicit "in addition" returned above for every pronoun.
     if matches!(
         pronoun,

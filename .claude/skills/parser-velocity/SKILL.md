@@ -118,7 +118,7 @@ For each batch:
    ```
 2. **Find the analogous existing combinator.** Grep `crates/phase-parser/src/parser/oracle_nom/` and the relevant `oracle_*.rs` for a similar phrase already handled. Almost always a `tag()` arm added to an existing `alt()` (per CLAUDE.md's "Compose nom combinators, don't enumerate permutations").
 3. **Skip runtime work.** If no analogous parser combinator exists and the gap needs runtime work (new resolver handler, new event matcher, new CR-grounded behavior), **skip the card**. Don't force runtime work into the velocity loop — that's `unlock-set` territory.
-4. **Edit the whole batch.** One parser file per card (or shared file for related cards). No compile between edits.
+4. **Edit the whole batch.** One parser file per card (or shared file for related cards). No compile between edits. To check one edit early, `cargo parse-card "<card name>"` shows the parser's output and unparsed markers without compiling the engine; it does not replace step 6.
 5. **Compile + parser test.**
    ```bash
    cargo test -p phase-engine --lib parser::

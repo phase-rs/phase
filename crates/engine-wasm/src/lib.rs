@@ -65,8 +65,8 @@ use engine::types::format::{
     validate_starting_life_bounds, DeckCopyLimit, DeckSupply, FormatConfig, GameFormat,
 };
 use engine::types::game_state::{
-    ActionResult, PersistedGameState, PersistedRestoreFinalization, PreparedPersistedGameState,
-    TrustedGameStateEnvelope, WaitingFor,
+    is_incompatible_save_refusal, ActionResult, PersistedGameState, PersistedRestoreFinalization,
+    PreparedPersistedGameState, TrustedGameStateEnvelope, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -5915,6 +5915,28 @@ fn legacy_ready_state() -> GameState {
     state
 }
 
+/// The `code` on the `Error` a restore entry point throws for a save the engine
+/// refuses as incompatible. `client/src/adapter/restore-refusal.ts` reads it.
+const INCOMPATIBLE_SAVE_ERROR_CODE: &str = "RESTORE_INCOMPATIBLE";
+
+/// The code a restore failure crosses the bridge with, if it has one.
+fn restore_failure_code(message: &str) -> Option<&'static str> {
+    is_incompatible_save_refusal(message).then_some(INCOMPATIBLE_SAVE_ERROR_CODE)
+}
+
+/// The value a restore entry point throws. An incompatible save is an `Error`
+/// with a `code`, so the client never classifies the message; every other
+/// failure stays the bare message string.
+fn restore_failure_to_js(message: String) -> JsValue {
+    let Some(code) = restore_failure_code(&message) else {
+        return JsValue::from_str(&message);
+    };
+    let error = JsValue::from(js_sys::Error::new(&message));
+    js_sys::Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(code))
+        .expect("a new Error accepts properties");
+    error
+}
+
 /// Restore the game state from a JSON string.
 /// Uses serde_json which handles string-keyed maps (from localStorage round-trip)
 /// correctly deserializing into HashMap<ObjectId, V>.
@@ -5924,14 +5946,14 @@ fn legacy_ready_state() -> GameState {
 /// game on the wire. Undo is a single-player affordance only.
 #[wasm_bindgen]
 pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
-    restore_game_state_inner(json_str).map_err(|error| JsValue::from_str(&error))
+    restore_game_state_inner(json_str).map_err(restore_failure_to_js)
 }
 
 /// Restore user-provided saved state after checking retained printing finishes.
 #[wasm_bindgen]
 pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
     restore_local_game_state(json_str, validate_saved_state_finish_bounds)
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 // The saved contest clock is obsolete. Settlement can spend ordinals after
@@ -6030,7 +6052,7 @@ enum UndoOutcome {
 pub fn undo_to_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
     undo_to_checkpoint_inner(json_str, expected_scope)
         .map(|outcome| to_js(&outcome))
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 const STALE_GAME_CHECKPOINT: &str =
@@ -6156,7 +6178,7 @@ fn resume_loaded_stack_automation(
 pub fn resume_multiplayer_host_state(json_str: &str) -> Result<JsValue, JsValue> {
     resume_multiplayer_host_state_inner(json_str)
         .map(|presentation| to_js(&presentation))
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 /// The natively-callable body of [`resume_multiplayer_host_state`].
@@ -6421,6 +6443,12 @@ mod restored_card_db_requirements_tests {
             error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
             "{error}"
         );
+        assert_eq!(
+            restore_failure_code(&error),
+            Some(INCOMPATIBLE_SAVE_ERROR_CODE)
+        );
+        let damaged = restore_game_state_inner("{}").unwrap_err();
+        assert_eq!(restore_failure_code(&damaged), None, "{damaged}");
         assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
 
         let mut state = booster::after_cleanup(&db);
@@ -12597,7 +12625,7 @@ mod exact_attack_authority_restore_tests {
                 .remove("attacked_permanents");
             let error = decode_restored_game_state(&value.to_string())
                 .expect_err("unproven authority is refused");
-            assert!(error.contains("exact attack authority"));
+            assert!(error.contains("RESTORE_INCOMPATIBLE_ATTACK_AUTHORITY"));
             assert!(
                 decode_restored_game_state(&wire(&state, trusted)).is_ok(),
                 "populated positive uses the same ingress/prompt"
@@ -14136,7 +14164,6 @@ mod tests {
         ContinuousModification, Duration, Effect, QuantityExpr, QuantityRef, ResolvedAbility,
         TargetFilter, TargetRef,
     };
-    use engine::types::actions::ResolveAllConsentDecision;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType};
     use engine::types::counter::{CounterMatch, CounterType};
@@ -14152,6 +14179,15 @@ mod tests {
     use engine::types::player::PlayerId;
 
     use engine::types::zones::Zone;
+
+    fn deal_damage_to_any(amount: i32) -> Effect {
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: amount },
+            target: TargetFilter::Any,
+            damage_source: None,
+            excess: None,
+        }
+    }
 
     fn proposal_outcome(token: &str, actor: PlayerId, action: &GameAction) -> serde_json::Value {
         serde_wasm_bindgen::from_value(submit_ai_action_proposal(token, actor.0, to_js(action)))
@@ -14672,13 +14708,7 @@ mod tests {
             &mut target_state,
             player,
             3,
-            vec![loyalty_ability(
-                -1,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-1, deal_damage_to_any(1))],
         );
         engine::game::engine::apply_as_current(
             &mut target_state,
@@ -15139,13 +15169,7 @@ mod tests {
             &mut state,
             player,
             2,
-            vec![loyalty_ability(
-                -1,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-1, deal_damage_to_any(1))],
         );
         engine::game::engine::apply_as_current(
             &mut state,
@@ -15225,13 +15249,7 @@ mod tests {
                         target: TargetFilter::Controller,
                     },
                 ),
-                loyalty_ability(
-                    -2,
-                    Effect::DealDamage {
-                        amount: QuantityExpr::Fixed { value: 1 },
-                        target: TargetFilter::Any,
-                    },
-                ),
+                loyalty_ability(-2, deal_damage_to_any(1)),
             ],
         );
 
@@ -15264,13 +15282,7 @@ mod tests {
             &mut minus_state,
             player,
             2,
-            vec![loyalty_ability(
-                -2,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-2, deal_damage_to_any(1))],
         );
         let minus_contract = install_issued_contract(minus_state.clone(), player);
         let minus = minus_contract
@@ -15339,34 +15351,14 @@ mod tests {
             },
             power: Some(engine::types::ability::PtValue::Fixed(2)),
             toughness: Some(engine::types::ability::PtValue::Fixed(2)),
-            loyalty: None,
-            defense: None,
-            oracle_text: None,
-            non_ability_text: None,
-            flavor_name: None,
             keywords: vec![keyword],
             abilities: vec![AbilityDefinition::new(
                 AbilityKind::Spell,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 3 },
-                    target: TargetFilter::Any,
-                },
+                deal_damage_to_any(3),
             )],
-            triggers: vec![],
-            static_abilities: vec![],
-            replacements: vec![],
             color_override: Some(vec![ManaColor::Green]),
             scryfall_oracle_id: Some(oracle_id.to_string()),
-            modal: None,
-            additional_cost: None,
-            casting_restrictions: vec![],
-            casting_options: vec![],
-            solve_condition: None,
-            strive_cost: None,
-            brawl_commander: false,
-            is_commander: false,
-            deck_copy_limit: None,
-            metadata: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -15613,8 +15605,8 @@ mod tests {
             }],
             None,
         );
-        evaluate_layers(&mut state);
-        derive_display_state(&mut state);
+        engine::game::layers::evaluate_layers(&mut state);
+        engine::game::derived::derive_display_state(&mut state);
 
         let json = serde_json::to_string(&state).unwrap();
         restore_game_state(&json).unwrap();
@@ -15748,7 +15740,7 @@ mod tests {
                 Zone::Hand,
             ),
         );
-        state.players[0].hand.push(object_id);
+        state.players[0].hand.push_back(object_id);
 
         let json = serde_json::to_string(&state).unwrap();
         restore_game_state(&json).unwrap();

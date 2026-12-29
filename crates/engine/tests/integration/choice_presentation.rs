@@ -3988,6 +3988,7 @@ mod buyback;
 mod casting_cost;
 mod casualty;
 mod conspire;
+mod graveyard_return;
 mod kicker;
 mod offspring;
 mod repeatable;
