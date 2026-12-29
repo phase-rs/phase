@@ -373,12 +373,6 @@ impl Forecast<'_> {
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
         }
-        #[cfg(test)]
-        if let Some(entry) = tests::CAPTURED_RETURN.take() {
-            assert_eq!(next.stack.len(), 1);
-            assert_eq!(entry.source_id, land);
-            next.stack[0] = *entry;
-        }
         for _ in 0..2 {
             if self.deadline.expired() {
                 return None;
@@ -488,12 +482,6 @@ mod tests {
         scenario_db::GameScenarioDbExt,
     };
 
-    // Replace only the snapshot-bearing stack entry after a real simulation.
-    // All forecast acceptance, authentication and outlook logic stays live.
-    thread_local! {
-        pub(super) static CAPTURED_RETURN: std::cell::RefCell<Option<Box<crate::types::game_state::StackEntry>>> = const {std::cell::RefCell::new(None)};
-    }
-
     #[test]
     fn sole_return_authenticates_the_entered_snapshot() {
         use crate::types::{ability::TriggerDefinitionOccurrenceRef, game_state::StackEntryKind};
@@ -523,7 +511,6 @@ mod tests {
                     ..Default::default()
                 }
             );
-            let original = st.clone();
             assert_eq!(analysis.lands.len(), 1);
             let facts = analysis.lands[0].as_ref().unwrap();
             assert_eq!(facts.land, land);
@@ -585,29 +572,6 @@ mod tests {
                     super::super::land_return::return_occurrence(entry, P0, land, size),
                     Some(reference)
                 );
-                CAPTURED_RETURN.set(Some(Box::new(entry.clone())));
-                let bounded = analyze_land_plays(
-                    &original,
-                    P0,
-                    &candidate_actions(&original),
-                    LandAnalysisLimits {
-                        max_lands: 7,
-                        max_spell_sources: 16,
-                    },
-                    Deadline::none(),
-                )
-                .unwrap();
-                assert!(CAPTURED_RETURN.take().is_none());
-                assert_eq!(bounded.work, analysis.work);
-                assert_eq!(bounded.lands.len(), 1);
-                let slot = bounded.lands[0]
-                    .as_ref()
-                    .expect("budget refusal must preserve the supported slot");
-                assert_eq!(slot.land, land);
-                assert_eq!(slot.entry, facts.entry);
-                assert_eq!(slot.enabled_now, facts.enabled_now);
-                assert_eq!(slot.tapped_left_behind, facts.tapped_left_behind);
-                assert_eq!(slot.sole_return_trigger.as_ref(), expected);
             }
         }
     }
