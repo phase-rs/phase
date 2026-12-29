@@ -550,7 +550,8 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
 /// names. Only the listed arms answer true, so an unlisted choice reads as none.
 pub(crate) fn effect_names_choice(e: &Effect) -> bool {
     use crate::types::ability::{
-        BounceSelection, CardSelectionMode, CopyRetargetPermission, QuantityRef, SacrificeSelection,
+        BounceSelection, CardSelectionMode, CopyRetargetPermission, CopyTargetReferent,
+        QuantityRef, SacrificeSelection,
     };
     use crate::types::zones::Zone;
     match e {
@@ -578,9 +579,10 @@ pub(crate) fn effect_names_choice(e: &Effect) -> bool {
             ..
         }
         | Effect::ChooseOneOf { .. }
-        // CR 707.10c: the controller may choose new targets for the copy.
+        // CR 707.10c + CR 707.10e: New targets or one of several created tokens.
         | Effect::CopySpell {
-            retarget: CopyRetargetPermission::MayChooseNewTargets,
+            retarget: CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::Specified { referent: CopyTargetReferent::LastCreated },
             ..
         } => true,
         _ => false,

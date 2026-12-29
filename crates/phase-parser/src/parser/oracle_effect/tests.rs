@@ -41869,6 +41869,7 @@ fn gollum_scheming_guide_guess_sequence_has_no_unimplemented() {
             matches!(
                 node.effect.as_ref(),
                 Effect::RemoveFromCombat {
+                    scope: EffectScope::Single,
                     target: TargetFilter::SelfRef
                 }
             )
@@ -60611,7 +60612,7 @@ fn targeted_player_chooses_own_permanent_to_return() {
     }
 }
 
-/// CR 701.24c + CR 400.3: "each … they control" after an announced player is
+/// CR 701.24d + CR 400.3: "each … they control" after an announced player is
 /// that player's population, moved to its owners' libraries.
 /// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
@@ -60645,7 +60646,7 @@ fn announced_player_shuffles_their_population_into_owners_libraries() {
     ));
 }
 
-/// CR 701.24c + CR 400.6: "each card not put onto the battlefield this way" is
+/// CR 701.24d + CR 400.6: "each card not put onto the battlefield this way" is
 /// a partial looked-at population. It must not widen to a battlefield-wide
 /// ChangeZoneAll; the clause fails closed.
 #[test]
@@ -82728,10 +82729,10 @@ fn ents_fury_power_gate_binds_to_the_gated_target() {
     );
 }
 
-/// CR 508.1c + CR 611.2c: Teyo, Geometric Tactician's [−2] must lower to a
-/// duration-bound grant of the `AttackOnlyNeighbor` static onto the source,
-/// ending at the controller's next turn. Reverting the temporary-grant arm
-/// leaves this as `Effect::Unimplemented`, failing the `GenericEffect` match.
+/// CR 508.1c + CR 611.2a: Teyo, Geometric Tactician's [−2] must lower to a
+/// duration-bound grant of the `AttackOnlyNeighbor` static, ending at the
+/// controller's next turn. Reverting the temporary-grant arm leaves this as
+/// `Effect::Unimplemented`, failing the `GenericEffect` match.
 #[test]
 fn teyo_minus_two_grants_temporary_attack_only_neighbor() {
     let effect = parse_effect(
@@ -88665,6 +88666,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
@@ -88750,6 +88752,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -104851,11 +104854,12 @@ fn scoped_reveal_from_it_choice_by_scoped_player_declines_to_a_gap() {
         // Reach-guard: the `FromIt` arm claims the consumer text, so the gate —
         // not a missed arm — produced the decline.
         assert!(matches!(
-            super::sequence::parse_followup_continuation_ast_with_search_destination(
+            super::sequence::parse_followup_continuation_ast_with_provenance(
                 consumer,
                 &root.effect,
                 &mut ParseContext::default(),
                 false,
+                None,
             ),
             Some(ContinuationAst::RevealHandFilter {
                 binding: RevealChoiceBinding::FromIt,
@@ -104994,11 +104998,12 @@ fn assert_consumer_is_a_gap(root: &AbilityDefinition, gap: &str, consumer: &str)
 /// reveal, so the binder or the actor gate — not a missed arm — decided.
 fn assert_revealed_this_way_arm_claims(root: &AbilityDefinition, consumer: &str) {
     assert!(matches!(
-        super::sequence::parse_followup_continuation_ast_with_search_destination(
+        super::sequence::parse_followup_continuation_ast_with_provenance(
             consumer,
             &root.effect,
             &mut ParseContext::default(),
             false,
+            None,
         ),
         Some(ContinuationAst::RevealHandFilter {
             binding: RevealChoiceBinding::RevealedThisWay,
@@ -124200,7 +124205,7 @@ fn teyo_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::AttackOnlyNeighbor));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }
@@ -133151,5 +133156,90 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
             }
         ),
         "{sacrifice:#?}"
+    );
+}
+
+/// CR 701.20a + CR 700.6 + CR 608.2c: Jhoira, Weatherlight Corsair reveals
+/// until a historic permanent card, puts it onto the battlefield under her
+/// controller's control, and loses life equal to that permanent's mana value.
+/// The trailing "and lose life equal to ..." conjunct is a separate linked
+/// instruction, so it must not be swallowed by the RevealUntil destination
+/// clause.
+#[test]
+fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
+    let parsed = crate::parser::parse_oracle_text(
+        "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+        "Jhoira, Weatherlight Corsair",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let trigger = parsed
+        .triggers
+        .first()
+        .expect("Jhoira's enters-or-attacks trigger");
+    assert_eq!(
+        trigger.mode,
+        crate::types::triggers::TriggerMode::EntersOrAttacks
+    );
+    let execute = trigger.execute.as_deref().expect("trigger effect");
+    let crate::types::ability::Effect::RevealUntil {
+        player,
+        filter,
+        kept_destination,
+        rest_destination,
+        rest_order,
+        enters_under,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected RevealUntil, got {:?}", execute.effect);
+    };
+    assert!(
+        matches!(
+            player,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.controller == Some(crate::types::ability::ControllerRef::Opponent)
+        ),
+        "expected target opponent, got {player:?}"
+    );
+    assert!(
+        matches!(
+            filter,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.type_filters.contains(&crate::types::ability::TypeFilter::Permanent)
+                    && tf.properties.contains(&crate::types::ability::FilterProp::Historic)
+        ),
+        "expected a historic permanent card filter, got {filter:?}"
+    );
+    assert_eq!(*kept_destination, crate::types::zones::Zone::Battlefield);
+    assert_eq!(*rest_destination, crate::types::zones::Zone::Library);
+    assert_eq!(*rest_order, crate::types::ability::DigRestOrder::Random);
+    assert_eq!(
+        *enters_under,
+        Some(crate::types::ability::ControllerRef::You)
+    );
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("lose-life continuation after RevealUntil");
+    let crate::types::ability::Effect::LoseLife { amount, .. } = &*sub.effect else {
+        panic!("expected LoseLife, got {:?}", sub.effect);
+    };
+    assert!(
+        matches!(
+            amount,
+            crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::ObjectManaValue {
+                    scope: crate::types::ability::ObjectScope::Demonstrative
+                }
+            }
+        ),
+        "expected that permanent's mana value, got {amount:?}"
     );
 }

@@ -10,7 +10,6 @@ use nom::multi::{many0, many1, many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
-use super::oracle_effect::animation::sizes_animation_by_quantity;
 use super::oracle_effect::conditions::{
     parse_phase_name_set, source_saddled_filter, split_leading_conditional,
 };
@@ -1293,9 +1292,10 @@ fn parse_one_of_your_opponents(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
-/// opponents. "One of your opponents" (Breena, the Demagogue) is one occurrence
-/// per attacked opponent; "one or more of your opponents" (Jolene, the Plunder
+/// CR 508.3a + CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
+/// opponents. "One of your opponents" (Breena, the Demagogue) and "an opponent"
+/// (Firkraag, Cunning Instigator; Kaalia of the Vast) are one occurrence per
+/// attacked opponent; "one or more of your opponents" (Jolene, the Plunder
 /// Queen) is one occurrence however many are attacked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttackedOpponents {
@@ -1323,6 +1323,12 @@ fn parse_attacked_opponents(input: &str) -> OracleResult<'_, AttackedOpponents> 
             tag::<_, _, OracleError<'_>>("one or more of your opponents"),
         ),
         value(AttackedOpponents::Each, parse_one_of_your_opponents),
+        // CR 508.3a: "an opponent" names an attacked player. The possessive ("an
+        // opponent's ...") names something else, so it is not this phrase.
+        value(
+            AttackedOpponents::Each,
+            terminated(tag("an opponent"), not(one_of("'\u{2019}"))),
+        ),
     ))
     .parse(input)
 }
@@ -2317,7 +2323,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     // attack head for conditions that scope "those creatures" through the
     // head (Squall's attack-batch chosen-number existential). Typed head-fact
     // prover, mirroring `trigger_head_dies_zone_change` /
-    // `trigger_head_enters_battlefield`.
+    // `trigger_head_event`.
     let attack_scope = attack_head_scope(&cond_lower);
 
     let effect_lower = effect_text.to_lowercase();
@@ -2344,7 +2350,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
                     card_name,
                     Some(&trigger_subject),
                     trigger_head_dies_zone_change(&cond_lower),
-                    trigger_head_enters_battlefield(&cond_lower),
+                    trigger_head_event(&cond_lower),
                     attack_scope.as_ref(),
                 );
                 (
@@ -2438,8 +2444,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             None
         };
 
-    let if_pronoun_ref =
-        anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref(), &effect_lower);
+    let if_pronoun_ref = anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref());
     let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
@@ -9634,7 +9639,7 @@ fn parse_cast_and_condition_intervening_if(input: &str) -> OracleResult<'_, Trig
 /// `parse_trigger_line` with a full dies-head trigger line instead.
 #[cfg(test)]
 fn extract_if_condition(text: &str) -> (String, Option<TriggerCondition>) {
-    let extraction = extract_if_condition_with_card_name(text, "", None, None, false, None);
+    let extraction = extract_if_condition_with_card_name(text, "", None, None, None, None);
     (extraction.text, extraction.condition)
 }
 
@@ -9845,14 +9850,37 @@ fn parse_declared_this_combat_condition(input: &str) -> OracleResult<'_, Trigger
     .parse(input)
 }
 
+/// CR 506.7: "if [that creature | it] had to attack this combat". The caller must have
+/// proven that the anaphor names the source of the triggering damage
+/// (`HeadEvent::CreatureDamagesPlayer`).
+fn parse_damage_source_had_to_attack(input: &str) -> OracleResult<'_, TriggerCondition> {
+    value(
+        TriggerCondition::EventDamageSourceMatchesFilter {
+            filter: TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+            ),
+        },
+        delimited(
+            tag("if "),
+            preceded(
+                alt((tag("that creature"), tag("it"))),
+                tag(" had to attack"),
+            ),
+            pair(tag(" this combat"), nom_primitives::peek_clause_terminator),
+        ),
+    )
+    .parse(input)
+}
+
 fn extract_if_condition_with_card_name(
     text: &str,
     card_name: &str,
     dying_subject: Option<&TargetFilter>,
     trigger_zone_change: Option<(Zone, Zone)>,
-    head_enters_battlefield: bool,
+    head_event: Option<HeadEvent>,
     attack_scope: Option<&AttackHeadScope>,
 ) -> IfExtraction {
+    let head_enters_battlefield = head_event == Some(HeadEvent::EntersBattlefield);
     use super::oracle_nom::condition::parse_ge_threshold;
 
     let lower = text.to_lowercase();
@@ -10286,6 +10314,14 @@ fn extract_if_condition_with_card_name(
             strip_condition_clause(text, 0, lower.len() - rest.len()),
             condition,
         );
+    }
+    if head_event == Some(HeadEvent::CreatureDamagesPlayer) {
+        if let Ok((rest, condition)) = parse_damage_source_had_to_attack(&lower) {
+            return IfExtraction::hoisted(
+                strip_condition_clause(text, 0, lower.len() - rest.len()),
+                condition,
+            );
+        }
     }
 
     // Simple pattern→condition extractions (no dynamic parsing or guards needed).
@@ -11628,6 +11664,56 @@ fn parse_dying_pt_comparison_tail(input: &str) -> OracleResult<'_, (Comparator, 
         map(nom_primitives::parse_number, |n| (Comparator::EQ, n as i32)),
     ))
     .parse(input)
+}
+
+/// What a trigger head proves about its event, for intervening-if grammars that need
+/// that proof. The shapes exclude each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadEvent {
+    /// CR 603.6a: the head is an enters-the-battlefield event.
+    EntersBattlefield,
+    /// CR 120.1: the head is one creature dealing damage to a player. "That creature"
+    /// and "it" then name the source of the damage: the recipient is not an object.
+    CreatureDamagesPlayer,
+}
+
+fn trigger_head_event(condition_lower: &str) -> Option<HeadEvent> {
+    if trigger_head_enters_battlefield(condition_lower) {
+        Some(HeadEvent::EntersBattlefield)
+    } else if trigger_head_creature_damages_player(condition_lower) {
+        Some(HeadEvent::CreatureDamagesPlayer)
+    } else {
+        None
+    }
+}
+
+/// CR 120.1 + CR 603.2: the whole head is "[a creature] deals [combat] damage to [a
+/// player]". Requiring the whole head declines qualified heads; the source grammar is
+/// singular, so a "one or more creatures" head declines too.
+fn trigger_head_creature_damages_player(condition_lower: &str) -> bool {
+    let Ok((_, (source, _, (recipient, _)))) = all_consuming((
+        preceded(parse_trigger_keyword_prefix, parse_damage_source_subject),
+        preceded(tag("deals "), parse_damage_predicate_tail),
+        parse_damage_to_qualifier_with_rest,
+    ))
+    .parse(condition_lower) else {
+        return false;
+    };
+    let one_creature = match source {
+        TargetFilter::AttachedTo => true,
+        TargetFilter::Typed(typed) => typed.type_filters.contains(&TypeFilter::Creature),
+        _ => false,
+    };
+    let a_player = matches!(
+        recipient,
+        TargetFilter::Player
+            | TargetFilter::Controller
+            | TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            })
+    );
+    one_creature && a_player
 }
 
 /// CR 603.4 + CR 700.4: Prove the trigger head (the "When/Whenever ..." clause,
@@ -14938,7 +15024,7 @@ pub(crate) fn printed_trigger_body(
         card_name,
         Some(&trigger.modifiers.trigger_subject),
         trigger_head_dies_zone_change(&head),
-        trigger_head_enters_battlefield(&head),
+        trigger_head_event(&head),
         attack_head_scope(&head).as_ref(),
     );
     (extraction.condition == trigger.modifiers.intervening_if && !extraction.leading_guard_refused)
@@ -16226,7 +16312,6 @@ impl TriggerConditionAnaphors {
         &self,
         definition: &TriggerDefinition,
         if_condition: Option<&TriggerCondition>,
-        body_lower: &str,
     ) -> Option<TargetFilter> {
         if if_condition.is_some_and(pins_source_off_battlefield) {
             return Some(TargetFilter::SelfRef);
@@ -16235,14 +16320,7 @@ impl TriggerConditionAnaphors {
             Some(filter) => *filter == TargetFilter::TriggeringSource,
             None => subject_binds_it_to_event_object(Some(&self.subject)),
         };
-        // Held back while an animation keeps the Enchantment type it should
-        // replace (CR 205.1a, #9648), so the condition stays true: a state
-        // trigger would fire again without end (CR 603.8), and a size read from
-        // the event would be reset by every later one.
-        if !binds_event_object
-            || definition.mode == TriggerMode::StateCondition
-            || sizes_animation_by_quantity(body_lower)
-        {
+        if !binds_event_object {
             return None;
         }
         let source_named_later = match if_condition {

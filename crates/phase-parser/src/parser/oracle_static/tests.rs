@@ -6099,8 +6099,8 @@ fn compound_subject_animation_replacement_predicate() {
         CM::RemoveAllSubtypes {
             set: SubtypeSet::Creature,
         },
-        CM::AddType {
-            core_type: CoreType::Creature,
+        CM::SetCardTypes {
+            core_types: vec![CoreType::Creature],
         },
         CM::AddSubtype {
             subtype: "Zombie".to_string(),
@@ -24677,6 +24677,7 @@ fn self_animation_card_type_replacement_preserves_other_modifications() {
         "in addition to its other types",
         "that's still a planeswalker",
         "that's still an enchantment",
+        "3/4 ninja creature and they're still lands",
     ] {
         assert_eq!(
             super::type_change::maybe_replace_card_types(mixed.clone(), retention),
@@ -48411,6 +48412,104 @@ fn burden_of_proof_otherwise_branch_cannot_block_detectives() {
         parsed.parse_warnings.is_empty(),
         "no clause may be swallowed; warnings = {:?}",
         parsed.parse_warnings
+    );
+}
+
+/// Bonds of Faith, verbatim Oracle text (Scryfall).
+const BONDS_OF_FAITH_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+
+/// CR 508.1c + CR 509.1b + CR 611.3a: Bonds of Faith's Otherwise sentence is
+/// entirely a restriction. Both restrictions are the Aura's own statics, gated on
+/// the enchanted creature not being a Human. Before the fix the sentence was read
+/// as part of the condition, which left one +2/+2 static that always applied.
+#[test]
+fn bonds_of_faith_otherwise_branch_cannot_attack_or_block() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        BONDS_OF_FAITH_ORACLE,
+        "Bonds of Faith",
+        &["Enchant".to_string()],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let line = "Enchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+    let enchanted_creature =
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]));
+    // CR 205.3m: Human is a creature type; "it" is the enchanted creature.
+    let human = StaticCondition::RecipientMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::default().subtype("Human".to_string())),
+    };
+    let not_human = StaticCondition::Not {
+        condition: Box::new(human.clone()),
+    };
+    let expected = [
+        (
+            StaticMode::Continuous,
+            human,
+            vec![
+                ContinuousModification::AddPower { value: 2 },
+                ContinuousModification::AddToughness { value: 2 },
+            ],
+        ),
+        (StaticMode::CantAttack, not_human.clone(), vec![]),
+        (StaticMode::CantBlock, not_human, vec![]),
+    ];
+    assert_eq!(parsed.statics.len(), expected.len(), "{:?}", parsed.statics);
+    for (def, (mode, condition, modifications)) in parsed.statics.iter().zip(expected) {
+        assert_eq!(def.mode, mode);
+        assert_eq!(def.condition, Some(condition));
+        assert_eq!(def.modifications, modifications);
+        assert_eq!(def.affected, Some(enchanted_creature.clone()));
+        assert_eq!(def.description.as_deref(), Some(line));
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no clause may be swallowed; warnings = {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 611.3a: PATTERN 3b reads the Otherwise sentence by re-entering the attached
+/// predicate function. A companion's own condition is conjoined with the
+/// complement gate, and a sentence that function cannot read declines the block.
+#[test]
+fn attached_otherwise_tail_keeps_its_own_condition_or_declines() {
+    // Synthetic: no printed attached-subject Otherwise sentence has a condition of
+    // its own. Nearest printed card, Hunter's Blowgun: "Equipped creature has
+    // deathtouch during your turn. Otherwise, it has reach."
+    let conjoined = super::grammar::parse_enchanted_equipped_predicate(
+        "has deathtouch during your turn. Otherwise, it has reach as long as you control a Mountain.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EquippedBy])),
+        "probe",
+    );
+    assert_eq!(conjoined.len(), 2, "{conjoined:?}");
+    assert_eq!(add_keyword_mods(&conjoined[1]), vec![Keyword::Reach]);
+    assert_eq!(
+        conjoined[1].condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                parse_static_condition("you control a Mountain").expect("the tail's own gate"),
+                StaticCondition::Not {
+                    condition: Box::new(StaticCondition::DuringYourTurn),
+                },
+            ],
+        })
+    );
+
+    // Armament of Nyx, verbatim: its Otherwise sentence is a prevention effect that
+    // no attached arm reads. The head must not be returned alone behind a parsed
+    // condition, because that would hide the lost sentence.
+    let armament = super::grammar::parse_enchanted_equipped_predicate(
+        "has double strike as long as it's an enchantment. Otherwise, prevent all damage that would be dealt by enchanted creature.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])),
+        "probe",
+    );
+    assert_eq!(armament.len(), 1, "{armament:?}");
+    assert!(
+        armament[0]
+            .condition
+            .as_ref()
+            .is_some_and(StaticCondition::contains_unrecognized),
+        "the unread sentence stays a visible gap, got {armament:?}"
     );
 }
 

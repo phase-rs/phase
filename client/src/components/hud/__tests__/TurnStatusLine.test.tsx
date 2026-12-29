@@ -33,6 +33,7 @@ function createGameState(o: { active_player?: number; phase?: Phase; stack?: Sta
 }
 
 const ONE_STACK_ENTRY = [buildStackEntry({ id: 50 })];
+const LITERAL_NAMES = ["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"];
 const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisual;
 
 function setup(opts: { seat: number; waitingFor: WaitingFor; state?: Parameters<typeof createGameState>[0]; spectate?: boolean }) {
@@ -162,6 +163,30 @@ describe("TurnStatusLine", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for Sorin");
     expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent(
       "Waiting for Sorin — responding to the stack",
+    );
+  });
+
+  it.each(LITERAL_NAMES)("renders %s literally in the waiting pill and compact announcement", (name) => {
+    setup({ seat: 0, waitingFor: waitingForFactory.priority(1).build() });
+    useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+    const { rerender } = render(<TurnStatusLine />);
+    expect(screen.getByRole("status").textContent).toBe(`Waiting for ${name}`);
+
+    rerender(<TurnStatusLine compact />);
+    expect(screen.getByRole("status").querySelector(".sr-only")?.textContent).toBe(`Waiting for ${name}`);
+
+    const announcedName = () => within(screen.getByRole("status")).getByText(name, { ignore: "[aria-hidden]" });
+    const original = announcedName();
+    rerender(<TurnStatusLine compact />);
+    expect(announcedName()).toBe(original);
+  });
+
+  it.each(LITERAL_NAMES)("renders %s literally in the waiting reason tooltip", (name) => {
+    setup({ seat: 0, waitingFor: waitingForFactory.priority(1).build(), state: { stack: ONE_STACK_ENTRY } });
+    useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+    render(<TurnStatusLine compact />);
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toBe(
+      `Waiting for ${name} — responding to the stack`,
     );
   });
 

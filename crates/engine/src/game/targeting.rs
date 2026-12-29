@@ -3433,6 +3433,41 @@ fn blocker_incarnation_from_event(event: &GameEvent) -> Option<(ObjectId, u64)> 
     }
 }
 
+/// CR 601.2c + CR 113.7a: whether `entry` can be the stack object a
+/// `BecomesTarget` event names by `source_id` and `targeter`. A spell is exactly
+/// the entry carrying that announcement; an ability is exactly the recorded
+/// entry, or, while its activation is still being announced, an ability of that
+/// source. An ability targeter is never a spell, even when its source is a spell
+/// on the stack (Elder Deep-Fiend's cast trigger). A legacy event without a
+/// targeter matches by id or source.
+pub(crate) fn is_targeting_entry(
+    state: &GameState,
+    entry: &StackEntry,
+    source_id: ObjectId,
+    targeter: Option<crate::types::events::Targeter>,
+) -> bool {
+    use crate::types::events::Targeter;
+    let id_matches = entry.id == source_id || entry.source_id == source_id;
+    let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    match targeter {
+        None => id_matches,
+        Some(Targeter::Ability(ability)) => {
+            !is_spell
+                && ability
+                    .stack_entry
+                    .map_or(id_matches, |placed| entry.id == placed)
+        }
+        Some(Targeter::Spell(announcement)) => {
+            is_spell
+                && entry.id == source_id
+                && state
+                    .objects
+                    .get(&entry.id)
+                    .is_some_and(|obj| obj.spell_announcement == Some(announcement))
+        }
+    }
+}
+
 /// CR 109.4 + CR 608.2h: the controller of the spell `announcement` names:
 /// live on the stack (object `id` still carries that announcement), else its
 /// departure record. `None` when neither exists (it resolved, or the cast was
@@ -5873,26 +5908,13 @@ pub(crate) fn zone_card_ids(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     }
 }
 
-/// Extract all explicit zone restrictions from a target filter, recursing through combinators.
+/// CR 115.2: the zones a target filter names, each once; empty means the
+/// battlefield default. Besides the written `InZone` / `InAnyZone` constraints,
+/// `TargetFilter::ExiledBySource` names exile (CR 607.2a: a card "exiled with" or
+/// "exiled this way" is found only there), so a targeted linked-exile filter
+/// enumerates exile rather than the battlefield.
 pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
-    match filter {
-        TargetFilter::Typed(TypedFilter { properties, .. }) => {
-            let mut explicit_zones = Vec::new();
-            for property in properties {
-                match property {
-                    FilterProp::InZone { zone } => explicit_zones.push(*zone),
-                    FilterProp::InAnyZone { zones } => explicit_zones.extend(zones.iter().copied()),
-                    _ => {}
-                }
-            }
-            explicit_zones
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().flat_map(extract_explicit_zones).collect()
-        }
-        TargetFilter::Not { filter } => extract_explicit_zones(filter),
-        _ => vec![],
-    }
+    filter.extract_zones()
 }
 
 /// CR 608.2c: Find the id of the most recently published non-empty tracked
@@ -6405,7 +6427,7 @@ mod tests {
             event_referent_controller(
                 &state,
                 &event(Some(Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated
+                    crate::types::events::AbilityTargeter::announced_activation()
                 )))
             ),
             Some(PlayerId(1)),

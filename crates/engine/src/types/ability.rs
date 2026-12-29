@@ -125,9 +125,10 @@ pub enum ChosenAttribute {
     Counter(CounterType),
     /// CR 607.2d: The chosen seat direction (left/right) for a directional
     /// "choose left or right" ability linked to a "the [last] chosen direction"
-    /// static (Pramikon, Sky Rampart; Mystic Barrier; Teyo, Geometric
-    /// Tactician). Stored on the source's `chosen_attributes` and read by
-    /// `GameObject::chosen_direction()` during the CR 508.1c attacker gate.
+    /// static (Pramikon, Sky Rampart; Mystic Barrier). Stored on the source's
+    /// `chosen_attributes` and read by `GameObject::chosen_direction()` during
+    /// the CR 508.1c attacker gate. A resolved grant (Teyo, Geometric
+    /// Tactician) reads `TransientContinuousEffect::chosen_direction` instead.
     /// Replace-on-rechoose: the {Left,Right} hijack in `choose.rs` removes any
     /// prior `Direction` before pushing, so only the "last chosen" survives.
     Direction(SeatDirection),
@@ -1008,6 +1009,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -2612,6 +2617,17 @@ pub struct SpellContext {
     /// the copy uses that same information").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_removed_counter_amount: Option<u32>,
+    /// CR 107.1c + CR 601.2b + CR 608.2h: the permanents chosen for this spell's
+    /// "tap any number of untapped creatures you control" cost, as they were when
+    /// chosen. "The number of creatures tapped this way" (Burn at the Stake) and
+    /// "costs {1} less to cast for each creature tapped this way" (Explosive
+    /// Singularity) count them, so the number stays the one paid even if a tapped
+    /// creature leaves the battlefield or another effect taps permanents before
+    /// the spell resolves. `None` = no such cost; `Some` of nothing = none tapped.
+    /// CR 707.10: a copy copies the choices made for the original's costs, so it
+    /// keeps the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_tapped_permanents: Option<Vec<CostPaidObjectSnapshot>>,
     /// CR 606.4 + CR 602.2b: loyalty counters actually removed for this
     /// activation's cost, separate from the all-counter result above.
     #[serde(default, skip_serializing_if = "Option::is_none")]

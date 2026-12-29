@@ -2,8 +2,8 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 // Online, combat can arrive behind a burst of priority passes while an earlier update still animates. Its blocker can be a
-// member of a closed pile that is not the card the pile shows. The attacker still swings, the hit lands on the pile and the
-// pile shows one death.
+// member of a closed pile that is not the card the pile shows. The attacker still swings, the hit lands on the pile, and one
+// card marked −1 slides out of the pile and breaks beside it, while the pile stays and its count goes down.
 //
 // State: the joined game's own WebSocket adapter, remote-update queue, board and animation overlay. Playwright sends the
 // server's frames. Hill Giant and the Bear tokens have their printed types and stats.
@@ -73,21 +73,55 @@ function boardState(stage: "attack" | "blocked" | "damage") {
 
 interface Box { x: number; y: number; width: number; height: number }
 /** What the overlay painted, each with where the pile stood at that moment. */
-interface Cue { kind: "swing" | "hit" | "death"; text: string; box: Box; pile: Box | null; survivorShown: boolean }
+interface Cue {
+  kind: "swing" | "hit" | "death" | "loss";
+  text: string;
+  box: Box;
+  pile: Box | null;
+  survivorShown: boolean;
+  /** The pile's own number at that moment. */
+  count: string | null;
+}
+/** One painted frame of the slide: the card and its number as far as they show, and the pile they left. */
+interface SlideFrame {
+  card: Box;
+  cardOpacity: number;
+  label: Box | null;
+  labelOpacity: number;
+  pile: Box | null;
+  count: string | null;
+  countBox: Box | null;
+}
 
 /** Records every swing, damage number and fallen card as it is mounted: each lasts well under a second. */
 async function recordCues(page: Page) {
   await page.addInitScript(({ shown }) => {
     const cues: Cue[] = [];
-    (window as unknown as { __cues: Cue[] }).__cues = cues;
+    const slide: SlideFrame[] = [];
+    Object.assign(window, { __cues: cues, __slide: slide });
+    const pileNow = () => document.querySelector<HTMLElement>(`[data-permanent-card="${shown}"]`);
+    const countNow = () => pileNow()?.closest("[data-group-visual]")?.querySelector("[data-permanent-count]")?.textContent ?? null;
+    const watchSlide = () => {
+      const card = document.querySelector<HTMLElement>("[data-pile-slide] > div");
+      if (!card) return;
+      const pile = pileNow();
+      const label = document.querySelector<HTMLElement>("[data-pile-loss]");
+      const count = pile?.closest("[data-group-visual]")?.querySelector("[data-permanent-count]");
+      slide.push({
+        card: boxOf(card), cardOpacity: Number(getComputedStyle(card).opacity),
+        label: label && boxOf(label), labelOpacity: label ? Number(getComputedStyle(label).opacity) : 0,
+        pile: pile && boxOf(pile), count: countNow(), countBox: count ? boxOf(count) : null,
+      });
+      requestAnimationFrame(watchSlide);
+    };
     const boxOf = (element: Element): Box => {
       const { x, y, width, height } = element.getBoundingClientRect();
       return { x, y, width, height };
     };
     const record = (kind: Cue["kind"], text: string, box: Box) => {
-      const pile = document.querySelector<HTMLElement>(`[data-permanent-card="${shown}"]`);
+      const pile = pileNow();
       cues.push({
-        kind, text, box, pile: pile && boxOf(pile),
+        kind, text, box, pile: pile && boxOf(pile), count: countNow(),
         survivorShown: pile?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ?? false,
       });
     };
@@ -107,6 +141,8 @@ async function recordCues(page: Page) {
           const { left, top, width, height, position, zIndex } = node.style;
           const at = (box: [string, string]) => ({ x: parseFloat(left), y: parseFloat(top), width: parseFloat(box[0]), height: parseFloat(box[1]) });
           const text = node.textContent ?? "";
+          if (node.hasAttribute("data-pile-loss")) record("loss", text, boxOf(node));
+          if (node.hasAttribute("data-pile-slide")) requestAnimationFrame(watchSlide);
           // `FloatingNumber`, and the overlay's fallen card (no card image is served here, so it shows the name).
           if (position === "fixed" && zIndex === "60" && /^-\d+$/.test(text)) record("hit", text, at(["0", "0"]));
           if (position === "absolute" && node.parentElement?.style.zIndex === "45" && width !== "") record("death", text, at([width, height]));
@@ -123,7 +159,7 @@ const cuesOf = (page: Page, kind: Cue["kind"]) => page.evaluate(
 const inside = ({ x, y }: Box, box: Box | null) => box !== null
   && x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
 
-test("online combat behind a burst of passes shows its hit and one death at the blocker's pile", { tag: "@smoke" }, async ({ page }) => {
+test("online combat behind a burst of passes shows its hit and one card sliding out of the blocker's pile", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
@@ -155,8 +191,8 @@ test("online combat behind a burst of passes shows its hit and one death at the 
   deliver(boardState("damage"), [
     { type: "DamageDealt", data: { source_id: BLOCKER, target: { Object: GIANT }, amount: 2, is_combat: true } },
     { type: "DamageDealt", data: { source_id: GIANT, target: { Object: BLOCKER }, amount: 3, is_combat: true } },
-    { type: "CreatureDestroyed", data: { object_id: BLOCKER, source_id: null } },
     { type: "ZoneChanged", data: { object_id: BLOCKER, from: "Battlefield", to: "Graveyard" } },
+    { type: "CreatureDestroyed", data: { object_id: BLOCKER, source_id: null } },
   ]);
 
   // The combat update is committed only once its presentation is over.
@@ -171,10 +207,29 @@ test("online combat behind a burst of passes shows its hit and one death at the 
     expect(inside(hit.box, hit.text === "-3" ? hit.pile : attacker), JSON.stringify(hit)).toBe(true);
   }
 
-  const deaths = await cuesOf(page, "death");
-  expect(deaths.map((cue) => cue.text)).toEqual(["Bear"]);
-  const [{ box, pile: rest, survivorShown }] = deaths;
-  for (const side of ["x", "y", "width", "height"] as const) expect(Math.abs(box[side] - (rest?.[side] ?? NaN))).toBeLessThan(2);
-  expect(survivorShown, "the pile still shows its surviving card").toBe(true);
+  // The pile does not die: one card stands for the loss, and says how many.
+  expect(await cuesOf(page, "death")).toEqual([]);
+  const losses = await cuesOf(page, "loss");
+  expect(losses.map((cue) => cue.text)).toEqual(["−1"]);
+  expect(losses[0].survivorShown, "the pile still shows its surviving card").toBe(true);
+  await expect(page.locator("[data-pile-slide]")).toHaveCount(0);
+  const slide = await page.evaluate(() => (window as unknown as { __slide: SlideFrame[] }).__slide);
+  const overlap = (a: Box, b: Box) => Math.min(
+    Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x),
+    Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y),
+  );
+  const painted = slide.filter(({ cardOpacity }) => cardOpacity > 0);
+  expect(new Set(painted.map(({ card }) => `${Math.round(card.x)},${Math.round(card.y)}`)).size, "the card is seen moving")
+    .toBeGreaterThan(2);
+  expect(painted.every(({ pile, count }) => pile !== null && count === "×5"), "the count goes down as the card leaves").toBe(true);
+  const atRest = painted[painted.length - 1];
+  expect(overlap(atRest.card, atRest.pile!), "the card has left the pile's box").toBeLessThanOrEqual(1);
+  const numbered = slide.filter(({ labelOpacity }) => labelOpacity > 0);
+  expect(numbered.length, "−1 is seen").toBeGreaterThan(1);
+  for (const { label, countBox } of numbered) {
+    if (countBox) expect(overlap(label!, countBox), "−1 never lies over the count").toBeLessThanOrEqual(1);
+  }
+  await expect(page.locator("[data-group-visual]", { has: page.locator(`[data-permanent-card="${BEARS[0]}"]`) })
+    .locator("[data-permanent-count]")).toHaveText("×5");
   await expect(page.locator(`[data-permanent-card="${BEARS[0]}"]`)).toBeVisible();
 });

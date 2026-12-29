@@ -3158,7 +3158,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(recipient, target_ctx, mode));
             acc
         }
-        Effect::RemoveFromCombat { target } => {
+        Effect::RemoveFromCombat { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -7103,6 +7103,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ControlledContinuouslySinceTurnBegan
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::FaceDown
         | FilterProp::Transformed
@@ -7233,6 +7234,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // reads `player_last_chose_label`; the backing field is NOT proven to be
         // outside `project_out_resources`'s cleared set, so fail closed.
         FilterProp::ControllerChoseLabel { .. } => Axes::CONSERVATIVE,
+        // CR 404.2: the verdict depends on other cards in the pile; fail closed.
+        FilterProp::TopmostInGraveyard { .. } => Axes::CONSERVATIVE,
     }
 }
 
@@ -8646,6 +8649,7 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
                 TapCreaturesRequirement::Count { count: _ }
                 | TapCreaturesRequirement::AnnouncedX
                 | TapCreaturesRequirement::ResolutionX
+                | TapCreaturesRequirement::AnyNumber
                 | TapCreaturesRequirement::Aggregate {
                     stat: _,
                     comparator: _,
@@ -10362,6 +10366,7 @@ pub(crate) fn transient_effect_history(
         fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
+        chosen_direction: _,
         end_permission: _,
         granting_object: _,
         source_name: _,
@@ -11155,6 +11160,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // `resolved_battlefield_population_ids`) and shields every member ⇒ census.
         // scope:Single relaxes in the single-object group below.
         | Effect::Regenerate { scope: EffectScope::All, .. }
+        | Effect::RemoveFromCombat { scope: EffectScope::All, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
         // all phased-in/-out permanents) and applies the effect to EVERY matching
@@ -11457,7 +11463,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::ExchangeLifeTotals { .. }
         | Effect::SetDayNight { .. }
         | Effect::GiveControl { .. }
-        | Effect::RemoveFromCombat { .. }
+        | Effect::RemoveFromCombat { scope: EffectScope::Single, .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -11618,6 +11624,10 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         // CR 701.19a + CR 115.10a: mass regeneration (scope:All) enumerates the
         // battlefield population; parity with the effect_target_ctx member.
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            ..
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             ..
         } => CensusRole::Census,
@@ -11881,7 +11891,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::ExchangeLifeTotals { .. }
         | Effect::SetDayNight { .. }
         | Effect::GiveControl { .. }
-        | Effect::RemoveFromCombat { .. }
+        | Effect::RemoveFromCombat { scope: EffectScope::Single, .. }
         | Effect::ApplyPerpetual { .. }
         | Effect::Intensify { .. }
         | Effect::ChooseCounterAdjustment { .. }
@@ -15619,6 +15629,7 @@ mod tests {
             // CR 701.19a + CR 115.10a: mass regeneration, scope-gated on
             // `EffectScope::All`.
             "Regenerate",
+            "RemoveFromCombat",
             // CR 122.1 + CR 115.10a: mass counter removal (scope:All) enumerates the
             // battlefield population (`counters::counter_removal_targets` via
             // `resolved_battlefield_population_ids`). Scope-gated on `EffectScope::All`
@@ -15665,7 +15676,7 @@ mod tests {
             got, want,
             "census tag set drifted from the enumeration-derived mass-population set"
         );
-        assert_eq!(got.len(), 36, "exactly 36 mass-population census tags");
+        assert_eq!(got.len(), 37, "exactly 37 mass-population census tags");
     }
 
     /// With `SnapshotOrEvent` the DEFAULT, the obligation-(ii)-PROVEN census-role
@@ -15719,6 +15730,25 @@ mod tests {
             vec!["SetTapState"],
             "the sole dedicated-Snapshot (census-role exception) arm must be SetTapState"
         );
+    }
+
+    #[test]
+    fn remove_from_combat_census_is_scope_sensitive() {
+        use crate::types::ability::EffectScope;
+        for (scope, expected) in [
+            (EffectScope::All, FilterReadContext::LiveBoardCensus),
+            (EffectScope::Single, FilterReadContext::SnapshotOrEvent),
+        ] {
+            let effect = Effect::RemoveFromCombat {
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                scope,
+            };
+            assert_eq!(effect_target_ctx(&effect, ScanMode::LoopFirewall), expected);
+            assert_eq!(
+                effect_target_ctx(&effect, ScanMode::Conservative),
+                FilterReadContext::SnapshotOrEvent
+            );
+        }
     }
 
     /// CR 701.60a: Suspect/Unsuspect census classification is SCOPE-SENSITIVE,
@@ -15861,7 +15891,7 @@ mod tests {
             etc_census, ecr_census,
             "effect_census_role Census set diverged from effect_target_ctx"
         );
-        assert_eq!(ecr_census.len(), 36, "exactly 36 census members");
+        assert_eq!(ecr_census.len(), 37, "exactly 37 census members");
 
         // -- Behavioral: the two oracles agree on the Census/Relax boundary for every
         // discriminator. `census(e, true)` requires BOTH `effect_census_role == Census`
@@ -15987,6 +16017,9 @@ mod tests {
             &removal(crate::types::ability::CounterRemovalScope::Single),
             false,
         );
+        for (scope, expected) in [(EffectScope::All, true), (EffectScope::Single, false)] {
+            census(&Effect::RemoveFromCombat { target: f(), scope }, expected);
+        }
         census(
             &Effect::Regenerate {
                 target: f(),
