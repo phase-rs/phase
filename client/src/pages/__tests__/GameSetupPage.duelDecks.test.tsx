@@ -87,7 +87,7 @@ const user = userEvent.setup();
 async function openDuelDecks() {
   await user.click(await screen.findByRole("button", { name: /^Format:/ }));
   await user.click(await screen.findByRole("button", { name: /^Duel Decks/ }));
-  await screen.findByRole("dialog", { name: "Duel Decks" });
+  expect(await screen.findByRole("dialog", { name: "Duel Decks" })).toHaveTextContent(/^Match Setup/);
 }
 
 async function pick(name: string) {

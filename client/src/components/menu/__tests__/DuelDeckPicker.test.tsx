@@ -40,7 +40,7 @@ describe("DuelDeckPicker", () => {
   it("hands over the picked half first and the other half second", async () => {
     const user = userEvent.setup();
     const onPick = vi.fn();
-    render(<DuelDeckPicker open onClose={vi.fn()} onPick={onPick} />);
+    render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={onPick} />);
 
     await user.click(screen.getByRole("button", { name: /^Play Goblins/ }));
 
@@ -52,7 +52,7 @@ describe("DuelDeckPicker", () => {
 
   it("shows both card lists on request and marks the cards the engine cannot play yet", async () => {
     const user = userEvent.setup();
-    render(<DuelDeckPicker open onClose={vi.fn()} onPick={vi.fn()} />);
+    render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={vi.fn()} />);
     expect(screen.queryByText("Llanowar Elves")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Show deck lists" }));
@@ -75,7 +75,7 @@ describe("DuelDeckPicker", () => {
     ["success", {}, "No Duel Decks are available."],
   ] as const)("explains a catalog that is %s with nothing to list", (status, listed, message) => {
     catalog.useDecks.mockReturnValue({ decks: listed, status });
-    render(<DuelDeckPicker open onClose={vi.fn()} onPick={vi.fn()} />);
+    render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={vi.fn()} />);
 
     expect(screen.getByText(message)).toBeInTheDocument();
   });

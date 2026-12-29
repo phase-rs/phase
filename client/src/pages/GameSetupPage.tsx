@@ -913,6 +913,7 @@ export function GameSetupPage() {
 
       <DuelDeckPicker
         open={duelDecksOpen}
+        eyebrow={t("gameSetup.eyebrow")}
         onClose={closeDuelDecks}
         onPick={(chosen, opposing) => void handleDuelDeckPick(chosen, opposing)}
         returnFocusRef={formatPickerTriggerRef}

@@ -9,6 +9,8 @@ import { coverageTone } from "./deckHelpers";
 
 interface DuelDeckPickerProps {
   open: boolean;
+  /** Names the surface that opened the picker, above its title. */
+  eyebrow: string;
   onClose: () => void;
   /** The half the player takes, then the half left for the opponent. */
   onPick: (chosen: DuelDeckHalf, opposing: DuelDeckHalf) => void;
@@ -20,7 +22,7 @@ interface DuelDeckPickerProps {
  *
  * Every product, name, card list and coverage figure comes from the precon catalog.
  */
-export function DuelDeckPicker({ open, onClose, onPick, returnFocusRef }: DuelDeckPickerProps) {
+export function DuelDeckPicker({ open, eyebrow, onClose, onPick, returnFocusRef }: DuelDeckPickerProps) {
   const { t } = useTranslation("menu");
   const { decks, status } = useDecks();
   const matchups = useMemo(() => (decks ? duelDeckMatchups(decks) : []), [decks]);
@@ -28,6 +30,7 @@ export function DuelDeckPicker({ open, onClose, onPick, returnFocusRef }: DuelDe
   return (
     <ModalPanelShell
       open={open}
+      eyebrow={eyebrow}
       title={t("duelDecks.title")}
       subtitle={t("duelDecks.subtitle")}
       onClose={onClose}
