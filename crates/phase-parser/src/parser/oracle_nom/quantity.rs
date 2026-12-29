@@ -14226,10 +14226,12 @@ mod tests {
                 CountScope::All,
                 same_name(),
             ),
-            // Synthetic: no printed card puts a card type or a single-player scope
-            // on this wording. The nearest printed cards are Aven Shrine (this
-            // wording, all graveyards) and Locket of Yesterdays ("card with the
-            // same name as that spell in your graveyard").
+            // Synthetic: no printed card counts cards of one card type, or cards in
+            // one player's zone, with the qualifier after the zone. The nearest
+            // printed cards are Aven Shrine (this count over all graveyards), Locket
+            // of Yesterdays (a count of one graveyard, qualifier first: "card with
+            // the same name as that spell in your graveyard") and Teferi's
+            // Contingency (one player's zones, qualifier last, but not a count).
             (
                 "creature cards in your graveyard with the same name as that spell",
                 vec![TypeFilter::Creature],
