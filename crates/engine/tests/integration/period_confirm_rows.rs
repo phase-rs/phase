@@ -15679,6 +15679,13 @@ fn the_five_doctors_unkicked_puts_the_doctors_into_the_hand() {
         .id();
     let mut runner = scenario.build();
     let mut events = runner.cast(spell).resolve().events().to_vec();
+    // CR 608.2d: branch 0 searches every listed zone.
+    events.extend(
+        runner
+            .act(GameAction::ChooseBranch { index: 0 })
+            .expect("the zone choice is answered")
+            .events,
+    );
     let WaitingFor::SearchChoice { cards, .. } = runner.state().waiting_for.clone() else {
         panic!(
             "expected SearchChoice, got {:?}",
