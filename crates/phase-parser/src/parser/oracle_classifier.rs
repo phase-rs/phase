@@ -1566,8 +1566,8 @@ mod tests {
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::parser::parse_oracle_text;
     use crate::types::ability::{
-        AbilityDefinition, ContinuousModification, ControllerRef, Effect, EffectScope, PlayerScope,
-        TargetFilter, TypeFilter, TypedFilter,
+        ContinuousModification, ControllerRef, Effect, EffectScope, PlayerScope, TargetFilter,
+        TypeFilter, TypedFilter,
     };
     use crate::types::keywords::{Keyword, ProtectionTarget};
     use crate::types::statics::StaticMode;
@@ -1938,30 +1938,21 @@ mod tests {
         assert_eq!(*target, TargetFilter::SelfRef);
     }
 
-    fn ability_tree_has_unimplemented(def: &AbilityDefinition) -> bool {
-        matches!(&*def.effect, Effect::Unimplemented { .. })
-            || def
-                .sub_ability
-                .as_deref()
-                .is_some_and(ability_tree_has_unimplemented)
-            || def
-                .else_ability
-                .as_deref()
-                .is_some_and(ability_tree_has_unimplemented)
-    }
-
-    /// Firestorm Phoenix prints the same `until that player's next turn`
-    /// duration grammar as Teferi's Reproach, but its permission body ("that
-    /// player plays with that card revealed in their hand and can't play it")
-    /// is a separate unsupported permission: recognizing the duration must not
-    /// claim that body. The clause stays honestly `Effect::Unimplemented` and
-    /// no `Duration_NextTurn` swallow warning fires.
+    /// CR 611.2a: Firestorm Phoenix prints the same `until that player's next
+    /// turn` duration grammar as Teferi's Reproach, but its permission body
+    /// ("that player plays with that card revealed in their hand and can't play
+    /// it") is a separate unsupported permission: recognizing the duration must
+    /// not claim that body. The die-replacement's permission continuation stays
+    /// an honestly `Effect::Unimplemented` `unbound_subject` clause while
+    /// carrying `Duration::UntilNextTurnOf { player: PlayerScope::Target }`;
+    /// removing the declared-player possessor grammar drops that duration and
+    /// reddens this test.
     #[test]
     fn firestorm_phoenix_same_duration_class_keeps_body_gap() {
         let parsed = parse_oracle_text(
             "Flying\nIf this creature would die, return it to its owner's hand instead. Until that player's next turn, that player plays with that card revealed in their hand and can't play it.",
             "Firestorm Phoenix",
-            &[],
+            &["Flying".to_string()],
             &["Creature".to_string()],
             &[],
         );
@@ -1974,9 +1965,38 @@ mod tests {
             "{:?}",
             parsed.parse_warnings
         );
+        // Reach guard: with `Flying` supplied as a known keyword the keyword
+        // line lowers to no ability, so the `Unimplemented` asserted below can
+        // only be the replacement's permission clause (not the keyword line).
+        assert!(parsed.abilities.is_empty(), "{parsed:#?}");
+        assert_eq!(parsed.replacements.len(), 1, "{parsed:#?}");
+        let replacement = &parsed.replacements[0];
+        let execute = replacement
+            .execute
+            .as_deref()
+            .expect("reach guard: the die replacement executes");
         assert!(
-            parsed.abilities.iter().any(ability_tree_has_unimplemented),
-            "expected the unsupported permission body to stay Unimplemented: {parsed:#?}"
+            matches!(&*execute.effect, Effect::Bounce { .. }),
+            "reach guard: expected the return-to-hand replacement head, got {:?}",
+            execute.effect
+        );
+        let permission = execute
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the permission clause follows the replacement");
+        assert_eq!(
+            permission.duration,
+            Some(Duration::UntilNextTurnOf {
+                player: PlayerScope::Target,
+            })
+        );
+        assert!(
+            matches!(
+                &*permission.effect,
+                Effect::Unimplemented { name, .. } if name == "unbound_subject"
+            ),
+            "expected the unsupported permission body to stay Unimplemented, got {:?}",
+            permission.effect
         );
     }
 
