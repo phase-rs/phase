@@ -17409,7 +17409,7 @@ mod tests {
                 Zone::Battlefield,
             );
             let durations = [
-                // A: team B's P3 snapshot held by P2, retired on team A's turn via P1.
+                // A: team A's P1 snapshot held by P2, retired on team A's turn.
                 (
                     PlayerId(2),
                     Duration::UntilNextTurnOf {

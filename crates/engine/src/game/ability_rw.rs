@@ -6372,7 +6372,7 @@ fn rw_effect(
             p.merge(rw_target_filter(partner_filter));
             (p, None)
         }
-        Effect::PhaseOut { target, .. } => obj_membership_scope(target, chain_root),
+        Effect::PhaseOut { target, scope: _ } => obj_membership_scope(target, chain_root),
         Effect::MadnessCast { cost: _ } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::StackShape);

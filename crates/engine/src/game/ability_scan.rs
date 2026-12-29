@@ -2165,12 +2165,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_quantity_expr(count, mode));
             acc
         }
-        Effect::PhaseOut { target, .. } => {
+        Effect::PhaseOut { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::PhaseIn { target, .. } => {
+        Effect::PhaseIn { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
