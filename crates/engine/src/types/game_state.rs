@@ -15456,8 +15456,9 @@ impl PartialEq for SpellPaymentInverse {
 
 impl Eq for SpellPaymentInverse {}
 
-/// CR 602.2b + CR 734.1: the restoration list back to an open activation's proposal start,
-/// folded at each action until its cost locks.
+/// CR 602.2b + CR 734.1: undo the reversible actions since proposal, the last
+/// library barrier, or a restore without a record. The base may still contain
+/// the unfinished activation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ActivationReversal {
     pub undo: Vec<SpellCastUndo>,
@@ -37680,10 +37681,10 @@ impl ActionResult {
         self
     }
 
-    /// CR 602.2b + CR 601.2h: the action ended an in-progress activation that
-    /// could not be completed. The action boundary restores the state from
-    /// before the action and applies only `waiting_for`; the result carries no
-    /// events and is not a history entry.
+    /// CR 602.2b + CR 601.2h: report an unpayable activation. The boundary
+    /// undoes its reversible actions and retires any remaining announcement.
+    /// Only settlement of retained triggers can add events to this result.
+    /// The failed attempt creates no history entry.
     pub fn reversed(waiting_for: WaitingFor) -> Self {
         Self {
             events: Vec::new(),
@@ -37700,11 +37701,9 @@ impl ActionResult {
 pub enum ActionDisposition {
     #[default]
     Applied,
-    /// CR 602.2b + CR 601.2h: "Unpayable costs can't be paid." An activation
-    /// whose elected total cannot be paid is reversed to the state before it
-    /// began. The action boundary restored its pre-action snapshot, applied only
-    /// the reversal, ran no auto-pass, and committed no lifecycle facts; it is
-    /// not recorded as a takeback point.
+    /// CR 601.2h + CR 734.1: the elected total was unpayable. The boundary
+    /// discarded the attempt, restored the recorded payments and retired the
+    /// activation. It runs no auto-pass and records no takeback point.
     Reversed,
 }
 
@@ -41896,7 +41895,7 @@ declare_game_state! {
     /// Shared across action snapshots; viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spell_cast_reversal: Option<std::sync::Arc<SpellCastReversal>>,
-    /// CR 602.2b + CR 734.1: the proposal start of an activation whose cost has not locked.
+    /// CR 602.2b + CR 734.1: reversible suffix of an unfinished activation.
     /// Viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) activation_reversal: Option<std::sync::Arc<ActivationReversal>>,

@@ -15463,6 +15463,13 @@ fn surface_next_interactive_activation_cost_leg(
                 .expect("checked activation cost is present"),
             |cost| matches!(cost, AbilityCost::Blight { .. }),
         );
+        // CR 601.2g + CR 601.2h: the source may have been tapped or sacrificed
+        // for mana, leaving a later leg unpayable once blight is committed.
+        if !activation_remainder_is_payable(state, player, &pending) {
+            return Err(EngineError::ActionNotAllowed(
+                "The activation's remaining costs can't be paid".to_string(),
+            ));
+        }
         return Ok(Some(WaitingFor::BlightChoice {
             player,
             counters: count,
@@ -15639,6 +15646,39 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     Ok(None)
+}
+
+/// CR 701.68a + CR 616.1: the placement carrier is shared with other
+/// counter costs. The chosen leg has left the residual, so identify it
+/// from the activation cost captured before payment.
+pub(super) fn activation_blight_in_flight(pending: &PendingCast) -> bool {
+    pending.blight_in_flight.is_some()
+        && pending
+            .activation_cost_snapshot
+            .as_deref()
+            .is_some_and(|snapshot| activation_blight_cost(&snapshot.base_cost).is_some())
+}
+
+/// CR 118.3 + CR 601.2h + CR 602.2b: whether `player` can still pay every leg
+/// an activation's blight leaves owed, such as its source's {T}.
+pub(super) fn activation_remainder_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    pending.activation_cost.as_ref().is_none_or(|remainder| {
+        super::costs::can_pay(
+            state,
+            player,
+            pending.object_id,
+            remainder,
+            &super::costs::PaymentScope::Activation {
+                excluded_sources: &HashSet::new(),
+                ability_index: pending.activation_ability_index,
+                grant_payment: None,
+            },
+        )
+    })
 }
 
 pub(super) fn activation_blight_cost(cost: &AbilityCost) -> Option<&AbilityCost> {

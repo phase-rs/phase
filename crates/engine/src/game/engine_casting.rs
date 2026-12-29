@@ -971,14 +971,15 @@ fn fold_cast_inverse(
     })
 }
 
-/// CR 602.2b + CR 734.1: fold one admitted action into the inverse back to an open
-/// activation's proposal start, or drop the inverse once the activation is not `open`.
+/// CR 602.2b + CR 734.1: retain the reversible suffix of an unfinished activation.
+/// A library action ends the record. The next action starts one at its own
+/// boundary, just as after loading a save without a record.
 pub(super) fn settle_activation_reversal(
     state: &mut GameState,
     before: &GameState,
-    open: bool,
+    retain: bool,
 ) -> Result<(), EngineError> {
-    if !open {
+    if !retain || cast_has_library_barrier(state, before.resolved_rules_journal.entries().len()) {
         state.activation_reversal = None;
         return Ok(());
     }
@@ -1118,37 +1119,50 @@ pub(super) fn preserve_independent_cast_action(
     Ok(())
 }
 
-/// CR 734.1 + CR 800.4a: a concession is independent of an open activation. Rebase its inverse
-/// through the ordinary reducer, so reversing the activation can never restore a departed
-/// player or remove the departure's journal entries.
+/// CR 734.1 + CR 800.4a: replay only the departure on the inverse base.
+/// Its triggers wait with the live announcement's other deferred triggers.
+/// Only the consuming reversal publishes this departure's events.
 pub(super) fn preserve_independent_activation_action(
     state: &mut GameState,
     before: &GameState,
-    open: bool,
-    authenticated_actor: PlayerId,
-    semantic_owner: PlayerId,
-    action: crate::types::actions::GameAction,
-) -> Result<(), EngineError> {
-    if !open {
+    retain: bool,
+    action: &GameAction,
+) -> Result<Option<Vec<GameEvent>>, EngineError> {
+    if !retain {
         state.activation_reversal = None;
-        return Ok(());
+        return Ok(None);
     }
     let Some(root) = before.activation_reversal.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
-    let retained = independent_action_on_inverse_base(
-        before,
-        &root.undo,
-        None,
-        authenticated_actor,
-        semantic_owner,
-        action,
-    )?;
+    let GameAction::Concede { player_id } = action else {
+        return Ok(None);
+    };
+    let mut retained = inverse_base(before, &root.undo, None)?;
+    let mut events = Vec::new();
+    let _ = super::elimination::concede_with_drain(
+        &mut retained,
+        *player_id,
+        super::triggers::DeferredTriggerDrainPolicy::Skip,
+        &mut events,
+    );
     let undo = cast_undo_edits(&retained, state, &[], |side| {
         cast_undo_value(side, CastUndoForm::Exact)
     })?;
     state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
-    Ok(())
+    Ok(Some(events))
+}
+
+fn inverse_base(
+    before: &GameState,
+    undo: &[SpellCastUndo],
+    parent: Option<ObjectId>,
+) -> Result<GameState, EngineError> {
+    let mut retained = before.clone();
+    retained.spell_cast_reversal = None;
+    retained.activation_reversal = None;
+    restore_sparse_cast_fields(&mut retained, undo, parent)?;
+    Ok(retained)
 }
 
 /// `before` returned to an inverse's base by `undo`, with an independent action re-applied
@@ -1161,10 +1175,7 @@ fn independent_action_on_inverse_base(
     semantic_owner: PlayerId,
     action: crate::types::actions::GameAction,
 ) -> Result<GameState, EngineError> {
-    let mut retained = before.clone();
-    retained.spell_cast_reversal = None;
-    retained.activation_reversal = None;
-    restore_sparse_cast_fields(&mut retained, undo, parent)?;
+    let mut retained = inverse_base(before, undo, parent)?;
     super::engine::apply_admitted_recorded_action(
         &mut retained,
         authenticated_actor,

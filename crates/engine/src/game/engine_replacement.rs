@@ -2303,6 +2303,12 @@ fn finish_replacement_execute_epilogue(
                 .filter(|cast| cast.blight_in_flight.is_some())
                 .cloned()
             {
+                if super::casting_costs::activation_blight_in_flight(&cast) {
+                    return Err(EngineError::SpellCastReversed {
+                        player: cast.ability.controller,
+                        pending: cast,
+                    });
+                }
                 return super::engine_casting::cancel_pending_cast(
                     state,
                     cast.ability.controller,

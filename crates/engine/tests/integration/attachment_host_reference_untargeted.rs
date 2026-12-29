@@ -771,14 +771,11 @@ fn penumbra_umbra_with_its_host_exiled_copies_nothing() {
     assert_eq!(copies, 0, "no token is created");
 }
 
-/// Review probe F1, disclosed limit (fail closed): Stamina, "Sacrifice this
-/// Aura: Regenerate enchanted creature." The cost moves the Aura to the
-/// graveyard before the ability is put on the stack, so the incarnation the
-/// ability records is the sacrificed card's, which never left the
-/// battlefield; there is no record proving the host, and nothing is
-/// regenerated (base: no shield either).
+/// CR 602.2a + CR 608.2h: Stamina, "Sacrifice this Aura: Regenerate enchanted
+/// creature." The cost moves the Aura before the ability is put on the stack,
+/// so the host comes from the departure of the Aura that was announced.
 #[test]
-fn stamina_sacrificed_as_cost_regenerates_nothing() {
+fn stamina_sacrificed_as_cost_regenerates_its_host() {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
@@ -814,8 +811,8 @@ fn stamina_sacrificed_as_cost_regenerates_nothing() {
         "reach: the ability resolved"
     );
     assert!(
-        !has_regeneration_shield(&runner, host),
-        "no provable host, so no shield"
+        has_regeneration_shield(&runner, host),
+        "the creature the Aura enchanted gets the regeneration shield"
     );
 }
 
