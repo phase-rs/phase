@@ -861,6 +861,19 @@ export function useDeckBuilder({
     return () => clearTimeout(timer);
   }, [justSaved]);
 
+  // The page's format as it stands when an awaited precon Load finishes. Changing it rewrites
+  // the page's address from the values the callback closed over, so an outdated callback would
+  // undo a search made meanwhile, and one called after leaving would navigate back here.
+  const liveFormat = useRef({ format, onFormatChange });
+  liveFormat.current = { format, onFormatChange };
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Load opens the deck as stored. Save infers a commander in command-zone formats.
   // Returns whether the load actually replaced the editor. Callers that only fire-and-forget a
   // Load ignore it; resolveSaveConflict's "load" case uses it to tell a genuine load from a bail
@@ -874,6 +887,7 @@ export function useDeckBuilder({
     if (!parsed || stored.raw === null) {
       if (!name.startsWith(PRECON_DECK_PREFIX)) return false;
       const decks = await loadPreconDeckMap();
+      if (!mounted.current) return false;
       const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_DECK_PREFIX + preconDisplayName(entry) === name);
       if (!found) return false;
       const [deckId, deckEntry] = found;
@@ -887,7 +901,7 @@ export function useDeckBuilder({
       setActiveSurface("deck");
       deckIdentityRevision.current += 1;
       setDirty(false);
-      if (deckFormat) onFormatChange(deckFormat);
+      if (deckFormat && deckFormat !== liveFormat.current.format) liveFormat.current.onFormatChange(deckFormat);
       setDeckName(preconDisplayName(deckEntry));
       savedDeckRef.current = null;
       setSleeve(undefined);

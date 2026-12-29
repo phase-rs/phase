@@ -840,6 +840,70 @@ describe("DeckBuilder", () => {
     });
   });
 
+  describe("a precon Load's format change", () => {
+    const precon = (type: string, name: string, commander?: string) => ({
+      code: "SET",
+      name,
+      type,
+      coveragePct: 100,
+      mainBoard: [{ name: "Forest", count: 60 }],
+      ...(commander && { commander: [{ name: commander, count: 1 }] }),
+    });
+    const catalog = {
+      duel: precon("Duel Deck", "Elves"),
+      commander: precon("Commander Deck", "Precon", "Zimone, Mystery Unraveler"),
+    };
+    const builder = (format: GameFormat, name: string, onFormatChange: (format: GameFormat) => void) => (
+      <DeckBuilder
+        format={format}
+        onFormatChange={onFormatChange}
+        initialDeckName={`[Pre-built] ${name} (SET)`}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()}
+        onResetSearch={vi.fn()}
+      />
+    );
+    function heldCatalog(): () => Promise<void> {
+      let release = () => {};
+      vi.mocked(loadPreconDeckMap).mockReturnValue(new Promise((resolve) => { release = () => resolve(catalog); }));
+      return () => act(async () => { release(); });
+    }
+
+    it("is not made when the page already has the precon's format", async () => {
+      const onFormatChange = vi.fn();
+      const release = heldCatalog();
+      render(builder("Commander", "Precon", onFormatChange));
+      await release();
+
+      expect(await screen.findByDisplayValue("Precon (SET)")).toBeInTheDocument();
+      expect(onFormatChange).not.toHaveBeenCalled();
+    });
+
+    it("goes through the page's current callback, not the one the Load started with", async () => {
+      const started = vi.fn();
+      const current = vi.fn();
+      const release = heldCatalog();
+      const { rerender } = render(builder("Standard", "Elves", started));
+      rerender(builder("Standard", "Elves", current));
+      await release();
+
+      expect(current).toHaveBeenCalledExactlyOnceWith("Freeform");
+      expect(started).not.toHaveBeenCalled();
+    });
+
+    it("is not made once the builder has been left", async () => {
+      const onFormatChange = vi.fn();
+      const release = heldCatalog();
+      const { unmount } = render(builder("Standard", "Elves", onFormatChange));
+      // Reach-guard: the Load is waiting on the catalog, so leaving happens mid-Load.
+      expect(loadPreconDeckMap).toHaveBeenCalled();
+      unmount();
+      await release();
+
+      expect(onFormatChange).not.toHaveBeenCalled();
+    });
+  });
+
   it("renames an existing saved deck instead of duplicating it", async () => {
     const user = userEvent.setup();
     localStorage.setItem(

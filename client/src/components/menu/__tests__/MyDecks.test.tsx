@@ -827,7 +827,7 @@ describe("MyDecks", () => {
         color_identity: ["U", "G"],
         color_distribution: [],
       };
-      for (const { name } of decks) options.onResult?.(name, result);
+      for (const { name } of decks) options?.onResult?.(name, result);
       return Object.fromEntries(decks.map(({ name }) => [name, result]));
     });
     render(<MyDecks mode="select" selectedFormat="Freeform" activeDeckName={null} onSelectDeck={vi.fn()} />);
