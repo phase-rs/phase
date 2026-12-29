@@ -171,7 +171,7 @@ fn unresolved_owner_and_source_relative_name_filters_restrict_no_player() {
         (
             RestrictionPlayerScope::SpecificPlayer(P0),
             named.clone().with_type(TypeFilter::Instant),
-            true,
+            false,
         ),
         (
             RestrictionPlayerScope::SpecificPlayer(P0),
@@ -181,7 +181,7 @@ fn unresolved_owner_and_source_relative_name_filters_restrict_no_player() {
                     FilterProp::InZone { zone: Zone::Hand },
                 ],
             }]),
-            true,
+            false,
         ),
     ] {
         runner.state_mut().restrictions = vec![GameRestriction::ProhibitActivity {
