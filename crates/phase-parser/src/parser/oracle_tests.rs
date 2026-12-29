@@ -18315,21 +18315,30 @@ fn repeat_this_process_you_may_sets_controller_choice() {
 }
 
 #[test]
-fn repeat_this_process_if_you_do_stays_recognized_without_predicate() {
+fn primal_surge_repeat_is_a_named_gap_behind_its_optional_put() {
     use crate::parser::oracle_effect::parse_effect_chain;
-    // CR 608.2c: Primal Surge — "If you do, repeat this process." is the
-    // game-state-predicate form, a deferred unit. The directive is still
-    // recognized (no Unimplemented gap) but sets no `repeat_until`.
+    // CR 608.2c: Primal Surge — "If you do, repeat this process." follows a
+    // battlefield put, not an instruction the "if you do" gate is verified for,
+    // so the directive is a named gap: no `repeat_until`, no directive node.
     let def = parse_effect_chain(
         "Exile the top card of your library. If it's a permanent card, you \
              may put it onto the battlefield. If you do, repeat this process.",
         AbilityKind::Spell,
     );
-    assert_eq!(
-        def.repeat_until, None,
-        "the 'if you do' form is deferred — no predicate set, got {:?}",
-        def.repeat_until,
+    assert!(matches!(*def.effect, Effect::ExileTop { .. }), "{def:?}");
+    let put = def.sub_ability.as_deref().expect("the put");
+    assert!(put.optional, "{put:?}");
+    assert!(matches!(*put.effect, Effect::ChangeZone { .. }), "{put:?}");
+    let gap = put.sub_ability.as_deref().expect("the repeat gap");
+    assert!(
+        matches!(
+            &*gap.effect,
+            Effect::Unimplemented { name, .. } if name == "repeat_process_unverified_gate"
+        ),
+        "{gap:?}"
     );
+    assert!(gap.sub_ability.is_none(), "{gap:?}");
+    assert_eq!(def.repeat_until, None, "{def:?}");
 }
 
 #[test]

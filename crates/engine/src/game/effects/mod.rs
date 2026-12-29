@@ -66,9 +66,9 @@ use crate::types::game_state::{
     PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
     RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
     RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
-    ResolutionPaymentOrigin, ReturnResultOccurrenceId, ScopedLibrarySearchCompletion,
-    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
-    ZoneOpponentChooserPurpose,
+    ResolutionPaymentOrigin, ResolvingTriggerContext, ReturnResultOccurrenceId,
+    ScopedLibrarySearchCompletion, SeatCreatedTokens, StackEntryKind, TrackedMemberOrigin,
+    WaitingFor, ZoneChangeRecord, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -3441,21 +3441,28 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
             if game_has_ended(state) {
                 return;
             }
-            let mut remaining = *max_iterations;
-            if should_repeat_while_condition(state, &ability, condition, &mut remaining) {
+            // CR 608.2c: the repeated process is the same resolution of the same
+            // ability, so the next pass reads the trigger context the first pass
+            // read.
+            // A failed pass ends the loop; it has nothing further to report here.
+            let _ = with_carried_trigger_context(state, &ability, |state| {
+                let mut remaining = *max_iterations;
+                if !should_repeat_while_condition(state, &ability, condition, &mut remaining) {
+                    return Ok(());
+                }
                 // Thread the decremented cap into the re-entered loop so a bounded
                 // "once" repeat is not granted an extra iteration on resume. The
                 // parked owner keeps its root's printed "you may", so the next
                 // pass asks again.
                 let next = next_pass_ability(&ability, condition, remaining);
-                match resolve_ability_chain_step(state, &next, events, 1) {
-                    Ok(ResolutionProgress::Queued) => {
-                        drain_pending_continuation(state, events);
-                        resume_resolution_frames(state, events);
-                    }
-                    Ok(ResolutionProgress::Complete | ResolutionProgress::Waiting) | Err(_) => {}
+                if resolve_ability_chain_step(state, &next, events, 1)?
+                    == ResolutionProgress::Queued
+                {
+                    drain_pending_continuation(state, events);
+                    resume_resolution_frames(state, events);
                 }
-            }
+                Ok(())
+            });
         }
         None => {}
     }
@@ -3465,6 +3472,86 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
         drain_pending_continuation(state, events);
         resume_resolution_frames(state, events);
     }
+}
+
+/// CR 608.2c: the trigger context `ability`'s resolution started with, rebuilt
+/// from its resolution carrier (`stack::bind_triggered_resolution_scope` bound
+/// the same values for the first pass). `None` when no carrier holds the ability,
+/// when the carrier is not a triggered ability, or when it recorded no event.
+///
+/// A die result published earlier in this same action wins over the one the trigger
+/// carried (engine bookkeeping: the later roll is the one the ability's next
+/// instruction reads, CR 608.2c). A die rolled before an earlier prompt is not
+/// carried into the next pass: `apply()` clears the scalar, and a continuation's
+/// replay is not a publication. No supported loop card rolls a die.
+fn carried_trigger_context(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ResolvingTriggerContext> {
+    let StackEntryKind::TriggeredAbility {
+        trigger_event,
+        subject_match_count,
+        damage_total,
+        die_result,
+        ..
+    } = &crate::game::targeting::resolution_carrier_entry(state, ability)?.kind
+    else {
+        return None;
+    };
+    let batch = state
+        .resolving_stack_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.trigger_event_batch.as_deref())
+        .unwrap_or_default();
+    let event = trigger_event.as_ref().or(batch.first())?.clone();
+    let events = if batch.is_empty() {
+        vec![event.clone()]
+    } else {
+        batch.to_vec()
+    };
+    Some(ResolvingTriggerContext {
+        event: Some(event),
+        events,
+        match_count: *subject_match_count,
+        damage_total: *damage_total,
+        die_result: state.die_result_this_resolution.or(*die_result),
+    })
+}
+
+/// Runs `run` under `ability`'s carried trigger context when the caller has no
+/// trigger event bound, then restores the caller's context.
+///
+/// CR 608.2c: a pass resumed after a prompt is the same resolution of the same
+/// ability, but the answering action restores its own (empty) trigger context
+/// before the repeat drain runs.
+/// CR 608.2d: an impossible option can't be chosen, and
+/// `change_zone::optional_zone_pick_is_infeasible` can judge a triggered ability's
+/// offer only while its event is bound.
+/// As in `drain_pending_continuation`, a die result published inside `run` survives
+/// the restoration, and a failed `run` discards its publication.
+fn with_carried_trigger_context(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    run: impl FnOnce(&mut GameState) -> Result<(), EffectError>,
+) -> Result<(), EffectError> {
+    if state.current_trigger_event.is_some() {
+        return run(state);
+    }
+    let Some(context) = carried_trigger_context(state, ability) else {
+        return run(state);
+    };
+    let entry_die_result = state.die_result_this_resolution;
+    let snapshot = super::triggers::push_resolving_trigger_context(state, &context);
+    let enclosing_die_publication = state.die_result_publication.take();
+    let outcome = run(state);
+    let published_die = state
+        .die_result_publication
+        .take()
+        .filter(|_| outcome.is_ok());
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    state.die_result_this_resolution = published_die.unwrap_or(entry_die_result);
+    state.die_result_publication = published_die.or(enclosing_die_publication);
+    outcome
 }
 
 /// The ability for the next pass of a `WhileCondition` loop, with the remaining
@@ -36571,7 +36658,8 @@ fn resolve_chain_body(
     let mut bounded_move_refusals = 0usize;
 
     // CR 608.2c: reaching the "repeat this process" directive (the tail child
-    // of a gated clause, so only after that gate held) requests another pass;
+    // of a gated clause, or itself gated by "if you do", so only after that gate
+    // held) requests another pass;
     // the chain root's `RepeatDirectiveReached` loop predicate reads the slot.
     // The directive itself resolves as a no-op like any `RuntimeHandled` node.
     if ability.effect.is_repeat_directive() {
@@ -44621,6 +44709,258 @@ mod tests {
             .expect("spawn 256 MiB continuation-error thread")
             .join()
             .expect("continuation-error fixture thread must not panic");
+    }
+
+    /// A triggered-ability resolution carrier with a two-event batch.
+    ///
+    /// The values are synthetic. No printed supported loop card has a batched
+    /// trigger. The nearest printed card for the die value is Sword of Dungeons &
+    /// Dragons ("... roll a d20 (a twenty-sided die). If you roll a 20, repeat
+    /// this process.").
+    fn carried_context_fixture(
+        source_departed: bool,
+    ) -> (GameState, ResolvedAbility, [GameEvent; 2]) {
+        let mut state = GameState::new_two_player(42);
+        let source = crate::game::zones::create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            P0,
+            "Carried context owner".into(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            P0,
+        );
+        let batch =
+            [EffectKind::GainLife, EffectKind::LoseLife].map(|kind| GameEvent::EffectResolved {
+                kind,
+                source_id: source,
+                subject: None,
+            });
+        state.resolving_stack_entry = Some(crate::types::game_state::StackEntry {
+            id: ObjectId(500),
+            source_id: source,
+            controller: P0,
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: source,
+                ability: Box::new(ability.clone()),
+                condition: None,
+                trigger_event: Some(batch[0].clone()),
+                description: None,
+                source_name: String::new(),
+                subject_match_count: Some(2),
+                damage_total: Some(6),
+                die_result: Some(5),
+                provenance: None,
+            },
+        });
+        state.resolving_stack_metadata =
+            Some(Box::new(crate::types::game_state::ResolvingStackMetadata {
+                stack_index: 0,
+                paid_facts: None,
+                trigger_event_batch: Some(batch.to_vec()),
+            }));
+        if source_departed {
+            crate::game::zones::move_to_zone(&mut state, source, Zone::Graveyard, &mut vec![]);
+            assert_eq!(state.objects[&source].zone, Zone::Graveyard);
+        }
+        (state, ability, batch)
+    }
+
+    /// CR 608.2c + CR 113.7a: the context rebuilt for a resumed pass is the whole
+    /// context the first pass had, whether or not the source is still there.
+    #[test]
+    fn carried_trigger_context_is_the_carriers_full_context() {
+        for source_departed in [false, true] {
+            let (mut state, ability, batch) = carried_context_fixture(source_departed);
+            let context = carried_trigger_context(&state, &ability).expect("a triggered carrier");
+            assert_eq!(context.event, Some(batch[0].clone()));
+            assert_eq!(context.events, batch.to_vec());
+            assert_eq!(context.match_count, Some(2));
+            assert_eq!(context.damage_total, Some(6));
+            assert_eq!(context.die_result, Some(5), "the die the trigger carried");
+
+            // A die published earlier in this action wins.
+            state.die_result_this_resolution = Some(9);
+            let context = carried_trigger_context(&state, &ability).expect("a triggered carrier");
+            assert_eq!(context.die_result, Some(9));
+
+            // A carrier with only a batch binds the batch's first event.
+            let set_event = |state: &mut GameState, event: Option<GameEvent>| {
+                let Some(StackEntryKind::TriggeredAbility { trigger_event, .. }) = state
+                    .resolving_stack_entry
+                    .as_mut()
+                    .map(|entry| &mut entry.kind)
+                else {
+                    panic!("the fixture's carrier is a triggered ability");
+                };
+                *trigger_event = event;
+            };
+            set_event(&mut state, None);
+            let context = carried_trigger_context(&state, &ability).expect("a batch");
+            assert_eq!(context.event, Some(batch[0].clone()));
+            assert_eq!(context.events, batch.to_vec());
+
+            // A save without the metadata yields the single event.
+            set_event(&mut state, Some(batch[1].clone()));
+            state.resolving_stack_metadata = None;
+            let context = carried_trigger_context(&state, &ability).expect("the single event");
+            assert_eq!(context.event, Some(batch[1].clone()));
+            assert_eq!(context.events, vec![batch[1].clone()]);
+
+            // Neither an event nor a batch: there is no context to carry.
+            set_event(&mut state, None);
+            assert_eq!(carried_trigger_context(&state, &ability), None);
+        }
+    }
+
+    /// Engine bookkeeping: no trigger context is invented for a resolution that had
+    /// none, or borrowed from another source's resolution.
+    #[test]
+    fn carried_trigger_context_is_absent_without_its_own_triggered_carrier() {
+        for source_departed in [false, true] {
+            let (state, ability, _) = carried_context_fixture(source_departed);
+            assert!(
+                carried_trigger_context(&state, &ability).is_some(),
+                "reach guard: the fixture carries a context"
+            );
+
+            let mut no_carrier = state.clone();
+            no_carrier.resolving_stack_entry = None;
+            assert_eq!(carried_trigger_context(&no_carrier, &ability), None);
+
+            let mut activated = state.clone();
+            activated.resolving_stack_entry.as_mut().unwrap().kind =
+                StackEntryKind::ActivatedAbility {
+                    source_id: ability.source_id,
+                    ability: Box::new(ability.clone()),
+                };
+            assert_eq!(carried_trigger_context(&activated, &ability), None);
+
+            let mut other_source = ability.clone();
+            other_source.source_id = ObjectId(999);
+            assert_eq!(carried_trigger_context(&state, &other_source), None);
+        }
+    }
+
+    /// Engine bookkeeping: the wrapper binds the carried context only for its
+    /// closure. The caller's fields come back exactly, a die rolled inside survives,
+    /// and a failed closure's publication does not.
+    #[test]
+    fn carried_trigger_context_wrapper_restores_the_caller_and_settles_the_die() {
+        fn set_caller(state: &mut GameState) {
+            state.current_trigger_match_count = Some(17);
+            state.current_trigger_damage_total = Some(4);
+            state.die_result_this_resolution = Some(11);
+            state.die_result_publication = Some(Some(23));
+        }
+        fn assert_caller_context(state: &GameState) {
+            assert_eq!(state.current_trigger_event, None);
+            assert!(state.current_trigger_events.is_empty());
+            assert_eq!(state.current_trigger_match_count, Some(17));
+            assert_eq!(state.current_trigger_damage_total, Some(4));
+        }
+        fn roll(state: &mut GameState, ability: &ResolvedAbility) -> Result<(), EffectError> {
+            let mut die = ability.clone();
+            die.effect = Effect::RollDie {
+                count: QuantityExpr::Fixed { value: 1 },
+                sides: 1,
+                modifier: None,
+                results: vec![],
+            };
+            resolve_ability_chain_step(state, &die, &mut vec![], 1).map(|_| ())
+        }
+
+        for source_departed in [false, true] {
+            let (base, ability, batch) = carried_context_fixture(source_departed);
+
+            // No die rolled: everything is restored, publication included.
+            let mut state = base.clone();
+            set_caller(&mut state);
+            let mut seen = None;
+            let outcome = with_carried_trigger_context(&mut state, &ability, |state| {
+                seen = Some((
+                    state.current_trigger_event.clone(),
+                    state.current_trigger_events.clone(),
+                    state.current_trigger_match_count,
+                    state.current_trigger_damage_total,
+                    state.die_result_this_resolution,
+                    state.die_result_publication,
+                ));
+                Ok(())
+            });
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(
+                seen,
+                Some((
+                    Some(batch[0].clone()),
+                    batch.to_vec(),
+                    Some(2),
+                    Some(6),
+                    Some(11),
+                    None
+                ))
+            );
+            assert_caller_context(&state);
+            assert_eq!(state.die_result_this_resolution, Some(11));
+            assert_eq!(state.die_result_publication, Some(Some(23)));
+
+            // A die rolled inside stays visible after the pass.
+            let mut state = base.clone();
+            set_caller(&mut state);
+            let outcome =
+                with_carried_trigger_context(&mut state, &ability, |state| roll(state, &ability));
+            assert_eq!(outcome, Ok(()));
+            assert_caller_context(&state);
+            assert_eq!(state.die_result_this_resolution, Some(1));
+            assert_eq!(state.die_result_publication, Some(Some(1)));
+
+            // A failed closure drops the die it published.
+            let mut state = base.clone();
+            set_caller(&mut state);
+            let outcome = with_carried_trigger_context(&mut state, &ability, |state| {
+                roll(state, &ability)?;
+                assert_eq!(
+                    state.die_result_publication,
+                    Some(Some(1)),
+                    "reach guard: the die was published"
+                );
+                Err(EffectError::ChainTooDeep)
+            });
+            assert_eq!(outcome, Err(EffectError::ChainTooDeep));
+            assert_caller_context(&state);
+            assert_eq!(state.die_result_this_resolution, Some(11));
+            assert_eq!(state.die_result_publication, Some(Some(23)));
+
+            // An event the caller already bound is not replaced.
+            let mut state = base.clone();
+            state.current_trigger_event = Some(batch[1].clone());
+            let outcome = with_carried_trigger_context(&mut state, &ability, |state| {
+                assert_eq!(state.current_trigger_event, Some(batch[1].clone()));
+                assert_eq!(state.current_trigger_match_count, None);
+                Ok(())
+            });
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(state.current_trigger_event, Some(batch[1].clone()));
+
+            // Without a carrier the closure runs with no context bound.
+            let mut state = base.clone();
+            state.resolving_stack_entry = None;
+            let mut ran = false;
+            let outcome = with_carried_trigger_context(&mut state, &ability, |state| {
+                ran = true;
+                assert_eq!(state.current_trigger_event, None);
+                Ok(())
+            });
+            assert_eq!(outcome, Ok(()));
+            assert!(ran);
+        }
     }
 
     /// Composed control for the die fixture above; no die instruction runs in this drain.
