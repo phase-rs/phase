@@ -27454,6 +27454,9 @@ fn try_parse_reanimate_self_and_target(
     sub_ability.sub_ability = sub_clause.sub_ability;
     sub_ability.multi_target = multi_target;
     sub_ability.optional = sub_clause.optional;
+    // CR 608.2c + CR 608.2f: "this card and <target> card" is one "return" with two objects,
+    // so the second move is a further slot of the first's instruction: both enter together.
+    sub_ability.instruction_join = InstructionJoin::ListSlot;
 
     Some(ParsedEffectClause {
         history: Vec::new(),
@@ -55003,6 +55006,12 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
             },
         )
         .push();
+    // CR 608.2c + CR 608.2f: "<target> and all other cards with the same name as that card" is
+    // one "return" with two sets of objects, so the same-name move is a further slot of the
+    // target's instruction.
+    if let Some(same_name) = builder.last_mut() {
+        same_name.instruction_join = InstructionJoin::ListSlot;
+    }
     Some(EffectChainIr {
         clauses: builder.finish(),
         kind,

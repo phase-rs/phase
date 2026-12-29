@@ -2103,31 +2103,55 @@ fn matching_batched_trigger_events(
         .collect()
 }
 
-/// CR 603.2c + CR 608.2c + CR 701.21a: one sacrifice event among the members of
-/// a batched ("one or more") trigger. Permanents sacrificed together (one cost
-/// payment, one "each player sacrifices two creatures") are one event; the
-/// separate sacrifice instructions of one resolution ("sacrifices a nontoken
-/// enchantment of their choice, then sacrifices a nontoken creature of their
-/// choice") are separate events, even when one collection pass scans them.
+/// CR 603.2c + CR 608.2c: one event among the members of a batched ("one or
+/// more") trigger, when one collection pass scans the events of several
+/// instructions.
+///
+/// CR 701.21a: permanents sacrificed together (one cost payment, one "each
+/// player sacrifices two creatures") are one event; the separate sacrifice
+/// instructions of one resolution ("sacrifices a nontoken enchantment of their
+/// choice, then sacrifices a nontoken creature of their choice") are separate
+/// events.
+///
+/// CR 603.6a + CR 608.2f: the permanents one instruction puts onto the
+/// battlefield are one event ("Create two 1/1 white Soldier creature tokens",
+/// Raise the Alarm); the permanents a later instruction of the same resolution
+/// puts there are a later event ("Create a 0/3 blue Crab creature token.
+/// Investigate.", Hard Evidence; "…, then populate", Eyes in the Skies).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SimultaneousOccurrenceKey {
-    /// Not a sacrifice: the whole batch stays one occurrence.
+    /// Neither a sacrifice nor a battlefield entry of an entry trigger: the
+    /// whole batch stays one occurrence.
     Batch,
     /// A sacrifice event, named by the least `ObjectId` of the permanents that
     /// left the battlefield together in it.
     Sacrifice(ObjectId),
+    /// A battlefield-entry event, named by the instruction that recorded its
+    /// entries ([`GameState::instruction_of_zone_change`]).
+    Entry(usize),
 }
 
 /// CR 603.10a: the sacrifice event `member` (at `index` in `event_batch`)
 /// belongs to. Simultaneity is read from its battlefield departure's
 /// `co_departed` group, the authority stamped by every simultaneous-departure
 /// producer (`zones::mark_simultaneous_departures`); a lone sacrifice is its
-/// own event.
+/// own event. A member of a battlefield-entry trigger is keyed by its entering
+/// instruction first (`entering_instruction`).
 fn simultaneous_occurrence_key(
+    state: &GameState,
+    trig_def: &TriggerDefinition,
     event_batch: &[GameEvent],
     index: usize,
     member: &GameEvent,
 ) -> SimultaneousOccurrenceKey {
+    // CR 603.6a + CR 608.2c: an entry trigger's members are one occurrence per
+    // entering instruction. A member with no entry on this turn's ledger keeps
+    // the whole-batch key.
+    if triggers_on_battlefield_entries(trig_def) {
+        if let Some(instruction) = entering_instruction(state, member) {
+            return SimultaneousOccurrenceKey::Entry(instruction);
+        }
+    }
     let GameEvent::PermanentSacrificed { object_id, .. } = member else {
         return SimultaneousOccurrenceKey::Batch;
     };
@@ -2151,17 +2175,63 @@ fn simultaneous_occurrence_key(
     SimultaneousOccurrenceKey::Sacrifice(representative)
 }
 
-/// CR 603.2c + CR 608.2c: split a batched trigger's members into one firing per
-/// sacrifice event, preserving first-seen order. Members that are not
-/// sacrifices stay in one group, so every other batched class keeps its
-/// whole-batch grouping. No empty group is produced.
-fn split_members_at_simultaneous_sacrifices(
+/// CR 603.6a + CR 701.7a: is `trig_def`'s event permanents being put onto the
+/// battlefield: "one or more … enter", or "you create one or more tokens"
+/// (to create a token is to put it onto the battlefield)? Only such a trigger's
+/// members are split by entering instruction: a batched trigger on another
+/// event (cards leaving a graveyard, some of them for the battlefield) keeps
+/// its own grouping.
+fn triggers_on_battlefield_entries(trig_def: &TriggerDefinition) -> bool {
+    (trig_def.mode == TriggerMode::ChangesZone && trig_def.destination == Some(Zone::Battlefield))
+        || matches!(
+            trig_def.mode,
+            TriggerMode::TokenCreated | TriggerMode::TokenCreatedOnce
+        )
+}
+
+/// CR 603.6a + CR 608.2c: the instruction that recorded, on this turn's ledger,
+/// the battlefield entry `member` reports
+/// ([`GameState::instruction_of_zone_change`]): the entry itself, or the entry
+/// of the token a creation report names. Entries with the same value were put
+/// onto the battlefield by one instruction and are one entry event. `None` for
+/// any other event, and for an entry recorded on an earlier turn, whose ledger
+/// rows and instruction boundaries are gone.
+fn entering_instruction(state: &GameState, member: &GameEvent) -> Option<usize> {
+    let row = match member {
+        // CR 701.7a: the report follows the token's entry record
+        // (`token::push_committed_token_entry_events`); the token's last entry
+        // on this turn's ledger is that record's row.
+        GameEvent::TokenCreated { object_id, .. } => state
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .find(|row| row.object_id == *object_id && row.to_zone == Zone::Battlefield)
+            .map(|row| row.turn_zone_change_index)?,
+        entry => {
+            let (turn, row, _) = battlefield_entry_key(entry)?;
+            if turn != state.turn_number {
+                return None;
+            }
+            row
+        }
+    };
+    Some(state.instruction_of_zone_change(row))
+}
+
+/// CR 603.2c + CR 603.6a + CR 608.2c: split a batched trigger's members into
+/// one firing per event, preserving first-seen order: one per sacrifice event
+/// and, for a trigger on battlefield entries, one per entering instruction.
+/// Every other member stays in one group, so every other batched class keeps
+/// its whole-batch grouping. No empty group is produced.
+fn split_members_at_simultaneous_occurrences(
+    state: &GameState,
+    trig_def: &TriggerDefinition,
     event_batch: &[GameEvent],
     members: Vec<(usize, GameEvent)>,
 ) -> Vec<Vec<(usize, GameEvent)>> {
     let mut groups: Vec<(SimultaneousOccurrenceKey, Vec<(usize, GameEvent)>)> = Vec::new();
     for (index, member) in members {
-        let key = simultaneous_occurrence_key(event_batch, index, &member);
+        let key = simultaneous_occurrence_key(state, trig_def, event_batch, index, &member);
         match groups.iter_mut().find(|(group_key, _)| *group_key == key) {
             Some((_, events)) => events.push((index, member)),
             None => groups.push((key, vec![(index, member)])),
@@ -3278,7 +3348,9 @@ fn trigger_firing_groups(
             conditions,
             ability,
         );
-        indexed_groups(split_members_at_simultaneous_sacrifices(
+        indexed_groups(split_members_at_simultaneous_occurrences(
+            state,
+            trig_def,
             event_batch,
             members,
         ))
@@ -8417,6 +8489,10 @@ pub(crate) enum EntryOccurrenceCollector {
     /// Destroy also selects this policy directly for its replacement-created entries: the
     /// ordinary instruction-aware collector checks those entries while the owner retains
     /// collection of the announced departures.
+    /// CR 608.2f + CR 603.6a: also selected for each slot of an entering list ("Return target
+    /// creature card and up to one target Cleric, Rogue, Warrior, or Wizard creature card from
+    /// your graveyard to the battlefield", Thwart the Grave): the slots' entries are one entry
+    /// event, so the post-action collector checks them together.
     AfterSimultaneousEntryEffects,
     /// CR 603.2c + CR 704.3: retain until final iteration stamping.
     RetainOnly,
@@ -15445,7 +15521,8 @@ pub(super) fn collect_action_end_triggers_into_deferred(
 /// boundary separates two performances of a repeated keyword action
 /// (`CompletedEntryCollection::Occurrence`): those are successive entry events (CR 608.2c), so
 /// the completed one is collected here whether or not it was held, and the action's one scan
-/// cannot batch it with the next.
+/// cannot batch it with the next. The action's scan fires a batched entry trigger once for
+/// each entering instruction it holds (`split_members_at_simultaneous_occurrences`).
 pub(crate) fn collect_completed_entry_instruction(
     state: &mut GameState,
     events: &[GameEvent],

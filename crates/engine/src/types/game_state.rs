@@ -41694,7 +41694,9 @@ declare_game_state! {
     /// event). A repeated keyword action ("Populate X times", "Investigate twice") is
     /// performed that many times in succession, so each occurrence after the first is a
     /// boundary too (`effects::settle_entries_before_repeat_occurrence`); any other repeated
-    /// entering effect ("for each …, create …") is one instruction. The marks cut the ledger into instructions: rows between two marks were
+    /// entering effect ("for each …, create …") is one instruction. An entering list slot
+    /// (`InstructionJoin::ListSlot`: "Return target creature card and up to one target … card")
+    /// is not a boundary: it continues its sibling's instruction. The marks cut the ledger into instructions: rows between two marks were
     /// recorded by one instruction, so every battlefield entry among them is treated as one
     /// simultaneous entry event
     /// ([`GameState::instruction_of_zone_change`]), and every entry below the last mark is a
@@ -41903,7 +41905,9 @@ declare_game_state! {
     /// ballot of "for each <choice> vote", one reward of "for each flip you
     /// won") are running right now. While it is non-zero, counter placements
     /// carry no instruction lead (`zones::open_placement_lead`), so a quantity
-    /// expansion of one instruction stays one event. Execution-local:
+    /// expansion of one instruction stays one event. An entering resolution
+    /// step of the running repetition is likewise no instruction boundary
+    /// (`effects::continues_counted_repetition`). Execution-local:
     /// `effects::within_counted_repeat_iteration` raises and restores it on
     /// every return, so it is 0 between actions. Never serialized and excluded
     /// from equality and hashing, like `instruction_scopes`.

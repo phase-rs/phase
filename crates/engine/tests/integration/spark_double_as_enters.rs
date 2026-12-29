@@ -4841,9 +4841,9 @@ mod feldon_tokens {
     /// a restore. Mister Fantastic's "one or more tokens you control enter" trigger therefore
     /// offers one draw for the opening token, one for the accepting opponents' tokens (when any
     /// accepted) and one for the caster's tokens (when any opponent did).
-    /// Not covered: the last opponent accepting while an earlier one declined. The accepted
-    /// opponent's token then enters in the same action as the caster's tokens with nothing held,
-    /// and two unpaused sequential token instructions share one scan (baseline limitation).
+    /// When only the last opponent accepts, that opponent's token and the caster's "for each
+    /// opponent who does" token enter in one action with no prompt between them: they are
+    /// still two instructions, two entry events, and two offers.
     #[test]
     fn declined_final_seat_keeps_the_opponents_entry_apart_from_the_casters() {
         let mut mismatches = Vec::new();
@@ -4851,6 +4851,7 @@ mod feldon_tokens {
             for (answers, expected) in [
                 ([true, true], (5, 3)),
                 ([true, false], (3, 3)),
+                ([false, true], (3, 3)),
                 ([false, false], (1, 1)),
             ] {
                 let measured = tempt_with_vengeance_through_cutpurse(answers, persist);
