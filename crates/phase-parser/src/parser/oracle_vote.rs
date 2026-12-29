@@ -865,6 +865,7 @@ fn reads_suffix_result(producer: &Effect, reader: &Effect) -> bool {
             | QuantityRef::ZoneChangeCountThisTurn { .. }
             | QuantityRef::ZoneChangeAggregateThisTurn { .. }
             | QuantityRef::DamageDealtThisTurn { .. }
+            | QuantityRef::DamageSourceCountThisTurn { .. }
             | QuantityRef::NotedNumber
             | QuantityRef::ChosenNumber
             | QuantityRef::PlayerChosenNumber { .. }
