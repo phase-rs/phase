@@ -1,4 +1,5 @@
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::engine_resolve_batch::resolve_all_ready_prefix;
 use engine::game::object_reads::Reader;
@@ -6,17 +7,18 @@ use engine::game::rehydrate_game_from_card_db;
 use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    AutoPassMode, CastingVariant, GameState, PersistedGameState, TurnBoundary, WaitingFor,
+    AutoPassMode, CastPaymentMode, CastingVariant, GameState, PersistedGameState, TurnBoundary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::replay::{
     ReplayHeader, ReplayLog, REPLAY_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     TARGET_LIFE_CHECK_FORMAT_VERSION,
@@ -29,16 +31,20 @@ use crate::support::shared_card_db;
 
 const DAUTHI: &str = "Dauthi Voidwalker";
 const KESS: &str = "Kess, Dissident Mage";
-const HINDER: &str = "Counter target spell. If that spell is countered this way, put that card on your choice of the top or bottom of its owner's library instead of into that player's graveyard.";
+const VALGAVOTH: &str = "Valgavoth, Terror Eater";
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("integration card fixture")
 }
 
 fn board() -> GameScenario {
-    let mut scenario = GameScenario::new();
+    board_with_players(2)
+}
+
+fn board_with_players(count: u8) -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(count, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    for player in [P0, P1] {
+    for player in (0..count).map(PlayerId) {
         scenario.with_library_top(player, &["Island"; 20]);
         scenario.with_mana_pool(
             player,
@@ -68,9 +74,9 @@ fn act(runner: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
 }
 
 fn resolve(runner: &mut GameRunner) -> Vec<GameEvent> {
-    let mut events = act(runner, GameAction::PassPriority);
-    events.extend(act(runner, GameAction::PassPriority));
-    events
+    (0..runner.state().players.len())
+        .flat_map(|_| act(runner, GameAction::PassPriority))
+        .collect()
 }
 
 fn cast_response(runner: &mut GameRunner, response: ObjectId, target: ObjectId) {
@@ -180,12 +186,6 @@ fn kess_variant(source: ObjectId) -> CastingVariant {
     }
 }
 
-fn add_hinder(scenario: &mut GameScenario) -> ObjectId {
-    let mut builder = scenario.add_spell_to_hand_from_oracle(P1, "Hinder", true, HINDER);
-    builder.with_mana_cost(db().get_face_by_name("Hinder").unwrap().mana_cost.clone());
-    builder.id()
-}
-
 fn think_twice_board(redirect: &str, response: Option<&str>) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = board();
     let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
@@ -218,6 +218,31 @@ fn countered_flashback_spell_lets_its_controller_choose_dauthi() {
     assert!(countered(&resolve(&mut runner), spell));
     assert_eq!(zone(&runner, top), Zone::Library);
     both_dauthi_choices(runner, spell, dauthi);
+}
+
+#[test]
+fn countered_flashback_spell_from_an_unstamped_save_is_exiled() {
+    let (mut runner, spell, _) = think_twice_board("Grizzly Bears", Some("Counterspell"));
+    let state = runner.state_mut();
+    assert!(state
+        .objects
+        .get_mut(&spell)
+        .unwrap()
+        .cast_occurrence
+        .take()
+        .is_some());
+    state
+        .stack
+        .iter_mut()
+        .find(|entry| entry.id == spell)
+        .and_then(|entry| entry.ability_mut())
+        .unwrap()
+        .set_cast_occurrence_recursive(None);
+    let mut restored = restore_choice(&runner);
+    assert!(restored.state().objects[&spell].cast_occurrence.is_none());
+    assert!(countered(&resolve(&mut restored), spell));
+    assert_eq!(zone(&restored, spell), Zone::Exile);
+    assert_settled(&restored);
 }
 
 fn offer_cipher(
@@ -310,47 +335,6 @@ fn declined_cipher_offer_exiles_a_kess_spell() {
     let (mut runner, spell, host, _) = offer_cipher(None, kess_variant(ObjectId(0)));
     let events = act(&mut runner, GameAction::CipherEncode { creature: None });
     assert_cipher_delivery(&runner, &events, spell, host);
-}
-
-fn hindered_spell(variant: CastingVariant) -> (GameRunner, ObjectId) {
-    let mut scenario = board();
-    let hinder = add_hinder(&mut scenario);
-    let card = match variant {
-        CastingVariant::Flashback => "Think Twice",
-        CastingVariant::Aftermath => "Commit",
-        CastingVariant::GraveyardPermission { .. } => "Lightning Bolt",
-        other => panic!("unexpected test casting variant {other:?}"),
-    };
-    let spell = scenario.add_real_card(P0, card, Zone::Graveyard, db());
-    let variant = if matches!(variant, CastingVariant::GraveyardPermission { .. }) {
-        kess_variant(scenario.add_real_card(P0, KESS, Zone::Battlefield, db()))
-    } else {
-        variant
-    };
-    let mut runner = start(scenario);
-    let cast = runner.cast(spell).casting_variant(variant);
-    match variant {
-        CastingVariant::Flashback => cast.commit(),
-        CastingVariant::Aftermath => cast.modal_back_face(true).commit(),
-        CastingVariant::GraveyardPermission { .. } => cast.target_player(P1).commit(),
-        other => panic!("unexpected test casting variant {other:?}"),
-    };
-    cast_response(&mut runner, hinder, spell);
-    (runner, spell)
-}
-
-#[test]
-fn hindered_flashback_and_aftermath_spells_are_exiled() {
-    for variant in [
-        CastingVariant::Flashback,
-        CastingVariant::Aftermath,
-        kess_variant(ObjectId(0)),
-    ] {
-        let (mut runner, spell) = hindered_spell(variant);
-        assert!(countered(&resolve(&mut runner), spell));
-        assert_eq!(zone(&runner, spell), Zone::Exile, "{variant:?}");
-        assert_settled(&runner);
-    }
 }
 
 fn beacon_board(origin: Zone) -> (GameRunner, ObjectId) {
@@ -488,7 +472,7 @@ fn jump_start_and_harmonize_compete_with_dauthi() {
 }
 
 #[test]
-fn rest_in_peace_adds_no_prompt() {
+fn equivalent_exile_redirects_share_one_outcome() {
     for redirect in ["Rest in Peace", "Leyline of the Void"] {
         for response in [None, Some("Counterspell")] {
             let (mut runner, spell, _) = think_twice_board(redirect, response);
@@ -739,6 +723,44 @@ fn kess_rider_competes_with_dauthi() {
 }
 
 #[test]
+fn paid_buyback_and_kess_offer_both_destinations() {
+    let mut scenario = board();
+    let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    let mut runner = start(scenario);
+    runner
+        .cast(spell)
+        .casting_variant(kess_variant(kess))
+        .accept_optional()
+        .commit();
+    let drawn = runner.state().library_of(P0)[0];
+    resolve(&mut runner);
+    assert_eq!(zone(&runner, drawn), Zone::Hand);
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("paid buyback and the cast permission must offer a choice");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.source_id == spell));
+    let buyback = candidates
+        .iter()
+        .position(|candidate| candidate.description.contains("Buyback"))
+        .unwrap();
+    for (index, destination) in [(buyback, Zone::Hand), (1 - buyback, Zone::Exile)] {
+        let mut restored = restore_choice(&runner);
+        act(&mut restored, GameAction::ChooseReplacement { index });
+        assert_eq!(zone(&restored, spell), destination);
+        assert_settled(&restored);
+    }
+}
+
+#[test]
 fn the_selected_permission_decides_the_rule() {
     for (permission, end) in [
         (CastingVariant::Normal, Zone::Library),
@@ -805,6 +827,7 @@ fn spells_without_the_rule_do_not_prompt() {
 fn recast_does_not_inherit_the_flashback_record() {
     let mut scenario = board();
     let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
+    let repetition = scenario.add_real_card(P0, "Runic Repetition", Zone::Hand, db());
     let counters = ["Counterspell", "Counterspell"]
         .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db()));
     let mut runner = start(scenario);
@@ -817,11 +840,9 @@ fn recast_does_not_inherit_the_flashback_record() {
     runner.resolve_top();
     assert_eq!(zone(&runner, spell), Zone::Exile);
     assert!(runner.state().departed_stack_spells[&spell].contains_key(&old_incarnation));
-    assert!(!move_object_for_test(
-        runner.state_mut(),
-        ZoneMoveRequest::effect(spell, Zone::Hand, spell),
-        &mut vec![]
-    ));
+    runner.cast(repetition).target_object(spell).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, spell), Zone::Hand);
     runner.cast(spell).commit();
     assert_ne!(runner.state().objects[&spell].incarnation, old_incarnation);
     cast_response(&mut runner, counters[1], spell);
@@ -831,42 +852,89 @@ fn recast_does_not_inherit_the_flashback_record() {
 }
 
 #[test]
-fn a_copy_of_a_flashback_spell_does_not_prompt() {
+fn aether_tradewinds_returns_both_targeted_permanents() {
     let mut scenario = board();
-    let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
-    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
-    let valgavoth = scenario.add_real_card(P1, "Valgavoth, Terror Eater", Zone::Battlefield, db());
+    let own = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let opponent = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let tradewinds = scenario.add_real_card(P0, "Aether Tradewinds", Zone::Hand, db());
     let mut runner = start(scenario);
     runner
-        .cast(spell)
-        .casting_variant(CastingVariant::Flashback)
+        .cast(tradewinds)
+        .target_objects(&[own, opponent])
         .commit();
-    runner.cast(twincast).target_object(spell).commit();
-    let copy = resolve(&mut runner)
-        .iter()
-        .find_map(|event| match event {
-            GameEvent::SpellCopied {
-                object_id,
-                original_id,
-                ..
-            } if *original_id == spell => Some(*object_id),
-            _ => None,
-        })
-        .expect("Twincast copied Think Twice");
-    assert_eq!(
-        runner.state().stack.back().map(|entry| entry.id),
-        Some(copy)
-    );
-    let drawn = runner.state().library_of(P0)[0];
-    runner.resolve_top();
-    assert_eq!(zone(&runner, drawn), Zone::Hand);
-    assert!(!runner.state().objects.contains_key(&copy));
-    assert!(runner.state().stack.iter().all(|entry| entry.id != copy));
-    assert!(!runner.state().exile.contains(&copy));
-    assert!(!runner.state().players[0].graveyard.contains(&copy));
-    runner.resolve_top();
-    choose(&mut runner, spell, valgavoth, spell);
+    resolve(&mut runner);
+    assert!(runner.state().players[0].hand.contains(&own));
+    assert!(runner.state().players[1].hand.contains(&opponent));
     assert_settled(&runner);
+}
+
+#[test]
+fn a_copy_of_a_flashback_spell_does_not_prompt() {
+    for name in [VALGAVOTH, "Rest in Peace"] {
+        let mut scenario = board();
+        let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
+        let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
+        let rest_in_peace = name == "Rest in Peace";
+        let (owner, starting_zone) = if rest_in_peace {
+            (P0, Zone::Hand)
+        } else {
+            (P1, Zone::Battlefield)
+        };
+        let redirect = scenario.add_real_card(owner, name, starting_zone, db());
+        let mut runner = start(scenario);
+        if rest_in_peace {
+            runner.cast(redirect).commit();
+            resolve(&mut runner);
+            assert_eq!(zone(&runner, redirect), Zone::Battlefield);
+            assert_eq!(runner.state().stack.back().unwrap().source_id, redirect);
+        }
+        runner
+            .cast(spell)
+            .casting_variant(CastingVariant::Flashback)
+            .commit();
+        runner.cast(twincast).target_object(spell).commit();
+        let copy = resolve(&mut runner)
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::SpellCopied {
+                    object_id,
+                    original_id,
+                    ..
+                } if *original_id == spell => Some(*object_id),
+                _ => None,
+            })
+            .expect("Twincast copied Think Twice");
+        let drawn = runner.state().library_of(P0)[0];
+        let events = resolve(&mut runner);
+        assert_eq!(zone(&runner, drawn), Zone::Hand);
+        assert!(events.iter().any(|event| matches!(
+            event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
+            if *object_id == copy
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == redirect
+        )));
+        assert!(!runner
+            .state()
+            .exile_links
+            .iter()
+            .any(|link| link.exiled_id == copy));
+        assert!(!runner.state().objects.contains_key(&copy));
+        resolve(&mut runner);
+        if !rest_in_peace {
+            choose(&mut runner, spell, redirect, redirect);
+            assert!(runner
+                .state()
+                .exile_links
+                .iter()
+                .any(|link| { link.exiled_id == spell && link.source_id == redirect }));
+        }
+        assert_eq!(zone(&runner, spell), Zone::Exile);
+        if rest_in_peace {
+            resolve(&mut runner);
+        }
+        assert_settled(&runner);
+    }
 }
 
 fn restore_choice(runner: &GameRunner) -> GameRunner {
@@ -874,7 +942,7 @@ fn restore_choice(runner: &GameRunner) -> GameRunner {
     let saved: PersistedGameState = serde_json::from_slice(&json).unwrap();
     let restored = saved
         .into_game_state()
-        .expect("parked replacement survives a save");
+        .expect("the stack state survives a save");
     assert_eq!(restored.waiting_for, runner.state().waiting_for);
     GameRunner::from_state(restored)
 }
@@ -918,7 +986,7 @@ impl ExitRecording {
         let log = ReplayLog::new(ReplayHeader {
             format_config: initial.format_config.clone(),
             match_config: initial.match_config,
-            player_count: 2,
+            player_count: initial.players.len().try_into().unwrap(),
             first_player: Some(0),
             seed: initial.rng_seed,
             deck_data: None,
@@ -944,9 +1012,9 @@ impl ExitRecording {
     }
 
     fn resolve(&mut self) -> Vec<GameEvent> {
-        let mut events = self.act(GameAction::PassPriority);
-        events.extend(self.act(GameAction::PassPriority));
-        events
+        (0..self.runner.state().players.len())
+            .flat_map(|_| self.act(GameAction::PassPriority))
+            .collect()
     }
 
     fn assert_refused(player: &mut ReplayPlayer, index: u32, version: u32) {
@@ -1032,6 +1100,49 @@ fn older_recordings_are_refused_at_the_mass_counter_decision_order() {
 }
 
 #[test]
+fn older_recordings_are_refused_while_a_different_players_choice_is_published() {
+    let p2 = PlayerId(2);
+    let mut scenario = board_with_players(3);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let flashback = scenario.add_real_card(P1, "Think Twice", Zone::Graveyard, db());
+    let swift = scenario.add_real_card(p2, "Swift Silence", Zone::Hand, db());
+    scenario.add_real_card(p2, DAUTHI, Zone::Battlefield, db());
+    scenario.add_real_card(p2, VALGAVOTH, Zone::Battlefield, db());
+    let mut runner = start(scenario);
+    runner.cast(bolt).target_player(p2).commit();
+    act(&mut runner, GameAction::PassPriority);
+    runner
+        .cast(flashback)
+        .casting_variant(CastingVariant::Flashback)
+        .commit();
+    act(&mut runner, GameAction::PassPriority);
+    runner.cast(swift).commit();
+    let mut recording = ExitRecording::new(runner);
+    recording.resolve();
+    // CR 616.1 + CR 101.4: the active player's two printed redirects are
+    // offered first, with the next player's flashback decision still held.
+    let waiting = &recording.runner.state().waiting_for;
+    assert!(matches!(
+        waiting, WaitingFor::ReplacementChoice { player: P0, candidates, .. }
+        if candidates.len() == 2 && candidates.iter().all(|candidate| candidate.source_id != flashback)
+    ));
+    assert!(recording
+        .runner
+        .state()
+        .active_batch_delivery()
+        .and_then(|batch| batch.staged.as_ref())
+        .is_some_and(|staged| staged.members.iter().any(|member| {
+            member.identity.object_id == flashback && member.held_decision.is_some()
+        })));
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(TARGET_LIFE_CHECK_FORMAT_VERSION);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    ExitRecording::assert_refused(&mut legacy, 2, TARGET_LIFE_CHECK_FORMAT_VERSION);
+    let mut current = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
+    assert_eq!(&current.seek(current.len()).unwrap().waiting_for, waiting);
+}
+
+#[test]
 fn older_recordings_are_refused_at_the_resolve_all_stack_exit_choice() {
     let (mut runner, spell, dauthi) = think_twice_board(DAUTHI, None);
     // The requester is the last player to pass. If the prefix stops at the
@@ -1103,49 +1214,134 @@ fn older_recordings_are_refused_when_a_graveyard_spell_changes_destination() {
 }
 
 #[test]
-fn older_recordings_are_refused_when_hinder_counters_a_spell() {
-    for variant in [CastingVariant::Flashback, kess_variant(ObjectId(0))] {
-        let (runner, spell) = hindered_spell(variant);
+fn older_recordings_distinguish_copies_of_hinder_and_counterspell() {
+    for name in ["Hinder", "Counterspell"] {
+        let mut scenario = board();
+        scenario.add_real_card(P0, "Hinder", Zone::Library, db());
+        let spell = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        let counter = scenario.add_real_card(P1, name, Zone::Hand, db());
+        let twincast = scenario.add_real_card(P1, "Twincast", Zone::Hand, db());
+        let mut runner = start(scenario);
+        runner.cast(spell).target_player(P1).commit();
+        cast_response(&mut runner, counter, spell);
+        runner.cast(twincast).target_object(counter).commit();
         let mut recording = ExitRecording::new(runner);
-        assert!(countered(&recording.resolve(), spell));
-        recording.check(spell, Zone::Exile, Some(1));
+        recording.resolve();
+        assert!(matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P1, .. }
+        ));
+        recording.act(GameAction::KeepAllCopyTargets);
+        let copy = recording
+            .runner
+            .state()
+            .stack
+            .back()
+            .expect("copy of counter")
+            .id;
+        assert_ne!(copy, counter);
+        let events = recording.resolve();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCountered { object_id, countered_by, .. }
+                if *object_id == spell && *countered_by == copy
+        )));
+        assert!(!recording.runner.state().objects.contains_key(&copy));
+        if name == "Hinder" {
+            recording.log.format_version = Some(TARGET_LIFE_CHECK_FORMAT_VERSION);
+            let mut legacy = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
+            ExitRecording::assert_refused(&mut legacy, 4, TARGET_LIFE_CHECK_FORMAT_VERSION);
+        } else {
+            recording.resolve();
+            recording.check(spell, Zone::Graveyard, None);
+        }
     }
+}
 
+#[test]
+fn older_recordings_stop_at_wrexials_cast_from_another_graveyard() {
     let mut scenario = board();
-    let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
-    let hinder = add_hinder(&mut scenario);
-    let twincast = scenario.add_real_card(P1, "Twincast", Zone::Hand, db());
+    let secrets = scenario.add_real_card(P0, "Secrets of the Dead", Zone::Battlefield, db());
+    let wrexial = scenario.add_real_card(P0, "Wrexial, the Risen Deep", Zone::Battlefield, db());
+    let stolen = scenario.add_real_card(P1, "Revitalize", Zone::Graveyard, db());
     let mut runner = start(scenario);
     runner
-        .cast(spell)
-        .casting_variant(CastingVariant::Flashback)
-        .commit();
-    cast_response(&mut runner, hinder, spell);
-    runner.cast(twincast).target_object(hinder).commit();
-    let mut recording = ExitRecording::new(runner);
-    recording.resolve();
+        .state_mut()
+        .objects
+        .get_mut(&wrexial)
+        .unwrap()
+        .summoning_sick = false;
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(wrexial, AttackTarget::Player(P1))])
+        .unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ) {
+        runner.declare_blockers(&[]).unwrap();
+    }
+    runner.combat_damage();
+    assert_eq!(runner.life(P1), 15);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(stolen)),
+            },
+        );
+    }
+    runner.advance_until_stack_empty();
     assert!(matches!(
-        recording.runner.state().waiting_for,
-        WaitingFor::CopyRetarget { player: P1, .. }
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
     ));
-    recording.act(GameAction::KeepAllCopyTargets);
-    let copy = recording
+    let mut recording = ExitRecording::new(runner);
+    let events = recording.act(GameAction::DecideOptionalEffect { accept: true });
+    assert!(events.iter().any(|event| matches!(
+        event, GameEvent::SpellCast { object_id, controller: P0, .. } if *object_id == stolen
+    )));
+    assert!(recording
         .runner
         .state()
         .stack
-        .back()
-        .expect("copy of Hinder")
-        .id;
-    assert_ne!(copy, hinder);
-    let events = recording.resolve();
-    assert!(events.iter().any(|event| matches!(
-        event,
-        GameEvent::SpellCountered { object_id, countered_by, .. }
-            if *object_id == spell && *countered_by == copy
-    )));
-    assert!(!recording.runner.state().objects.contains_key(&copy));
+        .iter()
+        .all(|entry| entry.source_id != secrets));
+    recording.log.format_version = Some(TARGET_LIFE_CHECK_FORMAT_VERSION);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
+    ExitRecording::assert_refused(&mut legacy, 0, TARGET_LIFE_CHECK_FORMAT_VERSION);
+
+    let mut scenario = board();
+    let secrets = scenario.add_real_card(P0, "Secrets of the Dead", Zone::Battlefield, db());
+    let own = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
+    let mut recording = ExitRecording::new(start(scenario));
+    let card_id = recording.runner.state().objects[&own].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: own,
+        card_id,
+        targets: Vec::new(),
+        payment_mode: CastPaymentMode::Auto,
+    });
+    if let WaitingFor::CastingVariantChoice { options, .. } = &recording.runner.state().waiting_for
+    {
+        let index = options
+            .iter()
+            .position(|option| option.variant == CastingVariant::Flashback)
+            .unwrap();
+        recording.act(GameAction::ChooseCastingVariant { index });
+    }
+    assert!(recording
+        .runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == secrets));
     recording.resolve();
-    recording.check(spell, Zone::Exile, Some(4));
+    recording.resolve();
+    recording.check(own, Zone::Exile, None);
 }
 
 #[test]

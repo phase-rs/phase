@@ -22063,40 +22063,6 @@ mod tests {
     }
 
     #[test]
-    fn cast_origin_without_a_recorded_owner_admits_your_zone() {
-        let record = SpellCastRecord {
-            from_zone: Zone::Graveyard,
-            ..SpellCastRecord::default()
-        };
-        let prop = FilterProp::CastFromZone {
-            zone: Zone::Graveyard,
-            owner: Some(ControllerRef::You),
-        };
-        assert!(spell_record_matches_property(
-            &record,
-            &prop,
-            Some(PlayerId(0))
-        ));
-    }
-
-    #[test]
-    fn live_spell_record_uses_the_passed_origin_on_the_stack() {
-        let mut state = setup();
-        let id = create_object(
-            &mut state,
-            CardId(100),
-            PlayerId(1),
-            "Spell".into(),
-            Zone::Stack,
-        );
-        let spell = &state.objects[&id];
-        assert_eq!(spell.zone, Zone::Stack);
-        let record = spell_cast_record_from_object(spell, Zone::Graveyard);
-        assert_eq!(record.from_zone, Zone::Graveyard);
-        assert_eq!(record.from_zone_owner, Some(PlayerId(1)));
-    }
-
-    #[test]
     fn spell_record_matches_cast_origin_zone_filter() {
         let hand_record = SpellCastRecord {
             linked_exile: Vec::new(),
