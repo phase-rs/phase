@@ -6010,7 +6010,7 @@ fn bind_chosen_object_return(def: &mut AbilityDefinition) {
 /// continuation children), or the directive itself carries the "if you do" of an
 /// OPTIONAL parent ("you may <A>. If you do, repeat this process."). The gate is
 /// what decides whether the process repeats. An ungated directive under an ungated
-/// parent, an "if you do" directive under a mandatory parent, or a directive with
+/// parent, an "if you do" directive under an ungated mandatory parent, or a directive with
 /// successors cannot express that, so the directive is replaced by an
 /// `Effect::unimplemented` gap (fail closed: no loop is stamped, and coverage
 /// stays honest) rather than left to loop until a zone runs dry. Validation lives
