@@ -3350,8 +3350,8 @@
       "thinking": "Entscheidung treffen"
     },
     "seat": {
-      "declareAttackers": "Deklariert Angreifer",
-      "declareBlockers": "Deklariert Blocker",
+      "declareAttackers": "Angreifer",
+      "declareBlockers": "Blocker",
       "assigningDamage": "Weist Schaden zu",
       "choosingTargets": "Wählt Ziele",
       "payingCost": "Bezahlt Kosten",

@@ -3350,8 +3350,8 @@
       "thinking": "podejmowanie decyzji"
     },
     "seat": {
-      "declareAttackers": "Deklarowanie atakujących",
-      "declareBlockers": "Deklarowanie blokujących",
+      "declareAttackers": "Atakowanie",
+      "declareBlockers": "Blokowanie",
       "assigningDamage": "Przydzielanie obrażeń",
       "choosingTargets": "Wybieranie celów",
       "payingCost": "Płacenie kosztu",

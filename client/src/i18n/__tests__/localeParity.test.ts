@@ -214,6 +214,57 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "multiplayer.json", stem: "p2pHordeNoAiRun" },
 ] as const;
 
+const PR_TRANSLATED_LOCALES = ["de", "es", "fr", "it", "pl", "pt"] as const;
+const PR_PLURAL_LOCALES = ["de", "es", "fr", "it", "ja", "pl", "pt", "zh"] as const;
+const PR_STATUS_KEYS = [
+  "status.waitingFor",
+  "status.waitingForReason",
+  "status.reason.declareAttackers",
+  "status.reason.declareBlockers",
+  "status.reason.assigningDamage",
+  "status.reason.choosingTargets",
+  "status.reason.payingCost",
+  "status.reason.mulligan",
+  "status.reason.discarding",
+  "status.reason.orderingTriggers",
+  "status.reason.orderingCostReductions",
+  "status.reason.respondingToStack",
+  "status.reason.priorityCombat",
+  "status.reason.priorityMain",
+  "status.reason.priority",
+  "status.reason.thinking",
+  "status.seat.declareAttackers",
+  "status.seat.declareBlockers",
+  "status.seat.assigningDamage",
+  "status.seat.choosingTargets",
+  "status.seat.payingCost",
+  "status.seat.mulligan",
+  "status.seat.discarding",
+  "status.seat.orderingTriggers",
+  "status.seat.orderingCostReductions",
+  "status.seat.respondingToStack",
+  "status.seat.priorityCombat",
+  "status.seat.priorityMain",
+  "status.seat.priority",
+  "status.seat.thinking",
+] as const;
+
+const PR_TRANSLATED_KEYS: ReadonlyArray<{ key: string; locales: readonly string[] }> = [
+  { key: "attackTargetPicker.attackWith_few", locales: PR_PLURAL_LOCALES },
+  { key: "attackTargetPicker.attackWith_many", locales: PR_PLURAL_LOCALES },
+  { key: "attackTargetPicker.attackWith_other", locales: ["pl"] },
+  { key: "attackTargetPicker.objectFallback", locales: PR_TRANSLATED_LOCALES },
+  { key: "attackTargetPicker.noCommonTarget", locales: PR_TRANSLATED_LOCALES },
+  ...PR_STATUS_KEYS.map((key) => ({ key, locales: PR_TRANSLATED_LOCALES })),
+];
+
+/** Values that are correctly identical to English, not accidental fallbacks. */
+const PR_SAME_AS_ENGLISH: ReadonlySet<string> = new Set([
+  ...PR_TRANSLATED_LOCALES.map((locale) => `${locale}:status.seat.mulligan`),
+  "fr:status.reason.priorityCombat",
+  "fr:status.seat.priorityCombat",
+]);
+
 describe("locale parity", () => {
   // Guards the guard: if the layout changes and these come back empty, every
   // assertion below passes over nothing.
@@ -277,6 +328,24 @@ describe("locale parity", () => {
         for (const suffix of ["one", "few", "many", "other"]) {
           expect(target[`${stem}_${suffix}`], `${locale}:${ns}:${stem}_${suffix}`).toEqual(expect.any(String));
         }
+      }
+    }
+  });
+
+  it("keeps_every_pr_translation_nonblank_and_distinct_from_english", () => {
+    const source = load(SOURCE, "game.json");
+    const catalogs = new Map<string, Flat>();
+    for (const locale of new Set(PR_TRANSLATED_KEYS.flatMap(({ locales: changed }) => changed))) {
+      catalogs.set(locale, load(locale, "game.json"));
+    }
+    for (const { key, locales: changed } of PR_TRANSLATED_KEYS) {
+      expect(source[key], `en:${key}`).toEqual(expect.any(String));
+      for (const locale of changed) {
+        if (PR_SAME_AS_ENGLISH.has(`${locale}:${key}`)) continue;
+        const value = catalogs.get(locale)?.[key];
+        expect(value, `${locale}:${key}`).toEqual(expect.any(String));
+        expect((value as string).trim(), `${locale}:${key}`).not.toBe("");
+        expect(value, `${locale}:${key}`).not.toBe(source[key]);
       }
     }
   });

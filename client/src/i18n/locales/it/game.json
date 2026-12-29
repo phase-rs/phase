@@ -3347,11 +3347,11 @@
       "priorityCombat": "combattimento",
       "priorityMain": "fase principale",
       "priority": "priorità",
-      "thinking": "decidendo"
+      "thinking": "scelta in corso"
     },
     "seat": {
-      "declareAttackers": "Dichiarazione degli attaccanti",
-      "declareBlockers": "Dichiarazione dei bloccanti",
+      "declareAttackers": "Attaccanti",
+      "declareBlockers": "Bloccanti",
       "assigningDamage": "Assegnazione del danno",
       "choosingTargets": "Scelta dei bersagli",
       "payingCost": "Pagamento di un costo",
