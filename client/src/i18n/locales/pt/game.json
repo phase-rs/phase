@@ -666,6 +666,7 @@
     "condCantLoseLife": "Não pode perder vida",
     "condCantPayLife": "Não pode pagar vida",
     "condCantCast": "Não pode conjurar mágicas",
+    "condCantCastNamedSpell": "Não pode conjurar mágicas com o nome “{{name}}”",
     "condCantActivate": "Não pode ativar habilidades",
     "condCastOnlyFromZones": "Só pode conjurar de zonas limitadas",
     "condFromSource": "{{condition}} — de {{name}}",

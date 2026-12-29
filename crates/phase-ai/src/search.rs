@@ -7215,6 +7215,21 @@ mod tests {
             matches!(action, GameAction::CastSpell { object_id, .. } if object_id == shock),
             "{action:?}"
         );
+        runner.act(action).expect("the AI's cast is accepted");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P1, .. }
+        ) {
+            let target = choose_action(runner.state(), P1, &config, &mut rng)
+                .expect("the AI chooses a target for Shock");
+            runner.act(target).expect("the AI's target is accepted");
+        }
+        runner.resolve_top();
+        assert!(runner.state().players[0].is_eliminated);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P1) }
+        ));
     }
 
     #[test]

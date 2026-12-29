@@ -666,6 +666,7 @@
     "condCantLoseLife": "Non può perdere punti vita",
     "condCantPayLife": "Non può pagare punti vita",
     "condCantCast": "Non può lanciare magie",
+    "condCantCastNamedSpell": "Non può lanciare magie chiamate «{{name}}»",
     "condCantActivate": "Non può attivare abilità",
     "condCastOnlyFromZones": "Può lanciare solo da zone limitate",
     "condFromSource": "{{condition}} — da {{name}}",

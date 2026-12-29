@@ -6,6 +6,7 @@ use nom::combinator::{all_consuming, opt};
 use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
+use crate::parser::oracle_target::parse_chosen_name_suffix;
 use crate::types::ability::TurnWindow;
 use crate::types::statics::RuleModExemptionAction;
 
@@ -1672,7 +1673,10 @@ pub(crate) fn parse_cant_cast_type_spells(
     }
 
     // --- "spells with the chosen name" ---
-    if nom_tag_lower(trimmed, trimmed, "spells with the chosen name").is_some() {
+    if preceded(tag("spells "), parse_chosen_name_suffix)
+        .parse(trimmed)
+        .is_ok()
+    {
         let def = StaticDefinition::new(StaticMode::CantBeCast { who })
             .affected(TargetFilter::HasChosenName)
             .description(text.to_string());
@@ -1881,7 +1885,7 @@ pub(crate) fn parse_passive_cant_be_cast_spell_filter(before_cant: &str) -> Opti
     // spells with the chosen name") is handled in `parse_cant_cast_type_spells`;
     // mirror it here for the passive form. `HasChosenName` is resolved at cast
     // time by `cant_cast_filter_matches` against the source's chosen card name.
-    if let Some(rest) = nom_tag_lower(before_cant, before_cant, "spells with the chosen name") {
+    if let Ok((rest, _)) = preceded(tag("spells "), parse_chosen_name_suffix).parse(before_cant) {
         if rest.trim().is_empty() {
             return Some(TargetFilter::HasChosenName);
         }

@@ -666,6 +666,7 @@
     "condCantLoseLife": "Nie może tracić życia",
     "condCantPayLife": "Nie może płacić życiem",
     "condCantCast": "Nie może rzucać czarów",
+    "condCantCastNamedSpell": "Nie może rzucać czarów o nazwie „{{name}}”",
     "condCantActivate": "Nie może aktywować zdolności",
     "condCastOnlyFromZones": "Może rzucać tylko z określonych stref",
     "condFromSource": "{{condition}} — od {{name}}",

@@ -704,6 +704,7 @@
     "condCantLoseLife": "ライフを失えない",
     "condCantPayLife": "ライフを支払えない",
     "condCantCast": "呪文を唱えられない",
+    "condCantCastNamedSpell": "「{{name}}」という名前の呪文を唱えられない",
     "condCantActivate": "能力を起動できない",
     "condCastOnlyFromZones": "限られた領域からのみ唱えられる",
     "condFromSource": "{{condition}} — {{name}}から",

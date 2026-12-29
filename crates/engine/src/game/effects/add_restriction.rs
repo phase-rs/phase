@@ -15,8 +15,7 @@ pub fn resolve(
 ) -> Result<(), EffectError> {
     if let Effect::AddRestriction { restriction } = &ability.effect {
         for mut restriction in expand_per_opponent(state, restriction, ability) {
-            // A granted-turn anaphor with no singular grant installs nothing
-            // (CR 608.2c): skip the push rather than install a placeholder.
+            // CR 608.2c: A restriction with no required antecedent installs nothing.
             if !fill_runtime_fields(state, &mut restriction, ability) {
                 continue;
             }
@@ -96,7 +95,8 @@ fn fill_runtime_fields(
         *source = ability.source_id;
     }
 
-    // CR 608.2d + CR 611.2a: Capture the choice for the whole ban, even after a copy ceases to exist.
+    // CR 608.2d + CR 608.2m + CR 611.2a: The resolution owns the answer,
+    // including when the spell leaves the stack before the player chooses.
     if let GameRestriction::ProhibitActivity {
         activity:
             ProhibitedActivity::CastSpells {
@@ -105,16 +105,12 @@ fn fill_runtime_fields(
         ..
     } = restriction
     {
-        if let Some(name) = state
-            .objects
-            .get(&ability.source_id)
-            .and_then(|source| source.chosen_card_name())
-        {
-            *filter =
-                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Named {
-                    name: name.to_owned(),
-                }]));
-        }
+        let Some(name) = &state.named_card_name_this_resolution else {
+            return false;
+        };
+        *filter = TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::Named { name: name.clone() }]),
+        );
     }
 
     // CR 201.2a + CR 608.2h: capture the target's names while the resolving

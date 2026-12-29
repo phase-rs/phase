@@ -8436,7 +8436,7 @@ fn parse_cant_cast_predicate(
                 alt((
                     value(
                         Some(TargetFilter::HasChosenName),
-                        tag("with the chosen name"),
+                        super::oracle_target::parse_chosen_name_suffix,
                     ),
                     map(
                         verify(super::oracle_target::parse_same_name_suffix, |prop| {
