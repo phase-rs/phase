@@ -3,6 +3,7 @@ import i18n from "i18next";
 import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "../../../i18n";
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
 import german from "../../../i18n/locales/de/game.json";
 import polish from "../../../i18n/locales/pl/game.json";
@@ -237,6 +238,7 @@ describe("AttackTargetPicker", () => {
     } finally {
       cleanup();
       await act(async () => { usePreferencesStore.getState().setLanguage(oldLanguage); });
+      await vi.waitFor(() => expect(i18n.language).toBe(oldLanguage));
     }
   });
 
@@ -978,5 +980,43 @@ describe("AttackTargetPicker — Polish target totals", () => {
       "2 atakujących · obrażenia: 3",
       "5 atakujących · obrażenia: 3",
     ]);
+  });
+});
+
+describe("AttackTargetPicker — Polish Attack All plural forms", () => {
+  afterEach(async () => {
+    cleanup();
+    usePreferencesStore.setState(usePreferencesStore.getInitialState());
+    await vi.waitFor(() => expect(i18n.language).toBe("en"));
+  });
+
+  it.each([
+    { count: 1, buttonName: "Atakuj Michał (Gracz — 20 życia) 1 stworem" },
+    { count: 2, buttonName: "Atakuj z 2 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 5, buttonName: "Atakuj z 5 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 22, buttonName: "Atakuj z 22 stworami — cel: Michał (Gracz — 20 życia)" },
+  ])("renders the Polish Attack All label for $count creatures", async ({ count, buttonName }) => {
+    await act(async () => { usePreferencesStore.getState().setLanguage("pl"); });
+    await vi.waitFor(() => expect(i18n.language).toBe("pl"));
+    useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Michał"]]) });
+    const selectedAttackers: ObjectId[] = Array.from({ length: count }, (_, index) => 101 + index);
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([0, 1, 2]),
+        seat_order: [0, 1, 2],
+        objects: buildObjectMap(...selectedAttackers.map((id) => makeCreature(id, "Goblin"))),
+      }),
+    });
+
+    render(
+      <AttackTargetPicker
+        validTargets={TARGETS}
+        selectedAttackers={selectedAttackers}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: buttonName })).toBeInTheDocument();
   });
 });
