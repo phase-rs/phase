@@ -33,7 +33,9 @@ use phase_ai::duel_suite::run::{
 };
 use phase_ai::duel_suite::{all_matchups, find_matchup};
 use phase_ai::harness_combo_table;
-use phase_ai::pod::feed::{load_commander_decks, FeedDeck};
+use phase_ai::pod::feed::{
+    load_commander_decks, load_commander_decks_admitting, FeedDeck, FeedError,
+};
 pub use phase_ai::pod::StopReason;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -444,7 +446,7 @@ fn validate_format_for_mode(mode: Mode, format: Option<&FormatConfig>) -> Result
     };
     // Both modes score each seat as an independent player: the suite's win rate
     // and elimination order, and the duel's head-to-head tally. A team format
-    // (shared life and loss, CR 810.8a) or a one-vs-many format (an archenemy
+    // (shared life and loss, CR 810.8a + CR 810.9) or a one-vs-many format (an archenemy
     // whose life and role differ by seat, CR 904) would make those numbers mean
     // something else, so only free-for-all seating is a valid request here.
     match config.topology() {
@@ -487,6 +489,68 @@ fn check_deck_for_format(
                 reasons.join("; ")
             )
         })
+}
+
+/// Admission for a feed deck: every deck when no format was requested, else only
+/// decks the requested format admits.
+fn admit_for_format(
+    db: &CardDatabase,
+    requested: Option<&FormatConfig>,
+    deck: &FeedDeck,
+    seats: u8,
+) -> Result<(), String> {
+    requested.map_or(Ok(()), |format| {
+        check_deck_for_format(db, format, &deck.label, &deck.list, seats)
+    })
+}
+
+/// The first `COMMANDER_SUITE_SEATS` feed decks the suite can seat, with one
+/// message per deck skipped before them (unresolvable, or refused by the
+/// requested format), in feed order.
+fn suite_decks(
+    db: &CardDatabase,
+    cards_root: &std::path::Path,
+    feed: &str,
+    requested: Option<&FormatConfig>,
+) -> Result<(Vec<PlayerDeckList>, Vec<String>), FeedError> {
+    let seats = usize::from(COMMANDER_SUITE_SEATS);
+    let (decks, skipped) =
+        load_commander_decks_admitting(db, cards_root, feed, Some(seats), |deck| {
+            admit_for_format(db, requested, deck, COMMANDER_SUITE_SEATS)
+        })?;
+    Ok((decks.into_iter().map(|deck| deck.list).collect(), skipped))
+}
+
+/// The two named decks of a 1v1, each found by its primary commander and, when a
+/// format was requested, admitted by it.
+fn duel_decks(
+    db: &CardDatabase,
+    decks: &[PlayerDeckList],
+    p0: &str,
+    p1: &str,
+    feed: &str,
+    requested: Option<&FormatConfig>,
+) -> Result<(PlayerDeckList, PlayerDeckList), String> {
+    let find = |needle: &str| {
+        decks
+            .iter()
+            .find(|d| d.commander.first().is_some_and(|c| c == needle))
+            .cloned()
+    };
+    let (Some(deck0), Some(deck1)) = (find(p0), find(p1)) else {
+        let known: Vec<&str> = decks
+            .iter()
+            .filter_map(|d| d.commander.first().map(String::as_str))
+            .collect();
+        return Err(format!(
+            "Could not resolve both decks ('{p0}', '{p1}') in {feed}. Known commanders: {known:?}"
+        ));
+    };
+    if let Some(format) = requested {
+        check_deck_for_format(db, format, p0, &deck0, DUEL_SEATS)?;
+        check_deck_for_format(db, format, p1, &deck1, DUEL_SEATS)?;
+    }
+    Ok((deck0, deck1))
 }
 
 /// Records the requested mode, refusing a second, different mode flag.
@@ -814,35 +878,26 @@ struct CommanderSuiteOptions<'a> {
 fn run_commander_suite(db: &CardDatabase, options: CommanderSuiteOptions<'_>) {
     let seats = usize::from(COMMANDER_SUITE_SEATS);
     let format = played_format(options.requested_format);
-    // An enforced format may refuse feed decks, so the loader cannot stop at
-    // the first `seats` it resolves; without one, keep the historical early stop.
-    let load_limit = options.requested_format.map_or(Some(seats), |_| None);
-    let (feed_decks, mut skipped) =
-        load_commander_decks(db, options.cards_root, options.feed, load_limit).unwrap_or_else(
-            |error| {
-                eprintln!("{error}");
-                std::process::exit(1);
-            },
-        );
-    let mut deck_lists = Vec::new();
-    for FeedDeck { label, list } in feed_decks {
-        if deck_lists.len() == seats {
-            break;
-        }
-        let verdict = options.requested_format.map(|requested| {
-            check_deck_for_format(db, requested, &label, &list, COMMANDER_SUITE_SEATS)
-        });
-        match verdict {
-            Some(Err(reason)) => skipped.push(reason),
-            Some(Ok(())) | None => deck_lists.push(list),
-        }
-    }
+    let (deck_lists, skipped) = suite_decks(
+        db,
+        options.cards_root,
+        options.feed,
+        options.requested_format,
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
     for message in skipped {
         eprintln!("Skipping {message}");
     }
     if deck_lists.len() < seats {
+        let admitted_by = options
+            .requested_format
+            .map(|requested| format!(" admitted by {}", requested.format))
+            .unwrap_or_default();
         eprintln!(
-            "Commander suite needs at least {seats} resolvable decks, found {}",
+            "Commander suite needs at least {seats} resolvable decks{admitted_by}, found {}",
             deck_lists.len()
         );
         std::process::exit(1);
@@ -1648,31 +1703,18 @@ fn run_commander_duel(db: &CardDatabase, options: CommanderDuelOptions<'_>) {
         eprintln!("Skipping {message}");
     }
     let decks: Vec<_> = feed_decks.into_iter().map(|deck| deck.list).collect();
-    let find = |needle: &str| {
-        decks
-            .iter()
-            .find(|d| d.commander.first().is_some_and(|c| c == needle))
-            .cloned()
-    };
-    let (Some(deck0), Some(deck1)) = (find(options.p0), find(options.p1)) else {
-        let known: Vec<&str> = decks
-            .iter()
-            .filter_map(|d| d.commander.first().map(String::as_str))
-            .collect();
-        eprintln!(
-            "Could not resolve both decks ('{}', '{}') in {}. Known commanders: {:?}",
-            options.p0, options.p1, options.feed, known
-        );
+    let (deck0, deck1) = duel_decks(
+        db,
+        &decks,
+        options.p0,
+        options.p1,
+        options.feed,
+        options.requested_format,
+    )
+    .unwrap_or_else(|message| {
+        eprintln!("{message}");
         std::process::exit(1);
-    };
-    if let Some(requested) = options.requested_format {
-        for (name, deck) in [(options.p0, &deck0), (options.p1, &deck1)] {
-            if let Err(reason) = check_deck_for_format(db, requested, name, deck, DUEL_SEATS) {
-                eprintln!("{reason}");
-                std::process::exit(2);
-            }
-        }
-    }
+    });
     let format = played_format(options.requested_format);
 
     let mut tally = DuelTally::default();
@@ -1963,7 +2005,11 @@ mod tests {
                 "oracle_text": null, "non_ability_text": null, "flavor_name": null,
                 "keywords": [], "abilities": [], "triggers": [],
                 "static_abilities": [], "replacements": [],
-                "color_override": null, "scryfall_oracle_id": null
+                "color_override": null, "scryfall_oracle_id": null,
+                "legalities": {
+                    "brawl": "legal", "standardbrawl": "legal", "historic": "legal",
+                    "commander": "legal", "standard": "legal"
+                },
             },
             "test land": {
                 "name": "Test Land",
@@ -1977,7 +2023,11 @@ mod tests {
                 "oracle_text": null, "non_ability_text": null, "flavor_name": null,
                 "keywords": [], "abilities": [], "triggers": [],
                 "static_abilities": [], "replacements": [],
-                "color_override": null, "scryfall_oracle_id": null
+                "color_override": null, "scryfall_oracle_id": null,
+                "legalities": {
+                    "brawl": "legal", "standardbrawl": "legal", "historic": "legal",
+                    "commander": "legal", "standard": "legal"
+                },
             }
         })
         .to_string();
@@ -2180,24 +2230,132 @@ mod tests {
         }
     }
 
-    /// A requested format is enforced on the decks: the fixture's 11-card deck
-    /// is refused by Brawl (CR 903.12d: exactly 60) and by Commander
-    /// (CR 903.5a: exactly 100), with the engine validator's reason attached.
-    #[test]
-    fn a_requested_format_refuses_decks_it_does_not_admit() {
-        let db = fixture_db();
-        let deck = PlayerDeckList {
-            main_deck: vec!["Test Land".to_string(); 10],
+    fn fixture_deck(lands: usize) -> PlayerDeckList {
+        PlayerDeckList {
+            main_deck: vec!["Test Land".to_string(); lands],
             commander: vec!["Test Commander".to_string()],
             ..Default::default()
-        };
-        let err = check_deck_for_format(&db, &FormatConfig::brawl(), "Test", &deck, DUEL_SEATS)
+        }
+    }
+
+    /// A requested format is enforced through the engine's validator: a legal
+    /// 60-card deck is admitted by Brawl (CR 903.12d), and the fixture's 11-card
+    /// deck is refused by Brawl and by Commander (CR 903.5a), with the size named.
+    #[test]
+    fn a_requested_format_admits_legal_decks_and_refuses_others() {
+        let db = fixture_db();
+        let brawl = FormatConfig::brawl();
+        check_deck_for_format(&db, &brawl, "Test", &fixture_deck(59), DUEL_SEATS)
+            .expect("60 legal cards is a Brawl deck");
+
+        let err = check_deck_for_format(&db, &brawl, "Test", &fixture_deck(10), DUEL_SEATS)
             .expect_err("11 cards is not a Brawl deck");
         assert!(err.starts_with("Test: refused by Brawl: "), "{err}");
+        assert!(err.contains("60"), "the refusal names the size rule: {err}");
+        let err = check_deck_for_format(
+            &db,
+            &FormatConfig::commander(),
+            "Test",
+            &fixture_deck(10),
+            DUEL_SEATS,
+        )
+        .expect_err("11 cards is not a Commander deck");
         assert!(
-            check_deck_for_format(&db, &FormatConfig::commander(), "Test", &deck, DUEL_SEATS)
-                .is_err()
+            err.contains("100"),
+            "the refusal names the size rule: {err}"
         );
+    }
+
+    /// Writes a feed of `(label, land count)` decks under a fresh temp root.
+    fn write_feed(tag: &str, decks: &[(&str, usize)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("ai_duel_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create feed root");
+        let decks: Vec<_> = decks
+            .iter()
+            .map(|(label, lands)| {
+                serde_json::json!({ "name": label, "commander": ["Test Commander"],
+                                    "main": [{ "name": "Test Land", "count": lands }] })
+            })
+            .collect();
+        std::fs::write(
+            root.join("feed.json"),
+            serde_json::json!({ "decks": decks }).to_string(),
+        )
+        .expect("write feed");
+        root
+    }
+
+    /// The suite seats the first four decks the requested format admits, in feed
+    /// order, skips a refused deck with its reason, and reports nothing past the
+    /// fourth admitted deck. Without `--format` it keeps the first four resolved.
+    #[test]
+    fn the_suite_seats_the_first_decks_the_format_admits() {
+        let db = fixture_db();
+        let root = write_feed(
+            "suite",
+            &[
+                ("short", 10),
+                ("a", 59),
+                ("b", 59),
+                ("c", 59),
+                ("d", 59),
+                ("late short", 10),
+            ],
+        );
+        let brawl = FormatConfig::brawl();
+        let (decks, skipped) =
+            suite_decks(&db, &root, "feed.json", Some(&brawl)).expect("feed loads");
+        assert_eq!(decks.len(), 4);
+        assert!(decks.iter().all(|deck| deck.main_deck.len() == 59));
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(
+            skipped[0].starts_with("short: refused by Brawl: "),
+            "{skipped:?}"
+        );
+
+        let (decks, skipped) = suite_decks(&db, &root, "feed.json", None).expect("feed loads");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            decks[0].main_deck.len(),
+            10,
+            "no format: the short deck still seats"
+        );
+        assert_eq!(decks.len(), 4);
+        assert!(skipped.is_empty());
+    }
+
+    /// A named 1v1 deck the requested format refuses stops the run with the
+    /// validator's reason; without `--format` the same deck is played.
+    #[test]
+    fn a_duel_refuses_a_named_deck_the_format_does_not_admit() {
+        let db = fixture_db();
+        let decks = [fixture_deck(10)];
+        let err = duel_decks(
+            &db,
+            &decks,
+            "Test Commander",
+            "Test Commander",
+            "feed.json",
+            Some(&FormatConfig::brawl()),
+        )
+        .expect_err("refused by Brawl");
+        assert!(
+            err.starts_with("Test Commander: refused by Brawl: "),
+            "{err}"
+        );
+        assert!(duel_decks(
+            &db,
+            &decks,
+            "Test Commander",
+            "Test Commander",
+            "feed.json",
+            None
+        )
+        .is_ok());
+
+        let err = duel_decks(&db, &decks, "Nobody", "Test Commander", "feed.json", None)
+            .expect_err("unknown commander");
+        assert!(err.contains("Could not resolve"), "{err}");
     }
 
     #[test]
