@@ -2887,8 +2887,24 @@ export interface ChoicePresentation {
   default_answer: AutoMayChoice | null;
 }
 
+export type DamageKind = "Combat" | "Noncombat";
+export type DamageRecipientView = { type: "Player" } | { type: "Object"; data: string | null };
+export type TriggerCardView = { type: "Named"; data: string } | { type: "Hidden" } | { type: "Unknown" };
+export type RevealedCardsView = { type: "Named"; data: string } | { type: "Count"; data: number };
+export type PaymentSubjectView = "Permanent" | "CostOnly";
+
+export type TriggerContextEvent =
+  | { type: "DamageDealt"; data: { source: string | null; recipient: DamageRecipientView; amount: number; kind: DamageKind } }
+  | { type: "ZoneChanged"; data: { card: TriggerCardView; from: Zone | null; to: Zone } }
+  | { type: "Milled"; data: { to: Zone } }
+  | { type: "CardsRevealed"; data: { cards: RevealedCardsView } }
+  | { type: "SpellCast"; data: { spell: string | null } }
+  | { type: "AbilityActivated"; data: { source: string | null } }
+  | { type: "VehicleCrewed"; data: { creatures: number; subject: PaymentSubjectView } }
+  | { type: "Saddled"; data: { creatures: number; subject: PaymentSubjectView } };
+
 export interface TriggerContextDisplay {
-  label: string;
+  event: TriggerContextEvent;
   object_id?: ObjectId;
   player?: PlayerId;
 }
@@ -4561,7 +4577,7 @@ export type GameEvent =
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number; damage_batch_id?: number } }
   /** For display: `hits` is each source's share of `amount`, one entry per source and kind; its `ended` counts the portions this shield brought to 0 (0 = the rest is reported elsewhere). `is_combat` is whether all of it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
-  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: "Combat" | "Noncombat"; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
+  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: DamageKind; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
   // CR 707.10: a copy of a spell was put on the stack; it was not cast.
   | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }

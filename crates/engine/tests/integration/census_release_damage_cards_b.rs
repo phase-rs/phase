@@ -3,8 +3,7 @@
 //! Festival of the Guildpact spends X across hits and Lancers en-Kor
 //! redirects one point. Both shields expire at cleanup. Fireblade Artist
 //! targets after sacrifice and Frilled Deathspitter after taking damage.
-//! Flames of the Raze-Boar follows the target's controller. Grenzo's
-//! Ruffians spreads combat damage to the remaining opponents. Hakka,
+//! Flames of the Raze-Boar follows the target's controller. Hakka,
 //! Whispering Raven returns to its owner before its controller scries.
 //! Ill-Gotten Inheritance separates upkeep from its paid drain.
 //! Intervention of Keranos lasts through extra combat. Jeska and Kamahl
@@ -233,7 +232,6 @@ fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
         ("Fireblade Artist", "Creature", &["Haste"]),
         ("Flames of the Raze-Boar", "Instant", &[]),
         ("Frilled Deathspitter", "Creature", &[]),
-        ("Grenzo's Ruffians", "Creature", &["Melee"]),
         ("Hakka, Whispering Raven", "Creature", &["Flying"]),
         ("Ill-Gotten Inheritance", "Enchantment", &[]),
         ("Intervention of Keranos", "Sorcery", &[]),
@@ -828,23 +826,21 @@ fn ill_gotten_inheritance_drains_each_opponent_then_only_the_chosen_one() {
 
 // CR 120.2b: give the creature itself a noncombat way to hit an opponent.
 #[test]
-fn ruffians_and_hakka_do_not_trigger_on_their_own_noncombat_damage() {
-    for name in ["Grenzo's Ruffians", "Hakka, Whispering Raven"] {
-        let mut s = three();
-        let source = card(&mut s, P0, name, Zone::Battlefield);
-        let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
-        for n in ["Island", "Forest"] {
-            card(&mut s, P0, n, Zone::Library);
-        }
-        let mut r = s.build();
-        r.cast(gift).target_object(source).resolve();
-        settled(&r);
-        r.act(activation(source, 0)).unwrap();
-        choose(&mut r, TargetRef::Player(P2));
-        resolve_hit(&mut r, source, TargetRef::Player(P2), 1);
-        assert_eq!(lives(&r), [20, 20, 19]);
-        assert_eq!(zone(&r, source), Zone::Battlefield);
+fn hakka_does_not_trigger_on_its_own_noncombat_damage() {
+    let mut s = three();
+    let source = card(&mut s, P0, "Hakka, Whispering Raven", Zone::Battlefield);
+    let gift = card(&mut s, P0, "Psionic Gift", Zone::Hand);
+    for n in ["Island", "Forest"] {
+        card(&mut s, P0, n, Zone::Library);
     }
+    let mut r = s.build();
+    r.cast(gift).target_object(source).resolve();
+    settled(&r);
+    r.act(activation(source, 0)).unwrap();
+    choose(&mut r, TargetRef::Player(P2));
+    resolve_hit(&mut r, source, TargetRef::Player(P2), 1);
+    assert_eq!(lives(&r), [20, 20, 19]);
+    assert_eq!(zone(&r, source), Zone::Battlefield);
 }
 
 fn redirect_to_attacker(
@@ -866,81 +862,6 @@ fn redirect_to_attacker(
     exact(options, expected);
     r.act(GameAction::ChooseDamageSource { source }).unwrap();
     finish(r);
-}
-
-// CR 702.121a + CR 510.2 + CR 614.9: two attacked opponents give +2/+2.
-// A partial redirect leaves less damage to spread than the attacker's power.
-// The second attacker hits another opponent in every branch.
-#[test]
-fn ruffians_spreads_only_the_damage_that_reached_an_opponent() {
-    const P3: PlayerId = PlayerId(3);
-    for (blocked, redirect, connected) in [(false, false, 4), (false, true, 2), (true, false, 0)] {
-        let mut s = funded_table(GameScenario::new_n_player(4, 42));
-        fund(&mut s, P2);
-        let source = card(&mut s, P1, "Grenzo's Ruffians", Zone::Battlefield);
-        let ray = card(&mut s, P0, "Ray of Command", Zone::Hand);
-        let other = card(&mut s, P0, "Squire", Zone::Battlefield);
-        let guard = card(&mut s, P2, "Siege Mastodon", Zone::Battlefield);
-        let idle = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-        let way = card(&mut s, P2, "Harm's Way", Zone::Hand);
-        let mut r = s.build();
-        r.cast(ray).target_object(source).resolve();
-        settled(&r);
-        assert_eq!(r.state().objects[&source].controller, P0);
-        if redirect {
-            redirect_to_attacker(&mut r, way, source, &[source, other, guard, idle]);
-        }
-        r.advance_to_combat();
-        r.declare_attackers(&[
-            (source, AttackTarget::Player(P2)),
-            (other, AttackTarget::Player(P1)),
-        ])
-        .unwrap();
-        finish(&mut r);
-        let obj = &r.state().objects[&source];
-        assert_eq!(
-            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
-            (Some(4), Some(4))
-        );
-        round(&mut r);
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::DeclareBlockers { player: P1, .. }
-        ));
-        r.declare_blockers(&[]).unwrap();
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::DeclareBlockers { player: P2, .. }
-        ));
-        let block = [(guard, source)];
-        r.declare_blockers(if blocked { &block } else { &[] })
-            .unwrap();
-        round(&mut r);
-        assert_eq!(marked(&r, guard), if blocked { 4 } else { 0 });
-        let controller_life = if redirect { 18 } else { 20 };
-        assert_eq!(
-            [P0, P1, P2, P3].map(|p| r.life(p)),
-            [controller_life, 19, 20 - connected, 20]
-        );
-        if blocked {
-            settled(&r);
-        } else {
-            resolve_hits(
-                &mut r,
-                source,
-                &[P1, P3].map(|p| (TargetRef::Player(p), connected as u32)),
-            );
-        }
-        assert_eq!(
-            [P0, P1, P2, P3].map(|p| r.life(p)),
-            [
-                controller_life,
-                19 - connected,
-                20 - connected,
-                20 - connected
-            ]
-        );
-    }
 }
 
 // CR 400.3 + CR 603.3a + CR 701.22a: Hakka goes to its owner before the

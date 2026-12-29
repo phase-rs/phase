@@ -39682,7 +39682,10 @@ pub fn record_captured_onsets_json(json: &str) -> String {
 }
 
 /// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
-/// snapshot is read. A reveal observation reads the live object by its id.
+/// snapshot is read. An observation (a revealed hand, a population selected before
+/// the instruction that affects it) names the incarnation observed: tracked-set
+/// characteristic reads use the live object, and a batch damage source that has
+/// since left reads that incarnation's exit snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
     /// CR 701.20b: None observes the live object without moving it.
@@ -43234,7 +43237,9 @@ declare_game_state! {
     /// existed on the stack (`stack::record_departed_stack_spell`) — keyed by storage id,
     /// then the incarnation the spell had on the stack. Consulted by
     /// `targeting::triggering_spell` / `copy_spell::copy_source_entry` once a
-    /// spell-cast trigger's spell has left the stack. Cleared at step transitions by
+    /// spell-cast trigger's spell has left the stack, and by
+    /// `stack::stack_spell_casting_variant` while a countered spell's card is still
+    /// moving. Cleared at step transitions by
     /// `clear_departed_stack_records`, with its ability siblings
     /// `departed_activated_abilities` and `departed_triggered_abilities`.
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]

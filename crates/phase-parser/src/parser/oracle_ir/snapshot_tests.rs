@@ -769,13 +769,8 @@ fn trigger_die_table_scanner_preserves_non_table_and_unsupported_rows() {
 /// to give it a private one. `OracleDocIr.diagnostics` is the single warning
 /// channel; `parse_warnings` is a copy of it.
 ///
-/// Fixture is pool-verified, not synthetic: Hinder's Oracle text is verbatim
-/// MTGJSON, and it carries a live `Replacement_Instead` swallowed-clause warning —
-/// "put that card on your choice of the top or bottom of its owner's library
-/// instead of into that player's graveyard" has no modeled countered-spell
-/// destination, so the redirect is genuinely dropped from the parse. A synthetic
-/// fixture could go vacuously green if the detector stopped firing; this one
-/// cannot without that separately-tracked defect being fixed.
+/// Back for Seconds carries a `Replacement_Instead` warning for its bargain
+/// rider that may put a returned creature onto the battlefield.
 ///
 /// (Boing! previously served as this fixture, until its "scry a number of cards
 /// equal to the result" stopped swallowing: the count position now reads or
@@ -786,11 +781,11 @@ fn trigger_die_table_scanner_preserves_non_table_and_unsupported_rows() {
 #[test]
 fn swallow_diagnostics_are_homed_in_the_doc_ir_channel() {
     let (ir, lowered) = parse_two_layer(
-        "Counter target spell. If that spell is countered this way, put that card on your \
-         choice of the top or bottom of its owner's library instead of into that player's \
-         graveyard.",
-        "Hinder",
-        &["Instant"],
+        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\n\
+             Return up to two target creature cards from your graveyard to your hand. If this spell was bargained, \
+             you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
+        "Back for Seconds",
+        &["Sorcery"],
         &[],
     );
 
