@@ -3831,11 +3831,14 @@ describe("PermanentCard", () => {
 
       act(() => useAnimationStore.getState().veilFlight(ids[0], "Battlefield"));
       expect(tile.style.visibility).not.toBe("hidden");
+      expect(tile).not.toHaveClass("opacity-0!");
 
       act(() => {
-        for (const id of ids) useAnimationStore.getState().veilFlight(id, "Battlefield");
+        for (const id of ids.slice(1)) useAnimationStore.getState().veilFlight(id, "Battlefield");
       });
-      expect(tile.style.visibility).toBe("hidden");
+      expect(tile.style.visibility).not.toBe("hidden");
+      expect(tile).not.toHaveClass("invisible");
+      expect(tile).toHaveClass("opacity-0!");
     });
   });
 

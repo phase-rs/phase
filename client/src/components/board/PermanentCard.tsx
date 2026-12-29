@@ -407,7 +407,8 @@ export const PermanentCard = memo(function PermanentCard({
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
-  const packed = (coveredIds?.length ?? 0) > 1 ||
+  const grouped = coveredIds !== undefined && coveredIds.length > 1;
+  const packed = grouped ||
     (countBadge !== "fan" && (countBadge?.kind === "pile" || countBadge?.kind === "row-total"));
   const controlGlow = useControlGlow(packed ? undefined : objectId);
   const sleeve = useObjectBack(objectId);
@@ -427,9 +428,10 @@ export const PermanentCard = memo(function PermanentCard({
   // A collapsed group shows one shared tile for all its members. A flight
   // veiling the representative must not hide the members that never moved.
   const sharedTileStays = useAnimationStore((s) =>
-    coveredIds !== undefined && coveredIds.length > 1
-    && coveredIds.some((id) => !flightVeilCovers(s, id, "Battlefield")));
+    grouped && coveredIds.some((id) => !flightVeilCovers(s, id, "Battlefield")));
   const flightHidden = rawFlightHidden && !sharedTileStays;
+  const hidden = isVeiledByAnimation || (flightHidden && !grouped);
+  const unpaintedPile = flightHidden && grouped && !isVeiledByAnimation;
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );
@@ -1323,6 +1325,9 @@ export const PermanentCard = memo(function PermanentCard({
     ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
     : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
+  // Keep an arriving pile interactive. Fade neither the face nor its count in:
+  // hide their common slot, or override Motion's tap opacity on a bare face.
+  const hasCountSlot = countBadge !== undefined && countBadge !== "fan";
   const face = (
     <motion.div
       ref={cardRef}
@@ -1335,7 +1340,7 @@ export const PermanentCard = memo(function PermanentCard({
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
       data-permanent-count-anchor={countBadge === "fan" ? countBadge : countBadge?.kind}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
-      data-grouped-ids={coveredIds && coveredIds.length > 1 ? coveredIds.join(" ") : undefined}
+      data-grouped-ids={grouped ? coveredIds.join(" ") : undefined}
       data-grouped-occurrences={coveredIds?.map((id) => {
         const member = gameObjects?.[id];
         return member ? `${id}:${member.incarnation ?? 0}` : null;
@@ -1347,11 +1352,11 @@ export const PermanentCard = memo(function PermanentCard({
       layoutId={reduceMotion ? undefined : `permanent-${objectId}${obj.merge_kind === "Meld" ? "-meld" : ""}`}
       // The class keeps the veil: a shared-layout projection resets an inline
       // visibility, and a landing veils the card just after it mounts.
-      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
+      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${hidden ? " invisible" : unpaintedPile && !hasCountSlot ? " opacity-0!" : ""}`}
       style={{
         // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
-        visibility: isVeiledByAnimation || flightHidden ? "hidden" : undefined,
+        visibility: hidden ? "hidden" : undefined,
         transformOrigin: "center center",
         // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
         // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
@@ -1762,10 +1767,11 @@ export const PermanentCard = memo(function PermanentCard({
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
     </motion.div>
   );
-  if (!countBadge || countBadge === "fan") return face;
+  if (!hasCountSlot) return face;
+  const slotStyle = permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value);
+  if (unpaintedPile) slotStyle.opacity = 0;
   return (
-    <div className="permanent-count-slot relative flex self-end"
-      style={permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value)}>
+    <div className="permanent-count-slot relative flex self-end" style={slotStyle}>
       {face}
       <PermanentCountBadge {...countBadge} />
     </div>

@@ -1,9 +1,10 @@
-import { act, cleanup, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../../adapter/types.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildPriorityWaitingFor,
@@ -87,7 +88,7 @@ function setBoardState({ castableFromGraveyard = false } = {}) {
 function collapsedGroup(): GroupedPermanentType {
   const representative = useGameStore.getState().gameState!.objects[R];
   return {
-    name: "Saproling",
+    name: representative.name,
     ids: GROUP_IDS,
     count: GROUP_IDS.length,
     representative: toCardProps(representative),
@@ -158,6 +159,7 @@ afterEach(() => {
   cleanup();
   useAnimationStore.getState().clearQueue();
   useGameStore.setState({ gameState: null, waitingFor: null, spellCosts: {}, legalActionsByObject: {} });
+  useUiStore.getState().selectObject(null);
 });
 
 describe("flight surface anchors", () => {
@@ -188,13 +190,47 @@ describe("flight surface anchors", () => {
     act(() => useAnimationStore.getState().veilFlight(R));
 
     // The representative's own flight leaves the tile its surviving members share visible.
-    expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("");
+    expect(only(container, ANCHORS.groupRepresentative)).toBeVisible();
+  });
 
+  it("keeps the unpainted pile selectable while all its members fly to the battlefield", () => {
+    const forests = GROUP_IDS.map((id) =>
+      gameObjectFactory.land().onBattlefield().named("Forest").withId(id).build(),
+    );
+    const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...forests).priority(0).build();
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    const { container } = render(
+      <GroupedPermanentDisplay
+        group={collapsedGroup()}
+        rowType="lands"
+        renderMode="collapsed"
+        onExpand={vi.fn()}
+      />,
+    );
+    const tile = only(container, ANCHORS.groupRepresentative);
+    const count = only(container, '[data-permanent-count="pile"]');
     act(() => {
-      for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id);
+      for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id, "Battlefield");
     });
 
-    expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("hidden");
+    expect(tile).not.toBeVisible();
+    expect(count).not.toBeVisible();
+    // fireEvent alone would dispatch even through visibility:hidden.
+    expect(getComputedStyle(tile).visibility).toBe("visible");
+    expect(getComputedStyle(tile).pointerEvents).not.toBe("none");
+    expect(tile).not.toHaveClass("invisible");
+    count.focus();
+    expect(count).toHaveFocus();
+    fireEvent.click(tile);
+    expect(useUiStore.getState().selectedObjectId).toBe(R);
+
+    act(() => {
+      for (const id of GROUP_IDS) useAnimationStore.getState().unveilFlight(id, "Battlefield");
+    });
+    expect(tile).toBeVisible();
+    expect(count).toBeVisible();
+    fireEvent.click(tile);
+    expect(useUiStore.getState().selectedObjectId).toBeNull();
   });
 
   it("addresses the castable graveyard fan card by its own zone anchor", () => {
