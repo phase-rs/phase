@@ -57,7 +57,7 @@ describe("MeldChoiceModal attack targets", () => {
   it("distinguishes duplicate names and relabels open choices when only names change", () => {
     renderControlledAttack(new Map([[1, "Jos\u00e9"], [2, " Jose\u0301"]]));
     expect(screen.getByRole("button", { name: "Jos\u00e9 (Seat 2)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Jos\u00e9 (Seat 3)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Jose\u0301 (Seat 3)" })).toBeInTheDocument();
 
     act(() => {
       useMultiplayerStore.setState({ playerNames: new Map([[1, "Seat 3"]]) });

@@ -16,6 +16,17 @@ describe("distinctSeatNames", () => {
       .toEqual(["Alex (Seat 2)", "Alex (Seat 3)", "Alex (Seat 2) (Seat 4)"]);
   });
 
+  it.each([
+    ["spacing", "Alex  Lee", " Alex Lee"],
+    ["accent encoding", "Jos\u00e9", "Jose\u0301"],
+    ["an invisible character", "Alex", "Alex\u200b"],
+    ["an invisible character inside", "Jos\u00e9", "Jo\ufeffse\u200b\u0301"],
+  ])("tells names apart that differ only in %s, and shows them as typed", (_, first, second) => {
+    const table = new Map([[1, first], [2, second]]);
+    expect(distinctSeatNames([1, 2], table, withSeat)).toEqual([`${first} (Seat 2)`, `${second} (Seat 3)`]);
+    expect(distinctSeatNames([1], new Map([[1, first]]), withSeat, [second])).toEqual([`${first} (Seat 2)`]);
+  });
+
   it("keeps a name apart from the labels shown beside it", () => {
     const table = new Map([[1, "Jace (Planeswalker)"], [2, "Bea"]]);
     expect(distinctSeatNames([1, 2], table, withSeat, ["Jace (Planeswalker)"]))

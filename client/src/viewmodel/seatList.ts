@@ -9,6 +9,11 @@ type IntlWithListFormat = typeof Intl & {
   ) => LocaleListFormatter;
 };
 
+/** Equal for two names that look the same: spacing, accent encoding and invisible characters do not count. */
+function shownAs(name: string): string {
+  return name.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
 /**
  * Each seat's name, with its seat added where another player at the table has the
  * same name: the server lets two players use one. A chosen name can also read like
@@ -23,9 +28,9 @@ export function distinctSeatNames(
 ): string[] {
   return seats.map((seat) => {
     const name = table.get(seat) ?? "";
-    const clash = taken.includes(name) || Array.from(table).some(
-      ([other, theirs]) => other !== seat && (theirs === name || withSeat(theirs, other) === name),
-    );
+    const others = Array.from(table).filter(([other]) => other !== seat)
+      .flatMap(([other, theirs]) => [theirs, withSeat(theirs, other)]);
+    const clash = [...taken, ...others].some((label) => shownAs(label) === shownAs(name));
     return clash ? withSeat(name, seat) : name;
   });
 }
