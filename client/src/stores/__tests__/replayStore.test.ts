@@ -128,7 +128,6 @@ describe("replayStore.loadReplay currency", () => {
 
     expect(useMultiplayerStore.getState().playerAvatars.size).toBe(0);
   });
-  });
 });
 
 describe("replayStore.unload viewer state", () => {
