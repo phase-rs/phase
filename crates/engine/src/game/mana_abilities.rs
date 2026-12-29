@@ -9362,6 +9362,7 @@ mod tests {
         }
         fn search(source_zones: Vec<Zone>) -> Effect {
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones,
                 filter: TargetFilter::Any,
                 count: QuantityExpr::Fixed { value: 1 },
