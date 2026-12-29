@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Una carta nascosta",
+    "Unknown": "Un oggetto",
+    "source": "Una fonte",
+    "object": "un oggetto",
+    "zone": {
+      "Battlefield": "{{card}} entra nel campo di battaglia",
+      "Graveyard": "{{card}} finisce nel cimitero",
+      "Exile": "{{card}} va in esilio",
+      "Hand": "{{card}} va in mano al proprietario",
+      "Library": "{{card}} finisce nel grimorio",
+      "Command": "{{card}} va nella zona di comando",
+      "Stack": "{{card}} va in pila"
+    },
+    "activatedSource": "È stata attivata un’abilità di {{source}}",
+    "activated": "È stata attivata un’abilità",
+    "other": {
+      "cast": "{{player}} ha lanciato {{spell}}",
+      "castSpell": "{{player}} ha lanciato una magia",
+      "reveal": "{{player}} ha rivelato {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} ha macinato una carta, che è entrata nel campo di battaglia",
+        "Graveyard": "{{player}} ha macinato una carta",
+        "Exile": "{{player}} ha macinato una carta, che è stata esiliata",
+        "Hand": "{{player}} ha macinato una carta, che è finita in mano al proprietario",
+        "Library": "{{player}} ha macinato una carta, che è finita nel grimorio",
+        "Command": "{{player}} ha macinato una carta, che è finita nella zona di comando",
+        "Stack": "{{player}} ha macinato una carta, che è stata messa in pila"
+      },
+      "Combat_one": "{{source}} ha inflitto {{amount}} danno da combattimento a {{recipient}}",
+      "Combat_few": "{{source}} ha inflitto {{amount}} danni da combattimento a {{recipient}}",
+      "Combat_many": "{{source}} ha inflitto {{amount}} danni da combattimento a {{recipient}}",
+      "Combat_other": "{{source}} ha inflitto {{amount}} danni da combattimento a {{recipient}}",
+      "Noncombat_one": "{{source}} ha inflitto {{amount}} danno a {{recipient}}",
+      "Noncombat_few": "{{source}} ha inflitto {{amount}} danni a {{recipient}}",
+      "Noncombat_many": "{{source}} ha inflitto {{amount}} danni a {{recipient}}",
+      "Noncombat_other": "{{source}} ha inflitto {{amount}} danni a {{recipient}}",
+      "revealCards_one": "{{player}} ha rivelato {{count}} carta",
+      "revealCards_few": "{{player}} ha rivelato {{count}} carte",
+      "revealCards_many": "{{player}} ha rivelato {{count}} carte",
+      "revealCards_other": "{{player}} ha rivelato {{count}} carte"
+    },
+    "self": {
+      "cast": "Hai lanciato {{spell}}",
+      "castSpell": "Hai lanciato una magia",
+      "reveal": "Hai rivelato {{card}}",
+      "mill": {
+        "Battlefield": "Hai macinato una carta, che è entrata nel campo di battaglia",
+        "Graveyard": "Hai macinato una carta",
+        "Exile": "Hai macinato una carta, che è stata esiliata",
+        "Hand": "Hai macinato una carta, che è finita in mano al proprietario",
+        "Library": "Hai macinato una carta, che è finita nel grimorio",
+        "Command": "Hai macinato una carta, che è finita nella zona di comando",
+        "Stack": "Hai macinato una carta, che è stata messa in pila"
+      },
+      "Combat_one": "{{source}} ti ha inflitto {{amount}} danno da combattimento",
+      "Combat_few": "{{source}} ti ha inflitto {{amount}} danni da combattimento",
+      "Combat_many": "{{source}} ti ha inflitto {{amount}} danni da combattimento",
+      "Combat_other": "{{source}} ti ha inflitto {{amount}} danni da combattimento",
+      "Noncombat_one": "{{source}} ti ha inflitto {{amount}} danno",
+      "Noncombat_few": "{{source}} ti ha inflitto {{amount}} danni",
+      "Noncombat_many": "{{source}} ti ha inflitto {{amount}} danni",
+      "Noncombat_other": "{{source}} ti ha inflitto {{amount}} danni",
+      "revealCards_one": "Hai rivelato {{count}} carta",
+      "revealCards_few": "Hai rivelato {{count}} carte",
+      "revealCards_many": "Hai rivelato {{count}} carte",
+      "revealCards_other": "Hai rivelato {{count}} carte"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Un Veicolo è stato manovrato",
+      "CostOnly": "Il costo di manovrare è stato pagato",
+      "PermanentBy_one": "Un Veicolo è stato manovrato da {{count}} creatura",
+      "PermanentBy_few": "Un Veicolo è stato manovrato da {{count}} creature",
+      "PermanentBy_many": "Un Veicolo è stato manovrato da {{count}} creature",
+      "PermanentBy_other": "Un Veicolo è stato manovrato da {{count}} creature",
+      "CostOnlyBy_one": "Il costo di manovrare è stato pagato con {{count}} creatura",
+      "CostOnlyBy_few": "Il costo di manovrare è stato pagato con {{count}} creature",
+      "CostOnlyBy_many": "Il costo di manovrare è stato pagato con {{count}} creature",
+      "CostOnlyBy_other": "Il costo di manovrare è stato pagato con {{count}} creature"
+    },
+    "Saddled": {
+      "Permanent": "Un permanente è stato sellato",
+      "CostOnly": "Il costo di sella è stato pagato",
+      "PermanentBy_one": "Un permanente è stato sellato con {{count}} creatura",
+      "PermanentBy_few": "Un permanente è stato sellato con {{count}} creature",
+      "PermanentBy_many": "Un permanente è stato sellato con {{count}} creature",
+      "PermanentBy_other": "Un permanente è stato sellato con {{count}} creature",
+      "CostOnlyBy_one": "Il costo di sella è stato pagato con {{count}} creatura",
+      "CostOnlyBy_few": "Il costo di sella è stato pagato con {{count}} creature",
+      "CostOnlyBy_many": "Il costo di sella è stato pagato con {{count}} creature",
+      "CostOnlyBy_other": "Il costo di sella è stato pagato con {{count}} creature"
+    }
+  },
   "placementOrder": {
     "title": "Ordine di collocazione",
     "top": "La posizione 1 finisce in cima al grimorio.",

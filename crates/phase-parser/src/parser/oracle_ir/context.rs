@@ -16,6 +16,24 @@ use crate::types::card_type::CoreType;
 use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
+/// CR 608.2c: the plural object population named by a following
+/// `"each of those <objects> deals damage ..."` clause (Alpha Brawl,
+/// Living Inferno, Polukranos, World Eater, Ravenous Gigantotherium).
+/// Seeded per chunk from the nearest ungated earlier clause; never serialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluralDamageSourceAntecedent {
+    /// Nearest ungated clause is a broadcast mass-damage instruction
+    /// (`Effect::DamageAll` whose target is a non-tracked-set broadcast
+    /// population): the runtime snapshots its matching objects pre-damage
+    /// into the chain tracked set (`TrackedSetId(0)`).
+    MassDamageTrackedSet,
+    /// Nearest ungated clause announces multi-target creature targets
+    /// (`multi_target.is_some()` and every announced slot names a creature)
+    /// with no nested `sub_ability`: Clause 2 reads those legal announced
+    /// targets through `TargetFilter::ParentTarget`.
+    AnnouncedObjectTargets,
+}
+
 /// CR 608.2d + CR 115.10a: who makes the bare choices of the clause being
 /// lowered, when that is not proven to be the ability's controller. `TargetOnly`'s
 /// resolution-time chooser prompts only the controller, so a bare choice owned by
@@ -1654,6 +1672,11 @@ pub struct ParseContext {
     /// because recursive parser branches copy the context. Seeded per chunk
     /// from the chain; `None` on every standalone parse.
     pub chain_nearest_recorded_set: Option<TrackedSetId>,
+    /// CR 608.2c: plural object antecedent for `"each of those <objects> deals
+    /// damage ..."`, seeded per chunk from the nearest ungated earlier clause
+    /// (`chain_plural_damage_source_antecedent`). Cleared on independent and
+    /// delayed trigger bodies; `None` on standalone parses.
+    pub chain_plural_damage_source: Option<PluralDamageSourceAntecedent>,
     /// CR 608.2c: the object set the NEAREST earlier clause of this chain acts on,
     /// when that clause's direct operand is the chain's tracked set ("Untap those
     /// creatures" → `TrackedSet`). A following bare "they" that a continuous
@@ -1933,6 +1956,7 @@ impl ParseContext {
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
             plural_opponent_antecedent: None,
+            chain_plural_damage_source: None,
             departure_subject_noun: None,
             demonstrative_object_ref: self
                 .demonstrative_object_ref
@@ -1967,6 +1991,7 @@ impl ParseContext {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.plural_opponent_antecedent = None;
+        self.chain_plural_damage_source = None;
         self.departure_subject_noun = None;
         if matches!(
             self.demonstrative_object_ref.as_deref(),

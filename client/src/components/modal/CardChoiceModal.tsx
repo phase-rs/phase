@@ -11,6 +11,7 @@ import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
+import { useTriggerContext } from "../../hooks/useTriggerContext.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useSelectionPreview } from "../../hooks/useSelectionPreview.ts";
@@ -1448,6 +1449,7 @@ function MemberOrderChoiceModal({ data }: { data: MemberOrderChoice["data"] }) {
 
 function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
   const { t } = useTranslation("game");
+  const { contextLabels } = useTriggerContext(t);
   const dispatch = useGameDispatch();
   const derived = useGameStore((s) => s.gameState?.derived);
 
@@ -1480,7 +1482,7 @@ function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
               {live?.targets?.map(({ label }, index) => (
                 <span key={index} className="text-sm">{label}</span>
               ))}
-              {live?.trigger_context?.map(({ label }, index) => (
+              {contextLabels(live?.trigger_context).map((label, index) => (
                 <TriggerContextLabel key={index} label={label} />
               ))}
             </button>
