@@ -78,7 +78,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -427,7 +428,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -711,7 +713,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -898,7 +901,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -1270,7 +1274,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -1410,7 +1415,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -1710,7 +1716,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -1873,7 +1880,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -2013,7 +2021,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -2307,7 +2316,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -2815,7 +2825,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -3672,7 +3683,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -3846,7 +3858,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -4150,7 +4163,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -4617,7 +4631,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -4768,7 +4783,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -4883,7 +4899,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -5198,7 +5215,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -5797,7 +5815,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -6200,7 +6219,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -6423,7 +6443,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -6768,7 +6789,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -7702,7 +7724,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -7995,7 +8018,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -8461,7 +8485,8 @@
           ],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -8778,7 +8803,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -8939,7 +8965,8 @@
           ],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -9126,7 +9153,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -9268,7 +9296,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -9387,7 +9416,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -9881,7 +9911,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -9985,7 +10016,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -10188,7 +10220,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -10384,7 +10417,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -10698,7 +10732,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -10847,7 +10882,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -10953,7 +10989,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -11145,7 +11182,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -11285,7 +11323,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -11438,7 +11477,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -11726,7 +11766,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -12268,7 +12309,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {
@@ -12444,7 +12486,8 @@
           "pending_damage": [],
           "regular_damage_done": false,
           "removed_attacker_defenders": [],
-          "removed_attackers_this_combat": []
+          "removed_attackers_this_combat": [],
+          "required_attacker_incarnations_this_combat": []
         },
         "events": [
           {

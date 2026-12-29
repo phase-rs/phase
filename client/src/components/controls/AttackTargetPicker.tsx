@@ -73,6 +73,10 @@ const SCREEN_ZOOM = { zoom: "var(--corner-zoom, 1)" };
 // 44px on touch.
 const TARGET_SIZE = "pointer-coarse:min-h-11";
 
+function AttackTargetLabel({ label, color }: { label: string; color: string | undefined }) {
+  return <span className="mx-1 font-bold" style={color ? { color } : undefined}>{label}</span>;
+}
+
 /**
  * Attack-target selection for multiplayer / multi-defender games.
  *
@@ -549,9 +553,8 @@ export function AttackTargetPicker({
                               t={t}
                               i18nKey="attackTargetPicker.attackWith"
                               count={selectedAttackers.length}
-                              values={{ label: getTargetLabel(target), count: selectedAttackers.length }}
                               components={{
-                                name: <span className="mx-1 font-bold" style={color ? { color } : undefined} />,
+                                name: <AttackTargetLabel label={getTargetLabel(target)} color={color} />,
                               }}
                             />
                           </button>
