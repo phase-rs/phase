@@ -756,7 +756,7 @@ fn linked_exile_resolution_cast_pool(
     let projection = crate::game::casting::ResolutionCastProjection::new(state);
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
     let reader = ability.controller;
-    linked_exile_cards_for_source(state, ability.source_id)
+    crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
         .into_iter()
         .map(|link| link.exiled_id)
         .filter(|id| {

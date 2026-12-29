@@ -44043,7 +44043,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 // activation-chosen, unrepresentable in the static window)
                 // keeps the lingering permission by explicit naming below.
                 match suffix.and_then(parse_from_among_total_mv_budget) {
-                    Some(budget) if !without_paying => {
+                    Some(_) if !without_paying => {
                         return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest))
                     }
                     Some(budget) => {
