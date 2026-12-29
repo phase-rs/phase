@@ -3163,8 +3163,12 @@ fn run_phase_c_legs(
     // CR 510.2: every assigned hit is dealt before the first one's results.
     let mut dealers = attribution.read_batch(
         state,
-        legs.iter()
-            .map(|leg| (leg.ctx.controller, leg.survivor.as_ref())),
+        legs.iter().map(|leg| {
+            let hit = leg.survivor.as_ref().filter(|_| {
+                leg.source_is_commander || !DamageContext::from(leg.ctx).guarantees_player_poison()
+            });
+            (leg.ctx.controller, hit)
+        }),
     );
     for index in 0..legs.len() {
         // CR 616.1 + CR 101.4: stage gains whose choices precede this result.

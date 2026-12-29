@@ -818,7 +818,7 @@ fn apply_damage_to_target_naming(
             if excess_to_player {
                 // The creature leg has no player-target dealer; hand the fresh
                 // attribution to the whole redirect's player leg instead.
-                let _ = attribution.dealer(state, &event, ctx.controller);
+                let _ = attribution.dealer(state, &event, ctx);
                 Ok(apply_damage_after_replacement_with_redirect(
                     state,
                     ctx,
@@ -829,7 +829,7 @@ fn apply_damage_to_target_naming(
                     events,
                 ))
             } else {
-                let dealer = attribution.dealer(state, &event, ctx.controller);
+                let dealer = attribution.dealer(state, &event, ctx);
                 Ok(apply_damage_after_replacement_with_dealer(
                     state, ctx, &event, is_combat, dealer, events,
                 ))
@@ -1621,10 +1621,33 @@ fn damage_results_in_counters_with_statics(
     target: &TargetRef,
     statics: Option<&[replacement::DamageStatic<'_>]>,
 ) -> bool {
-    classify_damage_result(state, target, None, statics, |kind| match kind {
-        DamageResultKeyword::Infect => ctx.has_infect,
-        DamageResultKeyword::Wither => ctx.has_wither,
+    classify_damage_result(state, target, None, statics, |kind| {
+        ctx.has_damage_result_keyword(kind)
     })
+}
+
+impl DamageContext {
+    fn has_damage_result_keyword(&self, kind: DamageResultKeyword) -> bool {
+        match kind {
+            DamageResultKeyword::Infect => self.has_infect,
+            DamageResultKeyword::Wither => self.has_wither,
+        }
+    }
+
+    /// CR 702.90b: infect on the source guarantees poison instead of life loss.
+    /// Conditional statics still have to be evaluated at delivery.
+    pub(crate) fn guarantees_player_poison(&self) -> bool {
+        source_deals_counters(false, |kind| self.has_damage_result_keyword(kind))
+    }
+}
+
+/// CR 120.3b + CR 120.3d: infect applies to players and creatures, wither only to creatures.
+fn source_deals_counters(
+    creature: bool,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    source_has_keyword(DamageResultKeyword::Infect)
+        || (creature && source_has_keyword(DamageResultKeyword::Wither))
 }
 
 /// CR 120.3a + CR 120.3b + CR 120.3d: only infect can replace player
@@ -1661,9 +1684,7 @@ fn classify_damage_result(
         TargetRef::Object(_) => true,
         TargetRef::Player(_) => false,
     };
-    if source_has_keyword(DamageResultKeyword::Infect)
-        || (creature && source_has_keyword(DamageResultKeyword::Wither))
-    {
+    if source_deals_counters(creature, source_has_keyword) {
         return true;
     }
     if !damage_result_static_may_apply(state, target) {
@@ -4110,9 +4131,10 @@ fn run_damage_batch_phases(
     {
         attribution.read_batch(
             state,
-            replaced
-                .iter()
-                .map(|(ctx, event)| (ctx.controller, Some(event))),
+            replaced.iter().map(|(ctx, event)| {
+                let hit = (!ctx.guarantees_player_poison()).then_some(event);
+                (ctx.controller, hit)
+            }),
         )
     } else {
         ShownDamageDealers::default()
@@ -4153,7 +4175,7 @@ fn run_damage_batch_phases(
             apply_committed_split_damage(state, ctx, event, dealer, events)
         } else {
             let dealer = if replaced.len() == 1 {
-                single.dealer(state, event, ctx.controller)
+                single.dealer(state, event, ctx)
             } else {
                 dealer.map(DamageNoteDealer::Shown)
             };

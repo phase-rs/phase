@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::effects::deal_damage::DamageContext;
 use super::game_object::GameObject;
 use super::visibility::{self, IdentityProjection, HIDDEN_CARD_NAME};
 use super::{derived_views, elimination, filter, match_flow, merge, players, sba, topology};
@@ -307,11 +308,15 @@ impl FanoutAttribution {
         &'a mut self,
         state: &GameState,
         event: &'a ProposedEvent,
-        controller: PlayerId,
+        ctx: &DamageContext,
     ) -> Option<DamageNoteDealer<'a>> {
+        if ctx.guarantees_player_poison() {
+            return None;
+        }
         let ProposedEvent::Damage { target, amount, .. } = event else {
             return None;
         };
+        let controller = ctx.controller;
         let dealer = self.attribution.dealer(event, controller, *amount)?;
         let player = matches!(target, TargetRef::Player(_));
         let Some(frame) = self.frame else {
