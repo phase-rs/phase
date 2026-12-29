@@ -396,7 +396,7 @@ impl AiSession {
             .is_ok_and(|reversed| reversed.contains(&ReversedCast::now(state, player, *object_id)))
     }
 
-    /// Records an unbounded take; a take or a known offer moves all levels up, using up the plays.
+    /// Records an unbounded take; any offer to a seat moves its levels up and uses up the plays.
     pub(crate) fn note_declared_loop(&self, state: &GameState, action: &GameAction) {
         let WaitingFor::LoopShortcut {
             proposer,
@@ -407,29 +407,28 @@ impl AiSession {
         else {
             return;
         };
-        let (Some(signature), Ok(mut loops)) =
-            (&certificate.per_cycle, self.declared_loops.write())
-        else {
+        let Ok(mut loops) = self.declared_loops.write() else {
             return;
         };
+        let signature = certificate.per_cycle.as_ref();
         let count = match action {
             GameAction::DeclareShortcut {
                 count: Fixed(n), ..
             } => *n,
             _ => 0,
         };
-        let mut gains = signature.period.total_over(count);
+        let mut gains = signature.map_or_else(Default::default, |s| s.period.total_over(count));
         gains.tokens_created.retain(|maker, _| maker == proposer);
+        gains.mana.retain(|(owner, _), _| owner == proposer);
         let gains = BTreeMap::from_iter(gains.axis_components());
         let held = levels(state, *proposer);
         let after = |axis: &_| held.get(axis).unwrap_or(&0) + gains.get(axis).unwrap_or(&0);
-        let raises = count > 0 || loops.iter().any(|one| one.is_offered(state));
-        for known in (loops.iter_mut()).filter(|one| raises && one.seat == *proposer) {
+        for known in loops.iter_mut().filter(|one| one.seat == *proposer) {
             known.plays.extend(known.played(state));
             (known.reaches.iter_mut())
                 .for_each(|(axis, (level, _))| *level = (*level).max(after(axis) - 1));
         }
-        if count == 0 || signature.bounding().is_some() {
+        if count == 0 || signature.is_none_or(|s| s.bounding().is_some()) {
             return;
         }
         loops.retain(|one| one.step == (state.turn_number, state.phase) && !one.is_offered(state));

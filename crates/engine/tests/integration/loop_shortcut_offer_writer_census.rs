@@ -325,7 +325,9 @@ fn census(needle: &str) -> Vec<Hit> {
 /// seventeenth benign read, `ShortcutWatch::record_offer` and `ShortcutWatch::record_answer` in
 /// `phase-ai/src/bin/ai_commander.rs`, copy an open offer and its answer into a telemetry report:
 /// each takes `&GameState`, mints no offer, certifies nothing, and reaches the arm only while an
-/// offer is open.
+/// offer is open. An eighteenth and a nineteenth benign read, `DeclaredLoop::is_offered` and
+/// `AiSession::note_declared_loop` in `phase-ai/src/session.rs`, compare an open offer with the
+/// loops an AI seat already took and remember its answer, on the same ground.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -358,7 +360,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (40, 32),
+        (42, 37),
         "CR 733.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -410,6 +412,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("phase-ai/src/policies/loop_shortcut.rs".to_string(), 1),
             ("phase-ai/src/projection.rs".to_string(), 1),
             ("phase-ai/src/search.rs".to_string(), 2),
+            ("phase-ai/src/session.rs".to_string(), 2),
         ],
         "the COUNT can be preserved by a move that relocates a writer into a \
          certification-path file, so the per-file multiset is pinned too"
