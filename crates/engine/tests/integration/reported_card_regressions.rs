@@ -2,6 +2,7 @@
 //! covers: #4221, #4724 and #4747.
 
 use crate::support::shared_card_db;
+use engine::game::effects::search_library::is_zone_choice;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -153,6 +154,14 @@ fn spinner(origin: Zone) {
         .target_object(host)
         .pay_with(&[spider])
         .resolve();
+    // CR 608.2d: "and/or" asks which zones to search; branch 0 is both.
+    assert!(
+        is_zone_choice(&r.state().waiting_for),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseBranch { index: 0 })
+        .expect("search both zones");
     assert!(
         matches!(&r.state().waiting_for,
         WaitingFor::SearchChoice { player: P0, cards, count: 1, .. } if cards.as_slice() == [web]),
