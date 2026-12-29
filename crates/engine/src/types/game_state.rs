@@ -64003,6 +64003,7 @@ mod tests {
                 obj,
                 vec![PendingCounterPostAction::ContinueTokenEventDelivery {
                     delivery: Box::new(PendingTokenEventDelivery {
+                        attack_choices: Vec::new(),
                         remaining: vec![PositionedTokenBatch {
                             position: 1,
                             batch: TokenBatch {
