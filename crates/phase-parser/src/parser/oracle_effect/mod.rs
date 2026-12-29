@@ -454,10 +454,7 @@ fn bind_that_combat_to_added_combat(clauses: &mut [ClauseIr]) {
         }
         if !added_combat
             || clause.parsed.duration != Some(Duration::UntilEndOfCombat)
-            || !clause
-                .source
-                .fragment()
-                .is_some_and(|text| names_that_combat_duration(&text.to_lowercase()))
+            || !clause_names_that_combat(clause)
         {
             continue;
         }
@@ -484,20 +481,12 @@ fn bind_that_combat_to_added_combat(clauses: &mut [ClauseIr]) {
     }
 }
 
-/// Whether the clause ends in "that combat".
+/// Whether the clause names "that combat" as its window.
 fn clause_names_that_combat(clause: &ClauseIr) -> bool {
-    clause.source.fragment().is_some_and(|source| {
-        let lower = source.to_lowercase();
-        nom_primitives::scan_at_word_boundaries(&lower, |i| {
-            (
-                tag::<_, _, OracleError<'_>>("that combat"),
-                opt(tag(".")),
-                eof,
-            )
-                .parse(i)
-        })
-        .is_some()
-    })
+    clause
+        .source
+        .fragment()
+        .is_some_and(|source| names_that_combat_duration(&source.to_lowercase()))
 }
 
 /// V2 is deliberately pinned to the two actual delayed-trigger producer fields.
