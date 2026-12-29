@@ -6336,6 +6336,20 @@ mod tests {
         }
     }
 
+    // SHAPE: CR 702.5a + CR 903.3: Become the Pilot's "Enchant noncommander
+    // creature" restricts the host by designation, with no controller.
+    #[test]
+    fn parse_enchant_noncommander_creature() {
+        assert_eq!(
+            Keyword::from_str("enchant:noncommander creature").unwrap(),
+            Keyword::Enchant(TargetFilter::Typed(TypedFilter::creature().properties(
+                vec![FilterProp::Not {
+                    prop: Box::new(FilterProp::IsCommander),
+                }]
+            )))
+        );
+    }
+
     #[test]
     fn parse_enchant_as_target_filter() {
         let enchant = Keyword::from_str("Enchant:creature").unwrap();

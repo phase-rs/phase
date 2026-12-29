@@ -186,6 +186,7 @@ mod shelinda_yevon_acolyte_otherwise;
 mod shelob_repro_token;
 mod sheoldred_edict_multi_opponent_sac;
 mod sheriff_base_plus_additional_counters_runtime;
+mod shield_broker_noncommander;
 mod shielding_plax_bramble_elemental;
 mod shiko_reflexive_copy_draw_1370;
 mod shilgengar_return_each_to_battlefield;
