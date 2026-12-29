@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AiDeckCandidate } from "../../services/aiDeckCatalog";
 import { AI_DECK_RANDOM, type AiDeckSelection } from "../../stores/preferencesStore";
 import { MenuSelect } from "../ui/MenuSelect";
+import { aiDeckLabel } from "./aiDeckLabel";
 
 interface AiDeckPickerProps {
   /** The seat's current selection: a catalog id or `AI_DECK_RANDOM`. */
@@ -41,32 +42,13 @@ export function AiDeckPicker({
   const effectiveSelection: AiDeckSelection = selectionValid ? value : AI_DECK_RANDOM;
 
   const randomDeckLabel = t("aiOpponent.deckRandomCount", { count: randomPool.length });
-  const deckMenuItems = useMemo(() => {
-    const sourceLabel = (candidate: AiDeckCandidate): string => {
-      switch (candidate.source.type) {
-        case "saved":
-          return candidate.source.feedId ? t("aiOpponent.source.feed") : t("aiOpponent.source.user");
-        case "feed":
-          return candidate.source.feedId;
-        case "precon":
-          return t("aiOpponent.source.precon");
-      }
-    };
-    const formatDeckLabel = (candidate: AiDeckCandidate): string => {
-      const suffix = [
-        sourceLabel(candidate),
-        candidate.archetype,
-        candidate.coveragePct != null ? `${candidate.coveragePct}%` : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      return suffix ? `${candidate.name} — ${suffix}` : candidate.name;
-    };
-    return [
+  const deckMenuItems = useMemo(
+    () => [
       { value: AI_DECK_RANDOM, label: randomDeckLabel },
-      ...candidates.map((d) => ({ value: d.id, label: formatDeckLabel(d) })),
-    ];
-  }, [candidates, randomDeckLabel, t]);
+      ...candidates.map((d) => ({ value: d.id, label: aiDeckLabel(d, t) })),
+    ],
+    [candidates, randomDeckLabel, t],
+  );
   const selectedDeckLabel =
     effectiveSelection === AI_DECK_RANDOM
       ? randomDeckLabel

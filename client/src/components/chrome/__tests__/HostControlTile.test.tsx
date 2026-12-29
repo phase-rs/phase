@@ -878,6 +878,23 @@ describe("HostControlTile", () => {
       act(() => useMultiplayerStore.setState({ playerSlots: [host, aiWith(deck)] }));
     };
 
+    it("tells a published deck apart from the player's own copy of the same name", () => {
+      const goblins = {
+        name: "Goblins (DD1)",
+        deck: { main: [{ count: 60, name: "Mountain" }], sideboard: [] },
+        coveragePct: null,
+        archetype: null,
+        bracket: null,
+      };
+      renderSeat([
+        { ...goblins, id: "saved:Goblins (DD1)", source: { type: "saved" } },
+        { ...goblins, id: "precon:Goblins_DD1", source: { type: "precon", deckId: "Goblins_DD1", code: "DD1" } },
+      ], { type: "Random" });
+
+      expect(screen.getAllByRole("option", { name: /^Goblins \(DD1\)/ }).map((option) => option.textContent))
+        .toEqual(["Goblins (DD1) — User", "Goblins (DD1) — Precon"]);
+    });
+
     it("selects the seat's deck from the engine echo, not the first option", () => {
       renderSeat([DECK_A, DECK_B, DECK_C], echo.plain);
 

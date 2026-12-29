@@ -49,10 +49,11 @@ describe("random deck selection", () => {
     ).toBe("standard-b");
   });
 
-  it("draws a player's untagged decks alongside the decks tagged Freeform", () => {
+  it("draws every deck confirmed legal alongside the decks tagged Freeform", () => {
     const pool = [
       candidate("duel-deck", "Freeform"),
-      candidate("untagged"),
+      candidate("untagged", undefined, true),
+      candidate("unchecked"),
       candidate("confirmed", "Pauper", true),
       candidate("pauper", "Pauper"),
       candidate("illegal", undefined, false),

@@ -24,8 +24,8 @@ export function randomDeckPriority(
   if (candidate.knownFormat === selectedFormat) return 0;
   const compatible = candidate.compatibility?.selected_format_compatible;
   // Freeform has no card pool, ban list or deck minimum, so its tag marks no better a
-  // fit: the Duel Decks that carry it must not shut the player's untagged decks out.
-  if (selectedFormat === "Freeform" && (compatible === true || (!candidate.knownFormat && compatible !== false))) return 0;
+  // fit: the Duel Decks that carry it must not shut out the player's other legal decks.
+  if (selectedFormat === "Freeform" && compatible === true) return 0;
   if (compatible === true) return 1;
   if (candidate.knownFormat && candidate.knownFormat !== selectedFormat) return 4;
   if (compatible === false) return 4;

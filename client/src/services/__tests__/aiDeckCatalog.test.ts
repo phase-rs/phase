@@ -20,6 +20,7 @@ import { buildDeckCatalog } from "../deckCatalog";
 import { getCachedFeed, getDeckFeedOrigin, listSubscriptions } from "../feedService";
 import { estimateDeckBracket, type BracketEstimateOutcome } from "../bracketEstimate";
 import { loadPreconDeckMap } from "../../hooks/useDecks";
+import { topRandomDeckPool } from "../randomDeckSelection";
 import { DECKS_CHANGED_EVENT, FEED_DECK_ORIGINS_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { BUNDLED_CEDH_DECKS } from "../../data/cedhDecks";
 import { CEDH_BRACKET } from "../cedhLock";
@@ -464,6 +465,24 @@ describe("buildLegalAiDeckCatalog", () => {
     // Positive reach-guard: the raw universe holds the deck, so its absence below is the format filter.
     expect(commander.allCandidates.map((candidate) => candidate.id)).toContain("precon:Elves_DD1");
     expect(commander.candidates.map((candidate) => candidate.id)).not.toContain("precon:Elves_DD1");
+  });
+
+  it("leaves a player's untagged deck in the Freeform Random draw beside the Duel Decks", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Goblins_DD1: {
+        code: "DD1",
+        name: "Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: deck("Goblin Cohort").main,
+      },
+    });
+    saveDeck("My Brew", deck("Sol Ring"));
+
+    const { candidates } = await buildLegalAiDeckCatalog({ selectedFormat: "Freeform", selectedMatchType: "Bo1" });
+
+    expect(topRandomDeckPool(candidates, { selectedFormat: "Freeform" }).map((candidate) => candidate.id))
+      .toEqual(["saved:My Brew", "precon:Goblins_DD1"]);
   });
 
   it("keeps a published Duel Deck listed beside a saved copy tagged for another format", async () => {

@@ -27,6 +27,7 @@ import { captureSubmissionArtPreferences } from "../../services/deckSubmission";
 import { deckListIdentityKey } from "../../multiplayer/deckListData";
 import { formatSuppliesDeck } from "../../data/formatRegistry";
 import { suppliedAiDeckChoice } from "../../services/pileSource";
+import { aiDeckLabel } from "../menu/aiDeckLabel";
 import { SelectField } from "../ui/SelectField";
 import { copyText } from "../../services/copyText";
 
@@ -329,6 +330,7 @@ export function HostControlTile() {
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useTranslation(["common", "menu"]);
+  const { t: tMenu } = useTranslation("menu");
 
   // The reachable `<code>@<host>` join string, available only when the server
   // advertised a public URL (server-run hosting). P2P/broker hosts have no
@@ -356,14 +358,14 @@ export function HostControlTile() {
         ? [suppliedAiDeckChoice()]
         : aiDeckCatalog.candidates.map((candidate) => ({
             id: candidate.id,
-            label: candidate.name,
+            label: aiDeckLabel(candidate, tMenu),
             choice: {
               type: "DeckList" as const,
               data: candidateSeatDeck(candidate, expandParsedDeck(candidate.deck)),
             },
             source: candidate,
           })),
-    [suppliedFormat, aiDeckCatalog.candidates],
+    [suppliedFormat, aiDeckCatalog.candidates, tMenu],
   );
   // The dropdown lists every legal deck (any of them can be pinned), but fresh
   // seats draw from the curated pool — falling back to the full catalog when
