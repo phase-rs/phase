@@ -1968,17 +1968,7 @@ fn apply_create_token_batch(
         };
     };
 
-    if let Some(mut copy) = copy {
-        match spec.blocking_choice {
-            TokenBlockingChoice::ControllerChooses => {
-                copy.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
-            }
-            TokenBlockingChoice::Pinned => {
-                if let Some(pin) = spec.blocking_attacker_ref() {
-                    copy.set_blocking_attacker_ref(Some(pin));
-                }
-            }
-        }
+    if let Some(copy) = copy {
         // CR 608.2c + CR 614.6: a single-batch copy event delivered under its
         // CopyToken owner (the frame a replacement-choice answer left parked)
         // gets the compound event's custody: the owner is detached for the

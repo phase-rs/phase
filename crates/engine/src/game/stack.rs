@@ -6107,6 +6107,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index,
         may_trigger_origin,
         target_selection_mode,
@@ -6206,6 +6207,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && ability_index.is_none()
         && may_trigger_origin.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
@@ -6381,6 +6383,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6459,6 +6462,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -6634,6 +6638,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6717,6 +6722,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -7122,6 +7128,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: a_cost_paid_objects,
         effect_context_object: a_effect_context_object,
         amassed_army_object: a_amassed_army_object,
+        sacrificed_object: a_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: a_target_selection_mode,
@@ -7225,6 +7232,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: b_cost_paid_objects,
         effect_context_object: b_effect_context_object,
         amassed_army_object: b_amassed_army_object,
+        sacrificed_object: b_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: b_target_selection_mode,
@@ -7361,6 +7369,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
         && a_effect_context_object == b_effect_context_object
         && a_amassed_army_object == b_amassed_army_object
+        && a_sacrificed_object == b_sacrificed_object
         && a_target_selection_mode == b_target_selection_mode
         && a_target_chooser == b_target_chooser
         && a_chosen_players == b_chosen_players

@@ -2933,39 +2933,104 @@ pub fn resolve_multiply(
 /// player chose to perform the action; if the action is impossible the choice is
 /// never offered, so the rider must not fire.
 ///
-/// Both the presence check and the removal-prohibition check use the resolver's
-/// own authorities (`counter_removal_targets`, `counter_removal_blocked`), so
-/// feasibility and resolution can never diverge. A `count > 1` request is still
-/// feasible whenever ≥1 permitted counter exists — the resolver removes as many
-/// as available (CR 122.1 "as much as possible"), a nonzero action. Returns
-/// `false` (feasible) for any non-`RemoveCounter` effect so the caller's other
-/// arms are unaffected.
+/// The recipient binding and the removable-counter filter are the resolver's own
+/// authorities (`counter_removal_targets`, `removable_counter_entries`), so
+/// feasibility and resolution can never diverge.
+///
+/// CR 118.3 + CR 118.12 + CR 608.2d: An optional exact counter removal ("you
+/// may remove N [kind] counters from X. If you do, ...") requires at least N
+/// removable matching counters — a player cannot choose to remove 3 counters
+/// when only 2 exist and still claim the "If you do" reward (Magnanimous
+/// Magistrate, Verazol, Mercurial Spelldancer, Nazar). Where the player chose
+/// any number of objects (Garnet, Princess of Alexandria), one of them holding
+/// the count is enough (CR 609.3). `UpTo` and "remove all"
+/// (`Fixed(-1)`) remain feasible whenever at least 1 removable matching counter
+/// exists (and an `UpTo` cap of 0 is infeasible). Returns `false` (feasible)
+/// for any non-`RemoveCounter` effect so the caller's other arms are unaffected.
 pub(crate) fn remove_counter_optional_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> bool {
-    let Effect::RemoveCounter { counter_type, .. } = &ability.effect else {
+    let Effect::RemoveCounter {
+        counter_type,
+        count,
+        scope,
+        ..
+    } = &ability.effect
+    else {
         return false;
     };
     if removal_owns_optional_choice(ability) {
         return false;
     }
+    let (up_to_max, is_up_to) = count.peel_up_to();
+    let required: u32 = if is_up_to {
+        match remove_counter_choice_cap(state, up_to_max, ability) {
+            Some(0) => return true,
+            _ => 1,
+        }
+    } else if matches!(
+        count,
+        crate::types::ability::QuantityExpr::Fixed { value } if *value < 0
+    ) {
+        1
+    } else {
+        let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+        if raw_count <= 0 {
+            return true;
+        }
+        raw_count as u32
+    };
     // The resolver's own recipient binding: a mass population, a tracked set,
     // or the chosen/anaphoric targets.
     let targets = counter_removal_targets(state, ability);
-    // Feasible iff SOME resolved target holds a matching counter that is not
-    // removal-blocked. `counter_type` is `Option<CounterType>`: `Some(ct)`
-    // matches that specific kind ("a charge counter"), `None` means any kind
-    // ("a counter"). An empty target set is infeasible (nothing to remove from).
-    let feasible = targets.iter().any(|obj_id| {
-        state.objects.get(obj_id).is_some_and(|obj| {
-            obj.counters(Reader::Ability).iter().any(|(ct, &n)| {
-                n > 0
-                    && counter_type.as_ref().is_none_or(|expected| expected == ct)
-                    && !counter_removal_blocked(state, *obj_id, ct)
-            })
+    let counter_match = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let removable_on = |obj_id: &crate::types::identifiers::ObjectId| -> u32 {
+        state.objects.get(obj_id).map_or(0, |obj| {
+            removable_counter_entries(state, obj, &counter_match)
+                .fold(0u32, |acc, (_, n)| acc.saturating_add(n))
         })
-    });
+    };
+    let feasible = match scope {
+        CounterRemovalScope::Single => {
+            if is_up_to {
+                // CR 107.1c + CR 608.2d: `resolve_remove_interactive` takes only the first target
+                // for `CounterRemovalScope::Single`, so feasibility checks that same first target.
+                targets
+                    .first()
+                    .is_some_and(|obj_id| removable_on(obj_id) >= required)
+            } else if ability
+                .multi_target
+                .as_ref()
+                .is_some_and(|spec| spec.min_is_fixed_zero())
+            {
+                // CR 609.3: the player chose any number of objects, so an effect
+                // that can't be done to one of them (its counters are gone) is
+                // still done to the others. The count stays per object.
+                targets
+                    .iter()
+                    .any(|obj_id| removable_on(obj_id) >= required)
+            } else {
+                // CR 118.3 + CR 608.2d: `resolve_remove` removes `required` from every target in
+                // `targets`, so every target must hold at least `required` removable counters.
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|obj_id| removable_on(obj_id) >= required)
+            }
+        }
+        // CR 609.3: mass removal removes from each permanent that has removable matching counters.
+        CounterRemovalScope::All => targets.iter().any(|obj_id| removable_on(obj_id) > 0),
+        // CR 118.3 + CR 608.2d: "from among" exact removal needs the full count across the pool.
+        CounterRemovalScope::Among => {
+            let total = targets
+                .iter()
+                .fold(0u32, |acc, obj_id| acc.saturating_add(removable_on(obj_id)));
+            total >= required
+        }
+    };
     !feasible
 }
 
