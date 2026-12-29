@@ -201,6 +201,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate"
 function deliverPrompt(
   type: typeof drawerPromptTypes[number],
   viewer: "spectate" | 0 | 1,
+  submitter: 0 | 1 = 1,
 ) {
   const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type, viewer);
   const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
@@ -212,6 +213,7 @@ function deliverPrompt(
       ...extras,
       waiting_for: waitingFor,
       has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
+      derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
       active_player: 1,
       priority_player: 1,
       turn_number: 10,
@@ -419,6 +421,23 @@ describe("the hand of a player who is being watched", () => {
 
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer !== 1);
       if (viewer !== 1) expect(drawerCard(REVEALED)).toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("closes the drawer of the seat that answers for a controlled player, and the player's own once the answer is theirs", () => {
+    for (const viewer of [0, 1] as const) {
+      setHands("online", viewer);
+      useUiStore.getState().setMobileHandOpen(true);
+      const view = render(<MobileHandDrawer />);
+
+      // CR 724.5: the prompt names seat 1, whose decisions seat 0 makes this turn.
+      deliverPrompt("TriggerTargetSelection", viewer, 0);
+      expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
+
+      act(() => useUiStore.getState().setMobileHandOpen(true));
+      deliverPrompt("TriggerTargetSelection", viewer, 1);
+      expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 0);
       view.unmount();
     }
   });
