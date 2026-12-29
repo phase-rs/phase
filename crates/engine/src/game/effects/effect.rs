@@ -444,6 +444,16 @@ fn bind_transient_effect(
             };
             &bound_duration
         }
+        // CR 608.2c + CR 500.8: "that combat" needs exactly one antecedent.
+        Duration::UntilEndOfAddedCombat { entry: None } => {
+            let [entry] = state.last_added_phase_ids.as_slice() else {
+                return;
+            };
+            bound_duration = Duration::UntilEndOfAddedCombat {
+                entry: Some(*entry),
+            };
+            &bound_duration
+        }
         // CR 608.2h: "that player's next untap step" names the declared player,
         // who is fixed as the effect is applied.
         _ => {

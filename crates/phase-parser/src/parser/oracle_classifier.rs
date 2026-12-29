@@ -227,6 +227,10 @@ pub(crate) fn is_damage_prevention_pattern(lower: &str) -> bool {
 }
 
 pub(crate) fn should_defer_spell_to_effect(lower: &str) -> bool {
+    if super::oracle_effect::names_that_combat_duration(lower) {
+        return true;
+    }
+
     // CR 114.1: An emblem-granting instant/sorcery ("You get an emblem with
     // \"…\"") whose quoted body contains static text (Gideon of the Trials'
     // can't-lose/win locks) matches `is_static_pattern` on the unmasked view, so
