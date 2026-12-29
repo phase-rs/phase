@@ -48092,7 +48092,6 @@ pub(super) fn split_reveal_choice_for_each<'a>(
 ///
 /// CR 608.2d: a player can't choose an illegal option. Sly Spy's "with the longest name" has no
 /// filter, so offering every card the read part admits would offer illegal ones.
-
 fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     // Extract type info between "choose" and "card from it"
     // Handle both "choose X" and "you choose X" forms

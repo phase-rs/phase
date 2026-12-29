@@ -5362,6 +5362,10 @@ pub(super) fn clause_names_card_anaphor(text: &str) -> bool {
     .is_some()
 }
 
+/// Test-only helper: the sole caller is the `repeat_for` unit test below, so the
+/// function is compiled for tests only. Without this gate the non-test build
+/// reports it as dead code and `cargo clippy-strict` (`-D warnings`) fails.
+#[cfg(test)]
 pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
     resolve_populated_token_anaphors_with_scope(defs, |_| TokenAnaphorScope::AllowLastCreated);
 }

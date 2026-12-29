@@ -10505,24 +10505,30 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         // subtype (or subtype disjunction) so "If it's a Zombie card" /
         // "If it's a Human or Zombie card" emits `RevealedHasCardType` (reading
         // the looked-at/revealed card) rather than falling through to the arms
-        // below. Gated on the shared `is_subtype_word` registry so card-type
-        // words ("land", "instant", "sorcery") keep their card-type readings.
-        if let Some((subtype_filter, after_subtype)) =
-            parse_creature_subtype_or_list_prefix(rest.trim())
-        {
-            if genuine_subtype_prefix_names(&subtype_filter).is_some()
-                && all_consuming(tag::<_, _, OracleError<'_>>(" card"))
-                    .parse(after_subtype)
-                    .is_ok()
+        // below. Scoped to chains with NO declared object target: when the
+        // chain declares one ("Return target creature card ... If it's a
+        // Zombie card", Cemetery Recruitment), "it" is that target and the
+        // target arms below own it. Gated on the shared `is_subtype_word`
+        // registry so card-type words ("land", "instant", "sorcery") keep
+        // their card-type readings.
+        if ctx.chain_declared_object_target.is_none() {
+            if let Some((subtype_filter, after_subtype)) =
+                parse_creature_subtype_or_list_prefix(rest.trim())
             {
-                return Some(maybe_negate(
-                    AbilityCondition::RevealedHasCardType {
-                        card_types: vec![],
-                        additional_filter: None,
-                        subtype_filter: Some(Box::new(subtype_filter)),
-                    },
-                    negated,
-                ));
+                if genuine_subtype_prefix_names(&subtype_filter).is_some()
+                    && all_consuming(tag::<_, _, OracleError<'_>>(" card"))
+                        .parse(after_subtype)
+                        .is_ok()
+                {
+                    return Some(maybe_negate(
+                        AbilityCondition::RevealedHasCardType {
+                            card_types: vec![],
+                            additional_filter: None,
+                            subtype_filter: Some(Box::new(subtype_filter)),
+                        },
+                        negated,
+                    ));
+                }
             }
         }
         let rest = rest.trim_end_matches(" card").trim();

@@ -23,6 +23,11 @@ struct AgonizingBoard {
     spell: ObjectId,
 }
 
+struct EmptyHandBoard {
+    grave_card: ObjectId,
+    spell: ObjectId,
+}
+
 fn flood_mana(runner: &mut GameRunner) {
     let pool = &mut runner.state_mut().players[0].mana_pool;
     for ty in [
@@ -75,6 +80,26 @@ fn setup(opponent_hand_lands: bool) -> (GameRunner, AgonizingBoard) {
             spell,
         },
     )
+}
+
+/// P1 has no hand cards but a graveyard card: the empty reveal is published
+/// and the choice falls through to the graveyard alone.
+fn setup_empty_hand() -> (GameRunner, EmptyHandBoard) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let grave_card = scenario
+        .add_creature_to_graveyard(P1, "Grave Card", 2, 2)
+        .id();
+    let mut spell_builder =
+        scenario.add_spell_to_hand_from_oracle(P0, "Agonizing Remorse", false, AGONIZING_REMORSE);
+    spell_builder.with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Black],
+        generic: 1,
+    });
+    let spell = spell_builder.id();
+    let mut runner = scenario.build();
+    flood_mana(&mut runner);
+    (runner, EmptyHandBoard { grave_card, spell })
 }
 
 /// Cast the staged spell at P1 and drive to the post-reveal choice.
@@ -205,6 +230,42 @@ fn agonizing_remorse_chooses_hand_nonland() {
         Zone::Graveyard,
         "graveyard card stays"
     );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "spell resolves cleanly, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Empty hand: the empty reveal is published, but the choice still offers the
+/// graveyard card alone — the resolution does not end just because the hand
+/// contributed nothing.
+#[test]
+fn agonizing_remorse_empty_hand_offers_only_the_graveyard_card() {
+    let (mut runner, board) = setup_empty_hand();
+    let life_before = life_of(&runner, P0);
+    cast_to_reveal_choice(&mut runner, board.spell);
+
+    assert_eq!(
+        reveal_offered(&runner),
+        vec![board.grave_card],
+        "only the graveyard card is offered when the hand is empty"
+    );
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.grave_card],
+        })
+        .expect("choose the graveyard card");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&board.grave_card].zone,
+        Zone::Exile,
+        "chosen graveyard card is exiled"
+    );
+    assert_eq!(life_of(&runner, P0), life_before - 1, "caster loses 1 life");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
             && runner.state().stack.is_empty(),

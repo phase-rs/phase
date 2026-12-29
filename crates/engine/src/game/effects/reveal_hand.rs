@@ -310,32 +310,32 @@ pub fn resolve(
     if hand.is_empty() {
         publish_whole_hand(state, ability, hand.clone());
         if !has_graveyard_candidates {
-        if needs_reveal_choice {
-            // CR 608.2c + issue #4950: an empty hand is the degenerate
-            // empty-eligible case — a choice was required and there is nothing
-            // to choose, so a chained `ParentTarget` consumer must resolve to a
-            // no-op instead of reusing a stale chain target (the resumed
-            // per-player leg).
-            state.last_parent_target_missing_reason =
-                Some(ParentTargetMissingReason::RevealHandChoice);
-        }
-        if choice_optional && ability.sub_ability.is_some() {
-            state.set_waiting_for(WaitingFor::RevealChoice {
-                player: chooser,
-                cards: vec![],
-                filter: card_filter,
-                optional: true,
-                decline_runs_continuation: false,
-                cardinality: effective_cardinality,
-                pending_mana_ability: None,
+            if needs_reveal_choice {
+                // CR 608.2c + issue #4950: an empty hand is the degenerate
+                // empty-eligible case — a choice was required and there is nothing
+                // to choose, so a chained `ParentTarget` consumer must resolve to a
+                // no-op instead of reusing a stale chain target (the resumed
+                // per-player leg).
+                state.last_parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::RevealHandChoice);
+            }
+            if choice_optional && ability.sub_ability.is_some() {
+                state.set_waiting_for(WaitingFor::RevealChoice {
+                    player: chooser,
+                    cards: vec![],
+                    filter: card_filter,
+                    optional: true,
+                    decline_runs_continuation: false,
+                    cardinality: effective_cardinality,
+                    pending_mana_ability: None,
+                });
+            }
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::Reveal,
+                source_id: ability.source_id,
+                subject: None,
             });
-        }
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::Reveal,
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
+            return Ok(());
         }
     }
 
