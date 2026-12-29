@@ -1,0 +1,8 @@
+{
+  "surfaces": [
+    "full",
+    "lobby",
+    "wire"
+  ],
+  "reason": "FormatConfig and StructuralRules gain mulligan_rule (London or casual DrawTenKeepSeven opening deal). Defaulted to London and omitted on the wire when default, so older peers parse the config but silently drop DrawTenKeepSeven and deal standard 7-card opening hands."
+}

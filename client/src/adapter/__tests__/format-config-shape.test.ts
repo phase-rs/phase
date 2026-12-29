@@ -364,6 +364,14 @@ describe("isCustomFormatRulesShape", () => {
     }
   });
 
+  it("validates mulligan_rule, and accepts a config persisted without it", () => {
+    expect(isFormatConfigShape({ ...builtInConfig(), mulligan_rule: "London" })).toBe(true);
+    expect(isFormatConfigShape({ ...builtInConfig(), mulligan_rule: "DrawTenKeepSeven" })).toBe(true);
+    expect(isFormatConfigShape({ ...builtInConfig(), mulligan_rule: "Paris" })).toBe(false);
+    const { mulligan_rule: _dropped, ...legacy } = builtInConfig();
+    expect(isFormatConfigShape(legacy)).toBe(true);
+  });
+
   it("validates the structural poison_counter_threshold, and accepts a definition persisted without it", () => {
     const rules = customRules();
     expect(
@@ -379,6 +387,24 @@ describe("isCustomFormatRulesShape", () => {
       }),
     ).toBe(false);
     const { poison_counter_threshold: _dropped, ...structuralWithout } = rules.structural;
+    expect(isCustomFormatRulesShape({ ...rules, structural: structuralWithout })).toBe(true);
+  });
+
+  it("validates the structural mulligan_rule, and accepts a definition persisted without it", () => {
+    const rules = customRules();
+    expect(
+      isCustomFormatRulesShape({
+        ...rules,
+        structural: { ...rules.structural, mulligan_rule: "DrawTenKeepSeven" },
+      }),
+    ).toBe(true);
+    expect(
+      isCustomFormatRulesShape({
+        ...rules,
+        structural: { ...rules.structural, mulligan_rule: "Paris" },
+      }),
+    ).toBe(false);
+    const { mulligan_rule: _dropped, ...structuralWithout } = rules.structural;
     expect(isCustomFormatRulesShape({ ...rules, structural: structuralWithout })).toBe(true);
   });
 

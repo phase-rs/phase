@@ -345,6 +345,14 @@ pub struct StructuralRules {
     /// Defaulted so definitions persisted before this field keep loading.
     #[serde(default = "default_structural_poison_counter_threshold")]
     pub poison_counter_threshold: u8,
+    /// CR 103.5: Opening-hand / mulligan rule, mirroring
+    /// `FormatConfig.mulligan_rule`. Defaulted and omitted when `London` so
+    /// definitions persisted before this field keep loading unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::format::MulliganRule::is_default"
+    )]
+    pub mulligan_rule: crate::types::format::MulliganRule,
 }
 
 /// Serde default for `StructuralRules.poison_counter_threshold`: a definition
@@ -389,6 +397,7 @@ impl StructuralRules {
             poison_counter_threshold: config
                 .poison_counter_threshold
                 .unwrap_or(INDIVIDUAL_POISON_LOSS_THRESHOLD),
+            mulligan_rule: config.mulligan_rule,
         }
     }
 }
@@ -553,6 +562,9 @@ fn derive_structural_description(structural: &StructuralRules) -> String {
     }
     if structural.team_based {
         parts.push("team-based".to_string());
+    }
+    if structural.mulligan_rule == crate::types::format::MulliganRule::DrawTenKeepSeven {
+        parts.push("Texas mulligan (draw 10, keep 7)".to_string());
     }
 
     parts.join(", ")

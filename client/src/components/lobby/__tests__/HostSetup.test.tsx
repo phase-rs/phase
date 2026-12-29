@@ -1099,6 +1099,32 @@ describe("HostSetup", () => {
     expect(screen.queryByLabelText("Poison Counters")).not.toBeInTheDocument();
   });
 
+  it("hands a selected Texas Mulligan rule to the hosted game", async () => {
+    const user = userEvent.setup();
+    const onHost = vi.fn();
+
+    render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode="server" onConnectionModeChange={vi.fn()} />);
+
+    const london = screen.getByRole("button", { name: "London (7)" });
+    const drawTen = screen.getByRole("button", { name: "Texas Mulligan" });
+    expect(london).toHaveAttribute("title", expect.stringContaining("CR 103.5"));
+    expect(drawTen).toHaveAttribute("title", expect.stringContaining("deal 10 cards"));
+    expect(drawTen).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText(/Standard MTG rule \(CR 103.5\)/)).toBeInTheDocument();
+    await user.click(drawTen);
+    expect(drawTen).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/deal 10 cards on the opening deal/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        formatConfig: expect.objectContaining({ mulligan_rule: "DrawTenKeepSeven" }),
+      }),
+      expect.any(String),
+    );
+  });
+
   /**
    * `FORMAT_DEFAULTS` is built from the BUILT-IN registry and has no entry for
    * any `Custom:<id>` key. The seat-ceiling check used to index it directly

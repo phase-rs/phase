@@ -308,6 +308,9 @@ export interface StructuralRules {
   /** CR 704.5c individual poison threshold. Optional because it postdates the
    *  Axis-A save path; absent means ten (the engine's serde default). */
   poison_counter_threshold?: number;
+  /** CR 103.5 opening-hand / mulligan rule. Optional; absent means `"London"`
+   *  (the engine omits the default on the wire). */
+  mulligan_rule?: MulliganRule;
 }
 
 /** `legal_sets: null` means unrestricted; a list restricts to exactly it. */
@@ -545,6 +548,17 @@ export type DeckSizeRule =
  */
 export type DeckSizeOrigin = "Registry" | "DraftSession";
 
+/**
+ * Opening-hand / mulligan rule (CR 103.5), mirroring the engine's
+ * `MulliganRule`.
+ * - `"London"`: CR 103.5 standard — deal 7, each mulligan draws 7 and puts N
+ *   cards on the bottom when keeping.
+ * - `"DrawTenKeepSeven"`: casual house rule — deal 10 on the opening deal and
+ *   put 3 cards on the bottom when keeping; subsequent mulligans draw 7 and
+ *   follow CR 103.5.
+ */
+export type MulliganRule = "London" | "DrawTenKeepSeven";
+
 export interface RangeOfInfluenceConfig {
   default_range: number;
   player_overrides: Record<string, number>;
@@ -590,6 +604,8 @@ export interface FormatConfig {
   deck_size: DeckSizeRule;
   /** Absent means `Registry` (the engine skips serializing the default). */
   deck_size_origin?: DeckSizeOrigin;
+  /** Absent means `London` (the engine skips serializing the default). */
+  mulligan_rule?: MulliganRule;
   singleton: boolean;
   command_zone: boolean;
   commander_damage_threshold: number | null;

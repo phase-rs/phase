@@ -124,6 +124,10 @@ function isLegacyRuleSet(value: unknown): boolean {
   );
 }
 
+function isMulliganRule(value: unknown): boolean {
+  return value === "London" || value === "DrawTenKeepSeven";
+}
+
 /**
  * Structural check for a `CustomFormatRules` blob. Exported so the saved-format
  * store can validate a persisted definition with the same predicate the config
@@ -158,6 +162,12 @@ export function isCustomFormatRulesShape(value: unknown): value is CustomFormatR
   if (
     structural.poison_counter_threshold !== undefined
     && !isInteger(structural.poison_counter_threshold)
+  ) {
+    return false;
+  }
+  if (
+    structural.mulligan_rule !== undefined
+    && !isMulliganRule(structural.mulligan_rule)
   ) {
     return false;
   }
@@ -234,6 +244,9 @@ export function isFormatConfigShape(value: unknown): value is FormatConfig {
     && value.deck_size_origin !== "Registry"
     && value.deck_size_origin !== "DraftSession"
   ) {
+    return false;
+  }
+  if (value.mulligan_rule !== undefined && !isMulliganRule(value.mulligan_rule)) {
     return false;
   }
 

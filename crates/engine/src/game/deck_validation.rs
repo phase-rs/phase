@@ -13597,6 +13597,7 @@ mod tests {
                 sideboard_policy: SideboardPolicy::Unlimited,
                 default_deck_copy_limit,
                 poison_counter_threshold: 10,
+                mulligan_rule: Default::default(),
             },
             legality: LegalityRules {
                 legal_sets: None,
@@ -14222,6 +14223,7 @@ mod tests {
         let config = FormatConfig {
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(
                 DeckSizeRule::Minimum(60),
                 DeckCopyLimit::Unlimited,
@@ -14481,6 +14483,7 @@ mod tests {
         let missing_config = FormatConfig {
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(
                 DeckSizeRule::Minimum(60),
                 DeckCopyLimit::Unlimited,
