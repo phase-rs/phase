@@ -1,13 +1,13 @@
 //! `ResourceVector`: the monotone resource axes a net-progress loop can pump, plus the
-//! resource-projected loop equality that distinguishes a beneficial (CR 732.2) loop from a
-//! mandatory-draw (CR 104.4b / CR 732.4) loop.
+//! resource-projected loop equality that distinguishes a beneficial (CR 733.2) loop from a
+//! mandatory-draw (CR 104.4b / CR 733.4) loop.
 //!
 //! CR 104.4b: a loop of *mandatory* actions that repeats a sequence "with no way to stop" is a
 //! draw, and the engine's `loop_states_equal` answers exactly that — two states are the same
 //! loop point only when life, damage, counters and mana also match, because a mandatory loop
 //! that keeps changing those is not repeating.
 //!
-//! CR 732.2a: a player may instead take a *shortcut* through a loop "that repeats a specified
+//! CR 733.2a: a player may instead take a *shortcut* through a loop "that repeats a specified
 //! number of times". That is how a *beneficial* loop terminates — net progress on some resource
 //! each cycle while the board returns to an identical configuration — so detecting it requires
 //! the **complement** of `loop_states_equal`: board/zones/tap-state identical, monotone
@@ -30,6 +30,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
+use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
     active_trigger_ledger_bindings_equal, object_content_eq, AbilityUsageKey, DamageEventKey,
     DamageRecord, GameState, LKISnapshot, StackEntry, StackEntryKind, TrackedMemberOrigin,
@@ -48,7 +49,7 @@ use crate::types::zones::Zone;
 /// classification, which therefore still exhausts the budget and refuses fail-closed.
 pub(crate) const PROBE_BUDGET: u32 = 26;
 
-/// CR 732.2a: the spend the resolution probe charges against. A denied charge makes
+/// CR 733.2a: the spend the resolution probe charges against. A denied charge makes
 /// `probe_resolution` answer `Prompted`, the answer a real prompt gets.
 ///
 /// **Derive list pinned to exactly `#[derive(Debug)]`**: a derived `Default` would be a zero-cap
@@ -78,7 +79,7 @@ impl ProbeBudget {
     }
 }
 
-/// CR 732.2a: what the shortcut detector cost this drive, one field per **tick site**.
+/// CR 733.2a: what the shortcut detector cost this drive, one field per **tick site**.
 ///
 /// The unit is the tick site, not the part. A field fed by two sites cannot tell a deleted
 /// tick from a live sibling, so the parts are summed in the report and in the two derived
@@ -93,7 +94,7 @@ impl ProbeBudget {
 /// this thread; [`loop_detect_cost`] hands back a snapshot the caller owns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LoopDetectCost {
-    /// CR 732.5: the mandatory-vs-optional probe, per living seat.
+    /// CR 733.5: the mandatory-vs-optional probe, per living seat.
     pub mandatory_ns: u64,
     pub mandatory_calls: u32,
     /// The recorded road, below the reconcile block.
@@ -360,7 +361,7 @@ pub enum TriggerKind {
 /// zero by `snapshot` and fed by the harness. Each field below says which.
 ///
 /// [`ResourceVector::delta`] gives the per-cycle change and [`Self::is_net_progress`]
-/// decides whether it is a beneficial (CR 732.2) loop. Serde exists because a delta
+/// decides whether it is a beneficial (CR 733.2) loop. Serde exists because a delta
 /// rides [`PeriodicDelta`] on the `WaitingFor::LoopShortcut` wire; see [`map_key_pairs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceVector {
@@ -458,8 +459,7 @@ pub struct ResourceVector {
 /// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
 /// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
-/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode. Not
-/// `types::game_state::tuple_key_map`: it stringifies, and is monomorphic.
+/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
 /// The `PlayerId` maps need it on the PRODUCTION path though they encode fine in isolation,
 /// and the reason is the ENCLOSING type: `WaitingFor` is adjacently tagged, so its payload
@@ -526,7 +526,7 @@ mod map_key_pairs {
     }
 }
 
-/// CR 732.2a: the resource signature of ONE repetition of a certified loop — what the
+/// CR 733.2a: the resource signature of ONE repetition of a certified loop — what the
 /// offer publishes so a bounded drive can check that each committed cycle actually
 /// conformed, and so the CR 704 count bound has a per-period magnitude to divide by. An offer
 /// publishes it inside a [`PeriodSignature`], which says which repetitions it states.
@@ -557,7 +557,7 @@ pub struct PeriodicDelta {
     /// where the victims are already visible in `delta.life`.
     ///
     /// ANNOUNCED, not PUBLISHED, and the distinction is load-bearing rather than pedantic:
-    /// CR 732.2a withholds a decision point for an announcement the PROPOSER does not make
+    /// CR 733.2a withholds a decision point for an announcement the PROPOSER does not make
     /// (`game::engine::TargetAnnouncement::NotProposerChoice` — its own doc enumerates the
     /// three routes: a single legal assignment, a CR 601.2c `target_chooser` seated on another
     /// player, or a non-`Chosen` `TargetSelectionMode`), but CR 119.3 charges that victim all
@@ -627,7 +627,7 @@ pub struct PeriodicDelta {
         with = "map_key_pairs::opt"
     )]
     pub instructed_mills: Option<BTreeMap<PlayerId, InstructedMill>>,
-    /// CR 732.2a: what each repetition adds to the one before it on `delta`; zero for a constant
+    /// CR 733.2a: what each repetition adds to the one before it on `delta`; zero for a constant
     /// period.
     #[serde(default, skip_serializing_if = "ResourceVector::is_zero")]
     pub growth: ResourceVector,
@@ -640,7 +640,7 @@ pub struct PeriodicDelta {
     /// slot's magnitude.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seat_takes: Vec<(BTreeSet<PlayerId>, DecisionSlot, PlayerId, i64)>,
-    /// CR 704.5g + CR 732.2a: per seat where a slot measured taking nothing at the offer, the
+    /// CR 704.5g + CR 733.2a: per seat where a slot measured taking nothing at the offer, the
     /// repetitions the period came round from the offer with every slot measured there declared
     /// there, where it then stopped with no seat gone; a seat absent here keeps its zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -649,7 +649,7 @@ pub struct PeriodicDelta {
     /// assumed to cost; `delta.life` already states that loss.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub hidden_charge: i64,
-    /// CR 401.2 + CR 732.2a: what each repetition adds to the one before it on `hidden_charge`.
+    /// CR 401.2 + CR 733.2a: what each repetition adds to the one before it on `hidden_charge`.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub hidden_charge_growth: i64,
 }
@@ -714,7 +714,7 @@ pub struct InstructedMill {
     pub library: i64,
 }
 
-/// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
+/// CR 733.2a: an offer's published per-period signature, by which repetitions it states. A
 /// reader that multiplies it by a count names the scope it multiplies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeriodSignature {
@@ -764,7 +764,7 @@ impl PeriodSignature {
     }
 }
 
-/// CR 732.2a: the objects one repetition of an offered period names, by offer-frame identity —
+/// CR 733.2a: the objects one repetition of an offered period names, by offer-frame identity —
 /// the cards whose abilities make it up and the changes it leaves on objects that outlast it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeriodObjects {
@@ -867,7 +867,7 @@ impl PeriodObjects {
         }
     }
 
-    /// CR 401.2 + CR 732.2a: what an offer by `proposer` states the repetition `before → after`
+    /// CR 401.2 + CR 733.2a: what an offer by `proposer` states the repetition `before → after`
     /// names among `frame`'s objects: [`PeriodObjects::measure`] less the +1/+1 counters the
     /// certificate relieves on each writer.
     pub(crate) fn published(
@@ -910,7 +910,7 @@ pub struct CleanupPair {
     pub discard: CleanupBound,
 }
 
-/// CR 514.1 + CR 732.2a: whether a turn-cycle period's cleanup discard ends its count.
+/// CR 514.1 + CR 733.2a: whether a turn-cycle period's cleanup discard ends its count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupBound {
     /// The hand bounds the count: no repetition's cleanup discards.
@@ -920,7 +920,7 @@ pub enum CleanupBound {
     Answered { cards: AnswerCards },
 }
 
-/// CR 402.3 + CR 401.2 + CR 732.2a: which cards may answer a cleanup discard.
+/// CR 402.3 + CR 401.2 + CR 733.2a: which cards may answer a cleanup discard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnswerCards {
     /// Any card: nothing reads which card is discarded.
@@ -971,7 +971,7 @@ impl CleanupPair {
 /// takes it, `None` when unknown.
 type SeatDeparture = (u32, Option<usize>);
 
-/// CR 732.2a: what the second of two consecutive replayed repetitions adds to the first, given
+/// CR 733.2a: what the second of two consecutive replayed repetitions adds to the first, given
 /// each one's frames (oldest first): on the endpoint delta, on each seat's frame-wise life loss
 /// (CR 704.3), signed and sorted by seat, and on the hidden-card charge; published as `proposer`
 /// offers it.
@@ -1018,7 +1018,7 @@ pub(crate) struct SegmentLegs {
 }
 
 impl PeriodicDelta {
-    /// CR 704.3 + CR 732.2a: the period of a certified segment over its repetition starts
+    /// CR 704.3 + CR 733.2a: the period of a certified segment over its repetition starts
     /// `frames`, the literal the confirmer's replay builds: its first repetition is the one from
     /// `frames[2]`, the dip is charged over the second repetition's life legs, and an untargeted
     /// segment charges no slot. No certified segment crosses a turn boundary, so none passes a
@@ -1073,7 +1073,7 @@ impl PeriodicDelta {
 }
 
 impl PeriodicDelta {
-    /// CR 732.2a: repetition `k` of the offer, counted from 1 at its asking frame — the first
+    /// CR 733.2a: repetition `k` of the offer, counted from 1 at its asking frame — the first
     /// repetition's charge plus `k − 1` growths. Every reader that turns this signature into a
     /// count's consequence reads it here.
     pub fn repetition(&self, k: u32) -> Cow<'_, PeriodicDelta> {
@@ -1096,14 +1096,14 @@ impl PeriodicDelta {
         })
     }
 
-    /// CR 732.2a: whether the period carries no growth, so every repetition moves what the first does.
+    /// CR 733.2a: whether the period carries no growth, so every repetition moves what the first does.
     fn is_constant(&self) -> bool {
         self.growth.is_zero()
             && self.seat_life_charge_growth.is_empty()
             && self.hidden_charge_growth == 0
     }
 
-    /// CR 732.2a: what the first `n` repetitions move together — the sum of
+    /// CR 733.2a: what the first `n` repetitions move together — the sum of
     /// [`PeriodicDelta::repetition`]`(k).delta` for `k` in `1..=n`, in closed form.
     pub fn total_over(&self, n: u32) -> ResourceVector {
         let n = i64::from(n);
@@ -1205,7 +1205,7 @@ impl PeriodicDelta {
     /// direction a published ceiling and a drivability gate must fail in. At
     /// [`ChargeBound::Attributable`] the terms are the aims THIS declaration makes (`claimed`)
     /// less the aims the observation may have made (`leaving`), so no term charges the seat for
-    /// another declaration's choices — CR 732.2a quantifies over the predictable results OF THE
+    /// another declaration's choices — CR 733.2a quantifies over the predictable results OF THE
     /// SEQUENCE under test — and an unresolved term falls to the ADMITTING side instead.
     ///
     /// Where no charged slot reaches `seat` under either template every added term is zero and
@@ -1240,7 +1240,7 @@ impl PeriodicDelta {
     /// leaves. At [`ChargeBound::Attributable`] the same unknown is assumed to have been aimed
     /// here by the observation and not by this declaration, which maximises the subtraction and
     /// is that bound's own admitting side. A slot with no published
-    /// `Targets` point is a CR 732.2a withhold whose chooser is not the declarer, so neither
+    /// `Targets` point is a CR 733.2a withhold whose chooser is not the declarer, so neither
     /// template speaks for it, and a pin that does not resolve on `state`, a missing template,
     /// and a slot a template leaves unpinned are unknown too. A slot lands only on a seat in
     /// its published `legal_targets` (for a withheld slot, in
@@ -1353,7 +1353,7 @@ impl PeriodicDelta {
                 .find(|(charged, _)| *charged == seat)
                 .map_or(0, |(_, magnitude)| *magnitude)
         };
-        // CR 732.2a: each repetition's own floor and reserved charge.
+        // CR 733.2a: each repetition's own floor and reserved charge.
         let charges_at = move |iteration: IterationIndex| {
             let at = self.repetition(iteration.saturating_add(1));
             (
@@ -1457,7 +1457,7 @@ impl PeriodicDelta {
                         names_seat(declared, slot),
                         names_seat(seen.as_deref(), slot),
                     ),
-                    // CR 732.2a: a withheld slot's chooser is not the declarer, so neither
+                    // CR 733.2a: a withheld slot's chooser is not the declarer, so neither
                     // template speaks for it. Charged against every seat in the domain, a
                     // known over-charge (see the doc).
                     (None, None) => (in_domain, None, None),
@@ -1774,7 +1774,7 @@ impl PeriodicDelta {
     ///
     /// CR 800.4 + CR 102.1: an eliminated seat has left the game and is not one of the people in
     /// it, so the walk quantifies over living seats — including the proposer, exactly as the
-    /// single-crossing reduction does, because CR 732.2a's proposer "need not be the player
+    /// single-crossing reduction does, because CR 733.2a's proposer "need not be the player
     /// proposing the shortcut" who benefits.
     ///
     /// THE PROPOSER'S OWN CROSSING BOUNDS THE CASCADE RATHER THAN JOINING THE REST OF IT: it may
@@ -2142,10 +2142,10 @@ impl PeriodicDelta {
         None
     }
 
-    /// CR 732.2a: ONE legal declaration that exhibits a longer cascade than the offer's own — the
+    /// CR 733.2a: ONE legal declaration that exhibits a longer cascade than the offer's own — the
     /// witness a candidate ceiling quantifies over.
     ///
-    /// CR 732.2a admits a sequence "that may be legally taken", which quantifies EXISTENTIALLY,
+    /// CR 733.2a admits a sequence "that may be legally taken", which quantifies EXISTENTIALLY,
     /// so a ceiling backed by one exhibited legal declaration is a correct ceiling. This is a
     /// WITNESS AND NOT AN OPTIMUM: no claim is made that its greedy aim maximises the count,
     /// which is why its caller publishes the LARGER of this count and the offer's own rather than
@@ -2154,7 +2154,7 @@ impl PeriodicDelta {
     /// # The shape
     ///
     /// A [`TargetSchedule::Piecewise`] — the existing pre-declared switch-over, whose switch
-    /// points are fixed in advance and therefore CR 732.2a-predictable — replacing only the pins
+    /// points are fixed in advance and therefore CR 733.2a-predictable — replacing only the pins
     /// of the slots it re-aims on `observed`, the offer's own published declaration. Every other
     /// pin and the `ReplayMode` are carried through untouched, so the witness differs from a
     /// declaration the publisher already validated in exactly the aim.
@@ -2495,7 +2495,7 @@ pub(crate) fn cascade_horizon(state: &GameState) -> u32 {
         .fold(1u32, u32::saturating_add)
 }
 
-/// CR 732.2a: which direction a charge stream's error is required to land in. The model is asked
+/// CR 733.2a: which direction a charge stream's error is required to land in. The model is asked
 /// two questions whose safe failures are opposite, so the direction is a parameter of the one
 /// producer rather than a property of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2540,7 +2540,7 @@ impl<'a> AnnouncedLead<'a> {
     /// leading slot resolves the declaration under test.
     const LEADING: IterationIndex = 1;
 
-    /// CR 732.2a: the indices at which `templates` may resolve a repetition's charged slot
+    /// CR 733.2a: the indices at which `templates` may resolve a repetition's charged slot
     /// differently than at the index before, a leading slot's included, or `None` where a
     /// template has no finite list.
     pub(crate) fn change_points<'t>(
@@ -2619,7 +2619,7 @@ pub struct DeclaredLifeCharge {
 /// inside one call of `game::engine::bounded_offer_tail`. Nothing here reaches
 /// the wire — [`PeriodicDelta`]'s published `victim_slot` keeps its `(slot, magnitude)` shape,
 /// and a
-/// `Serialize` derive would be the first step toward publishing a seat identity CR 732.2a
+/// `Serialize` derive would be the first step toward publishing a seat identity CR 733.2a
 /// deliberately withholds for a non-`Chosen` announcement.
 ///
 /// ONE VALUE, NOT THREE PARALLEL COLLECTIONS: a caller handed a seat list, a magnitude map
@@ -2685,7 +2685,7 @@ impl SlotCharge {
 /// index can compare the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PredictedDeparture {
-    /// CR 732.2a: which repetition of the period this crossing falls on, counted from 1 — the
+    /// CR 733.2a: which repetition of the period this crossing falls on, counted from 1 — the
     /// same index a drive compares its own loop position against.
     pub(crate) repetition: u32,
     /// CR 704.5a: every seat whose threshold that repetition crosses. Non-empty by construction
@@ -2704,7 +2704,7 @@ impl PredictedDeparture {
     }
 }
 
-/// CR 732.2a: the most of `count` repetitions `holder` survives, so a suggested count never
+/// CR 733.2a: the most of `count` repetitions `holder` survives, so a suggested count never
 /// eliminates the proposer; only the last entry is read because a count stops at the holder's
 /// crossing.
 pub(crate) fn survived_repetitions(
@@ -2718,7 +2718,7 @@ pub(crate) fn survived_repetitions(
     }
 }
 
-/// CR 704.5a + CR 732.2a + CR 800.4a: the ORDERED cascade of CR 704 threshold crossings one
+/// CR 704.5a + CR 733.2a + CR 800.4a: the ORDERED cascade of CR 704 threshold crossings one
 /// accepted count carries the game through, under ONE declaration — every departure that count
 /// contains, not just the first.
 ///
@@ -2739,10 +2739,10 @@ pub(crate) fn survived_repetitions(
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EliminationCascade {
-    /// CR 732.2a: the largest count this declaration may legally be repeated — the last entry's
+    /// CR 733.2a: the largest count this declaration may legally be repeated — the last entry's
     /// own repetition, or the lower cleanup hand bound of a turn-cycle period (CR 514.1),
     /// because CR 704.3's sweep at that crossing is itself a place a player has
-    /// priority and therefore an ending point CR 732.2a admits.
+    /// priority and therefore an ending point CR 733.2a admits.
     count: u32,
     /// Every crossing, in departure order. Empty only when the cleanup's hand bound ends the
     /// count before any crossing (CR 514.1); otherwise a cascade with no entry is the outer
@@ -2772,7 +2772,7 @@ impl EliminationCascade {
     }
 }
 
-/// CR 704.5a + CR 732.2a: everything [`ResourceVector::elimination_bounds`] computes — the
+/// CR 704.5a + CR 733.2a: everything [`ResourceVector::elimination_bounds`] computes — the
 /// largest legal repetition count, and the CR 704 threshold crossing that count spends.
 ///
 /// The two halves ship together because they are one reduction: the relief that raises the
@@ -2859,7 +2859,7 @@ impl ResourceVector {
         // does not net to zero. `steps_started_this_turn` resets each turn (in
         // `start_next_turn`), so across a turn boundary this axis can read negative
         // under `delta`; that is a benign false-NEGATIVE for a `Gained` axis
-        // (CR 732.2a `is_net_progress` only vetoes on negative `Consumed` axes).
+        // (CR 733.2a `is_net_progress` only vetoes on negative `Consumed` axes).
         let entered_extra_combats = state
             .steps_started_this_turn
             .count(Phase::BeginCombat)
@@ -2970,7 +2970,7 @@ impl ResourceVector {
         }
     }
 
-    /// CR 732.2a: one repetition's resource change, measured the one way every producer of a
+    /// CR 733.2a: one repetition's resource change, measured the one way every producer of a
     /// per-period signature reads it.
     ///
     /// CR 111.1 + CR 111.2: `tokens_created` counts the battlefield objects `after` MINTED that
@@ -3117,7 +3117,7 @@ impl ResourceVector {
             .chain(scalars)
     }
 
-    /// CR 732.2a: is this delta a **net-progress** cycle — the signature of a
+    /// CR 733.2a: is this delta a **net-progress** cycle — the signature of a
     /// beneficial loop that should be shortcut rather than drawn?
     ///
     /// True iff:
@@ -3161,7 +3161,7 @@ impl ResourceVector {
     /// The distinction from `unbounded_components` is the SIGN, and it is the whole reason
     /// this exists: that method reports only what a loop *accrues*, so a drain loop's defining
     /// term — the victim's NEGATIVE `life` — is invisible through it. `game::interaction`'s
-    /// CR 732.2a shortcut preview states what a repetition COSTS and would otherwise show a
+    /// CR 733.2a shortcut preview states what a repetition COSTS and would otherwise show a
     /// lethal drain as producing nothing. Order is fixed (mana, life, damage, library, poison,
     /// energy, counters, triggers, then the scalar axes) over `BTreeMap`s, so the result is
     /// deterministic.
@@ -3253,7 +3253,7 @@ impl ResourceVector {
     /// [`PeriodicDelta::elimination_cascade`] reserves the headroom against.
     ///
     /// **MAX over seats, not SUM, and not the observed spread.** A pin is a
-    /// STATE-INDEPENDENT designation (CR 732.2a), so a declaration may aim *every*
+    /// STATE-INDEPENDENT designation (CR 733.2a), so a declaration may aim *every*
     /// iteration of a slot at *one* seat. Charging what the observed — unpinned —
     /// iteration happened to spread around would UNDER-charge and overstate the bound,
     /// which fails OPEN. Charging the sum over seats is not a loss any single seat can
@@ -3287,12 +3287,12 @@ impl ResourceVector {
     /// see aim at `p` contributed nothing there, so subtracting would credit `p` for a loss it
     /// never took; that slot stays charged additively.
     ///
-    /// CR 119.3 + CR 732.2a: the UNATTRIBUTED observed loss and every reaching slot's
+    /// CR 119.3 + CR 733.2a: the UNATTRIBUTED observed loss and every reaching slot's
     /// magnitude combine ADDITIVELY. Collapsing the two terms to their MAXIMUM stays refused,
     /// and the aim subtraction is exactly what re-scopes that refusal rather than lifting it:
     /// on an unattributed slot `(o - 0).max(0) + m` is `o + m`, so a victim carrying an
     /// untargeted drain of 1 AND a re-aimable slot of magnitude 1 still loses 2 per period,
-    /// where the maximum is 1 and permits the in-proposal elimination CR 732.2a forbids. On an
+    /// where the maximum is 1 and permits the in-proposal elimination CR 733.2a forbids. On an
     /// AIMED slot the two terms are the same drain, and `(o - m).max(0) + m` IS `max(o, m)` —
     /// the very identity forbidden for the unattributed case, computed here only because the
     /// window proved the attribution.
@@ -3406,17 +3406,17 @@ impl ResourceVector {
         floored.into_iter().collect()
     }
 
-    /// CR 732.2a + CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the largest number of
+    /// CR 733.2a + CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the largest number of
     /// times this per-period delta may legally be repeated in one shortcut proposal.
     ///
     /// `N` is the largest count whose sequence **contains no CR 704 threshold crossing
-    /// except as its final iteration**. CR 732.2a forbids a shortcut containing a
+    /// except as its final iteration**. CR 733.2a forbids a shortcut containing a
     /// conditional action and requires its ending point to be a place a player would
     /// receive priority; CR 704.3 checks state-based actions at every such point, so a
     /// MID-sequence CR 704.5a death makes the REMAINING declared choices unmakeable
     /// (CR 800.4a removes the seat). A crossing on the FINAL iteration has no remaining
     /// choices, and CR 704.3's own sweep is a place a player has priority, so it is an
-    /// ending point CR 732.2a admits rather than a conditional action.
+    /// ending point CR 733.2a admits rather than a conditional action.
     ///
     /// # The reduction, and why one seat's crossing is licensed while two are not
     ///
@@ -3606,7 +3606,7 @@ impl ResourceVector {
         ])
     }
 
-    /// CR 732.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
+    /// CR 733.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
     /// unbounded progress on ≥1 axis without leaving the loop's controller with an
     /// unsustainable net deficit on a *consumed* axis (their own life or mana).
     ///
@@ -3618,7 +3618,7 @@ impl ResourceVector {
         self.progress_for(controller) && !self.life_falls_for(controller)
     }
 
-    /// CR 106.1 + CR 732.2a: no color of mana falls and at least one axis grows without bound.
+    /// CR 106.1 + CR 733.2a: no color of mana falls and at least one axis grows without bound.
     /// Mana is not attributed per player in the summed `mana` array, so any net-negative color
     /// is a controller-side deficit.
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
@@ -3632,7 +3632,7 @@ impl ResourceVector {
         self.life.get(&controller).is_some_and(|&n| n < 0)
     }
 
-    /// CR 732.2a + CR 704.5a: the unbounded axes of this delta with the
+    /// CR 733.2a + CR 704.5a: the unbounded axes of this delta with the
     /// opponent-vs-controller sign rules a win classifier needs. Builds on
     /// [`Self::unbounded_components`] (every strictly-positive axis plus any
     /// nonzero library) and additionally surfaces an **opponent's life loss**
@@ -3647,7 +3647,7 @@ impl ResourceVector {
             .collect()
     }
 
-    /// CR 732.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
+    /// CR 733.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
     /// derivation; the rest (an opponent's drained life, CR 704.5a; a shrinking library) falls.
     pub fn rising_unbounded_axes_for(
         &self,
@@ -3760,7 +3760,7 @@ impl ResourceVector {
         out
     }
 
-    /// CR 401.2 + CR 732.2a: the delta an offer by `proposer` publishes for the period
+    /// CR 401.2 + CR 733.2a: the delta an offer by `proposer` publishes for the period
     /// `before` -> `after`, and the life of `proposer`'s it charges for hidden cards.
     pub(crate) fn published_period(
         before: &GameState,
@@ -3894,10 +3894,10 @@ fn cover_projection(state: &GameState) -> CoverProjection {
     }
 }
 
-/// CR 732.2a vs CR 104.4b: the RELAXED loop equality. The strict comparator
+/// CR 733.2a vs CR 104.4b: the RELAXED loop equality. The strict comparator
 /// (`types::game_state::loop_states_equal`) is the right question for a *mandatory* loop — a
 /// draw only if the game truly repeats with nothing changing. For a *beneficial* loop
-/// (CR 732.2a, the shortcut) the question asked here is identity in **board, zones and
+/// (CR 733.2a, the shortcut) the question asked here is identity in **board, zones and
 /// tap-state on the PROJECTED feed**: the transient sample normal form, then
 /// [`project_out_resources`], then the rank-free
 /// [`crate::types::game_state::projected_states_equal`] — plus the hand conjunct at the end of
@@ -3930,7 +3930,7 @@ fn cover_projection(state: &GameState) -> CoverProjection {
 /// The `compares_equal_modulo_resources` tick lives HERE and at no other site.
 pub fn loop_states_equal_modulo_resources(a: &GameState, b: &GameState) -> bool {
     bump_loop_detect_cost(|cost| cost.compares_equal_modulo_resources += 1);
-    // CR 601.2f + CR 732.2a: a live cost modifier that reads a projected journal (Blaster
+    // CR 601.2f + CR 733.2a: a live cost modifier that reads a projected journal (Blaster
     // Hulk's `EnergyPaidOrLostThisTurn`) prices the next repeat differently even when the
     // projected-out reserve is restored, so the recurrence is not constant. Reject before
     // projecting. Check BOTH the prior state and the current state, because a cost modifier
@@ -3974,7 +3974,7 @@ fn loyalty_activation_counts_match(a: &GameState, b: &GameState) -> bool {
     })
 }
 
-/// CR 601.2f + CR 732.2a: does a LIVE cost modifier's projected-journal multiplier observe a
+/// CR 601.2f + CR 733.2a: does a LIVE cost modifier's projected-journal multiplier observe a
 /// DIFFERENT value on the two compared frames?
 ///
 /// [`project_out_resources`] zeroes the per-turn journals on BOTH compared frames, so a pair
@@ -3983,7 +3983,7 @@ fn loyalty_activation_counts_match(a: &GameState, b: &GameState) -> bool {
 /// the modifier's presence in the state: a projected-reading modifier prices the next repeat
 /// differently only when the journal it reads actually MOVED across the compared period.
 ///
-/// Presence is not a dependency. CR 601.2f prices the spell actually cast, and CR 732.2a's
+/// Presence is not a dependency. CR 601.2f prices the spell actually cast, and CR 733.2a's
 /// "predictable results" are untouched by a value that does not move — so a modifier that
 /// prices an unmoved journal permits the recurrence. That matters because a self-spell
 /// reduction functions OFF the stack as well as on it (CR 113.6; Blaster Hulk's
@@ -4204,6 +4204,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -4287,7 +4288,7 @@ pub fn board_delta(before: &GameState, after: &GameState) -> BoardDelta {
     BoardDelta { added, removed }
 }
 
-/// CR 732.2a + CR 608.1: what ONE certified period actually announced and resolved.
+/// CR 733.2a + CR 608.1: what ONE certified period actually announced and resolved.
 ///
 /// Derived from the replayed period's window `[cert_prior .. current]` — never from
 /// the offer-beat stack snapshot. Its frames and entries are the replay's
@@ -4313,7 +4314,7 @@ pub(crate) struct PeriodTouch<'a> {
     pub(crate) resolved: Vec<(&'a GameState, &'a GameState, &'a StackEntry)>,
 }
 
-/// CR 732.2a: derive one window's [`PeriodTouch`].
+/// CR 733.2a: derive one window's [`PeriodTouch`].
 ///
 /// `window` is the replayed period's frames, oldest first; the observed frame
 /// sequence is `window ++ [current]`.
@@ -4322,7 +4323,7 @@ pub(crate) fn certified_period_touch<'a>(
     current: &'a GameState,
 ) -> PeriodTouch<'a> {
     if window.is_empty() {
-        // CR 608.1 + CR 732.2a: with NO window frame there is no transition to
+        // CR 608.1 + CR 733.2a: with NO window frame there is no transition to
         // observe, so there is no observed period; the
         // honest degenerate reading is "every current entry may announce",
         // which is exactly the snapshot mint this function's alias replaces.
@@ -4362,7 +4363,7 @@ pub(crate) fn certified_period_touch<'a>(
     }
 }
 
-/// CR 732.2a: the facts a CALLER has PROVED about the loop window it is asking a
+/// CR 733.2a: the facts a CALLER has PROVED about the loop window it is asking a
 /// window predicate to certify. Every field is a *proof obligation discharged by the
 /// caller*, never a request: a caller that has proved nothing leaves a field `None`, so
 /// forgetting to thread a proof can only make a predicate refuse more, never less.
@@ -4461,7 +4462,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
     if !(crate::types::game_state::projected_states_equal(&pa, &pb)
         && loyalty_activation_counts_match(&pa, &pb)
         && object_resource_axes_match(prior, current)
-        // CR 601.2f + CR 732.2a: a live cost modifier whose projected journal MOVED between
+        // CR 601.2f + CR 733.2a: a live cost modifier whose projected journal MOVED between
         // these frames makes the next repeat cost something else, so the covered recurrence is
         // not constant.
         && !cost_modifier_reads_changed_projected_resource(prior, current))
@@ -4510,7 +4511,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
         return false;
     }
 
-    // (6) CR 732.2a + CR 608.2d: resolution-time choice gate, fail-closed, over EVERY
+    // (6) CR 733.2a + CR 608.2d: resolution-time choice gate, fail-closed, over EVERY
     // current-stack entry — the extrapolation models future resolutions the window never
     // observed (grown kinds) and re-runs observed kinds in states that differ on projected
     // axes, where a resolver's choice surface (proliferate eligibility over player counters,
@@ -4535,7 +4536,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
 //
 // The object-axis analogue of `loop_states_cover_modulo_growth`: `current`'s
 // battlefield = `prior`'s + a set of INERT grown permanents G (Karp–Miller
-// ω-cover on the object axis, CR 732.2a), else equal modulo the projected
+// ω-cover on the object axis, CR 733.2a), else equal modulo the projected
 // monotone resources. Certifies a cover ONLY IF no observer's per-iteration
 // behavior can depend on |G| or G's members. OFFLINE: this predicate certifies
 // and rejects NOTHING at runtime — it is wired only into the offline classifier
@@ -4565,7 +4566,7 @@ pub(crate) fn flush_clone(state: &GameState) -> GameState {
     clone
 }
 
-/// CR 732.2a object-axis cover: does `current` cover `prior` by pure inert
+/// CR 733.2a object-axis cover: does `current` cover `prior` by pure inert
 /// battlefield growth, with no observer able to read the growth set |G|?
 ///
 /// Mirrors `loop_states_cover_modulo_growth`'s scaffold, relaxing ONLY the board
@@ -4576,7 +4577,7 @@ pub(crate) fn flush_clone(state: &GameState) -> GameState {
 ///     in `prior`, object resource axes strict-match, and the non-object GameState remainder
 ///     covers ([`eq_except_growable`]);
 /// 2″. every grown object is churn-inert ([`grown_objects_are_inert`]);
-/// 4″. no cost surface references the growing class (CR 732.2a — the EXHAUSTIVE cost scan
+/// 4″. no cost surface references the growing class (CR 733.2a — the EXHAUSTIVE cost scan
 ///     plus the cost-keyword keystone rejectors). A cost modifier pricing a PROJECTED per-turn
 ///     journal is the one cost surface this scan does not answer: it is period-tied, not
 ///     presence-tied, and gate 1″ vetoes it only when the journal actually moved
@@ -4627,7 +4628,7 @@ pub(crate) fn loop_states_cover_modulo_object_growth(
     if !(board_covers(&pa, &pb, &grown_ids)
         && object_resource_axes_match(prior, current)
         && loyalty_activation_counts_match(&pa, &pb)
-        // CR 601.2f + CR 732.2a: a live cost modifier whose projected journal MOVED between
+        // CR 601.2f + CR 733.2a: a live cost modifier whose projected journal MOVED between
         // the compared frames prices the next repeat differently, so the covered recurrence is
         // not constant. Period-tied, not presence-tied — the same authority the constant-depth
         // equality and the stack-growth cover use, and the reason
@@ -4655,7 +4656,7 @@ pub(crate) fn loop_states_cover_modulo_object_growth(
         return false;
     }
 
-    // (4″) No cost surface references the growing class (CR 732.2a keystone).
+    // (4″) No cost surface references the growing class (CR 733.2a keystone).
     if cost_surface_references_growing_class(&cf) {
         return false;
     }
@@ -4681,7 +4682,7 @@ pub(crate) fn fodder_content_eq(a: &GameObject, b: &GameObject) -> bool {
     crate::types::game_state::object_content_eq(&probe, b)
 }
 
-/// CR 110.1 / CR 732.2a: the winning controller's *tapped* fodder-class members —
+/// CR 110.1 / CR 733.2a: the winning controller's *tapped* fodder-class members —
 /// the objects forming the visible "∞ pile" for an accepted object-growth loop
 /// shortcut. Filters `state.battlefield` to permanents that `controller` controls,
 /// are tapped, and match the fodder `class` by content (via [`fodder_content_eq`]).
@@ -4705,7 +4706,7 @@ pub(crate) fn tapped_fodder_members(
         .collect()
 }
 
-/// CR 110.1 / CR 732.2a: the fodder-axis board cover. Partitions the battlefield by
+/// CR 110.1 / CR 733.2a: the fodder-axis board cover. Partitions the battlefield by
 /// [`fodder_content_eq`] into a STABLE-ENGINE and a FODDER part:
 ///  * STABLE-ENGINE (non-fodder objects, ALL zones): id-keyed content equality via
 ///    [`objects_content_eq`]. REQUIRED, not redundant: `impl PartialEq for GameState`
@@ -5046,7 +5047,7 @@ pub(crate) fn certify_instructed_library_departure(
             || admitted_departure_loss(source, def).is_some()
             || (def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef)
                 && source.zone != Zone::Library)
-            // CR 401.2 + CR 732.2a: an observer whose only act is a fixed +1/+1 write on its own
+            // CR 401.2 + CR 733.2a: an observer whose only act is a fixed +1/+1 write on its own
             // source is admitted; its growth is relieved below.
             || (crate::game::ability_scan::own_counter_write(def).is_some()
                 && source.zone == Zone::Battlefield)
@@ -5574,7 +5575,7 @@ pub(crate) fn performed_firing(
     closed.then_some(clone)
 }
 
-/// CR 732.2a fodder-axis cover: does `current` cover `prior` by pure inert, unobserved
+/// CR 733.2a fodder-axis cover: does `current` cover `prior` by pure inert, unobserved
 /// tapped-fodder growth (the convoke/affinity Sprout-Swarm shape)? A near-clone of
 /// [`loop_states_cover_modulo_object_growth`], swapping the board sub-predicate for the
 /// tapped-split multiset ([`board_covers_modulo_fodder`]) and DROPPING the
@@ -5733,7 +5734,7 @@ pub enum FodderCoverRefusal {
     SupersededStackPin,
 }
 
-/// CR 732.2a: the object-growth producer's verdict on its three settle frames, by the recurrence
+/// CR 733.2a: the object-growth producer's verdict on its three settle frames, by the recurrence
 /// arm that answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectGrowthVerdict {
@@ -5793,7 +5794,7 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     }
     let mut pa = project_out_resources(&pf);
     let mut pb = project_out_resources(&cf);
-    // CR 110.1 + CR 732.2a: compare battlefield permanents through the same
+    // CR 110.1 + CR 733.2a: compare battlefield permanents through the same
     // content authority before certifying predictable shortcut results.
     // The recipient quotient is narrower than `growing`: each present object
     // must belong to the battlefield class on BOTH feeds.
@@ -5886,7 +5887,7 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // The growth-invariant non-object remainder, grown pile stripped. NOTE:
     // `GameState::PartialEq` compares only `objects.len()`, so stable-engine object CONTENT is
     // covered by `board_covers_modulo_fodder`'s `objects_content_eq` above, not here.
-    // CR 732.2a: history the period grew and no live surface reads is no part of the remainder.
+    // CR 733.2a: history the period grew and no live surface reads is no part of the remainder.
     let mut equalized = pb.clone();
     // CR 603.2c: the judges read the flushed frames, whose journals the projection clears.
     if equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads) {
@@ -5941,7 +5942,7 @@ pub(crate) fn frame_without<'a>(
     frame
 }
 
-/// CR 732.2a: which arm of the no-mint cover certified a frame pair.
+/// CR 733.2a: which arm of the no-mint cover certified a frame pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecurrenceCover {
     /// Equal modulo projected resources.
@@ -5958,12 +5959,12 @@ pub enum RecurrenceCover {
     /// CR 405.5 + CR 608.1: covered once the entries below each frame's floor, which never
     /// resolve while the period repeats, are set aside.
     StackGrowth,
-    /// CR 732.2a + CR 613.4c: covered once history a static reads, which grew, is equalized; each
+    /// CR 733.2a + CR 613.4c: covered once history a static reads, which grew, is equalized; each
     /// repetition then changes what the static does.
     GrowthRead,
 }
 
-/// CR 732.2a: what the no-mint cover answers of one frame pair.
+/// CR 733.2a: what the no-mint cover answers of one frame pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PairCover {
     /// The pair recurs: the arm that admitted it.
@@ -5988,7 +5989,7 @@ impl PairCover {
     }
 }
 
-/// CR 732.2a: the no-mint arm's cover of one frame pair: the certifying arm that admits it, or,
+/// CR 733.2a: the no-mint arm's cover of one frame pair: the certifying arm that admits it, or,
 /// when none does, a spend where one admits it with what `caster` spent across it set aside. The
 /// offer is declinable and never crowns a `GameOver`.
 pub(crate) fn resource_recurrence_covers(
@@ -6145,7 +6146,7 @@ fn without_spend(
     Some((prior, frame_without(current, &left)))
 }
 
-/// CR 732.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers
+/// CR 733.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers
 /// when it is equal modulo projected resources or covers modulo preserved-`Generic` counter
 /// growth, or once the history it grew that no live surface reads is equalized, or once the
 /// caster's own turns are, or once its library departures are accounted for.
@@ -6190,7 +6191,7 @@ macro_rules! history_members {
         state { $($sv:ident => $sf:ident: $sa:literal),* $(,)? }
         player { $($pv:ident => $pf:ident: $pa:literal),* $(,)? }
     ) => {
-        /// CR 732.2a: a per-turn or per-game history record the equality comparand compares and a
+        /// CR 733.2a: a per-turn or per-game history record the equality comparand compares and a
         /// period may grow. A `player` member is the field on every player.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
         pub(crate) enum HistoryMember {
@@ -6550,7 +6551,7 @@ impl HistoryReads {
     }
 }
 
-/// CR 732.2a + CR 732.1b: `current` covers `prior` once the history members it grew are
+/// CR 733.2a + CR 733.1b: `current` covers `prior` once the history members it grew are
 /// equalized, when each grown member is attributed and no live surface of either frame reads
 /// it, and the equalized copy passes the equality or counter-growth disjunct.
 pub(crate) fn history_covers(
@@ -6582,7 +6583,7 @@ fn history_covers_reading(prior: &GameState, current: &GameState, reads: History
         && covers_modulo_resources(prior, &copy)
 }
 
-/// CR 732.2a + CR 732.1b: equalizes in `copy` the history members other than the turn cycle's
+/// CR 733.2a + CR 733.1b: equalizes in `copy` the history members other than the turn cycle's
 /// that it grew from `prior`, and collapses its inserted unit run; whether something grew or
 /// collapsed. A grown member stays equalized only when it is attributed and unread under `reads`,
 /// and, if judged by its own predicate, passes it on `judged`, the unprojected frames that `prior`
@@ -6610,7 +6611,7 @@ fn equalize_history(
             GrowthJudge::UnreadAnd(holds) => unread() && holds(before, after),
             GrowthJudge::Own(holds) => holds(before, after),
         };
-        // CR 732.2a: a member some surface reads, or whose growth its judge refuses, is part of
+        // CR 733.2a: a member some surface reads, or whose growth its judge refuses, is part of
         // the remainder, so it is put back for the comparison.
         if !stays {
             member.equalize(copy, &original);
@@ -6753,7 +6754,7 @@ pub fn history_covers_for_tests(prior: &GameState, current: &GameState) -> bool 
     history_covers(prior, current, None)
 }
 
-/// CR 500.1 + CR 504.1 + CR 732.2a: `current` covers `prior` once the caster's own turns between
+/// CR 500.1 + CR 504.1 + CR 733.2a: `current` covers `prior` once the caster's own turns between
 /// them are equalized. The caster is active in both frames; the turn count and the caster's turns
 /// taken grew alike; no other player took a turn or changed hand or library; the caster's only
 /// library-to-hand moves are at most one draw per turn, off the library's top; its cleanup discards
@@ -6832,7 +6833,7 @@ pub(crate) fn turn_cycle_covers(
     if !turn_stamps_keep_their_relation(prior, &copy) {
         return false;
     }
-    // CR 500.1 + CR 732.2a: aligning turns must preserve which completed cycles
+    // CR 500.1 + CR 733.2a: aligning turns must preserve which completed cycles
     // happened this turn so a current-turn count stays predictable.
     if current
         .cycles_completed_this_game_by_player
@@ -6859,7 +6860,7 @@ fn reads_discarded_card(reads: HistoryReads) -> bool {
     reads.reads(HistoryMember::PlayerGraveyards)
 }
 
-/// CR 514.1 + CR 732.2a: whether the proposal answers a turn-cycle period's cleanup discards on
+/// CR 514.1 + CR 733.2a: whether the proposal answers a turn-cycle period's cleanup discards on
 /// `frame`'s board, and with which cards. A card face down at the offer may be discarded
 /// (CR 401.2): `Bounds` when a live surface reads which card a graveyard holds; `Shown` when a
 /// functioning trigger that fires on the active player's discard reads which card it was, so
@@ -7060,7 +7061,7 @@ fn draws_restored(
     Some(copy)
 }
 
-/// CR 121.1 + CR 701.17a + CR 732.2a: `current` covers `prior` once the caster's draws within one
+/// CR 121.1 + CR 701.17a + CR 733.2a: `current` covers `prior` once the caster's draws within one
 /// turn are put back and no live surface reads its draw count, or, when the caster drew nothing,
 /// as it is; the triggers on the stack are judged as in [`set_aside_unread_trigger_events`]. A
 /// restored copy passes whole by the equality or counter-growth disjunct or the history cover;
@@ -7105,7 +7106,7 @@ fn library_departures_cover(
     })
 }
 
-/// CR 732.2a + CR 613.4c: the history members other than the turn cycle's that `current` grew
+/// CR 733.2a + CR 613.4c: the history members other than the turn cycle's that `current` grew
 /// from `prior` and that only a functioning static reads, which changes the static's effect each
 /// repetition.
 fn growth_read_members(
@@ -7132,7 +7133,7 @@ fn growth_read_members(
         .collect()
 }
 
-/// CR 732.2a + CR 613.4c: `current` covers `prior` once the history members only a functioning
+/// CR 733.2a + CR 613.4c: `current` covers `prior` once the history members only a functioning
 /// static reads are equalized, each having grown, beside the history the history cover equalizes,
 /// and the stack triggers whose resolution reads no event have their events set aside.
 fn growth_read_covers(
@@ -7184,7 +7185,7 @@ fn set_aside_unread_trigger_events(copy: &mut GameState, prior: &GameState) {
     }
 }
 
-/// CR 732.2a: each history member only a static reads grows by as much in the second pair of
+/// CR 733.2a: each history member only a static reads grows by as much in the second pair of
 /// `frames` as in the first, so the period repeats at a constant rise.
 pub(crate) fn growth_read_rises_match(
     frames: [&GameState; 3],
@@ -7372,14 +7373,14 @@ fn collapse_inserted_unit_run(copy: &mut GameState, prior: &GameState) -> bool {
     collapses
 }
 
-/// CR 732.2a: every history member a live surface of `state` reads — each stack entry, and off
+/// CR 733.2a: every history member a live surface of `state` reads — each stack entry, and off
 /// the stack every functioning definition, scanned whole unless `executed` scopes it.
 fn live_history_reads(state: &GameState, executed: Option<&ExecutedSources>) -> HistoryReads {
     let reads = live_history_reads_by_kind(state, executed);
     reads.statics.or(reads.others)
 }
 
-/// CR 732.2a: the objects whose abilities a replayed period carried out: each stack entry's
+/// CR 733.2a: the objects whose abilities a replayed period carried out: each stack entry's
 /// source that left the stack between two frames, and each source an activation, replacement or
 /// mana ability names. Object-level, so a superset of the definitions that acted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -7453,7 +7454,7 @@ fn live_history_reads_by_kind(
                 statics = statics.or(scan::static_definition_history(def));
             }
         }
-        // CR 602.2 + CR 732.2a: an ability nobody activated is not in the period's sequence.
+        // CR 602.2 + CR 733.2a: an ability nobody activated is not in the period's sequence.
         if obj.zone == Zone::Battlefield && acted(obj.id) {
             for def in obj.abilities.iter() {
                 reads = reads.or(scan::ability_definition_history(def));
@@ -7532,7 +7533,7 @@ fn generic_counter_is_growable(ct: &CounterType) -> bool {
         | CounterType::PowerToughness { .. }
         | CounterType::Loyalty
         | CounterType::Defense => false,
-        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 714.3: preserved
+        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 715.3: preserved
         // but SBA-/duration-gating (keyword / stun / shield / time / fade /
         // age / lore) — a loop that moves one is a real board change, so it
         // must compare strict-equal, never be equalized away as "growth".
@@ -7592,7 +7593,7 @@ fn classify_generic_counter_growth(
     }
 }
 
-/// CR 122.1 + CR 732.2a: the wildcard-free partition of `CounterType`s whose per-cycle
+/// CR 122.1 + CR 733.2a: the wildcard-free partition of `CounterType`s whose per-cycle
 /// growth across a delivered take the `∞` display announces as BENEFICIAL. SEPARATE from
 /// `generic_counter_is_growable` (the cover partition, unchanged): the cover only equalizes
 /// `Generic` markers, but +1/+1 / loyalty / defense counters are projected out by
@@ -7613,7 +7614,7 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
         // CR 122.1a + CR 613.4c: asymmetric / possibly-harmful, sign-dependent, rare —
         // non-materialized (ponytail: upgrade only if a real +X/+Y-counter growth loop appears).
         CounterType::PowerToughness { .. } => false,
-        // CR 122.1b/c/d/h + CR 702.32a + CR 702.24a + CR 714.3: SBA-/duration-gating counters
+        // CR 122.1b/c/d/h + CR 702.32a + CR 702.24a + CR 715.3: SBA-/duration-gating counters
         // (keyword / stun / lore / time / fade / age / shield / finality) — a loop moving one
         // is a real board change, never a beneficial materialization.
         CounterType::Stun
@@ -7627,7 +7628,7 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
     }
 }
 
-/// CR 122.1 + CR 732.2a: THE per-object counter derivation of an accepted period — the
+/// CR 122.1 + CR 733.2a: THE per-object counter derivation of an accepted period — the
 /// `(ObjectId, CounterType, delta)` triples whose BENEFICIAL-materializable counters strictly
 /// grew across it (`current` vs `prior`), feeding (projected to `(object, counter)`) the `∞`
 /// display a delivered take writes (`engine::write_unbounded_display`).
@@ -7706,7 +7707,7 @@ fn equalize_generic_counters(prior: &GameState, current: &GameState) -> GameStat
     eq
 }
 
-/// CR 122.1 + CR 732.2a: does `current` cover `prior` by pure PRESERVED-`Generic` counter
+/// CR 122.1 + CR 733.2a: does `current` cover `prior` by pure PRESERVED-`Generic` counter
 /// growth — the proliferate/charge (Pentad Prism) and burden (The One Ring) ω-cover shape?
 /// `true` iff (i) ≥1 `Generic` object counter strictly grew and none fell, and (ii) equalizing
 /// those counts back to `prior`'s makes the boards equal-modulo-resources. The axis is the
@@ -7763,7 +7764,7 @@ fn board_covers(prior: &GameState, current: &GameState, grown: &HashSet<ObjectId
     })
 }
 
-/// CR 732.2a: is `o` a churn-inert permanent — one whose presence cannot
+/// CR 733.2a: is `o` a churn-inert permanent — one whose presence cannot
 /// change any observer's per-iteration behavior no matter how many copies exist?
 /// Requires: NO functioning triggered / static / replacement definitions (so no
 /// CDA P/T either — CDAs are characteristic-defining STATICS, CR 604.3), NO
@@ -7839,7 +7840,7 @@ fn grown_token_triggers_only_on_itself(o: &GameObject) -> bool {
         })
 }
 
-/// CR 732.2a: every grown object is churn-inert.
+/// CR 733.2a: every grown object is churn-inert.
 fn grown_objects_are_inert(current: &GameState, grown: &HashSet<ObjectId>) -> bool {
     grown
         .iter()
@@ -7910,7 +7911,7 @@ fn ability_definition_only_creates_tokens(
     }
 }
 
-/// CR 603.2 + CR 732.2a: a token on the battlefield whose only triggers create tokens or copy itself
+/// CR 603.2 + CR 733.2a: a token on the battlefield whose only triggers create tokens or copy itself
 /// (e.g. Scute Swarm tokens in a self-copying loop) and cannot fire as it leaves the battlefield.
 fn grown_token_triggers_only_reproduce_self(o: &GameObject) -> bool {
     o.is_token
@@ -8130,6 +8131,9 @@ fn eq_except_growable(
             combat
                 .attacking_incarnations_this_combat
                 .retain(|attacker| kept(&attacker.object_id));
+            combat
+                .required_attacker_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
         }
         frame.0.creatures_attacked_this_turn.retain(kept);
         frame
@@ -8183,7 +8187,7 @@ struct FodderRecipientGroup {
     facts: smallvec::SmallVec<[FodderRecipientFact; 4]>,
 }
 
-/// CR 400.7 + CR 608.2k + CR 732.2a: preserve original recipient sharing when
+/// CR 400.7 + CR 608.2k + CR 733.2a: preserve original recipient sharing when
 /// certifying predictable shortcut results. Group before forgetting an
 /// interchangeable id; no fake id, source renaming or class reselection.
 /// All ineligible rows remain full records in the remainder.
@@ -8681,7 +8685,7 @@ impl Differing {
     }
 }
 
-/// CR 732.2a: does a functioning surface of `state`, other than those of the triggered abilities
+/// CR 733.2a: does a functioning surface of `state`, other than those of the triggered abilities
 /// `skip` names, read `member` where it `differing`?
 fn grown_member_read(
     state: &GameState,
@@ -8696,7 +8700,7 @@ fn grown_member_read(
     })
 }
 
-/// CR 732.2a: does a functioning surface of `current` read one of `members` where what it reads
+/// CR 733.2a: does a functioning surface of `current` read one of `members` where what it reads
 /// can change from one repetition to the next? Skipped are a member's own surfaces, the enters
 /// trigger of a permanent that is the same object in `prior` (CR 603.6a + CR 400.7: it cannot
 /// trigger again without leaving), and a read naming only what the reader's own resolution made
@@ -8789,7 +8793,7 @@ fn skipped_triggers<'a>(
         .collect()
 }
 
-/// CR 603.2 + CR 732.2a: does a surface functioning in `state`, other than those of the triggered
+/// CR 603.2 + CR 733.2a: does a surface functioning in `state`, other than those of the triggered
 /// abilities `skip` names, read `member`: a surface whose read is live for the whole member, or a
 /// trigger event matcher that admits it?
 pub(crate) fn written_member_read(
@@ -8890,7 +8894,7 @@ fn stack_entry_reads_grown(
     })
 }
 
-/// CR 601.2f + CR 732.2a: does ANY cost surface reference the growing class — a board
+/// CR 601.2f + CR 733.2a: does ANY cost surface reference the growing class — a board
 /// aggregate or a projected per-turn journal (both halves of
 /// [`crate::game::ability_scan`]'s `reads_growing_class`)? ONE predicate over EVERY cost
 /// surface on the FLUSHED current:
@@ -8904,7 +8908,7 @@ fn stack_entry_reads_grown(
 /// (3) the object-level `additional_cost`; (4) the full ability TREE's activation
 /// costs — the top-level `cost` plus every nested `sub_ability`/`else_ability`/
 /// `mode_abilities` cost — each via the EXHAUSTIVE `AbilityCost` scan (NO `_`).
-/// CR 732.2a keystone: the cost-affordability that the `ResourceVector` cannot
+/// CR 733.2a keystone: the cost-affordability that the `ResourceVector` cannot
 /// model. Each surface is fail-closed on anything it cannot classify.
 fn cost_surface_references_growing_class(state: &GameState) -> bool {
     use crate::game::ability_scan as scan;
@@ -9170,6 +9174,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -9391,7 +9396,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
     if ability.targets.is_empty() {
         return true;
     }
-    // CR 603.3d + CR 608.2b + CR 732.2a: a non-empty target list is NOT player
+    // CR 603.3d + CR 608.2b + CR 733.2a: a non-empty target list is NOT player
     // ordering input when exactly one legal assignment exists — the choice is
     // FORCED, so the shortcut stays deterministic. Re-derived per call against the
     // board the CALLER passes, and that board is load-bearing rather than incidental:
@@ -9402,7 +9407,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
     forced_unique_targeting(state, ability)
 }
 
-/// CR 603.3d / CR 608.2b / CR 732.2a: exactly one legal target assignment ⇒ the target choice
+/// CR 603.3d / CR 608.2b / CR 733.2a: exactly one legal target assignment ⇒ the target choice
 /// is FORCED, not player ordering input. Reuses the engine's own auto-target oracle
 /// (`auto_select_targets_for_ability => Ok(Some(_))`, limit=2, iff a single legal assignment
 /// exists) — the same authority `triggers::prepare_trigger_targets` uses: it routes
@@ -9410,7 +9415,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
 /// prompt) and `Ok(None)` to `NeedsPlayerChoice`, so `true` is exactly "the dispatcher
 /// announces this target itself and the player is never asked". Fail-closed on any build error,
 /// empty slots, or ≥2 legal assignments. `pub(crate)` for the publish side of the same question:
-/// [`crate::game::engine::entry_publishes_pin_slots`] must not publish a CR 732.2a decision
+/// [`crate::game::engine::entry_publishes_pin_slots`] must not publish a CR 733.2a decision
 /// point for a choice no player makes, and a second copy could disagree with it.
 ///
 /// THE BOARD IS THE VERDICT: pass the frame the rest of the derivation uses — a retained
@@ -9501,7 +9506,7 @@ fn stack_entry_resolution_choice_freedom(
             // entry is the one resolving" is the counterfactual being asked. The clone lands
             // only on the probe.
             //
-            // CR 732.2a: THE CHEAP BINDING PRECONDITION RUNS BEFORE THE CLONE. The
+            // CR 733.2a: THE CHEAP BINDING PRECONDITION RUNS BEFORE THE CLONE. The
             // whole-`GameState` clone below is the dominant per-entry work, and an entry the
             // classifier is about to reject on a pure AST gate (`optional`, `unless_pay`, a
             // modal header, an `UpTo` count, a non-allow-listed effect) would otherwise buy a
@@ -10201,7 +10206,7 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // P/T; CR 306.5b loyalty; CR 310.4c defense) — these are the pumped resource of a
     // +1/+1 or loyalty loop, so two cycles compare as the same board. PRESERVE
     // consumable/duration/state-gating counters (CR 122.1b/c/d stun/shield/keyword;
-    // CR 702.62a/63a time; CR 702.32a fade; CR 702.24a age; CR 714.3 lore; generic):
+    // CR 702.62a/63a time; CR 702.32a fade; CR 702.24a age; CR 715.3 lore; generic):
     // consuming one of these is a real board change, not a monotone pump, so it must
     // remain visible to `objects_content_eq` (game_state.rs counter comparison).
     object
@@ -10311,7 +10316,7 @@ fn loop_reader_owned_recipient_keys(
     (paired == carrier_events).then_some(keys)
 }
 
-/// CR 400.7 + CR 608.2k + CR 732.2a: reduce full damage history to the one
+/// CR 400.7 + CR 608.2k + CR 733.2a: reduce full damage history to the one
 /// recipient answer each retained damage carrier can still read — legacy (no
 /// matching stamp), all-stale, or live. Full damage history remains strict
 /// state; this bounded reduction belongs only to the resource projection.
@@ -10463,7 +10468,7 @@ fn projected_stale_rows(frame: &GameState) -> smallvec::SmallVec<[usize; 4]> {
         .collect()
 }
 
-/// CR 608.2i + CR 732.2a: keep one witness per observable answer, regardless
+/// CR 608.2i + CR 733.2a: keep one witness per observable answer, regardless
 /// of who controls the reader now. Specific kinds already witness Any. When
 /// only Any matched, choose a kind that cannot make a negative answer true.
 fn lifetime_damage_witnesses(
@@ -10532,10 +10537,10 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // Read from the unprojected state: the cost gates judge recorded facts
     // against the live statics, before any object is projected below.
     let observable_journal = crate::game::casting::cost_observable_activation_journal(state);
-    // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
+    // CR 104.4b + CR 733.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
-    // CR 732.2a: Pure turn-history ledger; erase before identity ranking so
+    // CR 733.2a: Pure turn-history ledger; erase before identity ranking so
     // `canonicalize_loop_identities` neither pollutes canonical incarnation
     // ranks with erased last-turn records nor increments
     // `LOOP_DAMAGE_JOURNAL_VISITS` on projected frames.
@@ -10569,7 +10574,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     for (_, object) in s.objects.iter_mut() {
         project_object_for_loop(object);
     }
-    // CR 120.2a + CR 120.2b + CR 732.2a: the damage-kind latch is compared only where something can read it.
+    // CR 120.2a + CR 120.2b + CR 733.2a: the damage-kind latch is compared only where something can read it.
     if !crate::game::effects::deal_damage::game_has_damage_history_reader(
         state,
         crate::types::ability::StaticCondition::reads_dealt_damage,
@@ -10671,7 +10676,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // the warmup-skipping steady-cycle measurement never re-counts. Projected out as
     // pure pumped history.
     s.ability_resolutions_this_turn.clear();
-    // CR 732.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
+    // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
     // `triggers_fired_*` sets preserved below, EVERY triggered ability that deposits mana
     // writes it, and a blink or token loop mints a fresh `TriggerDefinitionRef` (new
@@ -10708,14 +10713,14 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // The per-object `dealt_damage_kinds` latch is projected above unless the game holds a
     // reader of either damage store: a per-kind condition reads the latch, and an any-kind
     // condition reads this set, which the damage writer keeps in lockstep with the latch, so
-    // the latch is what the covers compare for it (CR 732.2a). The set clear is retained
+    // the latch is what the covers compare for it (CR 733.2a). The set clear is retained
     // because strict `PartialEq` compares the set.
     s.objects_that_dealt_damage.clear();
     // CR 601: per-turn / per-game cast journals.
     s.spells_cast_this_turn_by_player.clear();
     s.spells_cast_this_game.clear();
     s.spells_cast_this_game_by_player.clear();
-    // CR 104.4b + CR 732.2a: retain completed cycling occurrences in position
+    // CR 104.4b + CR 733.2a: retain completed cycling occurrences in position
     // equality. A changed count can change the next action of a repeating sequence.
     // CR 602.2 + CR 611.3a: the per-turn activation journal is the activation
     // analog of the cast journal above, and every row of it is pumped history
@@ -10743,7 +10748,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 500.1 + CR 500.8: the per-step tally an extra-phase loop pumps.
     s.steps_started_this_turn.clear();
 
-    // CR 104.4b / CR 732.2a — MODULO LAYER ONLY. This projection never calls the strict
+    // CR 104.4b / CR 733.2a — MODULO LAYER ONLY. This projection never calls the strict
     // `loop_states_equal` or `normalize_for_loop`; the strict comparator's semantics are
     // not widened here (it ranks the candidate pair itself).
     //
@@ -10769,8 +10774,31 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // raw stack id (`stack_paid_facts`, `pending_trigger_entry`, a `WaitingFor` carrying one) is
     // left AS-IS: a residual mismatch can only suppress a match, so canonicalizing the position
     // id can never MANUFACTURE a false positive.
+    //
+    // CR 113.7a: a becomes-target trigger names the ability that targeted by that same volatile
+    // id, so it follows its entry to the entry's position. One that names an ability no longer
+    // on the stack names nothing there.
+    let positions: HashMap<ObjectId, ObjectId> = s
+        .stack
+        .iter()
+        .enumerate()
+        .map(|(pos, entry)| (entry.id, ObjectId(pos as u64)))
+        .collect();
     let mut trigger_firings = std::mem::take(&mut s.stack_trigger_firings);
     for (pos, entry) in s.stack.iter_mut().enumerate() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event:
+                Some(GameEvent::BecomesTarget {
+                    targeter: Some(Targeter::Ability(targeter)),
+                    ..
+                }),
+            ..
+        } = &mut entry.kind
+        {
+            targeter.stack_entry = targeter
+                .stack_entry
+                .and_then(|placed| positions.get(&placed).copied());
+        }
         let original_id = entry.id;
         let canonical_id = ObjectId(pos as u64);
         entry.id = canonical_id;
@@ -11017,7 +11045,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
     // (d) CR 704.5g: veto a controller-side `damage_marked` INCREASE. OPPOSITE polarity to
     //     the consumables above — a creature whose total marked damage reaches its toughness is
     //     destroyed, so a board-growing loop that ALSO accrues damage on the controller's own
-    //     engine each cycle is self-terminating, not a sustainable CR 732.2a shortcut.
+    //     engine each cycle is self-terminating, not a sustainable CR 733.2a shortcut.
     //     `project_out_resources` zeroes `damage_marked` (invisible to strict loop-equality);
     //     this recovers the sign. Summed across the controller's battlefield permanents that
     //     lethal damage can destroy (damage is one scalar per object, no per-kind split);
@@ -11125,7 +11153,7 @@ mod tests {
     use crate::types::events::GameEvent;
     use crate::types::proposed_event::CounterCause;
 
-    /// CR 732.2a: the member bit set and the last-turn damage-history
+    /// CR 733.2a: the member bit set and the last-turn damage-history
     /// diagnostic share one carrier but stay independent: `ALL` keeps every
     /// member bit and leaves the diagnostic clear, the diagnostic constructor
     /// sets no member bits, and `or` propagates both.
@@ -11844,7 +11872,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
+    /// CR 733.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
     /// `canonicalize_projected_recipient_relations` so erased last-turn records
     /// neither pollute canonical incarnation ranks nor add to
     /// `LOOP_DAMAGE_JOURNAL_VISITS`.
@@ -12357,7 +12385,7 @@ mod tests {
                 "{carrier:?}: strict, live against stale"
             );
 
-            // Relaxed comparator (CR 732.2a): raw and sampled.
+            // Relaxed comparator (CR 733.2a): raw and sampled.
             assert_eq!(
                 relaxed_in_every_shape(&live, &later),
                 [true; 2],
@@ -14330,7 +14358,7 @@ mod tests {
         // CR 117.3d: at a priority window this policy always passes, so dispatch the pass instead
         // of enumerating the whole per-viewer candidate set to find it. This reproduces both halves
         // of the enumerator's hatch — its structural predicate and the submitter identity it
-        // authorizes (CR 723.5) — so this arm stays inside the subset that hatch asserts equivalent
+        // authorizes (CR 724.5) — so this arm stays inside the subset that hatch asserts equivalent
         // to a simulated pass; every other shape falls through below.
         if let WaitingFor::Priority { player } = state.waiting_for {
             if crate::game::priority::pass_priority_structurally_legal(state, player) {
@@ -14467,7 +14495,7 @@ mod tests {
     }
 
     /// The projection's decision over the power / toughness / loyalty / defense family is
-    /// BOARD-INDEPENDENT, so a constant-magnitude monotone pump keeps its CR 732.2a certificate
+    /// BOARD-INDEPENDENT, so a constant-magnitude monotone pump keeps its CR 733.2a certificate
     /// whatever else shares the board.
     ///
     /// Four arms on the shipped Priest of Titania + Umbral Mantle loop: unmodified; with Drove
@@ -14915,7 +14943,7 @@ mod tests {
         oid
     }
 
-    /// CR 104.4b vs CR 732.2a: two byte-identical states must compare equal under
+    /// CR 104.4b vs CR 733.2a: two byte-identical states must compare equal under
     /// BOTH the strict equality and the resource-modulo equality.
     #[test]
     fn identical_states_equal_under_both_comparisons() {
@@ -15108,7 +15136,7 @@ mod tests {
         check(&four, &restamped, [four_reads, four_reads]);
     }
 
-    /// THE KEY DISCRIMINATOR (CR 732.2a vs CR 104.4b): same board but different
+    /// THE KEY DISCRIMINATOR (CR 733.2a vs CR 104.4b): same board but different
     /// life, mana, and counters must be **modulo-resources equal** (a beneficial
     /// loop point) yet **strictly unequal** (not a mandatory-draw loop). This is
     /// the entire reason the modulo comparison exists; reverting the resource
@@ -15142,11 +15170,11 @@ mod tests {
         );
         assert!(
             loop_states_equal_modulo_resources(&a, &b),
-            "same board with only monotone resources differing must be modulo-resources equal (CR 732.2a net-progress loop point)"
+            "same board with only monotone resources differing must be modulo-resources equal (CR 733.2a net-progress loop point)"
         );
     }
 
-    /// CR 107.14 + CR 732.2a: a repeated period spends its seat's energy once per repetition.
+    /// CR 107.14 + CR 733.2a: a repeated period spends its seat's energy once per repetition.
     #[test]
     fn advanced_by_sums_each_seats_energy() {
         let step = ResourceVector {
@@ -15242,7 +15270,7 @@ mod tests {
         );
         assert!(
             loop_states_cover_modulo_counter_growth(&a, &b),
-            "strict Generic charge growth (CR 122.1) must be covered (CR 732.2a)"
+            "strict Generic charge growth (CR 122.1) must be covered (CR 733.2a)"
         );
         let recurrence =
             |current: &GameState| resource_recurrence_covers(&a, current, PlayerId(0), None, None);
@@ -15610,7 +15638,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the modulo projection clears the step tally, so two positions
+    /// CR 733.2a: the modulo projection clears the step tally, so two positions
     /// that differ only in steps begun this turn compare equal there (the strict
     /// CR 104.4b comparator keeps them apart:
     /// `types::game_state::tests::strict_loop_equality_compares_the_step_tally`).
@@ -15706,7 +15734,7 @@ mod tests {
         );
     }
 
-    /// CR 611.3a + CR 732.2a: a "first activated ability … each turn" discount
+    /// CR 611.3a + CR 733.2a: a "first activated ability … each turn" discount
     /// (Professor Hojo) is one-time within the turn, so a period that SPENDS it
     /// must not compare modulo-equal to one that hasn't: a certificate over that
     /// period would repeat the one-time discount. The journal is projected to
@@ -15773,7 +15801,7 @@ mod tests {
         );
     }
 
-    /// CR 611.3a + CR 732.2a: a DORMANT first-activation modifier (Professor
+    /// CR 611.3a + CR 733.2a: a DORMANT first-activation modifier (Professor
     /// Hojo in hand) reads the whole turn's journal the moment it takes effect,
     /// so the journal is cost-relevant before it does. A (no earlier qualifying
     /// activation) and B (one) must compare UNEQUAL: once Hojo is cast, the
@@ -16337,7 +16365,7 @@ mod tests {
         }
     }
 
-    /// CR 119.1 + CR 732.2a: two drain-cycle points whose stacks hold the same life-gain
+    /// CR 119.1 + CR 733.2a: two drain-cycle points whose stacks hold the same life-gain
     /// trigger, differing only in the life TOTAL (and its projection) that trigger's firing
     /// event reports
     /// (CR 603.7c), must compare modulo-EQUAL. The reported total is the projected
@@ -16392,7 +16420,7 @@ mod tests {
                 &cycle_point(-1, 198, Later)
             ),
             "two drain cycles differing only in the life total their firing event reports \
-             must stay modulo-equal (CR 732.2a), or the loop is never certified"
+             must stay modulo-equal (CR 733.2a), or the loop is never certified"
         );
         assert!(
             !loop_states_equal_modulo_resources(
@@ -16406,6 +16434,42 @@ mod tests {
             &cycle_point(-1, 199, First),
             &cycle_point(-1, 199, Later)
         ));
+    }
+
+    /// CR 104.4b + CR 113.7a: a becomes-target trigger names the ability that targeted by its
+    /// stack id, which is fresh each period. It follows that entry to its position: the same
+    /// shape compares equal, and naming a different entry does not.
+    #[test]
+    fn modulo_equal_follows_a_becomes_target_trigger_to_the_entry_that_targeted() {
+        use crate::types::events::AbilityTargeter;
+
+        let point = |first: u64, named: u64| {
+            let mut state = GameState::new_two_player(7);
+            state.stack.push_back(trigger_entry(first, 500, 0));
+            state.stack.push_back(trigger_entry(first + 1, 500, 0));
+            let mut ward = trigger_entry(first + 2, 501, 1);
+            if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut ward.kind {
+                *trigger_event = Some(GameEvent::BecomesTarget {
+                    target: TargetRef::Object(ObjectId(501)),
+                    source_id: ObjectId(500),
+                    source_controller: PlayerId(0),
+                    targeter: Some(Targeter::Ability(AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        stack_entry: Some(ObjectId(named)),
+                    })),
+                });
+            }
+            state.stack.push_back(ward);
+            state
+        };
+        assert!(
+            loop_states_equal_modulo_resources(&point(10, 10), &point(20, 20)),
+            "each period's ward trigger names the lower ability"
+        );
+        assert!(
+            !loop_states_equal_modulo_resources(&point(10, 10), &point(20, 21)),
+            "a ward trigger naming the other ability counters something else"
+        );
     }
 
     /// The modulo comparator must treat two cascade cycle points whose stacks hold
@@ -17058,10 +17122,10 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a FORCED target is not a game choice, so the mint must NOT publish a
+    /// CR 733.2a: a FORCED target is not a game choice, so the mint must NOT publish a
     /// decision point for it.
     ///
-    /// CR 732.2a describes a shortcut as "a sequence of game choices, for all players"; a
+    /// CR 733.2a describes a shortcut as "a sequence of game choices, for all players"; a
     /// published `DecisionPoint` stands for one such choice. When exactly one legal assignment
     /// exists, the announcing player makes none — `triggers::prepare_trigger_targets` routes
     /// this predicate's `Ok(Some(..))` straight to `AutoAssigned`, so no
@@ -17078,7 +17142,7 @@ mod tests {
     /// implementation keyed on "is this a 2-player game" passes (a) and (b) and FAILS (a′).
     ///
     /// REVERT-PROBE (delete the `forced_unique_targeting` withhold from
-    /// `entry_publishes_pin_slots`): the row FLIPS TO FAILING at arm (a) — "CR 732.2a: no
+    /// `entry_publishes_pin_slots`): the row FLIPS TO FAILING at arm (a) — "CR 733.2a: no
     /// choice is made here, so nothing is published". (a′) and (c) assert the SAME withhold
     /// on two further boards; (a) panics first, so each carries its own reach-guard instead.
     ///
@@ -17120,7 +17184,7 @@ mod tests {
         );
         assert!(
             entry_publishes_pin_slots(&c2, &c2.stack[2], PlayerId(0)).is_none(),
-            "CR 732.2a: no choice is made here, so nothing is published — and a mandatory \
+            "CR 733.2a: no choice is made here, so nothing is published — and a mandatory \
              drain has no CR 603.5 gate to publish either"
         );
         assert!(
@@ -17208,11 +17272,11 @@ mod tests {
     /// CR 119.3 — **WITHHOLDING A FORCED ANNOUNCEMENT FROM THE SCHEMA DOES NOT UNCHARGE ITS
     /// VICTIM: the bound is the SAME whether or not the point is published.**
     ///
-    /// The sibling row above asserts the CR 732.2a WITHHOLD (a forced announcement is not a
+    /// The sibling row above asserts the CR 733.2a WITHHOLD (a forced announcement is not a
     /// game choice, so no decision point is published). Deriving the charged slots and
     /// `PeriodicDelta::victim_slot` from the published point set would drop the forced victim
     /// out of every charge's reach, leaving it the bare `observed_life_loss` and GROWING the
-    /// bound — an offer declaring more repetitions legal than CR 732.2a permits, on the very
+    /// bound — an offer declaring more repetitions legal than CR 733.2a permits, on the very
     /// operator that proves the proposal "may be legally taken based on the current game
     /// state".
     ///
@@ -17271,7 +17335,7 @@ mod tests {
     /// REVERT-PROBE: RE-CONFLATE the two questions inside the charging mint — add
     /// `.filter(|t| t.announcement == TargetAnnouncement::Chosen)` to
     /// `game::engine::bounded_cycle_charged_targets_for_window`, which is precisely "charge
-    /// only what CR 732.2a publishes". The forced arm then charges NOTHING and the row FLIPS
+    /// only what CR 733.2a publishes". The forced arm then charges NOTHING and the row FLIPS
     /// TO FAILING at arm (A)'s first victim-set assertion: `[]` where `[PlayerId(1)]` is
     /// required. Arm (B) is not separately probed because (A) panics first; it carries its
     /// own exact-value assertion instead.
@@ -17332,7 +17396,7 @@ mod tests {
         // ── REACH-GUARDS: the two arms really are the withheld/published pair ────────────
         assert!(
             stack_pin_slots(&forced, PlayerId(0)).is_empty(),
-            "REACH-GUARD: the 2p arm's announcement must still be WITHHELD (CR 732.2a — one \
+            "REACH-GUARD: the 2p arm's announcement must still be WITHHELD (CR 733.2a — one \
              legal assignment is no game choice). Without this the row would be satisfied by \
              re-publishing the forced point, which is the change the sibling row forbids"
         );
@@ -17394,7 +17458,7 @@ mod tests {
             let uncharged_bound = bound_with(&delta, &forced, &[]);
             assert_eq!(
                 forced_bound, chosen_bound,
-                "{label}: CR 704.5a — the bound must not move because CR 732.2a declined to \
+                "{label}: CR 704.5a — the bound must not move because CR 733.2a declined to \
                  publish the announcement as a game choice. The victim loses the life either \
                  way; who chose the target is not an input to how much is lost"
             );
@@ -17472,7 +17536,7 @@ mod tests {
         frame
     }
 
-    /// CR 119.3 + CR 732.2a — **a slot ANNOUNCED TWICE in one window is charged the UNION of
+    /// CR 119.3 + CR 733.2a — **a slot ANNOUNCED TWICE in one window is charged the UNION of
     /// its legal sets, not the first frame's.**
     ///
     /// The two mints agree on WHICH entries the cycle accepts (both read `entry_announces`)
@@ -17818,7 +17882,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2c + CR 115.1 + CR 732.2a — **an announcement the PROPOSER does not make is
+    /// CR 601.2c + CR 115.1 + CR 733.2a — **an announcement the PROPOSER does not make is
     /// withheld from the schema and charged all the same, on all THREE of CR 601.2c's axes.**
     ///
     /// `TargetAnnouncement` answers "is announcing this a game choice the proposer makes".
@@ -19023,7 +19087,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside a permanent gated on a delegating hole condition;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv3_delegating_hole_reaches_firewall() {
         use crate::types::ability::{
@@ -19046,7 +19110,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside an `untap all creatures` body and beside a
-    /// class-reading pump alike; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// class-reading pump alike; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv5_relaxed_settap_body_covers() {
         use crate::types::ability::{
@@ -19071,7 +19135,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside an `EachSourceDealsDamage` body over creatures;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv6_each_source_damage_body_vetoes() {
         use crate::types::ability::{
@@ -19430,7 +19494,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the veto inspects BOTH compared frames. `object_content_eq`
+    /// CR 601.2f + CR 733.2a: the veto inspects BOTH compared frames. `object_content_eq`
     /// OMITS static definitions, so a projected-reading cost modifier installed only on the
     /// CURRENT frame — the shape a modifier that lands on the settled board after the prior
     /// sample takes — is invisible to a prior-only scan while the cumulative journal still
@@ -19477,7 +19541,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the veto is the OBSERVED journal value, not the modifier's
+    /// CR 601.2f + CR 733.2a: the veto is the OBSERVED journal value, not the modifier's
     /// presence. A real Blaster Hulk's self-spell reduction opts into Hand and Library
     /// (`self_spell_cost_mod_active_zones`), so it FUNCTIONS while its card sits uncast in hand
     /// (CR 113.6). A period that pays no energy reads the same journal on both frames, so its
@@ -19543,7 +19607,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the period tie is NOT a "the source must cast itself" carve-out.
+    /// CR 601.2f + CR 733.2a: the period tie is NOT a "the source must cast itself" carve-out.
     /// Rakdos, Lord of Riots — "Creature spells you cast cost {1} less to cast for each 1 life
     /// your opponents have lost this turn." — is a PRINTED battlefield reducer that prices
     /// ANOTHER spell off a projected per-turn journal (`LifeLost { Opponent, Sum }`,
@@ -19598,7 +19662,7 @@ mod tests {
     }
 
     /// The cover admits growth beside a non-grown permanent with an activated class-reading pump;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_r_f_sibling_reading_ability_rejects() {
         use crate::types::ability::{AbilityDefinition, AbilityKind};
@@ -19632,7 +19696,7 @@ mod tests {
         );
     }
 
-    // ---- P2 (CR 732.2a): the firewall DESCENDS Token/Mana bodies (LoopFirewall) ----
+    // ---- P2 (CR 733.2a): the firewall DESCENDS Token/Mana bodies (LoopFirewall) ----
 
     /// CR 602.2a: an ability that gates on its OWN per-turn activation count
     /// (Dragon Whelp's "activated four or more times this turn") must keep that
@@ -19982,7 +20046,7 @@ mod tests {
 
     /// The instruction-boundary marks index the zone-change ledger, which the
     /// projection clears; two periods of a loop that passes an instruction
-    /// boundary differ only in them (CR 732.2a).
+    /// boundary differ only in them (CR 733.2a).
     #[test]
     fn project_out_resources_clears_instruction_boundary_marks() {
         let mut state = GameState::new_two_player(7);
@@ -20048,7 +20112,7 @@ mod tests {
     }
 
     /// The cover admits growth beside a non-grown permanent with a spell-kind class-reading pump;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_r_s5_non_activated_ability_kind_rejects() {
         use crate::types::ability::{AbilityDefinition, AbilityKind};
@@ -20334,7 +20398,7 @@ mod tests {
         );
     }
 
-    /// CR 613.1f + CR 732.2a: Skycat Sovereign's "This creature gets +1/+1 for each other creature
+    /// CR 613.1f + CR 733.2a: Skycat Sovereign's "This creature gets +1/+1 for each other creature
     /// you control with flying." counts a grown flyer by its flying, so the flyer stays not inert;
     /// Crusader of Odric's "Crusader of Odric's power and toughness are each equal to the number of
     /// creatures you control." counts it by its type alone, which leaves its flying unread.
@@ -20388,7 +20452,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a body reads what the mode its veto scans it in reads; a fixed self pump reads
+    /// CR 733.2a: a body reads what the mode its veto scans it in reads; a fixed self pump reads
     /// nothing only where the loop firewall descends into it, so a replacement's body and a
     /// `Conservative` definition read every object.
     #[test]
@@ -20518,7 +20582,7 @@ mod tests {
         };
         assert_eq!(read(&damaged(801)), (true, false));
         assert_eq!(read(&damaged(800)), (false, false));
-        // CR 111.1 / CR 704.5g / CR 732.2a: an object minted during the period enters with
+        // CR 111.1 / CR 704.5g / CR 733.2a: an object minted during the period enters with
         // damage, but did not exist in `prior`. It is growth, not a spent driving resource,
         // so both carried and uncarried readings exclude its entry damage.
         assert_eq!(read(&minted_damaged(802)), (true, true));
@@ -20763,7 +20827,7 @@ mod tests {
         crate::game::play_trace::install_plays_for_tests(current, &seat(current_plays));
     }
 
-    /// CR 732.2a: the cover judges the board, not the plays that made it — the period comes from
+    /// CR 733.2a: the cover judges the board, not the plays that made it — the period comes from
     /// the confirmer — so two frames whose traces record different casts still cover.
     #[test]
     fn fodder_cover_ignores_play_traces() {
@@ -20785,7 +20849,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the equality gate likewise ignores the recorded plays.
+    /// CR 733.2a: the equality gate likewise ignores the recorded plays.
     #[test]
     fn loop_states_equal_ignores_play_traces() {
         use crate::game::play_trace::PlayLocus::Cast;
@@ -20803,7 +20867,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: two frames whose traces record different abilities of one source still cover.
+    /// CR 733.2a: two frames whose traces record different abilities of one source still cover.
     #[test]
     fn fodder_cover_ignores_heterogeneous_activation_traces() {
         use crate::game::play_trace::PlayLocus::Activate;
@@ -20824,7 +20888,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a trace of two plays against one of a single play still covers.
+    /// CR 733.2a: a trace of two plays against one of a single play still covers.
     #[test]
     fn fodder_cover_trigger_driven_context_three_sided() {
         use crate::game::play_trace::PlayLocus::{Activate, Mana};
@@ -20845,7 +20909,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the equality gate ignores a trace on one side only.
+    /// CR 733.2a: the equality gate ignores a trace on one side only.
     #[test]
     fn loop_states_equal_trigger_driven_context_three_sided() {
         use crate::game::play_trace::PlayLocus::Activate;
@@ -20863,7 +20927,7 @@ mod tests {
         );
     }
 
-    // ─────── CR 732.2a: persistent-axis collapse routing + δ + partition ───────
+    // ─────── CR 733.2a: persistent-axis collapse routing + δ + partition ───────
 
     /// CR 603.2 + CR 603.2c: Syr Konrad, the Grim ("... or a creature card is put into a graveyard
     /// from anywhere other than the battlefield, ...") matches a Grizzly Bears moved from its
@@ -21007,7 +21071,7 @@ mod tests {
         );
     }
 
-    /// CR 120.2a + CR 120.2b + CR 732.2a: two frames that differ only in a creature's damage-kind
+    /// CR 120.2a + CR 120.2b + CR 733.2a: two frames that differ only in a creature's damage-kind
     /// latch compare equal unless something reads dealt damage: Ruric Thar, Magecrusher ("Ruric
     /// Thar has hexproof as long as they haven't dealt combat damage yet.") reads the combat kind,
     /// Karakyk Guardian ("This creature has hexproof as long as it hasn't dealt damage yet.") any.
@@ -21226,7 +21290,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: `counter_is_beneficial_materializable` is the wildcard-free
+    /// CR 733.2a: `counter_is_beneficial_materializable` is the wildcard-free
     /// partition — Generic / +1/+1 / loyalty / defense are materializable; every harmful /
     /// duration / SBA-gating counter is NOT. REVERT-PROBE: flip the `{Plus1Plus1, Loyalty,
     /// Defense}` arms to false ⇒ the beneficial rows flip (the probe-proven +1/+1 / loyalty /
@@ -21469,7 +21533,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4 + CR 732.2a: the bound's conventions,
+    /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4 + CR 733.2a: the bound's conventions,
     /// case by case. Every case names the WRONG implementation it kills, so this row is a
     /// battery of discriminators rather than one assertion repeated.
     ///
@@ -21724,7 +21788,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a + CR 704.5a: **the relief's lemma guard, both ends of the class.** The bound
+    /// CR 733.2a + CR 704.5a: **the relief's lemma guard, both ends of the class.** The bound
     /// reaches the first crossing only when the crossing is unique; a board where two seats
     /// cross together admits two eliminations at the relieved count, and the reduction refuses
     /// it. The three arms are the same board shape with the second seat's life moved, so the
@@ -21770,12 +21834,12 @@ mod tests {
         );
         assert!(
             apart.players[2].life as i64 - n > 0,
-            "CR 732.2a: every OTHER consumed seat is still strictly inside its threshold at \
+            "CR 733.2a: every OTHER consumed seat is still strictly inside its threshold at \
              the relieved count — one crossing, and it is the last one"
         );
     }
 
-    /// CR 704.5a + CR 732.2a: **the reduction names the seat its final iteration spends, and
+    /// CR 704.5a + CR 733.2a: **the reduction names the seat its final iteration spends, and
     /// the iteration.** The relief is licensed BY there being exactly one seat at the strict
     /// floor, so the argmin is a fact the reduction has already established; publishing it
     /// beside the count is reading it out rather than deriving it a second time.
@@ -21820,7 +21884,7 @@ mod tests {
         assert_eq!(b.count, 11);
         assert_eq!(
             b.predicted_departure, None,
-            "CR 732.2a: at a refused relief every consumed seat is strictly inside its \
+            "CR 733.2a: at a refused relief every consumed seat is strictly inside its \
              threshold, so naming one would predict a departure that does not happen"
         );
         assert!(
@@ -21852,7 +21916,7 @@ mod tests {
         );
         assert!(
             second.players[1].life as i64 - i64::from(c.count) > 0,
-            "CR 732.2a: the seat NOT named is still strictly inside its threshold there"
+            "CR 733.2a: the seat NOT named is still strictly inside its threshold there"
         );
 
         // ⓓ nothing consumed at all: there is no count to predict against, so the whole
@@ -22831,11 +22895,11 @@ mod tests {
         assert_eq!(
             charge(&open),
             DeclaredLifeCharge { net: 4, dip: 4 },
-            "CR 732.2a: a withheld slot that could name another seat lands on P1 as well"
+            "CR 733.2a: a withheld slot that could name another seat lands on P1 as well"
         );
     }
 
-    /// CR 732.2a + CR 704.5a: **the relief is licensed by uniqueness alone, at any magnitude.**
+    /// CR 733.2a + CR 704.5a: **the relief is licensed by uniqueness alone, at any magnitude.**
     /// The repetition budget belongs to the producer that offers, so a crossing landing exactly
     /// ON it is still this reduction's own measurement. Both legs derive their lives from the
     /// constant.
@@ -22875,7 +22939,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: **no living seat is consumed ⇒ this reduction measured no threshold**, and
+    /// CR 733.2a: **no living seat is consumed ⇒ this reduction measured no threshold**, and
     /// says so as an absence rather than as a count a consumer has to recognize. Paired with the
     /// same board carrying one consumed seat, so the absence is a property of the delta rather
     /// than a function that could not answer on this board.
@@ -22948,8 +23012,8 @@ mod tests {
         );
     }
 
-    /// **V4** — CR 119.3 + CR 732.2a: **the REACH term charges a slot to a seat it can name
-    /// but was not observed naming.** CR 732.2a describes a sequence that "may be legally
+    /// **V4** — CR 119.3 + CR 733.2a: **the REACH term charges a slot to a seat it can name
+    /// but was not observed naming.** CR 733.2a describes a sequence that "may be legally
     /// taken", so every legal declaration must fit the bound, not only the one the window saw.
     ///
     /// The board is V1's with P2 starved to 2 life. P2 carries NO observed loss at all and the
@@ -22977,7 +23041,7 @@ mod tests {
         assert_eq!(
             bound_with(&delta, &starved, &charges),
             2,
-            "CR 732.2a: the declaration may re-aim this slot at P2 in every repetition, so \
+            "CR 733.2a: the declaration may re-aim this slot at P2 in every repetition, so \
              P2 is charged the slot's magnitude over its own headroom of 1 — and P2 is not \
              the seat the window saw the slot aim at"
         );
@@ -23050,7 +23114,7 @@ mod tests {
     /// published as the single iteration that crossing takes. `max` would charge 1 per period
     /// and publish 2 — a proposal whose FIRST iteration takes P1 from 2 to 0 with a SECOND
     /// still declared, i.e. a MID-sequence elimination (CR 704.5a) and exactly the conditional
-    /// action CR 732.2a forbids.
+    /// action CR 733.2a forbids.
     ///
     /// The AIMED sibling is the class BOUNDARY rather than a second verdict: with the aim
     /// settled on P1 the observed 1 IS the slot, the subtraction removes it, and 2 is the
@@ -23229,7 +23293,7 @@ mod tests {
         assert_eq!(
             delta.worst_seat_life_loss(),
             frame_wise.worst_seat_life_loss(),
-            "CR 732.2a: over ONE leg the negative-part sum IS the clamped endpoint fold"
+            "CR 733.2a: over ONE leg the negative-part sum IS the clamped endpoint fold"
         );
 
         let charges =
@@ -24069,7 +24133,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a — `PeriodicDelta` rides `WaitingFor::LoopShortcut` over the wire, so the
+    /// CR 733.2a — `PeriodicDelta` rides `WaitingFor::LoopShortcut` over the wire, so the
     /// whole payload must survive `serde_json`. TWO map-key hazards, both real: a
     /// `ResourceVector.counters` key is the `(CounterClass, ObjectClass)` TUPLE, and a
     /// `BTreeMap` keyed by `DecisionSlot` (a struct) would be the same failure — which is
@@ -24171,7 +24235,7 @@ mod tests {
                 period: populated.clone(),
                 scope: SignatureScope::EveryRepetition,
             }),
-            // CR 732.2a: every `ObjectChange` leaf rides the payload.
+            // CR 733.2a: every `ObjectChange` leaf rides the payload.
             period_objects: PeriodObjects {
                 sources: vec![ObjectId(1), ObjectId(2)],
                 changes: vec![
@@ -24234,7 +24298,7 @@ mod tests {
         );
         assert!(!shipped_json.contains("period_objects"), "{shipped_json}");
 
-        // CR 732.2a: a signature's scope rides beside the period's own fields, named for every
+        // CR 733.2a: a signature's scope rides beside the period's own fields, named for every
         // scope but every repetition's, so a signature saved before the scope reads as that.
         let period_json = serde_json::to_value(&populated).expect("serializes");
         let every = PeriodSignature {
@@ -24370,7 +24434,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a — the PRODUCTION persistence path for a proposal that carries a per-cycle
+    /// CR 733.2a — the PRODUCTION persistence path for a proposal that carries a per-cycle
     /// signature. The row above is NOT a substitute: it round-trips with
     /// `to_string`/`from_str`, which returns `Ok` even against the unadapted map. The failure
     /// needs the enclosing shape:
@@ -24796,7 +24860,7 @@ mod tests {
                 &mut ProbeBudget::for_test(PROBE_BUDGET)
             ),
             ResolutionChoiceFreedom::MayPrompt,
-            "CR 732.2a: at zero the live pipeline draws no candidate (`count > 0`) and \
+            "CR 733.2a: at zero the live pipeline draws no candidate (`count > 0`) and \
              the resolution proposes nothing, so the probe refuses fail-CLOSED rather \
              than certifying an empty derivation"
         );
@@ -25012,7 +25076,7 @@ mod tests {
 
     /// R14 — THE DEGENERATE WINDOW ANNOUNCES `current.stack`, ELEMENT FOR ELEMENT.
     ///
-    /// CR 732.2a + CR 608.1. With NO window frame there is no transition to observe, so the
+    /// CR 733.2a + CR 608.1. With NO window frame there is no transition to observe, so the
     /// honest degenerate reading is *"every current entry may announce"* — which is exactly
     /// what makes the empty-window call of the window enumerator the stack's own slot set
     /// rather than a second authority.
@@ -25249,7 +25313,7 @@ mod tests {
 
     /// F2b — **GUARD (b) WITHHOLDS A PIN THE CR 603.5 GATE CAN NEVER SPEND.**
     ///
-    /// CR 732.2a + CR 608.2d. The mint publishes a `MayChoice` slot so a declaration can pin
+    /// CR 733.2a + CR 608.2d. The mint publishes a `MayChoice` slot so a declaration can pin
     /// the ONE up-front window an entry opens. It must NOT mint that slot for two shapes that
     /// open no such window: an `optional_for` fan-out (an APNAP cascade of up to one window
     /// per living player — one slot standing for N prompts is the cardinality defect
@@ -25328,7 +25392,7 @@ mod tests {
         };
         assert!(
             !published_may(&plain, &o_entry),
-            "(O) CR 608.2d + CR 101.4 + CR 732.2a: a fan-out `may` is not ONE window — it is \
+            "(O) CR 608.2d + CR 101.4 + CR 733.2a: a fan-out `may` is not ONE window — it is \
              an APNAP cascade of up to one window per living player, and a shortcut must \
              describe THE sequence of choices. One published slot cannot stand for N prompts"
         );
@@ -25544,7 +25608,7 @@ mod tests {
     }
 
     /// The fodder cover admits Saproling growth beside Pit of Offerings' exiled-colour mana
-    /// ability, whether its mana target reads the class or not; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// ability, whether its mana target reads the class or not; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn s2_arm_is_reached_through_the_production_class_constructor() {
         use crate::types::ability::ManaTargetRole;
@@ -26132,7 +26196,7 @@ mod tests {
         );
     }
 
-    /// CR 401.2 + CR 732.2a: a repetition milling one card and the next milling two, beside a
+    /// CR 401.2 + CR 733.2a: a repetition milling one card and the next milling two, beside a
     /// relieved observer, grow the library axis and publish no growth in the life it gained.
     #[test]
     fn repetition_growth_publishes_no_relieved_life() {
@@ -26886,7 +26950,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a + CR 118.3: a period's two pairs are refused when either does not recur, a spend
+    /// CR 733.2a + CR 118.3: a period's two pairs are refused when either does not recur, a spend
     /// when either recurs only with a spend set aside, and otherwise covered by the latest arm.
     #[test]
     fn two_pairs_combine_a_refusal_over_a_spend_over_a_certified_cover() {
@@ -27023,7 +27087,7 @@ mod tests {
         assert!(!turn_cycle_covers(&prior, &current, caster, None));
     }
 
-    /// CR 504.1 + CR 732.2a: the turn-cycle cover equalizes a non-canonical caster's draw off
+    /// CR 504.1 + CR 733.2a: the turn-cycle cover equalizes a non-canonical caster's draw off
     /// the pile its library is stored in, and refuses a reordered pile or a draw from below the top.
     #[test]
     fn turn_cycle_cover_reads_the_shared_pile_library() {
@@ -27259,7 +27323,7 @@ mod tests {
         state
     }
 
-    /// CR 732.2a + CR 613.4c + CR 508.1a: the attack count Moraug's static reads is covered by the
+    /// CR 733.2a + CR 613.4c + CR 508.1a: the attack count Moraug's static reads is covered by the
     /// growth-read arm only when it grew, and repeats only when it grows alike in both pairs.
     #[test]
     fn a_growth_read_repeats_only_at_a_constant_rise() {
@@ -28684,7 +28748,7 @@ mod tests {
     }
 
     /// The fodder cover admits an accounted departure beside a permanent counting distinct card
-    /// types among creatures; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// types among creatures; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn the_keep_test_does_not_relieve_a_genuine_battlefield_class_reader() {
         use crate::types::ability::{
@@ -28745,7 +28809,7 @@ mod tests {
         }
     }
 
-    /// CR 704.5a + CR 732.2a: a growing loss crosses where its arithmetic stream first reaches
+    /// CR 704.5a + CR 733.2a: a growing loss crosses where its arithmetic stream first reaches
     /// the seat's life — 9 + 10 + … + 21 = 195 ≥ 192 at the thirteenth repetition — while the
     /// same period without its growth crosses at ⌈192 / 9⌉ = 22. The stepping walk over the
     /// charges and `PeriodicDelta::declared_seat_life_crossing` give each answer.
@@ -28879,7 +28943,7 @@ mod tests {
         assert_eq!(life_crossing(&period, &state, 1), Some(2));
     }
 
-    /// CR 732.2a: what the first n repetitions move together is the sum of each one's charge.
+    /// CR 733.2a: what the first n repetitions move together is the sum of each one's charge.
     #[test]
     fn a_growing_period_totals_the_sum_of_its_repetitions() {
         let period = growing_loss(9, 1);
@@ -29064,7 +29128,7 @@ mod tests {
                 .last()
                 .expect("asserted non-empty above")
                 .repetition,
-            "`count` is the LAST entry's repetition — the ending point CR 732.2a admits, not the \
+            "`count` is the LAST entry's repetition — the ending point CR 733.2a admits, not the \
              number of entries"
         );
     }
@@ -29212,7 +29276,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5c + CR 732.2a: the cascade's poison crossing is measured against the poison-loss
+    /// CR 704.5c + CR 733.2a: the cascade's poison crossing is measured against the poison-loss
     /// rule the SBA applies (`players::poison_loss_measure`), so the count a bounded shortcut
     /// offers moves with the format's configured threshold, and a format with no individual
     /// threshold arms no poison axis at all.
@@ -29397,7 +29461,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a stack entry is asked whether it reads a grown member, so a move of one
+    /// CR 733.2a: a stack entry is asked whether it reads a grown member, so a move of one
     /// particular object reads none, and a sweep over every creature reads a grown creature but
     /// not a grown artifact its filter does not admit.
     #[test]
@@ -30221,7 +30285,7 @@ mod tests {
         state
     }
 
-    /// CR 104.4b + CR 732.2a: both comparators refuse the pair. The `PartialEq` reach-guard
+    /// CR 104.4b + CR 733.2a: both comparators refuse the pair. The `PartialEq` reach-guard
     /// proves the refusal is the shield conjunct's — `PartialEq` skips the whole registry — and
     /// the registry `assert_ne!` proves the rows are not degenerate.
     fn assert_shield_frames_differ(a: &GameState, b: &GameState) {
@@ -30262,7 +30326,7 @@ mod tests {
         );
     }
 
-    /// CR 614.3 + CR 732.2a: synthetic spent-entry fixture with an inline `execute` naming
+    /// CR 614.3 + CR 733.2a: synthetic spent-entry fixture with an inline `execute` naming
     /// `id`. It isolates the differing inline-payload axis of the Mystic Reflection cover
     /// regression, not that card's event/filter definition. The caller marks each definition
     /// consumed before comparison; the fixture is never applied to an event.
@@ -30493,7 +30557,7 @@ mod tests {
         assert_shield_frames_match(&a, &grown);
     }
 
-    /// CR 614.3 + CR 615.3 + CR 732.2a: the differing spent-payload axis of the pinned
+    /// CR 614.3 + CR 615.3 + CR 733.2a: the differing spent-payload axis of the pinned
     /// `Mystic Reflection` regression — each period appends one more USED-UP copy effect whose
     /// inline `execute` names a DIFFERENT per-period Spawn token, so the raw registries grow in
     /// length AND differ in content.
@@ -30523,7 +30587,7 @@ mod tests {
     /// CR 104.4b: two loop samples taken after 3 and 4 iterations, each of which
     /// installed an `==` rider and re-pointed the pending shield at it, are the same
     /// game position: the arena is allocation history and is not compared, at loop
-    /// equality or at the CR 732.2a cover gate. Positive control: a remembered CR 616.1
+    /// equality or at the CR 733.2a cover gate. Positive control: a remembered CR 616.1
     /// choice whose rider differs is still compared, and makes the samples unequal.
     #[test]
     fn loop_samples_differing_only_in_continuation_allocation_compare_equal() {
@@ -30609,7 +30673,7 @@ mod tests {
         ));
     }
 
-    /// CR 732.2a + CR 615.5: a live shield's history reads include those of the runtime
+    /// CR 733.2a + CR 615.5: a live shield's history reads include those of the runtime
     /// continuation its handle names. The scanner walks the rider it is passed, and
     /// `live_history_reads` resolves the handle to that rider. Control: the same shield
     /// naming no continuation reads nothing.
@@ -31468,7 +31532,7 @@ mod tests {
         assert!(!acts_only_on_token(&from_graveyard), "graveyard origin");
     }
 
-    /// CR 732.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you
+    /// CR 733.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you
     /// didn't create a token this way", `And([LastCreated, Typed{Token}])`, only of the token its
     /// resolution made, so it reads no grown Arbor token; the same count over a set that is not a
     /// subset of what it made (`Typed{Token}`, `Or(LastCreated, …)`, `Not(LastCreated)`) does.

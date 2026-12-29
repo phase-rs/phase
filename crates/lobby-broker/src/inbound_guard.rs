@@ -36,7 +36,7 @@ pub const MAX_COMPANION_ENTRIES: usize = 4;
 /// Max signature-spell entries accepted on the wire (an Oathbreaker deck has one
 /// signature spell per oathbreaker, so at most as many as commander slots).
 pub const MAX_SIGNATURE_SPELL_ENTRIES: usize = 4;
-/// Max supplementary Attraction-deck entries accepted on the wire (CR 717.2a sets a
+/// Max supplementary Attraction-deck entries accepted on the wire (CR 718.2a sets a
 /// minimum number of cards and no maximum; 200 mirrors the other supplementary decks).
 pub const MAX_ATTRACTION_DECK_ENTRIES: usize = 200;
 /// Max supplementary Contraption-deck entries accepted on the wire (Contraptions are

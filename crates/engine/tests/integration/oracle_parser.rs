@@ -726,7 +726,7 @@ fn snapshot_goblin_chainwhirler() {
 
 #[test]
 fn snapshot_wizard_class() {
-    // CR 716: Class enchantment with all three level patterns:
+    // CR 717: Class enchantment with all three level patterns:
     // Level 1 static, "When this Class becomes level 2" trigger, Level 3 continuous trigger
     let result = parse(
         "(Gain the next level as a sorcery to add its ability.)\nYou have no maximum hand size.\n{2}{U}: Level 2\nWhen this Class becomes level 2, draw two cards.\n{4}{U}: Level 3\nWhenever you draw a card, put a +1/+1 counter on target creature you control.",
@@ -740,7 +740,7 @@ fn snapshot_wizard_class() {
 
 #[test]
 fn class_structural_correctness() {
-    // CR 716: Verify structural correctness of Class parsing
+    // CR 717: Verify structural correctness of Class parsing
     let result = parse(
         "(Gain the next level as a sorcery to add its ability.)\nIf you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.\n{1}{R}: Level 2\nWhenever you roll one or more dice, target creature you control gets +2/+0 and gains menace until end of turn.\n{2}{R}: Level 3\nCreatures you control have haste.",
         "Barbarian Class",

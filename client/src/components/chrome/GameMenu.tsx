@@ -129,6 +129,10 @@ export function GameMenu({
   const buildHash = displayedBuildHash();
   const isDraft = searchParams.get("source") === "draft" && !!searchParams.get("draftId");
   const isDraftPodMatch = searchParams.get("mode") === "draft-match";
+  const showLayoutToggle = !!multiplayerBoardLayout && !!onToggleMultiplayerBoardLayout;
+  const showLayoutNudge = showMultiplayerSplitLayoutNudge &&
+    !!onTryMultiplayerSplitLayout && !!onDismissMultiplayerSplitLayoutNudge;
+  const showView = showLayoutToggle || showLayoutNudge;
   const boardLayoutToggleLabel = multiplayerBoardLayout === "split"
     ? t("gameMenu.boardLayoutSplit")
     : t("gameMenu.boardLayoutLegacy");
@@ -227,8 +231,8 @@ export function GameMenu({
             <FullscreenButton variant="game" />
             {isOnlineMode && <ConnectionDot />}
           </div>
-          <MenuSectionLabel label={t("gameMenu.sections.view")} />
-          {multiplayerBoardLayout && onToggleMultiplayerBoardLayout && (
+          {showView && <MenuSectionLabel label={t("gameMenu.sections.view")} />}
+          {showLayoutToggle && (
             <MenuButton
               label={boardLayoutToggleTitle}
               active={multiplayerBoardLayout === "split"}
@@ -239,9 +243,7 @@ export function GameMenu({
               }}
             />
           )}
-          {showMultiplayerSplitLayoutNudge &&
-            onTryMultiplayerSplitLayout &&
-            onDismissMultiplayerSplitLayoutNudge && (
+          {showLayoutNudge && (
               <div className="mx-2 mb-1 rounded-md border border-cyan-300/20 bg-cyan-300/8 px-3 py-2">
                 <p className="text-xs leading-4 text-slate-200">
                   {t("gameMenu.multiplayerSplitLayoutNudge.message")}
@@ -270,7 +272,7 @@ export function GameMenu({
                 </div>
               </div>
             )}
-          <div className="my-1 border-t border-gray-700/70" />
+          {showView && <div className="my-1 border-t border-gray-700/70" />}
           <MenuSectionLabel label={t("gameMenu.sections.tools")} />
           {showReportCard && onReportCardClick && (
             <MenuButton

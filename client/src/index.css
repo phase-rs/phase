@@ -753,6 +753,26 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
+.control-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 0 2px currentColor, 0 0 14px 5px currentColor;
+  animation: control-glow ease-out;
+}
+@keyframes control-glow {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Copies can carry even frozen inline paint from the live mark. */
+:is([data-card-swing-surface], [data-combat-strike], .card-turn-copy) .control-glow {
+  display: none !important;
+}
+
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. Live marks,
    such as a target outline, are seen above the copy. */
@@ -842,6 +862,68 @@ html.game-viewport-lock #root {
   align-items: flex-start;
   z-index: 10;
   pointer-events: none;
+}
+
+/* An attachment's copy on its way to its host (animation/cardAttach.ts). The
+   layer covers the screen, so a clip on it is in screen pixels. */
+.card-attach-layer {
+  position: fixed;
+  inset: 0;
+  /* With the other board flights: over the board and stack, under modals. */
+  z-index: 46;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The attachment whose copy is on its way (AttachLayer): only its live marks are
+   seen, such as its legal-choice outline, yet it keeps focus and hits. */
+[data-attach-arriving] > [data-attachment-type-badge],
+[data-permanent-card][data-attach-arriving] > :not([data-live-mark]),
+[data-attach-arriving] [data-permanent-card] > :not([data-live-mark]) {
+  opacity: 0 !important;
+}
+
+.card-attach-card,
+.card-attach-content,
+.card-attach-face {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.card-attach-card {
+  /* Keep the copy's raster at its untransformed size as the compositor scales
+     it. The screen-space clip is on the parent, independent of this bitmap. */
+  will-change: transform;
+}
+
+.card-attach-content,
+.card-attach-face {
+  transform-origin: 0 0;
+}
+
+.card-attach-face {
+  /* The copy's own layers stay under the whole card. */
+  isolation: isolate;
+}
+
+/* The spell as the stack showed it, as wide as the tile it turns into. */
+.card-attach-whole {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  aspect-ratio: 488 / 680;
+  translate: 0 -50%;
+  overflow: hidden;
+  border-radius: 5% / 3.6%;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+}
+
+.card-attach-whole img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 /* Hidden tab (attribute owned by animation/hiddenDocumentMotion.ts): no CSS

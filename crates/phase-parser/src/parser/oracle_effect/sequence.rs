@@ -39,13 +39,13 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
     CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
     ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRecipient,
-    CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep,
-    DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody,
-    FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition, ManaSpendRestriction,
-    MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue, QuantityExpr,
-    QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause, TokenAttackDestination,
-    TypeFilter, TypedFilter,
+    CopyRetargetPermission, CopyTargetReferent, CounterSourceRider, DigRestOrder, DigRestRemainder,
+    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
+    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
+    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
+    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
+    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
+    TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -2497,7 +2497,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         // path and bisects the body anyway. Krark, the Thumbless:
                         // "If you win the flip, copy that spell, and you may choose
                         // new targets for the copy" must reach coin-flip branch
-                        // parsing as one chunk so the CopyMayRetarget continuation
+                        // parsing as one chunk so the CopyRetarget continuation
                         // absorbs the retarget grant. Suppress when the ` and `
                         // immediately follows a comma inside a prefix clause. Inside
                         // other prefix clauses a bare ` and ` without a comma (Chain
@@ -4642,7 +4642,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
         value((), tag("you search ")),
         value((), tag("you surveil ")),
         value((), tag("you get ")),
-        // CR 725.1: "There is no monarch in a game until an effect instructs a
+        // CR 726.1: "There is no monarch in a game until an effect instructs a
         // player to become the monarch" — becoming the monarch is its own
         // instruction, never a noun-phrase continuation of the conjunct before
         // it. CR 608.2c: the controller follows the printed instructions "in
@@ -5036,12 +5036,18 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // the previous pump clause and must NOT split (Heron's Grace, Sorin
     // Solemn Visitor, Soul of Theros, Jeskai Charm, ~14 cards). Discriminator:
     // the token after the verb must be a count expression (digits or "X"
-    // followed by a word boundary), not a keyword name.
+    // followed by a word boundary) or the dynamic "life equal to " phrase
+    // (CR 119.3), not a keyword name.
     if let Ok((rest, _)) = alt((tag::<_, _, OracleError<'_>>("gain "), tag("lose "))).parse(s) {
         // Reject conjugated "gains"/"loses" (handled separately above).
         let conjugated = tag::<_, _, OracleError<'_>>("gains ").parse(s).is_ok()
             || tag::<_, _, OracleError<'_>>("loses ").parse(s).is_ok();
-        if !conjugated && next_token_is_count(rest) {
+        if !conjugated
+            && (next_token_is_count(rest)
+                || tag::<_, _, OracleError<'_>>("life equal to ")
+                    .parse(rest)
+                    .is_ok())
+        {
             return true;
         }
     }
@@ -6122,6 +6128,24 @@ fn parse_inline_copy_retarget_connector(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+// CR 707.10e: A singular copy with a specified destination.
+fn parse_specified_copy_target(input: &str) -> OracleResult<'_, CopyTargetReferent> {
+    all_consuming(preceded(
+        (tag("the copy "), tag("targets ")),
+        terminated(
+            alt((
+                value(CopyTargetReferent::SourcePermanent, tag("~")),
+                value(
+                    CopyTargetReferent::LastCreated,
+                    (tag("that "), tag("token")),
+                ),
+            )),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 pub(super) fn parse_copy_retarget_clause(input: &str) -> OracleResult<'_, bool> {
     map(
         (
@@ -6593,7 +6617,10 @@ pub(super) fn apply_clause_continuation(
                 *countered_spell_zone = Some(destination);
             }
         }
-        ContinuationAst::CopyMayRetarget { all_copies } => {
+        ContinuationAst::CopyRetarget {
+            permission,
+            all_copies,
+        } => {
             // CR 707.10c: bind the copy-bearing ability/abilities and grant their
             // CopySpell(s) the retarget permission. The copy is usually the last def,
             // but a clause that resolves between the copy and the retarget sentence can
@@ -6638,11 +6665,8 @@ pub(super) fn apply_clause_continuation(
                 // `CopySpellBearer` membership is the structural mirror of this
                 // mutator's own success condition (`def_bears_retargetable_copy`), so a
                 // bound node ALWAYS patches — the role and the mutator cannot disagree.
-                let patched = set_copy_retarget_in_ability(
-                    &mut defs[bound_index],
-                    &CopyRetargetPermission::MayChooseNewTargets,
-                    all_copies,
-                );
+                let patched =
+                    set_copy_retarget_in_ability(&mut defs[bound_index], &permission, all_copies);
                 debug_assert!(
                     patched,
                     "CopySpellBearer membership must imply the mutator patches"
@@ -9083,7 +9107,7 @@ pub(super) fn continuation_absorbs_current(
         // CR 707.10c: recognition was already gated on a preceding CopySpell in
         // parse_followup_continuation_ast, so absorption is unconditional —
         // identical to the CounterSourceStatic precedent.
-        ContinuationAst::CopyMayRetarget { .. } => true,
+        ContinuationAst::CopyRetarget { .. } => true,
         ContinuationAst::SelfCostKeywordCostClarification => true,
         ContinuationAst::SearchDestination { .. } => false,
         ContinuationAst::SuspectLastCreated => matches!(current_effect, Effect::Suspect { .. }),
@@ -11099,7 +11123,7 @@ pub(super) fn parse_followup_continuation_ast(
     previous_effect: &Effect,
     ctx: &mut ParseContext,
 ) -> Option<ContinuationAst> {
-    parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
+    parse_followup_continuation_ast_with_provenance(text, previous_effect, ctx, false, None)
 }
 
 /// CR 608.2c: an admitted discard-scoped search can restate its delivery
@@ -11129,15 +11153,14 @@ pub(super) fn parse_discard_scoped_search_hand_restatement(
     .then_some(ContinuationAst::SearchResultClauseHandled)
 }
 
-/// Variant used by the effect-chain assembler when the effective previous
-/// effect was produced by a structural `SearchDestination` continuation. The
-/// provenance is needed because multi-zone searches deliberately lower their
-/// move with `origin: None`.
-pub(super) fn parse_followup_continuation_ast_with_search_destination(
+/// The assembler supplies provenance lost from the effective previous effect:
+/// a search destination or the instruction immediately before a copy.
+pub(super) fn parse_followup_continuation_ast_with_provenance(
     text: &str,
     previous_effect: &Effect,
     ctx: &mut ParseContext,
     previous_is_search_destination_exile: bool,
+    copy_producer: Option<&Effect>,
 ) -> Option<ContinuationAst> {
     let lower = text.to_lowercase();
     let face_down_profile_spec =
@@ -11339,8 +11362,24 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             if effect_wraps_copy_spell(previous_effect)
                 && recognize_copy_retarget_clause(&lower) =>
         {
-            Some(ContinuationAst::CopyMayRetarget {
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::MayChooseNewTargets,
                 all_copies: copy_retarget_clause_all_copies(&lower).unwrap_or(false),
+            })
+        }
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            ..
+        } if let Ok((_, referent)) = parse_specified_copy_target(&lower) => {
+            if referent == CopyTargetReferent::LastCreated
+                && !matches!(copy_producer, Some(Effect::Token { .. }))
+            {
+                return None;
+            }
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::Specified { referent },
+                all_copies: false,
             })
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" after a private
@@ -14979,6 +15018,21 @@ mod tests {
     }
 
     #[test]
+    fn bare_and_splits_put_and_lose_life_equal_to_dynamic_amount() {
+        let chunks = clause_texts(
+            "You put that card onto the battlefield under your control and lose life \
+             equal to that permanent's mana value",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "You put that card onto the battlefield under your control",
+                "lose life equal to that permanent's mana value",
+            ]
+        );
+    }
+
+    #[test]
     fn bare_and_preserves_tilde_possessive_controller_draw() {
         let chunks = clause_texts("~'s controller sacrifices it and draws a card");
         assert_eq!(
@@ -16217,7 +16271,10 @@ mod tests {
         );
         assert_eq!(
             result,
-            Some(ContinuationAst::CopyMayRetarget { all_copies: false })
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::MayChooseNewTargets,
+                all_copies: false
+            })
         );
     }
 
@@ -20530,7 +20587,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: "… and you become <designation>" is a subject +
+    /// CR 726.1 + CR 608.2c: "… and you become <designation>" is a subject +
     /// predicate clause, never a noun-phrase continuation. The splitter arm is
     /// deliberately VERB-level (`"you become "`), not designation-level, so
     /// `build_become_clause` (subject.rs) stays the single authority over which
@@ -20564,7 +20621,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
+    /// CR 726.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
     /// off Heart-Shaped Herb's activated ability into its OWN chunk, and
     /// `push_clause_chunk`'s `trim_end_matches(['.', ','])` must strip the
     /// sentence-final period. The period is load-bearing: `build_become_clause`

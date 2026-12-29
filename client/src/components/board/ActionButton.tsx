@@ -287,7 +287,7 @@ export function ActionButton() {
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const stackLength = useGameStore((s) => s.gameState?.stack.length ?? 0);
-  // CR 723.5: the engine names the seats whose turn-boundary request this
+  // CR 724.5: the engine names the seats whose turn-boundary request this
   // viewer's CancelAutoPass would withdraw (null while no interaction is
   // published). The viewer's own `auto_pass` entry cannot say: a controlled seat
   // keeps an entry it cannot cancel, and a controller holds none for the seat
@@ -340,7 +340,7 @@ export function ActionButton() {
   // pass in succession the top of the stack resolves or, if the stack is empty, the step
   // ends, on any player's turn (CR 117.4). Whose turn it is comes from
   // the engine's published owner (a shared team's turn is every member's, CR 805.4a;
-  // a controlled seat's turn is the controller's to play, CR 723.5). With no published
+  // a controlled seat's turn is the controller's to play, CR 724.5). With no published
   // owner view the engine's destination still reads as published.
   const otherTurn = stateDisplay.turn === "theirs" || stateDisplay.turn === "none";
   const passLabel = otherTurn
