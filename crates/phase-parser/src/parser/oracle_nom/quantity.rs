@@ -49,8 +49,9 @@ use crate::types::ability::{
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
     DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
     ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
-    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
-    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
+    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SharedQualityRelation,
+    SubtypeExclusion, TargetFilter, ThisWayCause, TrackedAnaphorSource, TurnJournalKind,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -3869,6 +3870,42 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
     }
 }
 
+/// CR 201.2a + CR 608.2k: "with the same name as that spell" / "as the spell"
+/// on a zone-card count, where the spell is the untargeted one named by the
+/// trigger event. An unread referent fails the count: it must not widen to
+/// every card in the zone.
+///
+/// The referent is read without its sentence's context, so it is always the
+/// trigger event's spell. No printed card puts this phrase after a targeted
+/// spell; one that did would need its own antecedent here.
+fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
+    let (rest, head) = opt(tag(" with the same name as ")).parse(input)?;
+    let Some(_) = head else {
+        return Ok((rest, None));
+    };
+    let (rest, reference) = terminated(
+        value(
+            TargetFilter::TriggeringSource,
+            alt((tag("that spell"), tag("the spell"))),
+        ),
+        not(alt((
+            value((), parse_apostrophe),
+            value((), satisfy(char::is_alphanumeric)),
+        ))),
+    )
+    .parse(rest)?;
+    Ok((rest, Some(same_name_as(reference))))
+}
+
+/// CR 201.2a: an object that has at least one name in common with `reference`.
+fn same_name_as(reference: TargetFilter) -> FilterProp {
+    FilterProp::SharesQuality {
+        quality: SharedQuality::Name,
+        reference: Some(Box::new(reference)),
+        relation: SharedQualityRelation::Shares,
+    }
+}
+
 fn add_zone_card_count_property(
     filter: Option<TargetFilter>,
     property: FilterProp,
@@ -4157,10 +4194,13 @@ fn parse_zone_card_population<'a>(
         (card_types, base_filter)
     };
     let (rest, mana_value_filter) = parse_zone_card_count_mana_value_suffix(rest)?;
-    let filter = match mana_value_filter {
-        Some(property) => Some(add_zone_card_count_property(filter, property)),
-        None => filter,
-    };
+    let (rest, name_filter) = parse_zone_card_count_name_suffix(rest)?;
+    let filter = [mana_value_filter, name_filter]
+        .into_iter()
+        .flatten()
+        .fold(filter, |filter, property| {
+            Some(add_zone_card_count_property(filter, property))
+        });
     Ok((
         rest,
         Ok(QuantityRef::ZoneCardCount {
@@ -7089,11 +7129,9 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
     let TargetFilter::Typed(mut typed) = population else {
         return Err(oracle_err(input));
     };
-    typed.properties.push(FilterProp::SharesQuality {
-        quality: SharedQuality::Name,
-        reference: Some(Box::new(TargetFilter::CastingSpell)),
-        relation: Default::default(),
-    });
+    typed
+        .properties
+        .push(same_name_as(TargetFilter::CastingSpell));
     Ok((
         rest,
         QuantityRef::ObjectCount {
@@ -14159,6 +14197,69 @@ mod tests {
             parse_quantity_ref("cards in your hand with mana value 4 or blue").is_err(),
             "a present but malformed mana-value head must not fall back to an unfiltered count"
         );
+    }
+
+    /// CR 201.2a + CR 608.2k: the Shrine cycle's (Aven Shrine, Cephalid Shrine)
+    /// same-name qualifier filters the counted cards by the triggering spell.
+    #[test]
+    fn parse_zone_card_count_same_name_filter() {
+        let same_name = || {
+            Some(TargetFilter::Typed(TypedFilter::default().properties(
+                vec![FilterProp::SharesQuality {
+                    quality: SharedQuality::Name,
+                    reference: Some(Box::new(TargetFilter::TriggeringSource)),
+                    relation: SharedQualityRelation::Shares,
+                }],
+            )))
+        };
+        for (phrase, card_types, scope, filter) in [
+            (
+                "cards in all graveyards with the same name as that spell",
+                vec![],
+                CountScope::All,
+                same_name(),
+            ),
+            (
+                "cards in all graveyards with the same name as the spell",
+                vec![],
+                CountScope::All,
+                same_name(),
+            ),
+            // Synthetic: no printed card puts a card type or a single-player
+            // scope on this count; the nearest printed card is Aven Shrine.
+            (
+                "creature cards in your graveyard with the same name as that spell",
+                vec![TypeFilter::Creature],
+                CountScope::Controller,
+                same_name(),
+            ),
+            ("cards in all graveyards", vec![], CountScope::All, None),
+        ] {
+            let (rest, qty) = parse_quantity_ref(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            assert_eq!(
+                qty,
+                QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types,
+                    scope,
+                    filter,
+                },
+                "{phrase}"
+            );
+        }
+
+        for unread in [
+            "cards in all graveyards with the same name as that blue",
+            "cards in all graveyards with the same name as that spell's target",
+            "cards in all graveyards with the same name as that spell\u{2019}s target",
+            "cards in all graveyards with the same name as the spells",
+        ] {
+            assert!(
+                parse_quantity_ref(unread).is_err(),
+                "an unread name referent must not fall back to an unfiltered count: {unread}"
+            );
+        }
     }
 
     #[test]

@@ -22,8 +22,8 @@ use crate::types::ability::{
     ObjectProperty, ObjectScope, OriginConstraint, PerPlayerScope, PerpetualGrantModification,
     PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
     PtValue, PtValueScope, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection,
-    SharedQuality, SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    SharedQuality, SharedQualityRelation, SiblingCondition, SubAbilityLink, TapStateChange,
+    TargetFilter, TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     WheneverEventExpiry, XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
     ZoneRef,
 };
@@ -57371,4 +57371,142 @@ fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
         None,
         "signed power != 0 can be negative and must not bind EventContextAmount"
     );
+}
+
+/// CR 201.2a + CR 603.2 + CR 608.2k: the count every card of the Shrine cycle
+/// reads: cards in all graveyards that share a name with the triggering spell.
+fn cards_named_like_the_triggering_spell() -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::ZoneCardCount {
+            zone: ZoneRef::Graveyard,
+            card_types: vec![],
+            scope: CountScope::All,
+            filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                vec![FilterProp::SharesQuality {
+                    quality: SharedQuality::Name,
+                    reference: Some(Box::new(TargetFilter::TriggeringSource)),
+                    relation: SharedQualityRelation::Shares,
+                }],
+            ))),
+        },
+    }
+}
+
+/// Parses a Shrine's one ability and checks that it triggers on any player's
+/// spell. Returns the trigger and its effect.
+fn parse_shrine(name: &str, text: &str) -> (TriggerDefinition, Effect) {
+    let def = parse_trigger_line(text, name);
+    assert_eq!(def.mode, TriggerMode::SpellCast);
+    assert_eq!(def.valid_card, None);
+    assert_eq!(def.valid_target, None);
+    let execute = def.execute.as_deref().expect("the trigger has an effect");
+    assert!(!has_unimplemented(execute), "{execute:?}");
+    let effect = execute.effect.as_ref().clone();
+    (def, effect)
+}
+
+#[test]
+fn aven_shrine_caster_gains_life_for_same_name_graveyard_cards() {
+    let (_, effect) = parse_shrine(
+        "Aven Shrine",
+        "Whenever a player casts a spell, that player gains X life, where X is the number of cards in all graveyards with the same name as that spell.",
+    );
+    assert_eq!(
+        effect,
+        Effect::GainLife {
+            amount: cards_named_like_the_triggering_spell(),
+            player: TargetFilter::TriggeringPlayer,
+        }
+    );
+}
+
+#[test]
+fn cabal_shrine_caster_discards_for_same_name_graveyard_cards() {
+    let (_, effect) = parse_shrine(
+        "Cabal Shrine",
+        "Whenever a player casts a spell, that player discards X cards, where X is the number of cards in all graveyards with the same name as that spell.",
+    );
+    assert_eq!(
+        effect,
+        Effect::Discard {
+            count: cards_named_like_the_triggering_spell(),
+            target: TargetFilter::TriggeringPlayer,
+            selection: CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: None,
+            min_count: 0,
+        }
+    );
+}
+
+#[test]
+fn cephalid_shrine_counters_unless_caster_pays_for_same_name_graveyard_cards() {
+    let (def, effect) = parse_shrine(
+        "Cephalid Shrine",
+        "Whenever a player casts a spell, counter that spell unless that player pays {X}, where X is the number of cards in all graveyards with the same name as the spell.",
+    );
+    assert_eq!(
+        effect,
+        Effect::Counter {
+            target: TargetFilter::TriggeringSource,
+            source_rider: None,
+            countered_spell_zone: None,
+        }
+    );
+    let unless_pay = def.unless_pay.expect("the counter has an unless cost");
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
+    assert_eq!(
+        unless_pay.cost,
+        AbilityCost::ManaDynamic {
+            printed: None,
+            quantity: cards_named_like_the_triggering_spell(),
+        }
+    );
+}
+
+#[test]
+fn dwarven_shrine_damages_caster_for_twice_same_name_graveyard_cards() {
+    let (_, effect) = parse_shrine(
+        "Dwarven Shrine",
+        "Whenever a player casts a spell, this enchantment deals X damage to that player, where X is twice the number of cards in all graveyards with the same name as that spell.",
+    );
+    assert_eq!(
+        effect,
+        Effect::DealDamage {
+            amount: QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(cards_named_like_the_triggering_spell()),
+            },
+            target: TargetFilter::TriggeringPlayer,
+            damage_source: None,
+            excess: None,
+        }
+    );
+}
+
+#[test]
+fn nantuko_shrine_caster_creates_squirrels_for_same_name_graveyard_cards() {
+    let (_, effect) = parse_shrine(
+        "Nantuko Shrine",
+        "Whenever a player casts a spell, that player creates X 1/1 green Squirrel creature tokens, where X is the number of cards in all graveyards with the same name as that spell.",
+    );
+    let Effect::Token {
+        power,
+        toughness,
+        types,
+        colors,
+        keywords,
+        count,
+        owner,
+        ..
+    } = effect
+    else {
+        panic!("expected a token effect, got {effect:?}");
+    };
+    assert_eq!((power, toughness), (PtValue::Fixed(1), PtValue::Fixed(1)));
+    assert_eq!(types, vec!["Creature".to_string(), "Squirrel".to_string()]);
+    assert_eq!(colors, vec![ManaColor::Green]);
+    assert!(keywords.is_empty());
+    assert_eq!(count, cards_named_like_the_triggering_spell());
+    assert_eq!(owner, TargetFilter::TriggeringPlayer);
 }
