@@ -5378,6 +5378,7 @@ export interface DerivedViews {
    *  games already completed leaves it in place. */
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
+  choice_source?: ChoiceSourceView;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

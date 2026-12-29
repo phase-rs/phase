@@ -3,9 +3,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, WaitingFor } from "../../../adapter/types.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -276,6 +278,91 @@ afterEach(() => {
   setViewport(DEFAULT_WINDOW);
   useGameStore.setState(useGameStore.getInitialState(), true);
   useMultiplayerStore.setState(useMultiplayerStore.getInitialState(), true);
+});
+
+it("drops a retained search source when the prompt changes to scry", () => {
+  const state = tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build();
+  const gameState = { ...state, derived: { choice_source: { name: "Previous spell", object_id: 6 } } };
+  showPrompt(gameState);
+  expect(screen.getByText("Previous spell")).toBeInTheDocument();
+  act(() => {
+    setGameStoreForTest({
+      gameMode: "online",
+      gameState: { ...gameState, waiting_for: { type: "ScryChoice", data: { player: 0, cards: LIBRARY_IDS } } },
+    });
+  });
+  expect(screen.getByText("Game Choice")).toBeInTheDocument();
+  expect(screen.queryByText("Previous spell")).toBeNull();
+});
+
+it("tabs to the compact confirm before the preview when no cards are selectable", async () => {
+  const user = userEvent.setup();
+  render(
+    <ChoiceOverlay title="Choose" source={{ name: "Source", object_id: 6 }}
+      headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} />}>
+      <span>No cards</span>
+    </ChoiceOverlay>,
+  );
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByText("Source")).toHaveFocus();
+  useUiStore.getState().dismissPreview();
+});
+
+it("lets a long compact instruction wrap beside an enabled confirm", () => {
+  setViewport({ width: 480, height: 320 });
+  const state = tableState().searchChoice({
+    player: 0, cards: LIBRARY_IDS, count: 2, up_to: true, constraint: { type: "MatchEachFilter", filters: [] },
+  }).build();
+  showPrompt({ ...state, derived: { choice_source: { name: "Long name ".repeat(20), object_id: 6 } } });
+  const instruction = screen.getByRole("heading");
+  expect(instruction).toHaveTextContent("Choose up to 2 cards matching the listed search requirements");
+  expect(instruction).toHaveClass("min-w-0", "flex-auto", "[overflow-wrap:anywhere]");
+  expect(instruction).not.toHaveClass("shrink-0");
+  expect(within(overlayHeader()).getByRole("button", { name: "Confirm" })).toBeEnabled();
+});
+
+it.each([LANDSCAPE_PHONE, DESKTOP])("keeps the source before the instruction at $height", async (viewport) => {
+  setViewport(viewport);
+  const name = "{{count}} $& \u2067" + "Long name ".repeat(20) + "!";
+  const state = tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build();
+  showPrompt({ ...state, derived: { choice_source: { name, object_id: 6 } } });
+  const label = overlayHeader().querySelector("bdi")!;
+  expect(label.textContent).toBe(name);
+  expect(label).toHaveClass("truncate", "order-first");
+  const user = userEvent.setup();
+  await user.tab();
+  expect(screen.getByRole("searchbox")).toHaveFocus();
+  for (let i = 0; i < 20 && document.activeElement !== label; i++) await user.tab();
+  expect(label).toHaveFocus();
+  expect(screen.getByRole("dialog")).toHaveAccessibleName(/! Search Library/);
+  if (viewport === DESKTOP) expect(screen.getByRole("dialog")).toHaveAccessibleDescription("Choose 1 card");
+  expect(screen.queryByText("Game Choice")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    const ui = useUiStore.getState;
+
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().previewPlacement).toBe("side");
+    expect(ui().previewSource).toBe("pointerHover");
+    fireEvent.blur(label);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(ui().inspectedObjectId).toBeNull();
+    fireEvent.pointerOver(label, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().previewPlacement).toBe("side");
+    expect(ui().previewSource).toBe("pointerHover");
+    fireEvent.pointerDown(label, { pointerType: "touch", isPrimary: true, button: 0 });
+    act(() => vi.advanceTimersByTime(600));
+    expect(ui().previewSticky).toBe(true);
+    expect(ui().previewPlacement).toBe("side");
+    expect(dispatchMock).not.toHaveBeenCalled();
+  } finally {
+    useUiStore.getState().dismissPreview();
+    vi.useRealTimers();
+  }
 });
 
 describe("Search Library on a landscape phone", () => {

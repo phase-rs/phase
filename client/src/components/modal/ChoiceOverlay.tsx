@@ -4,12 +4,14 @@ import { AnimatePresence, motion } from "framer-motion";
 import type { MotionProps } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { menuButtonClass } from "../menu/buttonStyles.ts";
 import { useChoiceCardLayout } from "../../hooks/useChoiceCardLayout.ts";
 import { useHorizontalScroll } from "../../hooks/useHorizontalScroll.ts";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { PeekButton } from "./DialogShell.tsx";
-import type { ObjectId } from "../../adapter/types.ts";
+import type { ChoiceSourceView, ObjectId } from "../../adapter/types.ts";
 
 type ScrollEdges = {
   canScrollUp: boolean;
@@ -148,6 +150,7 @@ function useFocusKeptInDialog() {
 }
 
 type ChoiceOverlayProps = {
+  source?: ChoiceSourceView;
   title: string;
   children: React.ReactNode;
   widthClassName?: string;
@@ -175,6 +178,7 @@ type ChoiceOverlayProps = {
 );
 
 export function ChoiceOverlay({
+  source,
   title,
   subtitle,
   headerActions,
@@ -185,10 +189,67 @@ export function ChoiceOverlay({
 }: ChoiceOverlayProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
+  const sourceId = useId();
+  const subtitleId = useId();
+  const id = source?.object_id;
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  const label = source && (
+    <bdi
+      id={sourceId}
+      className={`order-first block min-w-0 truncate text-sm font-semibold text-slate-300 ${headerActions === undefined ? "" : "max-w-[35%]"}`}
+      {...(id != null && {
+        ...hoverProps(id),
+        tabIndex: 0,
+        onFocus: () => useUiStore.getState().inspectObject(id, undefined, "immediate", "side", "pointerHover"),
+        onBlur: () => useUiStore.getState().leaveInspect(id),
+      })}
+    >
+      {source.name}
+    </bdi>
+  );
   const contentRef = useRef<HTMLDivElement>(null);
   const peek = useOptionalDialogPeek();
   const scrollEdges = useScrollEdges(contentRef, children);
   const { dialogRef, onFocus } = useFocusKeptInDialog();
+
+  // The dialog announces the source and instruction together. Put the preview
+  // after the controls in tab order while keeping the header visually first.
+  const header = (
+    <div className="modal-header-compact order-first relative shrink-0 border-b border-white/10">
+      {headerActions !== undefined ? (
+        // The actions sit in the screen's top corner, which a landscape
+        // phone's rounded corner cuts into under `viewport-fit=cover`, so
+        // the line keeps clear of the safe-area insets (0 elsewhere).
+        <div className="flex items-center gap-3 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+          <h2 id={titleId} className={`min-w-0 font-semibold text-white ${label ? "flex-auto [overflow-wrap:anywhere]" : "flex-1"}`}>
+            {title}
+          </h2>
+          <div className="flex shrink-0 items-center gap-2">
+            {headerActions}
+          </div>
+          {label}
+        </div>
+      ) : (
+        <>
+          {label ?? (
+            <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500 lg:absolute lg:right-4 lg:top-3">
+              {t("choiceOverlay.eyebrow")}
+            </div>
+          )}
+          <div className="lg:flex lg:items-baseline lg:gap-3">
+            <h2 id={titleId} className="shrink-0 font-semibold text-white">
+              {title}
+            </h2>
+            {subtitle !== undefined && (
+              <p id={subtitleId} className="modal-subtitle text-slate-400 lg:mt-0">
+                {subtitle}
+              </p>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -202,7 +263,8 @@ export function ChoiceOverlay({
           peeked the board behind it stays live. */}
       <div
         role="dialog"
-        aria-labelledby={titleId}
+        aria-labelledby={source ? `${sourceId} ${titleId}` : titleId}
+        aria-describedby={source && subtitle !== undefined ? subtitleId : undefined}
         ref={dialogRef}
         tabIndex={-1}
         onFocus={onFocus}
@@ -214,37 +276,7 @@ export function ChoiceOverlay({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.24, ease: "easeOut" }}
         >
-          <div className="modal-header-compact relative shrink-0 border-b border-white/10">
-            {headerActions !== undefined ? (
-              // The actions sit in the screen's top corner, which a landscape
-              // phone's rounded corner cuts into under `viewport-fit=cover`, so
-              // the line keeps clear of the safe-area insets (0 elsewhere).
-              <div className="flex items-center gap-3 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
-                <h2 id={titleId} className="min-w-0 flex-1 font-semibold text-white">
-                  {title}
-                </h2>
-                <div className="flex shrink-0 items-center gap-2">
-                  {headerActions}
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500 lg:absolute lg:right-4 lg:top-3">
-                  {t("choiceOverlay.eyebrow")}
-                </div>
-                <div className="lg:flex lg:items-baseline lg:gap-3">
-                  <h2 id={titleId} className="shrink-0 font-semibold text-white">
-                    {title}
-                  </h2>
-                  {subtitle !== undefined && (
-                    <p className="modal-subtitle text-slate-400 lg:mt-0">
-                      {subtitle}
-                    </p>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+          {!source && header}
           {/* When the peek tab is mounted it covers the card's right edge: 24px
               from `lg` up, where it hangs 12px into the gutter; below it, 36px
               less the 12px it hangs into any gutter, and the 8px its touch box
@@ -279,6 +311,7 @@ export function ChoiceOverlay({
               {footer}
             </div>
           )}
+          {source && header}
         </motion.div>
         {peek ? <PeekButton onClick={peek.togglePeek} placement="choice" /> : null}
       </div>
