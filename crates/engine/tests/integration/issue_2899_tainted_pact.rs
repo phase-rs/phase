@@ -8,7 +8,7 @@
 //! - Issue #8798: with no card exiled, "you may put that card into your hand"
 //!   has no referent. CR 608.2d forbids offering it, and CR 608.2c + CR 609.3
 //!   forbid its `ParentTarget` from falling back to Tainted Pact itself.
-//! - CR 104.4b + CR 732.4: once nothing is left to exile, every iteration is
+//! - CR 104.4b + CR 733.4: once nothing is left to exile, every iteration is
 //!   a mandatory no-op that can never meet either stop condition, so the game
 //!   is a draw. A repeat whose stalled iteration offered an optional action is
 //!   not a draw (the CR 104.4b carve-out) and just ends, as does one whose
@@ -317,7 +317,7 @@ fn draw_event_count(events: &[GameEvent]) -> usize {
         .count()
 }
 
-/// CR 104.4b + CR 732.4 + CR 608.2d (issue #8798): Tainted Pact cast with an
+/// CR 104.4b + CR 733.4 + CR 608.2d (issue #8798): Tainted Pact cast with an
 /// empty library is a draw.
 ///
 /// "Exile the top card of your library" exiles nothing (CR 609.3), so "that
@@ -376,7 +376,7 @@ fn tainted_pact_empty_library_is_a_mandatory_loop_draw() {
     );
 }
 
-/// CR 104.4b + CR 732.4: a repeat that makes progress and THEN stalls is a
+/// CR 104.4b + CR 733.4: a repeat that makes progress and THEN stalls is a
 /// draw once only mandatory actions remain.
 ///
 /// Iteration 1 exiles the only card and offers the put (declined, the harness
@@ -830,7 +830,7 @@ fn stalled_repeat_that_offered_an_optional_action_is_not_a_draw() {
     assert!(runner.state().active_repeat_until().is_none());
 }
 
-/// CR 104.4b + CR 732.4: the IN-LOOP verdict arm, at the variant level.
+/// CR 104.4b + CR 733.4: the IN-LOOP verdict arm, at the variant level.
 ///
 /// This fixture gives the repeat a body that CANNOT pause — bare `ExileTop`,
 /// no optional sub-ability — against an empty library: the shape an

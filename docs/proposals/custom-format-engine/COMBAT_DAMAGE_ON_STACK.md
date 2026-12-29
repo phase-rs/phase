@@ -471,7 +471,7 @@ stored.**
   in the style of `crew_pending_on_stack` (`engine.rs:17043`), placed next to
   the `regular_damage_done` check.
 - It is derived rather than stored because a stored flag would drift from the
-  stack, e.g. after CR 724.1b or 724.2b exile the stack.
+  stack, e.g. after CR 725.1b or 725.2b exile the stack.
 - Re-entry *after* resolution is governed by D7.
 
 **Completion flags.** `first_strike_done` and `regular_damage_done` mean
@@ -617,7 +617,7 @@ parameterizes an existing axis rather than adding a sibling predicate.
 - **Split second** (CR 702.61a): `stack_has_split_second` (`keywords.rs:97`)
   reads `objects[entry.id]`, and there is no object, so it's safe.
 - **Storm** counts casts (`derived_views.rs:2205`), so it's unaffected.
-- **Ending the turn / combat** (CR 724.1b / 724.2b): `end_phase.rs:51-62` makes
+- **Ending the turn / combat** (CR 725.1b / 725.2b): `end_phase.rs:51-62` makes
   non-card entries cease to exist. R3 covers it.
 
 ### 3.6 Match sites
@@ -910,7 +910,7 @@ Rules that hold for every bump above:
 |---|---|---|
 | R1 | **Double trigger collection.** Dealing runs inside `resolve_next`, under a `PassPriority` pipeline that scans `events[event_start..]`. Name the dedup (`triggers.rs:11103` `filter_already_collected_trigger_events_from` and its `engine_priority.rs` callers) and prove it with a probe: a "whenever a creature deals combat damage" trigger fires **exactly once**. | `triggers.rs:11103`, `engine_priority.rs` |
 | R2 | **Lifelink pause during resolution.** When `finish_resolving_stack_entry` runs relative to the park; whether `settle_resolving_stack_entry_after_continuation_resume` expects a continuation. | `stack.rs:37,53,1304-1330`; `combat_damage.rs:332` |
-| R3 | **CR 724.1 (end the turn) and CR 724.2 (end combat, Mandate of Peace)** with the object on the stack: it ceases to exist, and the completeness gate isn't left armed. | `end_phase.rs:51`; `turns.rs:269-296` |
+| R3 | **CR 725.1 (end the turn) and CR 725.2 (end combat, Mandate of Peace)** with the object on the stack: it ceases to exist, and the completeness gate isn't left armed. | `end_phase.rs:51`; `turns.rs:269-296` |
 | R4 | **`entry.source_id` readers** that assume a real object. | grep `\.source_id` over stack readers |
 | R5 | **A chosen-source shield** matches by incarnation, via the D10 filter shape. | `prevent_damage.rs`, `create_damage_replacement.rs` |
 | R6 | **`DamageResult::NeedsChoice => 0`** (`combat_damage.rs:1641`): the comment rests on a modern-only premise; reword it, behavior unchanged. | `combat_damage.rs:1637-1642` |
@@ -946,7 +946,7 @@ puts it on the stack instead.` Precedent: `game/mana_burn.rs:1-19`.
 | 702.15b / 702.15f | Lifelink |
 | 702.16a | Protection quality (D10 source view) |
 | 702.16e | Protection damage prevention |
-| 724.1b / 724.2b | Stack exile |
+| 725.1b / 725.2b | Stack exile |
 | 800.4a / 800.4e / 800.4j | Leaving player |
 | 903.10a + 704.6c | Commander damage |
 | 400.7 | New object on zone change |
@@ -1117,7 +1117,7 @@ so adding the controller to the projection later is a three-site edit.
       - No card has this trigger text, so the test uses a **synthetic
         `TriggerDefinition`**, and the `/card-test` verbatim-Oracle requirement
         doesn't apply.
-  13. *CR 724.1 end the turn and CR 724.2 end combat* with the object on the
+  13. *CR 725.1 end the turn and CR 725.2 end combat* with the object on the
       stack: no damage, clean teardown, and the gate doesn't re-fire.
   14. *Observer trigger on a sacrificed source:* "whenever a creature you
       control deals combat damage to a player" fires **exactly once** (the R1
@@ -1200,7 +1200,7 @@ so adding the controller to the projection later is a three-site edit.
 | H2 CR 500.6 triggers after the window | triggers handled at push; marker as a parameter; test 3c-12 |
 | H3 an `Option` context override is incomplete; `LKISnapshot` lacks `is_commander` | `ResolvedCombatDamage`; `is_commander`; test 3c-7 |
 | H4 LKI read by id | `lki_by_incarnation` |
-| M1 CR 724.2 | R3, test 3c-13 |
+| M1 CR 725.2 | R3, test 3c-13 |
 | M2 elimination by controller | no controller |
 | M3 D5 rationale and site count | grep rule |
 | M4 journaling | §3.10 |

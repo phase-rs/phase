@@ -1,5 +1,5 @@
 /**
- * CR 805.5a + CR 723.5: a shared-team priority window parks on its
+ * CR 805.5a + CR 724.5: a shared-team priority window parks on its
  * representative, but every living teammate that has not passed still owes the
  * decision. The engine publishes those owners (and their authorized submitters)
  * in `derived.priority_decision_bindings`; the client authority must route

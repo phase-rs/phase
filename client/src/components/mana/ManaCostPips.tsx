@@ -28,7 +28,7 @@ const PIP_SIZES: Record<PipSize, { container: string; gap: string; backdrop: str
   fluid: { container: "w-[6cqi] h-[6cqi] p-[0.4cqi]", gap: "gap-[0.5cqi]", backdrop: "-inset-x-[0.5cqi] -top-[0.5cqi] -bottom-[1cqi]" },
 };
 
-// CR 709.3 + CR 712.11b: a card whose player chooses a spell face at cast time
+// CR 709.3 + CR 712.8b: a card whose player chooses a spell face at cast time
 // carries TWO payable costs, rendered `front // back`. The pair must not grow
 // past the 32cqi a single five-symbol cost spans, or it runs through the card
 // name (or, on a rotated split card, the second half's own name). The class —
@@ -83,7 +83,7 @@ interface FaceCost {
 }
 
 interface ManaCostPipsProps extends FaceCost {
-  /** CR 709.3 + CR 712.11b: the OTHER castable spell face's live cost, as the
+  /** CR 709.3 + CR 712.8b: the OTHER castable spell face's live cost, as the
    *  engine published it (`DerivedViews.back_face_spell_costs`) — a Room or
    *  other split card, a spell//spell MDFC. Rendered after a `//`, each face
    *  ringed by its own reduction. Absent for a single-faced card. */

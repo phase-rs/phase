@@ -15,7 +15,7 @@
 //!      the controller (or to only the first opponent) would let one decision
 //!      speak for the table.
 //!
-//!   2. **The monarch "instead" swap** (CR 614.15 + CR 608.2c + CR 725.1). The
+//!   2. **The monarch "instead" swap** (CR 614.15 + CR 608.2c + CR 726.1). The
 //!      rider replaces BOTH halves of the printed instruction — the life total
 //!      AND the unless-cost. An additive rider would drain 3 *and* 6, and a
 //!      rider that swapped only the life amount would still ask for one card.
@@ -212,7 +212,7 @@ fn court_of_ambition_non_monarch_opponent_paying_discards_one_and_keeps_life() {
     assert_eq!(hand_size(&runner, P1), 2, "exactly one card was discarded");
 }
 
-/// CR 614.15 + CR 725.1: while the controller is the monarch, the rider
+/// CR 614.15 + CR 726.1: while the controller is the monarch, the rider
 /// REPLACES the printed instruction — the demand becomes two cards, and
 /// declining costs 6 life, not 3 and not 9 (which is what an additive rider
 /// would produce).
@@ -239,7 +239,7 @@ fn court_of_ambition_monarch_branch_demands_two_cards_and_drains_six() {
     );
 }
 
-/// CR 109.5 + CR 725.1: "you're the monarch" on this ability means its
+/// CR 109.5 + CR 726.1: "you're the monarch" on this ability means its
 /// controller, not merely that any player is monarch.
 #[test]
 fn court_of_ambition_opponent_monarch_uses_non_monarch_branch() {
@@ -349,7 +349,7 @@ fn court_of_ambition_polls_each_opponent_independently() {
     assert_eq!(life(&runner, P0), 20, "the controller is never the subject");
 }
 
-/// CR 725.1: the ETB half. Cast from hand so the enters trigger actually fires
+/// CR 726.1: the ETB half. Cast from hand so the enters trigger actually fires
 /// (a scenario-seeded permanent does not), and confirm the controller takes the
 /// monarch designation.
 #[test]

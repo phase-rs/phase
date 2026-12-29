@@ -316,7 +316,7 @@ fn holds_other_burn(ctx: &PolicyContext<'_>, spell: ObjectId) -> bool {
 
 /// CR 601.2f + CR 601.2h: a further target of a spell that costs more for each one
 /// (Fireball, strive), when the AI cannot pay the raised total. The cast could only
-/// be reversed (CR 733.1).
+/// be reversed (CR 734.1).
 fn extra_target_unpayable(
     ctx: &PolicyContext<'_>,
     sweep: &mut PolicySweep<'_>,
@@ -1866,11 +1866,11 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
             }
 
             // Penalize non-lethal removal on a tapped opponent creature pre-combat.
-            // A tapped creature can't block — there's no combat lane to open, so
+            // If its tapped status bars blocking, there's no combat lane to open, so
             // non-lethal removal has no urgency advantage over casting post-combat.
             // Lethal removal is exempt: killing a tapped creature still removes a
             // future threat (it untaps next turn and can attack/block).
-            if object.tapped
+            if combat::tapped_status_bars_block(ctx.state, object)
                 && players::is_opponent(ctx.state, ctx.ai_player, object.controller)
                 && matches!(ctx.state.phase, Phase::PreCombatMain)
             {
@@ -1928,7 +1928,7 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                 WardCost::Blight(count) => f64::from(*count),
                 WardCost::Sacrifice { count, .. } => *count as f64 * 2.0,
                 WardCost::Waterbend(cost) => (cost.mana_value() as f64 / 2.0).min(2.0),
-                // CR 702.21a + CR 122.1 + CR 728.1: giving yourself
+                // CR 702.21a + CR 122.1 + CR 729.1: giving yourself
                 // player counters has an explicit, kind-specific
                 // valuation — no wildcard fallback, so a future
                 // supported counter kind forces a deliberate
@@ -1937,7 +1937,7 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                     counter_kind: engine::types::player::PlayerCounterKind::Poison,
                     count,
                 } => *count as f64 * 3.0,
-                // CR 728.1: each rad counter mills a card and, if that
+                // CR 729.1: each rad counter mills a card and, if that
                 // card is nonland, costs 1 life. Real cost, not
                 // harmless — approximated as PayLife's per-life
                 // severity (amount/3.0) scaled by ~0.6 (typical

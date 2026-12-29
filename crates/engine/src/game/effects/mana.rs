@@ -469,7 +469,7 @@ fn complete_triggered_mana_production(
         resolution: ManaResolutionShare::WholeResolution { total },
         trigger_state,
     };
-    // CR 104.4b + CR 732.4: a mandatory self-retrigger inside one mana resolution is a loop of
+    // CR 104.4b + CR 733.4: a mandatory self-retrigger inside one mana resolution is a loop of
     // mandatory actions, drawn only while a recording window is open; outside every window it is
     // left to Off's reading.
     let retriggers = announces

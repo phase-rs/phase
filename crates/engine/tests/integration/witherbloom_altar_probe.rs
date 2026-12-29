@@ -1,4 +1,4 @@
-//! CR 732.2a acceptance on BOTH gate boards — a Sprout Swarm object-growth loop whose period
+//! CR 733.2a acceptance on BOTH gate boards — a Sprout Swarm object-growth loop whose period
 //! ALSO mills every opponent must offer the shortcut, and the offer must NAME the mill.
 //!
 //! Loop shape (Oracle text verbatim from the pinned export): Sprout Swarm (Convoke + Buyback
@@ -306,7 +306,7 @@ fn run(arm: &GateArm) -> Vec<String> {
     } = &after.waiting_for
     else {
         return vec![format!(
-            "{what}: the CR 732.2a object-growth shortcut must be OFFERED, got {:?}",
+            "{what}: the CR 733.2a object-growth shortcut must be OFFERED, got {:?}",
             after.waiting_for
         )];
     };
@@ -486,7 +486,7 @@ fn dumped_gate_board_is_the_configuration_the_arms_assume() {
     );
 }
 
-/// **THE SHIP GATE, and its variations.** Every Altar-bearing board offers the CR 732.2a
+/// **THE SHIP GATE, and its variations.** Every Altar-bearing board offers the CR 733.2a
 /// shortcut and the certificate names one `LibraryDelta` per victim beside `TokensCreated`.
 ///
 /// DISCRIMINATING, MEASURED over these arms: restore `class_members` to the growth set

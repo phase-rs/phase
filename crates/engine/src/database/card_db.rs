@@ -1104,7 +1104,7 @@ impl CardDatabase {
     }
 
     /// Printed names to query the bundled lists under for a submitted name.
-    /// WotC lists name the card by its front face (CR 712.8a: a double-faced
+    /// WotC lists name the card by its front face (CR 712.6a: a double-faced
     /// card outside the game has only its front face's characteristics), so a
     /// back-face spelling ("Tergrid's Lantern") must query as its front face
     /// ("Tergrid, God of Fright"). Uses the first face in oracle-index order,
@@ -1305,7 +1305,7 @@ impl CardDatabase {
     /// Other printed faces for display, in face order. CR 709.4c: both halves
     /// of a split card contribute types and abilities. Keep each face separate
     /// for reference: alternate characteristics don't apply in the pool for
-    /// flip (CR 710.2), double-faced (CR 712.8a) or adventurer (CR 715.4) cards.
+    /// flip (CR 710.2), double-faced (CR 712.6a) or adventurer (CR 716.4) cards.
     ///
     /// The export can hold one printed face under two keys (Marang River Regent
     /// is also `marang river regent [<oracle id>]`), so faces are compared by
