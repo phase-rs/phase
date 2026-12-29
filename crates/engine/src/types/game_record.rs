@@ -88,7 +88,7 @@ pub enum BlowCause {
     Damage,
     /// CR 119.3: life lost without damage. No version writes it yet.
     LifeLoss,
-    /// CR 704.5c: poison counters. No version writes it yet.
+    /// CR 704.5c / CR 704.6b: poison counters. No version writes it yet.
     Poison,
     CommanderDamage,
 }

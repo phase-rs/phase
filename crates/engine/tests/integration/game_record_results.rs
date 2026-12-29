@@ -5331,7 +5331,7 @@ fn a_source_that_left_before_its_hit_is_not_named() {
     assert_eq!(final_blow(state, P1), None);
 }
 
-/// CR 510.1 + CR 510.2: the player takes lethal trample damage after the assignment answer.
+/// CR 510.1 + CR 510.2 + CR 702.19b: the player takes lethal trample damage after assignment.
 #[test]
 fn lethal_damage_after_a_combat_assignment_is_unnamed() {
     let mut scenario = duel();
@@ -5439,7 +5439,7 @@ fn first_strike_assignment_pause_leaves_the_unblocked_hit_unnamed() {
     }
 }
 
-/// CR 731.2a: Gemrazer merges underneath the Bears. Neither a matching printed
+/// CR 702.140c + CR 731.2a: Gemrazer merges underneath the Bears. Neither a matching printed
 /// face nor a copied face makes the pile a single card for the final blow.
 #[test]
 fn lethal_damage_from_a_merged_permanent_is_unnamed() {
