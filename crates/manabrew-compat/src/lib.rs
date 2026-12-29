@@ -2957,6 +2957,7 @@ pub fn convert_available_action(
         }
         GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::ChoosePile { .. }

@@ -972,6 +972,7 @@ pub(crate) fn reseat_ballot_choice_after_departure(state: &mut GameState) -> Opt
         WaitingFor::ChooseFromZoneOpponentChooser {
             purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
             suspended_vote: None,
+            suspended_auction: None,
             ..
         } => {
             // The only election a ballot raises is for its departed "you".

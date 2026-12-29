@@ -1,0 +1,510 @@
+use engine::ai_support::candidate_actions;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::FreeEntry;
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::{Phase, TurnDirection};
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+const AUCTION: &str = "Each player may bid life for control of target creature. You start the bidding with a bid of 0. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and gains control of the creature. (This effect lasts indefinitely.)";
+const REWARD: &str = "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.";
+const CONTEST: &str = "You and target spell's controller bid life. You start the bidding with a bid of 1. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid. If you win the bidding, counter that spell.";
+const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
+const COPY: &str = "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+const THEFT: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
+const REVITALIZE: &str = "You gain 3 life.\nDraw a card.";
+
+fn table(n: u8) -> GameScenario {
+    let mut s = GameScenario::new_n_player(n, 4131);
+    s.at_phase(Phase::PreCombatMain);
+    for seat in 0..n {
+        s.with_library_top(PlayerId(seat), &["Forest"; 12]);
+    }
+    s
+}
+
+fn bid(r: &mut GameRunner, seat: PlayerId, amount: Option<u32>) -> Vec<GameEvent> {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::AuctionBid { player, .. } if player == seat),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::SubmitBid { amount }).unwrap().events
+}
+
+fn reload(r: &mut GameRunner) {
+    let encoded = serde_json::to_vec(r.state()).unwrap();
+    *r = GameRunner::from_state(serde_json::from_slice(&encoded).unwrap());
+}
+
+fn concede(r: &mut GameRunner, player_id: PlayerId) {
+    r.act(GameAction::Concede { player_id }).unwrap();
+}
+
+fn settled(r: &GameRunner) {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        r.state().waiting_for
+    );
+    assert!(r.state().active_ability_continuation().is_none());
+}
+
+fn auction(n: u8, dir: TurnDirection) -> (GameRunner, ObjectId) {
+    let mut s = table(n);
+    let bear = s
+        .add_creature_from_oracle(P1, "Grizzly Bears", 2, 2, "")
+        .id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+        .id();
+    let mut r = s.build();
+    r.state_mut().turn_direction = dir;
+    r.cast(spell).target_object(bear).commit();
+    assert_eq!(
+        r.state()
+            .stack
+            .last()
+            .unwrap()
+            .ability()
+            .unwrap()
+            .targets
+            .len(),
+        1
+    );
+    r.resolve_top();
+    (r, bear)
+}
+
+#[test]
+fn zero_stands_and_control_survives_the_turn() {
+    let (mut r, bear) = auction(3, TurnDirection::Normal);
+    bid(&mut r, P1, None);
+    bid(&mut r, P2, None);
+    settled(&r);
+    assert_eq!(r.life(P0), 20);
+    assert_eq!(r.state().objects[&bear].controller, P0);
+    r.advance_to_phase(Phase::PostCombatMain);
+    r.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(r.state().active_player, P1);
+    assert_eq!(r.state().objects[&bear].controller, P0);
+}
+
+#[test]
+fn every_raise_reopens_bidding_in_turn_order() {
+    let (mut r, bear) = auction(3, TurnDirection::Reversed);
+    bid(&mut r, P2, None);
+    bid(&mut r, P1, Some(3));
+    for amount in [Some(2), Some(3)] {
+        assert!(r.act(GameAction::SubmitBid { amount }).is_err());
+    }
+    bid(&mut r, P0, None);
+    bid(&mut r, P2, Some(5));
+    bid(&mut r, P1, None);
+    bid(&mut r, P0, None);
+    settled(&r);
+    assert_eq!((r.life(P0), r.life(P1), r.life(P2)), (20, 20, 15));
+    assert_eq!(r.state().objects[&bear].controller, P2);
+}
+
+fn reward(n: u8, imp: Option<PlayerId>) -> GameRunner {
+    let mut s = table(n);
+    if let Some(p) = imp {
+        s.add_creature_to_graveyard(p, "Stinkweed Imp", 1, 2)
+            .from_oracle_text(IMP);
+    }
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.resolve_top();
+    r
+}
+
+#[test]
+fn above_life_is_loss_after_bidding_and_before_four_draws() {
+    for amount in [21, i32::MAX as u32 + 1, u32::MAX] {
+        for winner in [P0, P1] {
+            let mut r = reward(3, None);
+            assert!(r.act(GameAction::SubmitBid { amount: None }).is_err());
+            bid(&mut r, P0, Some(if winner == P0 { amount } else { 0 }));
+            if winner == P1 {
+                bid(&mut r, P1, Some(amount));
+            }
+            let WaitingFor::AuctionBid { raise, .. } = &r.state().waiting_for else {
+                panic!()
+            };
+            assert_eq!(
+                *raise,
+                amount
+                    .checked_add(1)
+                    .map(|min| FreeEntry::Number { min, max: u32::MAX })
+            );
+            if amount == u32::MAX {
+                assert!(r
+                    .act(GameAction::SubmitBid {
+                        amount: Some(amount)
+                    })
+                    .is_err());
+                assert_eq!(candidate_actions(r.state()).len(), 1);
+            }
+            let mut events = vec![];
+            for p in if winner == P0 { [P1, P2] } else { [P2, P0] } {
+                events = bid(&mut r, p, None);
+            }
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(
+                        |e| matches!(e, GameEvent::CardDrawn { player_id, .. } if *player_id == winner)
+                    )
+                    .count(),
+                4
+            );
+            let p = r.state().players.iter().find(|p| p.id == winner).unwrap();
+            assert_eq!(p.life_lost_this_turn, amount);
+            assert!(p.is_eliminated);
+        }
+    }
+}
+
+#[test]
+fn saving_during_bidding_and_dredge_preserves_remaining_draws() {
+    let mut r = reward(2, Some(P1));
+    bid(&mut r, P0, Some(1));
+    reload(&mut r);
+    bid(&mut r, P1, Some(3));
+    bid(&mut r, P0, None);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    reload(&mut r);
+    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    settled(&r);
+    let p = &r.state().players[1];
+    assert_eq!(p.hand.len(), 4);
+    assert_eq!(p.library.len(), 4);
+    assert_eq!(p.life, 17);
+    assert!(p
+        .hand
+        .iter()
+        .any(|id| r.state().objects[id].name == "Stinkweed Imp"));
+}
+
+#[test]
+fn departures_prune_only_outstanding_challengers_and_can_finish() {
+    let (mut r, bear) = auction(4, TurnDirection::Normal);
+    concede(&mut r, P3);
+    bid(&mut r, P1, None);
+    concede(&mut r, P2);
+    settled(&r);
+    assert_eq!(r.state().objects[&bear].controller, P0);
+    let mut r = reward(4, None);
+    bid(&mut r, P0, Some(2));
+    concede(&mut r, P1);
+    bid(&mut r, P2, None);
+    bid(&mut r, P3, None);
+    settled(&r);
+    assert_eq!(r.life(P0), 18);
+}
+
+#[test]
+fn departed_high_bid_stands_until_topped_and_never_offers_dredge() {
+    for raise in [None, Some(6)] {
+        let mut r = reward(3, Some(P1));
+        bid(&mut r, P0, Some(2));
+        bid(&mut r, P1, Some(5));
+        concede(&mut r, P1);
+        assert!(r.act(GameAction::SubmitBid { amount: Some(5) }).is_err());
+        bid(&mut r, P2, raise);
+        bid(&mut r, P0, None);
+        settled(&r);
+        assert_eq!(
+            r.state().players[2].hand.len(),
+            if raise.is_some() { 4 } else { 0 }
+        );
+        assert_eq!(r.life(P0), 20);
+    }
+}
+
+#[test]
+fn substitute_chooses_for_departed_opener_without_becoming_bidder() {
+    let mut r = reward(3, None);
+    concede(&mut r, P0);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ChooseFromZoneOpponentChooser { player: P1, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+        .unwrap();
+    bid(&mut r, P2, Some(4));
+    bid(&mut r, P1, None);
+    bid(&mut r, P2, None);
+    settled(&r);
+    assert_eq!(r.life(P2), 20);
+    assert!(r.state().players[2].hand.is_empty());
+}
+
+fn priority(r: &mut GameRunner, p: PlayerId) {
+    for _ in 0..4 {
+        if matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == p) {
+            return;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    panic!("priority never reached {p:?}");
+}
+
+fn contest(caster: PlayerId, steal: bool) -> (GameRunner, ObjectId) {
+    let mut s = table(3);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Revitalize", true, REVITALIZE)
+        .id();
+    let contest = s
+        .add_spell_to_hand_from_oracle(caster, "Mages' Contest", true, CONTEST)
+        .id();
+    let theft = s
+        .add_spell_to_hand_from_oracle(P2, "Commandeer", true, THEFT)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    priority(&mut r, caster);
+    r.cast(contest).target_object(spell).commit();
+    assert_eq!(
+        r.state()
+            .stack
+            .last()
+            .unwrap()
+            .ability()
+            .unwrap()
+            .targets
+            .len(),
+        1
+    );
+    if steal {
+        priority(&mut r, P2);
+        r.cast(theft).target_object(spell).commit();
+        r.resolve_top();
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            r.act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap();
+        }
+        assert_eq!(r.state().objects[&spell].controller, P2);
+    }
+    r.resolve_top();
+    (r, spell)
+}
+
+#[test]
+fn only_a_controller_win_counters_even_off_turn_or_on_own_spell() {
+    for caster in [P0, P1] {
+        let (mut r, spell) = contest(caster, false);
+        if caster != P0 {
+            bid(&mut r, P0, None);
+        }
+        settled(&r);
+        assert_eq!(r.life(caster), 19);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    }
+    for steal in [false, true] {
+        let (mut r, spell) = contest(P1, steal);
+        let bidder = if steal { P2 } else { P0 };
+        bid(&mut r, bidder, Some(2));
+        bid(&mut r, P1, None);
+        settled(&r);
+        assert_eq!(r.life(bidder), 18);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    }
+}
+
+#[test]
+fn departed_winning_controller_still_counters() {
+    let (mut r, spell) = contest(P1, false);
+    concede(&mut r, P1);
+    bid(&mut r, P0, None);
+    settled(&r);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+}
+
+#[test]
+fn copy_and_original_have_separate_openings_and_payoffs() {
+    let mut s = table(2);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+        .id();
+    let copy = s
+        .add_spell_to_hand_from_oracle(P0, "Twincast", true, COPY)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.cast(copy).target_object(spell).commit();
+    // The copy replaces Twincast on the stack without decreasing its depth.
+    r.pass_holding_team().unwrap();
+    r.pass_holding_team().unwrap();
+    assert_eq!(r.state().stack.len(), 2, "{:?}", r.state().waiting_for);
+    for amount in [6, 2] {
+        r.resolve_top();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::AuctionBid { high: None, .. }
+        ));
+        bid(&mut r, P0, Some(amount));
+        bid(&mut r, P1, None);
+        settled(&r);
+        assert_eq!(
+            r.state().players[0].life_lost_this_turn,
+            if amount == 6 { 6 } else { 8 }
+        );
+    }
+    assert_eq!(r.state().players[0].hand.len(), 8);
+}
+
+#[test]
+fn bounded_ai_bids_terminate_without_enumerating_the_domain() {
+    let mut r = reward(4, None);
+    let mut raised = std::collections::HashSet::new();
+    for _ in 0..16 {
+        let WaitingFor::AuctionBid { player, high, .. } = r.state().waiting_for else {
+            settled(&r);
+            assert!(!raised.is_empty());
+            return;
+        };
+        let actions = candidate_actions(r.state());
+        assert!((1..=2).contains(&actions.len()));
+        let amount = actions
+            .iter()
+            .filter_map(|c| match c.action {
+                GameAction::SubmitBid { amount } => amount,
+                _ => panic!(),
+            })
+            .max();
+        if let Some(n) = amount {
+            assert!(n < r.life(player) as u32);
+            assert!(raised.insert(player));
+        } else {
+            assert!(high.is_some());
+        }
+        bid(&mut r, player, amount);
+    }
+    panic!("auction exceeded the round bound");
+}
+
+#[test]
+fn only_the_three_turn_order_auctions_are_supported() {
+    use engine::database::{mtgjson::AtomicCard, synthesis::build_oracle_face};
+    use engine::game::coverage::card_face_coverage;
+    const AUDIENCE: &str = r#"Yell "Who wants a souvenir?" and announce the name of a nonland card in your graveyard. Each player in an Un-game who can hear you may bid life. You start the bidding at 0. The high bidder loses life equal to the high bid. They copy the card and may cast the copy without paying its mana cost. If you didn't win the bid, you gain life equal to the high bid and create that many Treasure tokens."#;
+    let mut supported = Vec::new();
+    for (name, text, kind, mana, color, mv) in [
+        (
+            "Exit Through the Grift Shop",
+            AUDIENCE,
+            "Sorcery",
+            "{2}{B}",
+            "B",
+            3,
+        ),
+        ("Illicit Auction", AUCTION, "Sorcery", "{3}{R}{R}", "R", 5),
+        ("Pain's Reward", REWARD, "Sorcery", "{2}{B}", "B", 3),
+        ("Mages' Contest", CONTEST, "Instant", "{1}{R}{R}", "R", 3),
+    ] {
+        let card: AtomicCard = serde_json::from_value(serde_json::json!({
+            "name": name, "text": text, "types": [kind], "type": kind, "layout": "normal",
+            "manaCost": mana, "manaValue": mv, "colors": [color], "colorIdentity": [color], "identifiers": {}
+        }))
+        .unwrap();
+        let face = build_oracle_face(&card, None);
+        let coverage = card_face_coverage(&face);
+        if coverage.is_supported() {
+            supported.push(name);
+        } else {
+            assert_eq!(name, "Exit Through the Grift Shop", "{:?}", coverage.gaps);
+        }
+    }
+    assert_eq!(
+        supported,
+        ["Illicit Auction", "Pain's Reward", "Mages' Contest"]
+    );
+}
+
+#[test]
+fn human_interaction_accepts_non_ai_amounts_and_only_offers_valid_alternatives() {
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+    };
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionResponse, InteractionResponseSpec,
+        InteractionSessionId, InteractionSubmission,
+    };
+
+    let mut r = reward(3, None);
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("life-auction".into())).unwrap();
+    for (player, min, amount) in [(P0, 0, Some(37)), (P1, 38, None), (P2, 38, Some(u32::MAX))] {
+        let filtered = filter_state_for_viewer(r.state(), player);
+        let view = derive_viewer_interaction(r.state(), &filtered, player);
+        let opportunity = &view.opportunities[0];
+        let InteractionOpportunityResponse::Schema {
+            spec:
+                InteractionResponseSpec::Number {
+                    min: lower, max, ..
+                },
+            candidates,
+        } = &opportunity.response
+        else {
+            panic!("{opportunity:?}")
+        };
+        assert_eq!((*lower, *max), (min, u32::MAX));
+        assert_eq!(candidates.len(), usize::from(player != P0));
+        let response = match amount {
+            Some(value) => InteractionResponse::Number { value },
+            None => InteractionResponse::Choose {
+                choice_id: candidates[0].id.clone(),
+            },
+        };
+        submit_interaction(
+            r.state_mut(),
+            player,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response,
+            },
+        )
+        .unwrap();
+    }
+    for player in [P0, P1] {
+        let filtered = filter_state_for_viewer(r.state(), player);
+        let view = derive_viewer_interaction(r.state(), &filtered, player);
+        let opportunity = &view.opportunities[0];
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("{opportunity:?}")
+        };
+        assert_eq!(choices.len(), 1);
+        submit_interaction(
+            r.state_mut(),
+            player,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response: InteractionResponse::Choose {
+                    choice_id: choices[0].id.clone(),
+                },
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(r.state().players[2].life_lost_this_turn, u32::MAX);
+}

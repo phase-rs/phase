@@ -3134,6 +3134,7 @@ fn private_library_pile_display(
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SecretAgendaChoice { .. }

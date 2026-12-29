@@ -40192,6 +40192,7 @@ pub(crate) fn mana_ability_payment_modes(
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }

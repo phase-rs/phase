@@ -7918,6 +7918,20 @@ fn resolve_ref_exact(
         // `ScopedPlayer` is the per-candidate read `PlayerFilter::PlayerAttribute`
         // uses to select "each player who chose the highest number".
         QuantityRef::PlayerChosenNumber { player: scope } => {
+            // CR 107.1c + CR 119.3: a single choice can exceed i32::MAX and
+            // life loss consumes the full amount. Keep aggregate folds unchanged.
+            if let Some(id) =
+                resolve_single_player_scope(state, scope, controller, ctx.clone(), targets, ability)
+            {
+                return i64::from(
+                    state
+                        .players
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.chosen_number())
+                        .unwrap_or(0),
+                );
+            }
             resolve_per_player_scalar_opt(state, scope, controller, ctx, targets, ability, |p| {
                 p.chosen_number()
                     .map(crate::game::arithmetic::u32_to_i32_saturating)

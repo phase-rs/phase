@@ -2171,6 +2171,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
         purpose: ZoneOpponentChooserPurpose::Ordinary,
         outside_game_subset: None,
         suspended_vote: None,
+        suspended_auction: None,
     };
     bind(runner.state_mut(), "zone-opponent-chooser");
 

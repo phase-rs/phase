@@ -556,6 +556,19 @@ fn choose_action_with_session_inner(
         );
     }
 
+    if matches!(state.waiting_for, WaitingFor::AuctionBid { .. }) {
+        // The engine offers one jump to the life-safe ceiling and a fallback.
+        let bid = contract
+            .candidates
+            .iter()
+            .filter_map(|candidate| match candidate.action {
+                GameAction::SubmitBid { amount } => Some(amount),
+                _ => None,
+            })
+            .max();
+        return direct(bid.map(|amount| GameAction::SubmitBid { amount }));
+    }
+
     // Gated on the variant so the hot `Priority` path never materializes the
     // domain slice for a guess that cannot apply.
     if matches!(state.waiting_for, WaitingFor::NamedChoice { .. }) {
@@ -2867,6 +2880,9 @@ fn fallback_with_deadline(
         // `validate_bottom_selection` rejection of an empty pick.
         WaitingFor::OpeningHandBottomCards { .. } => issued_selection(contract),
 
+        WaitingFor::AuctionBid { high, .. } => gate(Some(GameAction::SubmitBid {
+            amount: high.is_none().then_some(0),
+        })),
         // Named choice: prefer an engine-legal ChooseOption. CardName prompts
         // intentionally keep `options` empty and synthesize candidates from
         // `all_card_names` (#6248); reading `options.first()` softlocks after
@@ -17962,6 +17978,44 @@ mod tests {
             }
             other => panic!("expected SelectCards, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn auction_bid_policy_jumps_once_per_seat_then_declines() {
+        let mut scenario = GameScenario::new_n_player(3, 4131);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (id, life) in [(P0, 1), (P1, 4), (PlayerId(2), 20)] {
+            scenario
+                .with_life(id, life)
+                .with_library_top(id, &["Forest"; 5]);
+        }
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            P0, "Pain's Reward", false,
+            "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        runner.resolve_top();
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(4131);
+        for (player, amount) in [
+            (P0, Some(0)),
+            (P1, Some(3)),
+            (PlayerId(2), Some(8)),
+            (P0, None),
+            (P1, None),
+        ] {
+            let action =
+                choose_action(runner.state(), player, &config, &mut rng).expect("bid or decline");
+            assert_eq!(action, GameAction::SubmitBid { amount });
+            runner.act(action).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.life(PlayerId(2)), 12);
+        assert_eq!(runner.state().players[2].hand.len(), 4);
     }
 
     // --- ControllerLabels (Battlebond friend-or-foe) AI heuristic ---

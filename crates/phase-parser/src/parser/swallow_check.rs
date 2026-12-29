@@ -2905,7 +2905,8 @@ fn def_tree_has_apnap_ordering(def: &AbilityDefinition) -> bool {
     }
     // CR 701.38a: a Vote always carries `starting_with` as a non-optional field, so the
     // variant's presence IS the ordering fact.
-    if matches!(&*def.effect, Effect::Vote { .. }) {
+    // CR 608.2c: BidLife orders each round starting after the high bidder.
+    if matches!(&*def.effect, Effect::Vote { .. } | Effect::BidLife { .. }) {
         return true;
     }
     if let Effect::CreateDelayedTrigger { effect, .. } = &*def.effect {
@@ -5632,6 +5633,11 @@ fn detect_condition_if(
     // A condition slot being POPULATED is the fact here — which of the three condition
     // enums fills it is not something this detector needs to distinguish, so the slot
     // probes below are deliberately type-agnostic.
+    // CR 608.2c: the all-consuming auction grammar represents the stop
+    // condition in BidLife itself. A winning rider has its own condition slot.
+    if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
+        return;
+    }
     if has_condition_slot_besides_search_gate(evidence)
         || evidence.has_slot("constraint")
         || evidence.has_slot("target_condition")

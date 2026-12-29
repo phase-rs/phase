@@ -14,11 +14,12 @@ use crate::types::ability::{
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
-    ContinuationXAnnouncement, CopyChosenSelection, CostResume, EntryWithheldKeep,
-    EntryWithheldPick, GameState, LibraryPlacementContinuation, ManaAmountComposition,
-    OutsideGameChoiceSource, PayCostKind, PayableResource, PendingContinuation,
-    PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor, ZoneOpponentChooserPurpose,
+    ActionResult, AuctionRound, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy,
+    ChosenDamageSource, ContinuationXAnnouncement, CopyChosenSelection, CostResume,
+    EntryWithheldKeep, EntryWithheldPick, GameState, LibraryPlacementContinuation,
+    ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
+    PendingContinuation, PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -1546,6 +1547,7 @@ fn build_outside_game_subset_opponent_chooser(
         purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
         outside_game_subset: Some(Box::new(subset)),
         suspended_vote: None,
+        suspended_auction: None,
     }
 }
 
@@ -1575,6 +1577,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
             purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
             outside_game_subset,
             suspended_vote: _,
+            suspended_auction: _,
             prior_choices,
             ability,
         } => {
@@ -1634,6 +1637,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
                             purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
                             outside_game_subset: Some(subset),
                             suspended_vote: None,
+                            suspended_auction: None,
                         });
                     }
                     DepartureSettlement::NotSettled
@@ -2991,6 +2995,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::ClashChooseOpponent { .. }
             | WaitingFor::ChooseFromZoneOpponentChooser { .. }
             | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -4074,6 +4079,7 @@ impl VoteRoundState {
             purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
             outside_game_subset: None,
             suspended_vote: Some(Box::new(self.clone())),
+            suspended_auction: None,
         })
     }
 }
@@ -4394,6 +4400,42 @@ fn finish_damage_rider_choices(
     Ok(ResolutionChoiceOutcome::WaitingFor(
         state.waiting_for.clone(),
     ))
+}
+
+fn advance_auction(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    round: AuctionRound,
+) -> Result<ResolutionChoiceOutcome, EngineError> {
+    let start = events.len();
+    let progress = effects::auction::reconcile_auction(state, round, events)
+        .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
+    if progress != effects::ResolutionProgress::Waiting {
+        // CR 117.2e + CR 608.2c: resume once. A paused draw owns its new prompt.
+        set_priority(state, super::engine::living_priority_seat(state));
+        resume_with_error_propagation(state, events)?;
+        triggers::park_observer_triggers_if_paused(state, events, start);
+    }
+    Ok(ResolutionChoiceOutcome::WaitingFor(
+        state.waiting_for.clone(),
+    ))
+}
+
+pub(crate) fn settle_auction_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let Some(round) = AuctionRound::from_prompt(&state.waiting_for) else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let start = events.len();
+    let outcome = advance_auction(state, events, round)?;
+    if AuctionRound::from_prompt(&state.waiting_for).is_some() {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    adopt_answer_after_departure(state, events, departure_triggers, start, outcome);
+    Ok(DepartureSettlement::Settled)
 }
 
 pub(super) fn handle_resolution_choice(
@@ -6422,6 +6464,7 @@ pub(super) fn handle_resolution_choice(
                 purpose,
                 outside_game_subset,
                 suspended_vote,
+                suspended_auction,
                 ..
             },
             GameAction::ChooseZoneOpponentChooser { opponent },
@@ -6450,6 +6493,11 @@ pub(super) fn handle_resolution_choice(
                         .expect("a settled per-player iteration must resume its continuation");
                     }
                     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+                }
+                ZoneOpponentChooserPurpose::SubstituteChooser if suspended_auction.is_some() => {
+                    let mut round = *suspended_auction.expect("the guard saw a suspended auction");
+                    round.player = opponent;
+                    advance_auction(state, events, round)?
                 }
                 // CR 800.4g: the elected player makes the labels still to be made.
                 ZoneOpponentChooserPurpose::SubstituteChooser if suspended_vote.is_some() => {
@@ -6586,6 +6634,13 @@ pub(super) fn handle_resolution_choice(
                 }
                 ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
             }
+        }
+        (waiting @ WaitingFor::AuctionBid { .. }, GameAction::SubmitBid { amount }) => {
+            let mut round = AuctionRound::from_prompt(&waiting).expect("matched an auction");
+            round
+                .submit(amount)
+                .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
+            advance_auction(state, events, round)?
         }
         // CR 701.38: Tally a vote, then either advance to the same voter's
         // next vote (CR 701.38d), the next voter (CR 101.4), or — if every

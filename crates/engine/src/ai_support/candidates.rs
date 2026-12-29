@@ -2220,6 +2220,33 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
+        WaitingFor::AuctionBid {
+            player,
+            high,
+            raise,
+            ..
+        } => {
+            let cap = auction_cap(state, *player);
+            let fallback = high.is_none().then_some(0);
+            let jump = match raise {
+                Some(crate::types::ability::FreeEntry::Number { min, max })
+                    if (*min..=*max).contains(&cap) && Some(cap) != fallback =>
+                {
+                    Some(Some(cap))
+                }
+                _ => None,
+            };
+            std::iter::once(fallback)
+                .chain(jump)
+                .map(|amount| {
+                    candidate(
+                        GameAction::SubmitBid { amount },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .collect()
+        }
         WaitingFor::VoteChoice {
             options,
             actor,
@@ -4869,6 +4896,35 @@ fn candidate(
         action,
         metadata: ActionMetadata::for_actor(actor, tactical_class),
     }
+}
+
+// Value the prize once per decision, independently of the standing bid.
+// Jumping straight to this ceiling lets each seat raise at most once.
+fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
+    use crate::types::ability::{Effect, QuantityExpr};
+    let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
+        return 0;
+    };
+    let object = tail.targets.iter().find_map(|t| match t {
+        TargetRef::Object(id) => state.objects.get(id),
+        _ => None,
+    });
+    let value = match tail.sub_ability.as_deref().map(|a| &a.effect) {
+        Some(Effect::Draw {
+            count: QuantityExpr::Fixed { value },
+            ..
+        }) => value.saturating_mul(2).max(0) as u32,
+        Some(Effect::GiveControl { .. }) => object.map_or(0, |o| {
+            let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
+            o.effective_mana_value().saturating_add(power).max(1)
+        }),
+        Some(Effect::Counter { .. }) => {
+            object.map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2))
+        }
+        _ => 0,
+    };
+    let life = crate::game::players::team_life_total(state, player);
+    value.min(life.saturating_sub(1).max(0) as u32)
 }
 
 #[cfg(test)]

@@ -308,6 +308,7 @@ pub fn resolve(
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
@@ -360,6 +361,7 @@ pub(crate) fn seat_living_chooser(
         purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
         outside_game_subset: None,
         suspended_vote: None,
+        suspended_auction: None,
     });
     None
 }
@@ -1738,6 +1740,7 @@ fn advance_per_player_iteration(
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
                         outside_game_subset: None,
                         suspended_vote: None,
+                        suspended_auction: None,
                     });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
@@ -1844,6 +1847,7 @@ fn advance_per_player_iteration(
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
         }
     }
