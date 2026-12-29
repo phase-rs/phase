@@ -1,4 +1,4 @@
-//! CR 732.2a loop-shortcut proposal gate — decide whether the priority holder should
+//! CR 733.2a loop-shortcut proposal gate — decide whether the priority holder should
 //! propose the auto-detected loop shortcut, or return to ordinary priority.
 //!
 //! ## The defect this closes
@@ -102,7 +102,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
         _state: &GameState,
         _player: PlayerId,
     ) -> Option<f32> {
-        // A hard-veto backstop for the CR 732.2a shortcut protocol: a pure state-machine policy
+        // A hard-veto backstop for the CR 733.2a shortcut protocol: a pure state-machine policy
         // with no deck signal (mirrors `XCastGatePolicy` / `SelfCostValuePolicy`). `verdict`
         // short-circuits on one enum-discriminant compare for every non-shortcut candidate, so the
         // unconditional activation costs nothing in the search inner loop.
@@ -136,7 +136,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
         };
 
         match (predicted_winner, count) {
-            // CR 732.2b: an offer naming no winner is proposed as a draw, which every
+            // CR 733.2b: an offer naming no winner is proposed as a draw, which every
             // other player may still shorten.
             (None, IterationCount::WithoutEnd) => PolicyVerdict::preference(
                 DRAW_PROPOSAL_PREFERENCE,
@@ -148,17 +148,17 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 "loop_shortcut_without_end_names_a_winner",
             )),
 
-            // CR 732.2a: a ZERO-repetition declaration is representable, and the engine treats
+            // CR 733.2a: a ZERO-repetition declaration is representable, and the engine treats
             // it as legal — `a_zero_count_declaration_validates_over_an_empty_range_but_still_
             // checks_cardinality` in `crates/engine/tests/integration/loop_shortcut.rs` pins
-            // exactly that — but it commits NO cycles while still spending the CR 732.2b
+            // exactly that — but it commits NO cycles while still spending the CR 733.2b
             // response window. That is the same weak-domination shape the over-bound arm below
             // rejects: the outcome set is {no-op, minus a response window}, so declining weakly
             // dominates it.
             //
             // ⚠ ORDER IS LOAD-BEARING: this arm MUST precede the arms below, which `Fixed(0)`
             // also matches — and the domination argument above does not depend on boundedness
-            // at all. A declaration that commits nothing spends the CR 732.2b window whether or
+            // at all. A declaration that commits nothing spends the CR 733.2b window whether or
             // not the offer carries a bound, so the two schema shapes must reach the same
             // verdict. `loop_shortcut_unbounded_declare_rejects_zero_count` is the regression
             // for the unbounded half specifically, and it goes RED if this arm is moved below.
@@ -170,7 +170,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 "loop_shortcut_bounded_declare_zero_count",
             )),
 
-            // CR 732.2a + CR 104.2a: a take of an offer naming another seat as its winner crowns
+            // CR 733.2a + CR 104.2a: a take of an offer naming another seat as its winner crowns
             // that seat, so declining weakly dominates it, bounded or not.
             (Some(winner), IterationCount::Fixed(_)) if winner != proposer => {
                 PolicyVerdict::reject(PolicyReason::new(
@@ -178,11 +178,11 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 ))
             }
 
-            // CR 732.2a: over the offered bound. The AI-side mirror of the engine's own
+            // CR 733.2a: over the offered bound. The AI-side mirror of the engine's own
             // declare-time guard — such a declare names a count at which some living player
             // crosses a CR 704.5a / CR 704.5c / CR 104.3c threshold inside the proposal, which
             // is a conditional action, so the engine hands it back fail-closed with ZERO
-            // committed cycles while the CR 732.2b response window is spent. Weakly dominated
+            // committed cycles while the CR 733.2b response window is spent. Weakly dominated
             // by declining: the outcome set is {no-op minus a response window}.
             (_, IterationCount::Fixed(n)) if *n > schema.deliverable_capacity => {
                 PolicyVerdict::reject(
@@ -195,14 +195,14 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 )
             }
 
-            // CR 732.2a: within the offered bound on a bounded offer ⇒ committed board
+            // CR 733.2a: within the offered bound on a bounded offer ⇒ committed board
             // progress whose eliminations the cascade predicted. Never the proposer — the
             // `Some(fatal)` branch below is what refuses that. Game-deciding ⇒ critical band, via the
             // auto-banding `PolicyVerdict::score` (NEVER `preference`, whose `debug_assert!`
             // band domain panics on this field's default).
             // CR 704.5a / CR 704.5c / CR 104.3c: the offered bound is derived from EVERY living
             // seat, and `PeriodicDelta::elimination_cascade` deliberately lets the PROPOSER's
-            // crossing bound it — CR 732.2a's shortcut proposer "need not be the player proposing
+            // crossing bound it — CR 733.2a's shortcut proposer "need not be the player proposing
             // the shortcut" who benefits, so the producer is right not to gate on proposer
             // benefit. That makes it the
             // DECIDING side's job, and nothing was doing it: the AI's only bounded candidate is `Fixed` at
@@ -266,7 +266,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
                                 .with_fact("declared", i64::from(*n)),
                         )
                     }
-                    // CR 732.2a: a take that states no rules threshold and crowns nobody commits
+                    // CR 733.2a: a take that states no rules threshold and crowns nobody commits
                     // `n` repetitions of board progress, worth the draw offer's preference.
                     None if predicted_winner.is_none()
                         && engine::analysis::loop_check::offered_fixed_count(
@@ -317,7 +317,7 @@ fn buys_only_mana_and_combats(
             .unbounded_axes_for(proposer)
             .iter()
             .all(|axis| match axis {
-                ResourceAxis::Mana(_) => mana_set_aside,
+                ResourceAxis::Mana(..) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
                 | ResourceAxis::DamageDealt(_)
@@ -434,7 +434,7 @@ fn cycles_to_proposer_elimination(
     // refusing a declare the proposer could have survived rather than scoring one that kills
     // them, and the ceiling is the direction that over-charges. The engine's declare seam asks
     // the same producer the attributable question instead, because a refusal THERE denies
-    // CR 732.2a's licence outright; the two directions are the two questions and not a
+    // CR 733.2a's licence outright; the two directions are the two questions and not a
     // disagreement.
     //
     // No announced lead: stating one would move which declarations this veto refuses.
@@ -711,7 +711,7 @@ mod tests {
         )
     }
 
-    /// CR 732.2a: an offer naming no winner is worth proposing as a draw; declining it is neutral.
+    /// CR 733.2a: an offer naming no winner is worth proposing as a draw; declining it is neutral.
     #[test]
     fn a_without_end_offer_naming_no_winner_prefers_the_draw() {
         let state = without_end_offer(None);
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(kind_of(&v), "loop_shortcut_without_end_names_a_winner");
     }
 
-    /// CR 732.2a + CR 104.2a: a `Fixed` declare on an offer that states no take of its own is
+    /// CR 733.2a + CR 104.2a: a `Fixed` declare on an offer that states no take of its own is
     /// scored by whom its take crowns: the proposer's crown is progress, another seat's is
     /// refused, and a take crowning nobody keeps the draw offer's preference.
     /// The offer states are built by hand: no printed board found reaches an offer naming a seat other than its proposer as winner.
@@ -762,7 +762,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a + CR 704.5a: a lethal drain whose crossing lies past what one take can drive is
+    /// CR 733.2a + CR 704.5a: a lethal drain whose crossing lies past what one take can drive is
     /// offered at the repetitions that fit, naming no winner and measuring no rules threshold.
     /// That offered count is the take it states, so a declaration of it is scored as committed
     /// progress for the seat the drain feeds — not left neutral for want of a threshold — while a
@@ -876,7 +876,7 @@ mod tests {
 
     /// The same bounded offer on a caller-built board, publishing `points` and the engine's
     /// own `declaration` for them. The single offer literal the self-cost rows share, so the
-    /// CR 732.2a offer-writer census counts one fixture site however many shapes they stage.
+    /// CR 733.2a offer-writer census counts one fixture site however many shapes they stage.
     fn bounded_offer_declaring(
         mut state: GameState,
         bound: u32,
@@ -932,7 +932,7 @@ mod tests {
     /// One repetition's whole-game delta on the POISON axis (CR 704.5c). Kept separate from
     /// [`periodic`] so the common life/library rows stay two-argument, and so a poison row needs
     /// no post-construction mutation of `waiting_for` — reaching into the offer to patch the
-    /// certificate would add an in-test hit to the CR 732.2a offer-writer census for no gain.
+    /// certificate would add an in-test hit to the CR 733.2a offer-writer census for no gain.
     fn periodic_poison(poison: &[(PlayerId, i64)]) -> PeriodicDelta {
         PeriodicDelta {
             delta: ResourceVector {
@@ -1257,7 +1257,7 @@ mod tests {
         (state, slot)
     }
 
-    /// CR 704.5a + CR 119.3 + CR 732.2a — **a declaration that aims a charged target slot at the
+    /// CR 704.5a + CR 119.3 + CR 733.2a — **a declaration that aims a charged target slot at the
     /// proposer is refused, even though the observed period drained somebody else.**
     ///
     /// The certified period's NET delta charges the proposer nothing: the window saw the slot
@@ -1470,7 +1470,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5a + CR 704.5c + CR 732.2a: the veto reads a growing period repetition by
+    /// CR 704.5a + CR 704.5c + CR 733.2a: the veto reads a growing period repetition by
     /// repetition — losing 2, 3, 4, 5, 6 life takes a 20-life proposer out at the fifth, and
     /// poison rising 1, 2, 3, 4 reaches ten at the fourth — where the first repetition alone
     /// would last to the tenth.
@@ -1515,11 +1515,11 @@ mod tests {
         }
     }
 
-    /// CR 732.2a — the BOUNDED branch, both halves, on ONE schema differing only in `n`.
+    /// CR 733.2a — the BOUNDED branch, both halves, on ONE schema differing only in `n`.
     ///
     /// (i) `Fixed(4)` against a published capacity of 10 ⇒ committed progress well inside every
     /// seat's headroom, so the critical band `PolicyVerdict::score` routes `8.0` to. (ii) `Fixed(11)` ⇒ the engine hands it back fail-closed with ZERO committed
-    /// cycles and the CR 732.2b window spent, i.e. weakly dominated by declining.
+    /// cycles and the CR 733.2b window spent, i.e. weakly dominated by declining.
     ///
     /// REVERT-PROBES, each flipping a DIFFERENT subset so neither dominates the other:
     /// * ⓟ1 restore `(_, IterationCount::Fixed(_)) => na()` ⇒ BOTH arms collapse to
@@ -1564,8 +1564,8 @@ mod tests {
         );
     }
 
-    /// CR 732.2a — the ZERO-count arm asserted directly. A `Fixed(0)` declaration commits no
-    /// cycles while still spending the CR 732.2b response window, so declining weakly
+    /// CR 733.2a — the ZERO-count arm asserted directly. A `Fixed(0)` declaration commits no
+    /// cycles while still spending the CR 733.2b response window, so declining weakly
     /// dominates it and it must be rejected rather than scored.
     ///
     /// The arm previously carried no row at all: the suite covered `Fixed(4)` and `Fixed(11)`
@@ -1594,10 +1594,10 @@ mod tests {
         assert_eq!(kind_of(&v), "loop_shortcut_bounded_declare_zero_count");
     }
 
-    /// CR 732.2a — the UNBOUNDED half of the same arm, which the row above structurally cannot
+    /// CR 733.2a — the UNBOUNDED half of the same arm, which the row above structurally cannot
     /// see because it asserts a bounded schema as its reach-guard.
     ///
-    /// The domination argument does not depend on boundedness — a declaration committing no cycles spends the CR 732.2b
+    /// The domination argument does not depend on boundedness — a declaration committing no cycles spends the CR 733.2b
     /// response window either way — so the two schema shapes must reach the same verdict.
     ///
     /// Driven across every `predicted_winner` because the arm binds `_` on that axis; if the
@@ -1622,7 +1622,7 @@ mod tests {
             let zero = verdict_for(&state, &declare(IterationCount::Fixed(0)));
             assert!(
                 matches!(zero, PolicyVerdict::Reject { .. }),
-                "a zero-cycle declare commits nothing while spending the CR 732.2b window \
+                "a zero-cycle declare commits nothing while spending the CR 733.2b window \
                  whether or not the offer is bounded (winner {predicted_winner:?}), got {zero:?}"
             );
             assert_eq!(kind_of(&zero), "loop_shortcut_bounded_declare_zero_count");
@@ -1652,7 +1652,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
+    /// CR 733.2a: a draw offer whose repetitions show its proposer a card names a count, and the
     /// AI declares that count: the generator emits it beside the decline and the policy prefers it.
     #[test]
     fn a_draw_offer_naming_a_count_is_declared() {
@@ -1695,8 +1695,10 @@ mod tests {
     fn a_count_with_no_read_period_does_not_set_its_mana_aside() {
         let ogre = |life: &[(PlayerId, i64)]| {
             let mut period = periodic(&[], life);
-            // `ResourceVector::mana` is indexed [W, U, B, R, G, C].
-            period.delta.mana[3] = 1;
+            period
+                .delta
+                .mana
+                .insert((P0, engine::types::mana::ManaType::Red), 1);
             bounded_offer_with_period(7, period)
         };
         let mana_only = ogre(&[(P0, -3)]);
@@ -2029,7 +2031,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Colorless)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Colorless)]),
             "{mode:?}"
         );
         let schema = schema_of(&state).clone();
@@ -2120,7 +2122,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Red)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Red)]),
             "{mode:?}"
         );
         let count = schema_of(&state).iteration_count.clone();
@@ -2189,7 +2191,7 @@ mod tests {
         );
     }
 
-    /// CR 732.5 + CR 104.4b: Worldgorger Dragon under Animate Dead loops with P1's Lightning Bolt
+    /// CR 733.5 + CR 104.4b: Worldgorger Dragon under Animate Dead loops with P1's Lightning Bolt
     /// outside it. Driven to the engine's offer of a draw without end, two AI seats play it out:
     /// whichever way the seats answer it, the game is a draw.
     #[test]
@@ -2395,7 +2397,7 @@ mod tests {
         );
     }
 
-    /// CR 508.1b + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
+    /// CR 508.1b + CR 733.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
     /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
     /// additional combat phase.") wearing Bear Umbra beside Moraug, Fury of Akoum on four seats is
     /// offered with a defender point, and the seats that do not search declare the offer's own
@@ -2530,7 +2532,7 @@ mod tests {
         (runner, monolith)
     }
 
-    /// CR 732.2a: an AI seat holds its key for its own turns, so its Monolith loop is offered to
+    /// CR 733.2a: an AI seat holds its key for its own turns, so its Monolith loop is offered to
     /// it, and it declares a count whose life cost (Burning-Tree Shaman) the take pays exactly.
     #[test]
     fn an_ai_seat_holds_its_key_on_its_own_turn_and_combos() {
@@ -2600,7 +2602,7 @@ mod tests {
         assert_eq!(due_loop_recording_key(&state, &ai_players), None);
     }
 
-    /// CR 102.1 + CR 732.2a: an AI seat's hold covers only its own turns, so on another player's
+    /// CR 102.1 + CR 733.2a: an AI seat's hold covers only its own turns, so on another player's
     /// turn, where it owns no decision, its loop is offered to nobody.
     #[test]
     fn an_ai_seat_holds_only_its_own_turns_and_is_offered_nothing_off_them() {
@@ -2881,7 +2883,7 @@ mod tests {
         state
     }
 
-    /// CR 732.2a: Magda, Brazen Outlaw ("Whenever a Dwarf you control becomes tapped, create a
+    /// CR 733.2a: Magda, Brazen Outlaw ("Whenever a Dwarf you control becomes tapped, create a
     /// Treasure token.") with Xorn ("If you would create one or more Treasure tokens, instead
     /// create those tokens plus an additional Treasure token.") and Universal Automaton
     /// ("Changeling") under Clock of Omens makes Treasures that persist while nothing falls, so the

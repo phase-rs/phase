@@ -398,20 +398,14 @@ pub(super) fn handle_opponent_may_choice(
     // recipient before the inner body mutates any carrier. The readiness flag
     // only classifies the resumed root.
     let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
-    // CR 603.3b + CR 608.2g: the terminal marker's `final_cast` names the Ripple
-    // hit the paused external `pending_cast` is paying for. Capture both before
-    // the inner body clears the cast carrier, so the arm below can prove the
-    // resumed cast is the one the terminal batch is still awaiting.
-    let final_cast = state
-        .pending_resolution_completion
-        .as_ref()
-        .and_then(|completion| completion.final_cast);
-    let resolution_cast = final_cast.filter(|id| {
-        state
-            .pending_cast
-            .as_deref()
-            .is_some_and(|pending| pending.object_id == *id)
-    });
+    // CR 603.3b + CR 608.2g: capture the resolution cast before payment
+    // clears it. Only commit can install the terminal Ripple marker, which
+    // the settlement helper checks against this cast and its parent.
+    let resolution_cast = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| super::casting::resolution_cast_is_in_flight(state, pending))
+        .map(|pending| pending.object_id);
     let resolving_parent = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
@@ -456,22 +450,14 @@ pub(super) fn handle_opponent_may_choice(
             )?
         } else if let (Some(cast), Some(completed_resolution)) = (resolution_cast, resolving_parent)
         {
-            // CR 603.3b + CR 608.2g: a resolution-owned cast whose payment
-            // resumed on the old path is still the terminal Ripple batch's
-            // final cast. This arm replaces the base debug assertion for
-            // resolution casts: the marker above is the recognized owner.
-            if matches!(wait, WaitingFor::Priority { .. }) {
-                engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
-                    state,
-                    events,
-                    events_before,
-                    &wait,
-                    cast,
-                    completed_resolution,
-                )?
-            } else {
-                wait
-            }
+            engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
+                state,
+                events,
+                events_before,
+                &wait,
+                cast,
+                completed_resolution,
+            )?
         } else {
             // An announcement was in flight at entry, yet the completion
             // produced a `Priority` naming someone else. That is the anchor
@@ -4948,19 +4934,17 @@ pub(super) fn resume_ward_sacrifice_payment(
     match resume {
         WardSacrificePaymentResume::MultiSacrifice { remaining } => {
             // CR 118.3 + CR 701.21a: the replacement pause is a live-board
-            // window — a bar granted while parked, or a listed permanent
-            // leaving the battlefield (concession, removal), fails the resume
-            // BEFORE the first resumed sacrifice spends. The replay list is
-            // fixed (no selection to retry), so the Ward settles unpaid
-            // rather than stranding.
+            // window — a listed permanent leaving the battlefield
+            // (concession, removal) fails the resume BEFORE the first resumed
+            // sacrifice spends. The replay list is fixed (no selection to
+            // retry), so the Ward settles unpaid rather than stranding.
+            // Whether each may be sacrificed was settled for the whole
+            // selection before its first permanent left (CR 601.2h).
             if remaining.iter().any(|id| {
                 !state
                     .objects
                     .get(id)
                     .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                    || crate::game::static_abilities::object_cant_be_sacrificed_by(
-                        state, player, *id,
-                    )
             }) {
                 return settle_unless_selection_unpaid(
                     state,
@@ -4971,24 +4955,10 @@ pub(super) fn resume_ward_sacrifice_payment(
                 );
             }
             for (index, id) in remaining.iter().enumerate() {
-                match crate::game::sacrifice::sacrifice_permanent(state, *id, player, events)? {
-                    crate::game::sacrifice::SacrificeOutcome::Complete => {}
-                    // CR 601.2h: a mid-replay bar fails the Ward cost instead
-                    // of recording an unsacrificed permanent as paid. The
-                    // replay list is fixed (no selection to retry), so the
-                    // Ward settles unpaid; earlier replayed spends stand.
-                    crate::game::sacrifice::SacrificeOutcome::Prohibited => {
-                        return settle_unless_selection_unpaid(
-                            state,
-                            player,
-                            pending_effect,
-                            trigger_event,
-                            events,
-                        );
-                    }
-                    crate::game::sacrifice::SacrificeOutcome::NeedsReplacementChoice(
-                        choice_player,
-                    ) => {
+                match crate::game::sacrifice::sacrifice_payment_member(state, *id, player, events)?
+                {
+                    crate::game::sacrifice::SacrificeApply::Complete => {}
+                    crate::game::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                         return Ok(pause_ward_sacrifice_payment(
                             state,
                             player,
@@ -5453,47 +5423,9 @@ pub(super) fn handle_ward_sacrifice_choice(
             return crate::game::scoped_unless_poll::record_sacrifice_set(state, &chosen, events);
         }
         for (index, id) in chosen.iter().enumerate() {
-            match crate::game::sacrifice::sacrifice_permanent(state, *id, player, events)? {
-                crate::game::sacrifice::SacrificeOutcome::Complete => {}
-                // CR 601.2h: a mid-batch bar fails the Ward cost instead of
-                // recording an unsacrificed permanent as paid. Settle unpaid
-                // when no live set can still meet the threshold (earlier
-                // batch spends stand); otherwise the payer retries with a
-                // different set.
-                crate::game::sacrifice::SacrificeOutcome::Prohibited => {
-                    let live_pool: Vec<ObjectId> = permanents
-                        .iter()
-                        .copied()
-                        .filter(|id| {
-                            state
-                                .objects
-                                .get(id)
-                                .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                                && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                                    state, player, *id,
-                                )
-                        })
-                        .collect();
-                    if !sacrifice_pool_meets_aggregate_constraint(
-                        state,
-                        &live_pool,
-                        crate::types::ability::SacrificeAggregateStat::TotalPower,
-                        crate::types::ability::Comparator::GE,
-                        threshold,
-                    ) {
-                        return settle_unless_selection_unpaid(
-                            state,
-                            player,
-                            pending_effect,
-                            trigger_event,
-                            events,
-                        );
-                    }
-                    return Err(EngineError::ActionNotAllowed(
-                        "Cannot sacrifice this permanent as a cost".to_string(),
-                    ));
-                }
-                crate::game::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            match crate::game::sacrifice::sacrifice_payment_member(state, *id, player, events)? {
+                crate::game::sacrifice::SacrificeApply::Complete => {}
+                crate::game::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                     return Ok(pause_ward_sacrifice_payment(
                         state,
                         player,
@@ -10514,8 +10446,8 @@ mod tests {
     /// completion.
     ///
     /// Revert-to-red: deleting the liveness pre-check replays rock_b off the
-    /// battlefield, `sacrifice_permanent` errors, and the first assertion
-    /// fails.
+    /// battlefield, `sacrifice_payment_member` errors, and the first
+    /// assertion fails.
     #[test]
     fn ward_multi_resume_settles_unpaid_when_listed_permanent_left() {
         assert_ulamog_parses_to_ward_sacrifice_two();

@@ -2342,7 +2342,7 @@ fn sba_commander_choice_defers_ordinary_and_delayed_dies_triggers() {
     assert_eq!(cast.state().players[P1.0 as usize].hand.len(), 2);
 }
 
-/// CR 603.2c + CR 730.3 + CR 903.9c: a merged commander dying in an SBA
+/// CR 603.2c + CR 731.3 + CR 903.9c: a merged commander dying in an SBA
 /// produces one logical zone-change delivery containing the survivor and its
 /// absorbed component. The logical owner collects the two graveyard-observer
 /// occurrences before the commander prompt; the outer raw SBA scan must not

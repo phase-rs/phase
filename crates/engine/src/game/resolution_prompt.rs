@@ -1,4 +1,4 @@
-//! CR 608.2d + CR 616.1 + CR 732.2a — resolution-time choice-freeness.
+//! CR 608.2d + CR 616.1 + CR 733.2a — resolution-time choice-freeness.
 //!
 //! Split out of `game/ability_scan.rs`, which the module header defines as *"a
 //! single compiler-exhaustive, wildcard-free walk of a resolved ability's typed
@@ -23,7 +23,7 @@ use crate::types::proposed_event::ProposedEvent;
 
 use crate::analysis::resource::ProbeBudget;
 
-/// CR 732.2a + CR 608.2d: resolution-time choice-freeness verdict for the
+/// CR 733.2a + CR 608.2d: resolution-time choice-freeness verdict for the
 /// growing-cascade cover gate (`analysis::resource` item 6). NOT an
 /// `ability_scan::Axes` axis — this classifies RESOLVER prompting behavior, not
 /// AST reads.
@@ -84,7 +84,7 @@ pub(crate) fn probe_resolution(
     a: &ResolvedAbility,
     budget: &mut ProbeBudget,
 ) -> ResolutionProbe {
-    // CR 732.2a: BUDGET-EXCEEDED ⇒ `Prompted`, the answer a real prompt gets. Same shape as
+    // CR 733.2a: BUDGET-EXCEEDED ⇒ `Prompted`, the answer a real prompt gets. Same shape as
     // the `is_empty ⇒ Prompted` arm below.
     if !budget.try_charge_one() {
         return ResolutionProbe::Prompted;
@@ -104,7 +104,7 @@ pub(crate) fn probe_resolution(
         // all of them.
         let _ = effects::resolve_ability_chain(&mut work, a, &mut ev, 0);
     });
-    // CR 732.2a: an unanswered prompt is a choice the certificate cannot
+    // CR 733.2a: an unanswered prompt is a choice the certificate cannot
     // describe.
     //
     // KEYED ON "IS THERE A PROMPT AT ALL", not merely on "does it differ from the
@@ -131,7 +131,7 @@ pub(crate) fn probe_resolution(
     if events.is_empty() {
         return ResolutionProbe::Prompted;
     }
-    // CR 732.2a: an event whose board effect the certificate cannot account for
+    // CR 733.2a: an event whose board effect the certificate cannot account for
     // is a choice surface the certificate cannot describe. `event_is_accounted`
     // is the SAME exhaustive, wildcard-free partition the completeness witness
     // uses — one function, two callers — so the resolver and the witness cannot
@@ -550,7 +550,8 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
 /// names. Only the listed arms answer true, so an unlisted choice reads as none.
 pub(crate) fn effect_names_choice(e: &Effect) -> bool {
     use crate::types::ability::{
-        BounceSelection, CardSelectionMode, CopyRetargetPermission, QuantityRef, SacrificeSelection,
+        BounceSelection, CardSelectionMode, CopyRetargetPermission, CopyTargetReferent,
+        QuantityRef, SacrificeSelection,
     };
     use crate::types::zones::Zone;
     match e {
@@ -578,16 +579,17 @@ pub(crate) fn effect_names_choice(e: &Effect) -> bool {
             ..
         }
         | Effect::ChooseOneOf { .. }
-        // CR 707.10c: the controller may choose new targets for the copy.
+        // CR 707.10c + CR 707.10e: New targets or one of several created tokens.
         | Effect::CopySpell {
-            retarget: CopyRetargetPermission::MayChooseNewTargets,
+            retarget: CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::Specified { referent: CopyTargetReferent::LastCreated },
             ..
         } => true,
         _ => false,
     }
 }
 
-/// CR 608.2d + CR 732.2a: can resolving this ability's whole chain enter a
+/// CR 608.2d + CR 733.2a: can resolving this ability's whole chain enter a
 /// resolution-time player choice?
 ///
 /// PURE AST WALK — no `GameState`, no clone, no budget. That is what lets the
@@ -879,6 +881,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         cost_paid_objects: _, // concrete cost-paid membership records (issue #4948)
         effect_context_object: _, // concrete captured-object snapshot
         amassed_army_object: _, // concrete captured-object snapshot
+        sacrificed_object: _, // concrete captured-object snapshot
         ability_index: _, // usize provenance
         may_trigger_origin: _, // provenance tag
         target_selection_mode, // CR 115.1: the controller chooses, or the game at random
@@ -959,7 +962,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
     false
 }
 
-/// CR 608.2d + CR 732.2a: the resolution-choice verdict for a whole ability chain.
+/// CR 608.2d + CR 733.2a: the resolution-choice verdict for a whole ability chain.
 ///
 /// TWO PHASES, and the split is the point. [`chain_offers_choice`] walks the entire
 /// chain as pure AST — free, so it stays exhaustive over both branches. Only if the
@@ -1394,7 +1397,7 @@ mod tests {
         ]
     }
 
-    /// CR 732.2a — a prompt already parked on the incoming board must REFUSE the probe,
+    /// CR 733.2a — a prompt already parked on the incoming board must REFUSE the probe,
     /// even though the resolution leaves the variant unchanged.
     ///
     /// The struck guard compared only `WaitingFor` DISCRIMINANTS between the probed clone
@@ -1678,7 +1681,7 @@ mod tests {
         assert_eq!(
             probe_resolution(&state, &scry, &mut budget()),
             ResolutionProbe::Prompted,
-            "CR 732.2a: a resolver that parks on its own is a choice the certificate cannot \
+            "CR 733.2a: a resolver that parks on its own is a choice the certificate cannot \
              describe"
         );
         // The same instrument, the same board, the same axis: none of the six
@@ -1782,7 +1785,7 @@ mod tests {
         assert_eq!(
             probe_resolution(&state, &chained, &mut budget()),
             ResolutionProbe::Prompted,
-            "CR 732.2a: an event whose board effect the certificate cannot account for is a \
+            "CR 733.2a: an event whose board effect the certificate cannot account for is a \
              choice surface the certificate cannot describe"
         );
 

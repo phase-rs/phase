@@ -728,17 +728,17 @@ pub(crate) fn phase_transition_requires_settlement(state: &GameState) -> bool {
         || !super::triggers::resolution_completion_can_settle(state)
 }
 
-/// CR 724.1d: End the current turn by skipping straight to the cleanup step.
+/// CR 725.1d: End the current turn by skipping straight to the cleanup step.
 /// Discards any extra phases/steps scheduled for this turn (they are skipped)
-/// and enters a fresh cleanup step — per CR 724.1d, even if the turn is ended
+/// and enters a fresh cleanup step — per CR 725.1d, even if the turn is ended
 /// during the cleanup step, a new cleanup step begins. Drives `Effect::EndTheTurn`
 /// (Time Stop, Sundial of the Infinite, Obeka, Glorious End, Discontinuity).
 pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    // CR 724.1d: "skip any phases or steps between this phase or step and the
+    // CR 725.1d: "skip any phases or steps between this phase or step and the
     // cleanup step" — drop scheduled extra phases for this (now-ending) turn,
     // together with its inserted-unit records.
     discard_scheduled_units(state);
-    // CR 724.1d + CR 511.3: if the turn ends during combat, all creatures are
+    // CR 725.1d + CR 511.3: if the turn ends during combat, all creatures are
     // removed from combat and the combat phase is over. Clear any active
     // additional-combat attacker restriction (Last Night Together / Bumi) --
     // the normal cleanup path via Phase::EndCombat or
@@ -746,7 +746,7 @@ pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // restriction here even when the turn ends outside combat.
     state.current_combat_attacker_restriction = None;
     state.current_combat_attacker_restriction_source = None;
-    // CR 724.1d + CR 511.2/511.3: if the turn ends during a combat phase, the
+    // CR 725.1d + CR 511.2/511.3: if the turn ends during a combat phase, the
     // combat phase is over even though it is skipped, not completed -- run the
     // same end-of-combat teardown the normal EndCombat transition uses, so
     // "until end of combat" effects, replacements, and game restrictions
@@ -761,7 +761,7 @@ pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
     enter_phase(state, Phase::Cleanup, events, None);
 }
 
-/// CR 506.4 + CR 511.3 + CR 724.1d + CR 724.2d: remove every object from combat,
+/// CR 506.4 + CR 511.3 + CR 725.1d + CR 725.2d: remove every object from combat,
 /// invalidating layers (CR 611.3a) only for a combat that differs from the
 /// untouched default BeginCombat installs.
 pub(crate) fn remove_all_from_combat(state: &mut GameState) {
@@ -844,20 +844,20 @@ fn expire_live_replacement_definitions(
     );
 }
 
-/// CR 724.2d: End the current combat phase by removing everything from combat,
+/// CR 725.2d: End the current combat phase by removing everything from combat,
 /// expiring "until end of combat" effects, and skipping straight to the
 /// postcombat main phase. Mirrors the end-of-combat teardown the `EndCombat`
 /// step performs (see the `Phase::EndCombat` arm of `advance_phase`), but skips
 /// the intervening end-of-combat step so its "at end of combat" triggers do not
-/// fire (CR 724.2e). Drives `Effect::EndCombatPhase` (Mandate of Peace).
+/// fire (CR 725.2e). Drives `Effect::EndCombatPhase` (Mandate of Peace).
 pub fn end_combat_phase_to_postcombat(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    // CR 724.2d / CR 511.3: Remove all creatures and planeswalkers from combat.
-    // CR 724.2d: Effects that last "until end of combat" expire through the
+    // CR 725.2d / CR 511.3: Remove all creatures and planeswalkers from combat.
+    // CR 725.2d: Effects that last "until end of combat" expire through the
     // same authority as the normal End Combat transition.
     complete_end_combat_teardown(state);
 
-    // CR 724.2d: Skip straight to the postcombat main phase, skipping any
-    // intervening steps (including the end-of-combat step — CR 724.2e). Any
+    // CR 725.2d: Skip straight to the postcombat main phase, skipping any
+    // intervening steps (including the end-of-combat step — CR 725.2e). Any
     // extra combat phases scheduled for this turn are also skipped, so drop
     // any inserted-unit records along with them.
     discard_scheduled_units(state);
@@ -956,7 +956,7 @@ fn enter_phase(
     // time a drain is executing. A `Some` observed HERE is therefore necessarily a
     // record whose answer can never arrive, never a live batch — which is why this
     // clear cannot destroy work in progress. The two doors that can strand one
-    // both pass through here: CR 724.1d `end_turn_to_cleanup` and CR 724.2d
+    // both pass through here: CR 725.1d `end_turn_to_cleanup` and CR 725.2d
     // `end_combat_phase_to_postcombat`. Without this, the stale record is drained
     // by `resolve_combat_damage`'s guard on a LATER turn's combat-damage step,
     // re-emitting that batch's events and then writing `regular_damage_done` on
@@ -965,17 +965,17 @@ fn enter_phase(
     //
     // What authorises DISCARDING the batch's still-waiting CR 603.3b triggers
     // (neither CR 500.4 nor CR 510.2 addresses them):
-    //   * CR 724.1d `end_turn_to_cleanup` and CR 724.2d
-    //     `end_combat_phase_to_postcombat`: CR 724.1a and CR 724.2a each state
+    //   * CR 725.1d `end_turn_to_cleanup` and CR 725.2d
+    //     `end_combat_phase_to_postcombat`: CR 725.1a and CR 725.2a each state
     //     that abilities which triggered before the process began but have not
     //     yet been put onto the stack CEASE TO EXIST. `effects/end_the_turn.rs`
     //     and `effects/end_combat_phase.rs` already call
     //     `end_phase::clear_preexisting_unstacked_triggers` for exactly that, so
     //     abandoning the record on these two doors is CONSISTENT with the
-    //     engine's existing CR 724.1a implementation rather than in tension with
+    //     engine's existing CR 725.1a implementation rather than in tension with
     //     it.
     state.pending_combat_lifelink = None;
-    // CR 510.2 + CR 724.1a: abandoning the batch abandons its Phase C remnant
+    // CR 510.2 + CR 725.1a: abandoning the batch abandons its Phase C remnant
     // too — drop a combat-flagged post-loss stash with it (a non-combat stash
     // belongs to an unrelated resolution and survives). Unreachable with a
     // live prompt (prompts block phase movement), but stranding the stash
@@ -987,7 +987,7 @@ fn enter_phase(
     {
         state.pending_damage_post_loss = None;
     }
-    // CR 120.3d + CR 724.1a: same abandonment mirror for a combat-flagged
+    // CR 120.3d + CR 725.1a: same abandonment mirror for a combat-flagged
     // counter stash (a non-combat stash belongs to an unrelated resolution
     // and survives).
     if state
@@ -1424,8 +1424,8 @@ fn drain_pending_phase_transition_segment(
             let next_phase = progress.next_phase;
             // CR 500.5 + CR 106.4: a taken loop's ∞ display ends with the step, after the drain
             // above emptied its mana; a producer (`mana_payment::keeps_infinite_mana`) keeps only
-            // its `Mana(_)` axes. Runs at true queue-empty, so it also covers a player whose drain
-            // paused on a step-end mana-handler ordering choice (CR 616.1).
+            // the `Mana` axes of its own pool. Runs at true queue-empty, so it also covers a player
+            // whose drain paused on a step-end mana-handler ordering choice (CR 616.1).
             let marked: std::collections::BTreeSet<PlayerId> = state
                 .unbounded_resources
                 .keys()
@@ -1733,15 +1733,15 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
         player.cards_drawn_this_step = 0;
     }
 
-    // CR 723.2 + CR 511.3 + CR 506.7d (by analogy): phase-scoped ("next combat
+    // CR 724.2 + CR 511.3 + CR 506.8d (by analogy): phase-scoped ("next combat
     // phase") player control (Secret of Bloodbending). RELEASE runs BEFORE
     // ACTIVATE so a back-to-back extra combat phase (CR 500.8) releases the FIRST
     // phase's control before we correctly decline to rebind it — "next combat
-    // phase" is the FIRST only (CR 506.7d applies to spell-casting timing; cited
+    // phase" is the FIRST only (CR 506.8d applies to spell-casting timing; cited
     // here by analogy for the control window). The bound combat phase is over on
     // entry to any phase that is NOT a later step of it: a fresh BeginCombat (new
     // combat phase) or any non-combat phase (CR 511.3 → PostCombatMain, or
-    // CR 724.1d → Cleanup on an ended turn).
+    // CR 725.1d → Cleanup on an ended turn).
     if next == Phase::BeginCombat || !next.is_combat() {
         let active_key =
             super::topology::normalize_shared_turn_recipient(state, state.active_player);
@@ -1753,8 +1753,8 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
             turn_control::release_control_at(state, idx);
         }
     }
-    // CR 723.2 + CR 507: ACTIVATE — the affected player's next combat phase
-    // begins. CR 723.1b + Scryfall ruling 2025-10-02: the phase window carries to
+    // CR 724.2 + CR 507: ACTIVATE — the affected player's next combat phase
+    // begins. CR 724.1b + Scryfall ruling 2025-10-02: the phase window carries to
     // the next combat phase the affected player actually takes (a skipped combat
     // never enters `finish_enter_phase(BeginCombat)`, so the entry persists).
     if next == Phase::BeginCombat {
@@ -2088,7 +2088,7 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         let completed_turn_key =
             super::topology::normalize_shared_turn_recipient(&scratch, completed_player);
         if scratch.turn_decision_controller.is_some() {
-            // CR 614.10a + CR 723.1: "next turn" control releases when that
+            // CR 614.10a + CR 724.1: "next turn" control releases when that
             // controlled turn is complete; any granted follow-up extra turn is
             // scheduled before the next turn is selected.
             if let Some(idx) = turn_control::active_scheduled_control_index(
@@ -2151,7 +2151,7 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
 
         slots.push(scratch.active_player);
 
-        // CR 723.1: activate a full-turn control only after a non-skipped turn
+        // CR 724.1: activate a full-turn control only after a non-skipped turn
         // actually begins. Newest matching scheduled control wins.
         let active_turn_key =
             super::topology::normalize_shared_turn_recipient(&scratch, scratch.active_player);
@@ -2198,7 +2198,7 @@ pub fn start_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         state.resolving_stack_entry,
         state.resolution_stack,
     );
-    // CR 502.2 + CR 502.2a + CR 731.2: the next untap step checks the turn ending here. Record
+    // CR 502.2 + CR 502.2a + CR 732.2: the next untap step checks the turn ending here. Record
     // the most spells any one of its active players cast before a skipped turn (CR 500.11 +
     // CR 614.10) restarts the boundary below with another `active_player`.
     day_night::record_previous_turn(state);
@@ -2208,7 +2208,7 @@ pub fn start_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         .map(|&seat| (seat, state.records_loops_for(seat)))
         .collect();
     begin_next_turn(state, events);
-    // CR 102.1 + CR 805.4a + CR 732.2a: a hold scoped to some players' turns opens or closes its
+    // CR 102.1 + CR 805.4a + CR 733.2a: a hold scoped to some players' turns opens or closes its
     // window here with no message from its seat, so the window's evidence ends at the boundary.
     for (seat, open) in windows {
         if state.records_loops_for(seat) != open {
@@ -2233,13 +2233,13 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let completed_turn_key =
         super::topology::normalize_shared_turn_recipient(state, completed_player);
     if state.turn_decision_controller.is_some() {
-        // CR 723.1: A full-turn (NextTurn) control ends at the boundary of the
+        // CR 724.1: A full-turn (NextTurn) control ends at the boundary of the
         // turn it governed — route every removal through the single release
-        // authority. CR 723.1b: a NextCombatPhase entry for this player is LEFT
+        // authority. CR 724.1b: a NextCombatPhase entry for this player is LEFT
         // IN PLACE (it binds to a combat phase, not a turn, and carries until the
         // player actually takes a combat phase). Match the active effect's
         // controller+timestamp identity so a future control for the same target
-        // remains scheduled (CR 723.1a).
+        // remains scheduled (CR 724.1a).
         if let Some(idx) = turn_control::active_scheduled_control_index(
             state,
             completed_turn_key,
@@ -2257,7 +2257,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         if grant_extra_turn_after {
             enqueue_extra_turn(state, completed_player, completed_turn_key, events);
         }
-        // CR 723.1 + CR 723.2: every active window on the completed turn is done.
+        // CR 724.1 + CR 724.2: every active window on the completed turn is done.
         // This also covers an effect that ended the turn during combat; an
         // inactive carried NextCombatPhase schedule remains untouched.
         state.active_full_turn_control = None;
@@ -2365,9 +2365,9 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // No-op outside a Planechase game.
     crate::game::planechase::set_planar_controller(state, state.active_player, events);
 
-    // CR 723.1: activate a full-turn control when its target begins their turn.
+    // CR 724.1: activate a full-turn control when its target begins their turn.
     // A NextCombatPhase entry is NOT activated here — it binds at the target's
-    // next BeginCombat (CR 723.2), handled in `finish_enter_phase`.
+    // next BeginCombat (CR 724.2), handled in `finish_enter_phase`.
     let active_turn_key =
         super::topology::normalize_shared_turn_recipient(state, state.active_player);
     turn_control::activate_scheduled_control(state, active_turn_key, ControlWindow::NextTurn);
@@ -2446,7 +2446,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // turn transition cannot begin with a payment in flight (the stack is
     // empty, prompts are settled, and mana pools drained at step end per
     // CR 106.4). Truncating here bounds journal growth to one turn until the
-    // CR 733 settlement consumer defines the real retention window.
+    // CR 734 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
@@ -2570,7 +2570,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     super::effects::edit_extra_phase_resume(state, Vec::clear);
     // CR 500.8 + CR 603.7b: a "that combat" trigger names a phase added to the
     // turn that just ended. Whether that phase began or was discarded
-    // (CR 724.1d, CR 724.2d), it can no longer begin, so the trigger can never
+    // (CR 725.1d, CR 725.2d), it can no longer begin, so the trigger can never
     // fire; remove it with the turn's scheduled phases.
     let (expired, survivors): (Vec<_>, Vec<_>) = std::mem::take(&mut state.delayed_triggers)
         .into_iter()
@@ -2587,7 +2587,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
             super::lifecycle::DelayedTerminalDisposition::CleanupExpired,
         );
     }
-    // CR 511.3 / CR 724.1d: Defensive reset of any combat attacker restriction
+    // CR 511.3 / CR 725.1d: Defensive reset of any combat attacker restriction
     // that may not have been cleared via the normal EndCombat or EndTheTurn
     // path (e.g., edge cases in ruleset extensions). The authoritative clear is
     // in Phase::EndCombat and end_turn_to_cleanup; this is the belt-and-suspenders
@@ -2872,7 +2872,7 @@ pub fn execute_untap_with_choices(
 /// CR 117.3a + CR 502.4 + CR 503.1a: hold every ability that `events[event_start..]` triggered
 /// during a turn-based action performed as a step or phase begins — the untap step's actions
 /// (CR 502.1 + CR 502.2 + CR 502.3), the draw (CR 504.1 + CR 703.4d), the archenemy's scheme
-/// action (CR 703.4e + CR 904.9), a Saga's lore counters (CR 703.4f + CR 714.3c), rolling to visit (CR 703.4g),
+/// action (CR 703.4e + CR 904.9), a Saga's lore counters (CR 703.4f + CR 715.3c), rolling to visit (CR 703.4g),
 /// and the state-based check before a step's first batch (CR 704.3). CR 603.3:
 /// they go on the stack the next time a player would receive priority, together with that
 /// boundary's own triggers (`process_phase_triggers`). CR 603.2c: the occurrences are claimed,
@@ -2939,15 +2939,15 @@ pub(crate) fn perform_untap_step_turn_based_actions(
     // state-based action, against the designation phasing found.
     let reconcile_start = events.len();
     super::day_night::keep_faces_in_agreement(state, events);
-    // CR 603.10 + CR 701.27e: those transforms' triggers are checked against the objects
+    // CR 603.10 + CR 701.27f: those transforms' triggers are checked against the objects
     // immediately after them, before CR 502.2 below can turn a permanent back over (Brutal
     // Cathar's "transforms into Brutal Cathar" exists only on the face it turned to).
     // CR 502.4 + CR 503.1a: they wait for the upkeep in the deferred queue; CR 603.2c: the
     // claimed occurrences aren't collected again by this action's post-action scan.
     hold_turn_based_action_triggers(state, events, reconcile_start);
-    // CR 502.2 + CR 731.2: second, check the previous turn in every untap step,
-    // an added one included (`begins_turn == false`). CR 603.10 + CR 701.27e:
-    // collect its transform and CR 731.1a designation triggers before CR 502.3
+    // CR 502.2 + CR 732.2: second, check the previous turn in every untap step,
+    // an added one included (`begins_turn == false`). CR 603.10 + CR 701.27f:
+    // collect its transform and CR 732.1a designation triggers before CR 502.3
     // or the upkeep's SBA check can remove their source; CR 502.4 holds them.
     let transition_start = events.len();
     super::day_night::check_day_night_transition(state, events);
@@ -3989,7 +3989,7 @@ pub(crate) fn restore_legacy_cleanup_choices(state: &mut GameState) -> Result<()
     // be recovered, so refuse the save rather than invent it.
     if cleanup_discard_requirements(state).any(|(seat, _)| seat != player) {
         return Err(
-            "old save: a teammate's cleanup discard cannot be recovered from the saved board"
+            "RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered from the saved board"
                 .into(),
         );
     }
@@ -5269,7 +5269,7 @@ enum StepSkip {
 /// CR 500.11 + CR 614.10: the skip, if any, that replaces the beginning of
 /// `step` for the active player. Only the untap, upkeep and draw steps are
 /// decided here. The begin-phase replacement pipeline (CR 614.1b) runs first;
-/// CR 508.8 and CR 724.1d / CR 724.2d skip past a step without entering it.
+/// CR 508.8 and CR 725.1d / CR 725.2d skip past a step without entering it.
 /// Pure: a pending one-shot skip is reported, not used up.
 fn step_skip(state: &GameState, step: Phase) -> Option<StepSkip> {
     step_skip_in_unit(state, step, in_added_unit(state))
@@ -5347,7 +5347,7 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// CR 505.4 + CR 715.3c: As the precombat main phase begins, the active player puts a lore
 /// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
 /// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
 /// under Humility) gets none. This is a turn-based action, not a triggered ability.
@@ -5358,8 +5358,8 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
-            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
-            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // CR 715.3c + CR 715.2d: "with one or more chapter abilities" — the same authority
+            // CR 715.4's sacrifice reads, on the layer state settled by the phase's entry flush
             // (hold_step_beginning_triggers).
             state
                 .objects
@@ -5649,7 +5649,7 @@ fn process_phase_triggers(
 /// CR 500.6 + CR 117.5 + CR 603.3 + CR 603.3b: this step's beginning processing returned
 /// to a wait before [`process_phase_triggers`] put its first batch on the stack — a
 /// state-based choice at the step's check before placement (CR 704.3), a CR 616.1 replacement choice on the draw (CR 504.1) or
-/// on a Saga's lore counter (CR 714.3c) or on the roll to visit (CR 706.1), the contraption prompt, the Paradigm offer, or a
+/// on a Saga's lore counter (CR 715.3c) or on the roll to visit (CR 706.1), the contraption prompt, the Paradigm offer, or a
 /// Horde reveal or post-combat activation. That batch has already triggered and no player
 /// receives priority for the wait, so it is queued behind it, stamped the way the
 /// post-action pipeline stamps its own parked batch (`engine_priority::parked_batch_origin`):
@@ -5741,7 +5741,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
         // so a combat-damage batch parked on a CR 616.1 answer that died with the
         // active player still OWES its CR 603.3b triggers to every OTHER player.
         // No rule ends them: CR 800.4d drops only the departed seat's abilities,
-        // and unlike CR 724.1a / CR 724.2a (which DO make pre-process triggers
+        // and unlike CR 725.1a / CR 725.2a (which DO make pre-process triggers
         // cease to exist, and which `end_phase::clear_preexisting_unstacked_triggers`
         // already implements for the two end-the-turn/end-the-combat-phase doors)
         // nothing on this path erases them.
@@ -5755,7 +5755,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
         // gains drained here belong to living controllers.
         //
         // Placed HERE and not in `enter_phase` (the shared funnel for every
-        // abandonment door, which cannot tell this one from the CR 724.1a/724.2a
+        // abandonment door, which cannot tell this one from the CR 725.1a/725.2a
         // doors that must NOT discharge).
         if state.pending_combat_lifelink.is_some() {
             let event_start = events.len();
@@ -5934,7 +5934,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 // CR 500.6: the main phase's beginning triggers trigger now.
                 hold_step_beginning_triggers(state, events);
             }
-            // CR 714.3c: As the precombat main phase begins, add a lore counter
+            // CR 715.3c: As the precombat main phase begins, add a lore counter
             // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
@@ -5964,8 +5964,8 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     }
                     Some(StepEntryResume::AfterSchemeAction) => {}
                 }
-                // CR 703.4f + CR 714.3c: the lore counters come next; their chapter triggers
-                // (CR 714.2b) wait the same way. At a CR 616.1 pause the phase's own triggers
+                // CR 703.4f + CR 715.3c: the lore counters come next; their chapter triggers
+                // (CR 715.2b) wait the same way. At a CR 616.1 pause the phase's own triggers
                 // wait behind it with them (`park_step_entry_triggers`).
                 let lore_start = events.len();
                 let lore_done = add_lore_counters_to_sagas(state, events);
@@ -5974,7 +5974,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     park_step_entry_triggers(state, events);
                     return AutoAdvanceStep::waiting(state.waiting_for.clone());
                 }
-                // CR 703.4g + CR 717.4: rolling to visit is the next turn-based action. Its triggers (each visited
+                // CR 703.4g + CR 718.4: rolling to visit is the next turn-based action. Its triggers (each visited
                 // Attraction's visit ability, CR 702.159a; die-roll observers) wait for this phase's batch, after
                 // the state-based check (CR 117.5). At its CR 616.1 replacement choice (CR 706.1) the phase's
                 // triggers wait behind it (`park_step_entry_triggers`).
@@ -7867,11 +7867,11 @@ card into your hand at the beginning of your next end step.";
     /// `DebugAction::SetInfiniteMana` toggle, recorded in `GameState::debug_infinite_mana`.
     /// A player in that set has their non-expiry units dispositioned `Keep` instead of
     /// `Drop`, so the pool survives the transition. A player NOT in the set — even one
-    /// holding a loop-backed `Mana(_)` axis — drains normally. RUNTIME test driving the
+    /// holding a loop-backed `Mana` axis — drains normally. RUNTIME test driving the
     /// live `advance_phase` empty-pool pipeline (the production end-of-step seam).
     ///
     /// MULTI-AUTHORITY (hostile) fixture: P0 is BOTH in `debug_infinite_mana` AND carries
-    /// the recorded `Mana(_)` axes — the debug marker dominates, so the pool is kept. This
+    /// the recorded `Mana` axes — the debug marker dominates, so the pool is kept. This
     /// is exactly the case the pre-fix "has a Mana axis" gate could not distinguish from a
     /// real loop.
     ///
@@ -7879,7 +7879,7 @@ card into your hand at the beginning of your next end step.";
     /// is false) → P0's Blue mana drains → the retention assertion (P0 == 1) FLIPS.
     #[test]
     fn advance_phase_keeps_mana_for_unbounded_mana_player() {
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
         use crate::types::mana::{ManaType, ManaUnit};
 
         let mut state = setup();
@@ -7889,7 +7889,7 @@ card into your hand at the beginning of your next end step.";
         // P0 is debug-toggled (SetInfiniteMana marks `debug_infinite_mana`) AND holds the
         // recorded Mana axes — the multi-authority case: the debug marker dominates.
         state.debug_infinite_mana.insert(p0);
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.players[0].mana_pool.add(ManaUnit::new(
             ManaType::Blue,
             ObjectId(11),
@@ -8904,7 +8904,7 @@ card into your hand at the beginning of your next end step.";
     }
 
     /// T-U7c. CR 500.8 + CR 603.7b: a "that combat" trigger whose combat never
-    /// began (here discarded, as CR 724.1d discards it when the turn ends early)
+    /// began (here discarded, as CR 725.1d discards it when the turn ends early)
     /// is removed at the next turn start, and a sibling `AtNextPhase` trigger is
     /// kept.
     ///
@@ -15911,7 +15911,7 @@ card into your hand at the beginning of your next end step.";
         assert!(state.scheduled_turn_controls.is_empty());
     }
 
-    // --- CR 723.2 phase-scoped (NextCombatPhase) player control ---
+    // --- CR 724.2 phase-scoped (NextCombatPhase) player control ---
 
     fn schedule_combat_phase_control(
         state: &mut GameState,
@@ -16036,7 +16036,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.2 + CR 506.1 + CR 511.3 (test 7.1 — the discriminating core): control
+    // CR 724.2 + CR 506.1 + CR 511.3 (test 7.1 — the discriminating core): control
     // under a NextCombatPhase entry is active EXACTLY within the target's combat
     // phase. Owner decides upkeep/draw/precombat-main and postcombat-main/end;
     // controller pilots the five combat steps. Revert-to-red: removing the
@@ -16148,7 +16148,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.1a + CR 723.2: independently applicable full-turn and combat-only
+    // CR 724.1a + CR 724.2: independently applicable full-turn and combat-only
     // effects coexist. During combat the newest applicable effect wins; after
     // combat, the still-applicable full-turn effect resumes.
     #[test]
@@ -16156,7 +16156,7 @@ card into your hand at the beginning of your next end step.";
         assert_full_turn_and_combat_controls_compose(10, 20, PlayerId(2));
     }
 
-    // CR 723.1a + CR 723.2: timestamp precedence applies only among effects
+    // CR 724.1a + CR 724.2: timestamp precedence applies only among effects
     // currently applicable, so an older combat-only effect never displaces a
     // newer full-turn effect even while both windows overlap.
     #[test]
@@ -16164,7 +16164,7 @@ card into your hand at the beginning of your next end step.";
         assert_full_turn_and_combat_controls_compose(20, 10, PlayerId(0));
     }
 
-    // CR 723.1a: once the newest effect takes control of the matching combat
+    // CR 724.1a: once the newest effect takes control of the matching combat
     // phase, older effects it overwrote do not survive to control later phases.
     #[test]
     fn newest_combat_control_discards_older_same_window_effects() {
@@ -16192,7 +16192,7 @@ card into your hand at the beginning of your next end step.";
         assert_eq!(turn_control::turn_decision_maker(&state), PlayerId(1));
     }
 
-    // CR 506.7d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
+    // CR 506.8d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
     // combat phases in one turn, control binds to the FIRST only. Revert-to-red:
     // removing the `next == Phase::BeginCombat` arm of the release condition leaves
     // the controller piloting combat phase 2.
@@ -16228,7 +16228,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.1b + Scryfall ruling 2025-10-02 (test 7.3 — carry): a skipped combat
+    // CR 724.1b + Scryfall ruling 2025-10-02 (test 7.3 — carry): a skipped combat
     // phase does NOT lapse the control; it carries to the combat phase the target
     // actually takes. A wholly-skipped combat never enters
     // `finish_enter_phase(BeginCombat)`, so activation never fires and the entry
@@ -16281,7 +16281,7 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    // CR 723.5 + CR 506.2 (test 7.5 — 3+ players): only the controlled active
+    // CR 724.5 + CR 506.2 (test 7.5 — 3+ players): only the controlled active
     // player's seat reroutes to the controller; every other seat decides for
     // itself. Revert-to-red: removing the ACTIVATE branch → O's seat routes to
     // itself (no controller bound), failing the first assertion.

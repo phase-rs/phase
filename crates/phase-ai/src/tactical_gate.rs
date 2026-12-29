@@ -12,8 +12,8 @@ use engine::game::ability_utils::{
 };
 use engine::game::casting::{
     activated_ability_definitions, activation_source_and_activator_are_structurally_eligible,
-    cast_spell_face_choice_available, effective_spell_cost, effective_spell_keywords,
-    for_each_structurally_selectable_alternate_spell_payload,
+    cast_origin_for_caster, cast_spell_face_choice_available, effective_spell_cost,
+    effective_spell_keywords, for_each_structurally_selectable_alternate_spell_payload,
     has_potentially_authorizing_object_cast_permission, spell_cost_is_payable_from_pool,
     spell_has_effective_keywords, spell_objects_available_to_cast,
     StructurallySelectableAlternateSpellPayload,
@@ -615,7 +615,7 @@ fn cast_trigger_may_pay(
         || trigger_is_proven_irrelevant(spell, definition)
         || !definition
             .spell_cast_origin
-            .matches_cast_origin(Some(spell.zone))
+            .matches_cast_origin(cast_origin_for_caster(state, spell.id, ai, spell.zone))
     {
         return false;
     }
@@ -792,7 +792,7 @@ fn cast_has_relevant_payoff(
         .get(&caster)
         .map_or(0, |spells| spells.len());
 
-    // CR 502.2a + CR 731.2a + CR 731.2b: with shared team turns, Day/Night reads the most
+    // CR 502.2a + CR 732.2a + CR 732.2b: with shared team turns, Day/Night reads the most
     // spells any one member of the active team cast (`day_night::record_previous_turn`).
     // Whether this cast moves that across a threshold depends on the caster's team and the
     // teammates' own counts, which this narrow check does not model, so a cast by a player
@@ -7180,6 +7180,30 @@ mod tests {
         let mut creature_target_source = creature_target_source;
         creature_target_source.valid_source = Some(TargetFilter::Typed(TypedFilter::creature()));
         assert!(trigger_is_proven_irrelevant(spell, &creature_target_source,));
+    }
+
+    /// CR 400.1 + CR 400.3: "your hand" is the caster's own, as the engine's cast
+    /// trigger reads it.
+    #[test]
+    fn a_cast_from_another_players_hand_is_from_somewhere_other_than_your_hand() {
+        let mut scenario = GameScenario::new();
+        scenario.add_creature_from_oracle(
+            P1,
+            "Vega, the Watcher",
+            2,
+            2,
+            "Flying\nWhenever you cast a spell from anywhere other than your hand, draw a card.",
+        );
+        let [own, theirs] = [P1, P0].map(|owner| {
+            scenario
+                .add_spell_to_hand_from_oracle(owner, "Counterspell", true, "Counter target spell.")
+                .id()
+        });
+        let runner = scenario.build();
+        let state = runner.state();
+        let pays = |spell: ObjectId| cast_may_pay(state, P1, &state.objects[&spell], None);
+        assert!(!pays(own));
+        assert!(pays(theirs));
     }
 
     #[test]

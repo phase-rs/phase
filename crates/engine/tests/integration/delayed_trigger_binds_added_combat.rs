@@ -273,7 +273,7 @@ fn late_world_at_war_creates_no_untap_trigger() {
     );
 }
 
-/// CR 717.4 + CR 505.5 + CR 603.7a: Swinging Ship visited as the precombat main
+/// CR 718.4 + CR 505.5 + CR 603.7a: Swinging Ship visited as the precombat main
 /// phase begins adds a combat after the first combat, and its untap waits for
 /// that combat. Ruling: "At the beginning of each of those combats, any
 /// creature that attacked during any combat that turn will untap."

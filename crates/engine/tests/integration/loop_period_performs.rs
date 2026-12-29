@@ -1,4 +1,4 @@
-//! CR 732.2a + CR 608.1: an offer's confirmed period performs its board's base period, compared on
+//! CR 733.2a + CR 608.1: an offer's confirmed period performs its board's base period, compared on
 //! the printed identities of the abilities and spells one replayed cycle resolves.
 
 use engine::game::period_confirm::performed_for_tests;

@@ -4,6 +4,7 @@ use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::game::engine_replacement::CopyEntryResumption;
+use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::play_trace::AnswerOptionality;
@@ -244,6 +245,74 @@ pub(crate) fn place_counter_addition(
         events,
     )
     .0
+}
+
+/// CR 118.3 + CR 122.1: put a cost's counters on the permanent they were chosen for.
+pub(crate) fn place_cost_counters(
+    state: &mut GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> CounterAdditionOutcome {
+    place_counter_addition(
+        state,
+        player,
+        recipient,
+        counter_type,
+        count,
+        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
+        CounterCause::Other,
+        events,
+    )
+}
+
+/// CR 614.17b: whether `player` can put these counters on `recipient` to pay a
+/// cost. A player can't choose to pay a cost that includes an event that can't
+/// happen (Solemnity: "Counters can't be put on artifacts, creatures,
+/// enchantments, or lands.").
+pub(crate) fn cost_counters_can_be_put(
+    state: &GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+) -> bool {
+    state.objects.get(&recipient).is_some_and(|object| {
+        preview_counter_addition(
+            state,
+            player,
+            ObjectIncarnationRef::from_object(object),
+            counter_type,
+            count,
+            CounterCause::Other,
+        )
+        .is_some_and(|preview| !preview.is_prohibited())
+    })
+}
+
+/// CR 118.3 + CR 122.1 + CR 702.26b: the permanents `player` can put `leg`'s
+/// counters on: those they control that exist, match the cost, and can have the
+/// counters put on them. Each candidate previews the placement on a copy of the
+/// state, so they are found one at a time.
+pub(crate) fn counter_cost_recipients<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    leg: crate::types::ability::CountersOnChosenPermanentCost<'a>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let ctx = FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
+    state.battlefield.iter().copied().filter(move |&id| {
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.controller == player && object.is_phased_in_permanent())
+            && matches_target_filter(state, id, leg.filter, &ctx)
+            && cost_counters_can_be_put(state, player, id, leg.counter_type.clone(), leg.count)
+    })
 }
 
 // Keep the receipt window strictly inside the replacement boundary. A
@@ -2864,39 +2933,104 @@ pub fn resolve_multiply(
 /// player chose to perform the action; if the action is impossible the choice is
 /// never offered, so the rider must not fire.
 ///
-/// Both the presence check and the removal-prohibition check use the resolver's
-/// own authorities (`counter_removal_targets`, `counter_removal_blocked`), so
-/// feasibility and resolution can never diverge. A `count > 1` request is still
-/// feasible whenever ≥1 permitted counter exists — the resolver removes as many
-/// as available (CR 122.1 "as much as possible"), a nonzero action. Returns
-/// `false` (feasible) for any non-`RemoveCounter` effect so the caller's other
-/// arms are unaffected.
+/// The recipient binding and the removable-counter filter are the resolver's own
+/// authorities (`counter_removal_targets`, `removable_counter_entries`), so
+/// feasibility and resolution can never diverge.
+///
+/// CR 118.3 + CR 118.12 + CR 608.2d: An optional exact counter removal ("you
+/// may remove N [kind] counters from X. If you do, ...") requires at least N
+/// removable matching counters — a player cannot choose to remove 3 counters
+/// when only 2 exist and still claim the "If you do" reward (Magnanimous
+/// Magistrate, Verazol, Mercurial Spelldancer, Nazar). Where the player chose
+/// any number of objects (Garnet, Princess of Alexandria), one of them holding
+/// the count is enough (CR 609.3). `UpTo` and "remove all"
+/// (`Fixed(-1)`) remain feasible whenever at least 1 removable matching counter
+/// exists (and an `UpTo` cap of 0 is infeasible). Returns `false` (feasible)
+/// for any non-`RemoveCounter` effect so the caller's other arms are unaffected.
 pub(crate) fn remove_counter_optional_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> bool {
-    let Effect::RemoveCounter { counter_type, .. } = &ability.effect else {
+    let Effect::RemoveCounter {
+        counter_type,
+        count,
+        scope,
+        ..
+    } = &ability.effect
+    else {
         return false;
     };
     if removal_owns_optional_choice(ability) {
         return false;
     }
+    let (up_to_max, is_up_to) = count.peel_up_to();
+    let required: u32 = if is_up_to {
+        match remove_counter_choice_cap(state, up_to_max, ability) {
+            Some(0) => return true,
+            _ => 1,
+        }
+    } else if matches!(
+        count,
+        crate::types::ability::QuantityExpr::Fixed { value } if *value < 0
+    ) {
+        1
+    } else {
+        let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+        if raw_count <= 0 {
+            return true;
+        }
+        raw_count as u32
+    };
     // The resolver's own recipient binding: a mass population, a tracked set,
     // or the chosen/anaphoric targets.
     let targets = counter_removal_targets(state, ability);
-    // Feasible iff SOME resolved target holds a matching counter that is not
-    // removal-blocked. `counter_type` is `Option<CounterType>`: `Some(ct)`
-    // matches that specific kind ("a charge counter"), `None` means any kind
-    // ("a counter"). An empty target set is infeasible (nothing to remove from).
-    let feasible = targets.iter().any(|obj_id| {
-        state.objects.get(obj_id).is_some_and(|obj| {
-            obj.counters(Reader::Ability).iter().any(|(ct, &n)| {
-                n > 0
-                    && counter_type.as_ref().is_none_or(|expected| expected == ct)
-                    && !counter_removal_blocked(state, *obj_id, ct)
-            })
+    let counter_match = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let removable_on = |obj_id: &crate::types::identifiers::ObjectId| -> u32 {
+        state.objects.get(obj_id).map_or(0, |obj| {
+            removable_counter_entries(state, obj, &counter_match)
+                .fold(0u32, |acc, (_, n)| acc.saturating_add(n))
         })
-    });
+    };
+    let feasible = match scope {
+        CounterRemovalScope::Single => {
+            if is_up_to {
+                // CR 107.1c + CR 608.2d: `resolve_remove_interactive` takes only the first target
+                // for `CounterRemovalScope::Single`, so feasibility checks that same first target.
+                targets
+                    .first()
+                    .is_some_and(|obj_id| removable_on(obj_id) >= required)
+            } else if ability
+                .multi_target
+                .as_ref()
+                .is_some_and(|spec| spec.min_is_fixed_zero())
+            {
+                // CR 609.3: the player chose any number of objects, so an effect
+                // that can't be done to one of them (its counters are gone) is
+                // still done to the others. The count stays per object.
+                targets
+                    .iter()
+                    .any(|obj_id| removable_on(obj_id) >= required)
+            } else {
+                // CR 118.3 + CR 608.2d: `resolve_remove` removes `required` from every target in
+                // `targets`, so every target must hold at least `required` removable counters.
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|obj_id| removable_on(obj_id) >= required)
+            }
+        }
+        // CR 609.3: mass removal removes from each permanent that has removable matching counters.
+        CounterRemovalScope::All => targets.iter().any(|obj_id| removable_on(obj_id) > 0),
+        // CR 118.3 + CR 608.2d: "from among" exact removal needs the full count across the pool.
+        CounterRemovalScope::Among => {
+            let total = targets
+                .iter()
+                .fold(0u32, |acc, obj_id| acc.saturating_add(removable_on(obj_id)));
+            total >= required
+        }
+    };
     !feasible
 }
 
@@ -3086,13 +3220,17 @@ pub(super) fn resolve_defined_or_targets(
         .iter()
         .any(|t| matches!(t, TargetRef::Object(_)));
 
-    // True only for a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
-    // injects a bookkeeping `TargetRef::Player(chooser)` into `ability.targets`.
-    // This is the signature that distinguishes a branch lifted under a `SelfRef`
-    // parent (which surfaces no object target slot) from a chain element whose
-    // optional object target slot was offered and skipped (whose `targets` is
-    // truly empty). See the `ParentTarget` arm below.
+    // The signature of a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
+    // stamps the chooser as `scoped_player` and injects a bookkeeping
+    // `TargetRef::Player(chooser)` into `ability.targets`. It distinguishes a
+    // branch lifted under a `SelfRef` parent (which surfaces no object target
+    // slot) from a chain element whose object target was skipped or became
+    // illegal. Any player that element still lists was targeted by the chain
+    // ("target opponent gains control of ..."). See the `ParentTarget` arm below.
     let has_choice_bookkeeping_player = ability
+        .scoped_player
+        .is_some_and(|chooser| ability.targets.contains(&TargetRef::Player(chooser)));
+    let has_player_target = ability
         .targets
         .iter()
         .any(|t| matches!(t, TargetRef::Player(_)));
@@ -3139,9 +3277,14 @@ pub(super) fn resolve_defined_or_targets(
     // the no-op return below is correct — the source must not gain counters.
     if matches!(target_spec, Some(TargetFilter::ParentTarget))
         && !has_object_target
-        && has_choice_bookkeeping_player
+        && has_player_target
     {
-        return ability.self_ref_binding(state).into_iter().collect();
+        if has_choice_bookkeeping_player {
+            return ability.self_ref_binding(state).into_iter().collect();
+        }
+        // CR 608.2b + CR 115.6: the object "it" names became illegal or was never chosen, so
+        // this instruction does nothing. It never falls back to the source.
+        return Vec::new();
     }
 
     // CR 508.1 + CR 603.2c + CR 608.2c (issue #5949): A batched attack trigger's
@@ -3235,6 +3378,13 @@ pub(super) fn resolve_defined_or_targets(
             crate::game::targeting::bound_event_referent_objects(state, ability, filter)
         {
             return ids;
+        }
+        // CR 400.7 + CR 608.2k: the event's object became a new object; the raw
+        // read below must not find it by id.
+        if matches!(filter, TargetFilter::ParentTarget)
+            && crate::game::targeting::untargeted_parent_referent_is_unfindable(state, ability)
+        {
+            return Vec::new();
         }
         let event_targets =
             crate::game::targeting::resolve_event_context_targets(state, filter, ability.source_id);

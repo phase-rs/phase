@@ -77,7 +77,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
-use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
+use crate::types::mana::{ManaColor, ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
 use crate::types::statics::{StaticMode, StaticModeKind};
 use crate::types::token_presets::PredefinedTokenKind;
@@ -285,7 +285,7 @@ pub struct PlayerStatusView {
 /// `player` is computed by [`attribution_player`] (NOT the raw producing
 /// controller): a payload-keyed axis (each one [`payload_seat`] lists) routes to the player
 /// it names (the drain/mill victim, the lifegain/self-mill beneficiary, or the energy
-/// holder), while aggregate axes route to the loop's controller.
+/// or mana holder), while aggregate axes route to the loop's controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundedResourceView {
     pub player: PlayerId,
@@ -324,7 +324,7 @@ pub struct UnboundedFamilyView {
     pub family: UnboundedFamily,
 }
 
-/// CR 732.2a: whether a displayed quantity — a counter row's count (CR 122.1) or a player's life
+/// CR 733.2a: whether a displayed quantity — a counter row's count (CR 122.1) or a player's life
 /// total (CR 119.3) — is real or pumped without bound by an accepted shortcut. `Finite` is the
 /// dominant case and is therefore the serde default, so the wire stays quiet for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,7 +381,7 @@ pub struct ObjectCounterDisplay {
 /// `Record<ResourceAxisTag, UnboundedFamily>` keys on the tag. No CR governs a display grouping.
 pub fn family_of(axis: ResourceAxis) -> UnboundedFamily {
     match axis {
-        ResourceAxis::Mana(_) => UnboundedFamily::Mana,
+        ResourceAxis::Mana(..) => UnboundedFamily::Mana,
         ResourceAxis::Life(_) => UnboundedFamily::Life,
         ResourceAxis::DamageDealt(_) => UnboundedFamily::Damage,
         ResourceAxis::LibraryDelta(_) => UnboundedFamily::Mill,
@@ -730,7 +730,7 @@ pub enum StackRunPause {
 /// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoPassRefusal {
-    /// CR 732.2c: a shortened shortcut obliges the window's holder to act
+    /// CR 733.2c: a shortened shortcut obliges the window's holder to act
     /// differently before passing, so the reducer rejects the request.
     ShortenedShortcut,
     /// The frame is an intermediate snapshot that carries no decision to answer.
@@ -922,7 +922,45 @@ pub enum RepeatableCostKeyword {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+pub enum OtherwiseCost {
+    ManaCost,
+    NextAlternative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CastingCostOperand {
+    Mana {
+        cost: ManaCost,
+    },
+    WithoutPayingManaCost,
+    Life {
+        amount: u32,
+    },
+    ExileFromHand {
+        color: ManaColor,
+        count: u32,
+        life: Option<u32>,
+    },
+    Energy {
+        amount: u32,
+    },
+    CollectEvidence {
+        amount: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 118.9d + CR 601.2f: additional costs, increases and reductions apply to the alternative.
+    /// Show the offered base cost before those adjustments.
+    ChooseCastingCost {
+        caster: PlayerRef,
+        /// None when the offered price cannot be described in full.
+        alternative: Option<CastingCostOperand>,
+        otherwise: OtherwiseCost,
+    },
     /// CR 603.5 + CR 608.2g: an optional mana payment offered during resolution.
     PayResolutionMana {
         consequence: Option<PaymentConsequence>,
@@ -1048,6 +1086,24 @@ impl ChoiceRulesText {
     }
 }
 
+pub(super) fn printed_face<'a>(
+    state: &'a GameState,
+    printed: &PrintedCardRef,
+) -> Option<&'a crate::types::card::CardFace> {
+    state
+        .card_db
+        .as_ref()
+        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
+        .or_else(|| {
+            state
+                .card_face_registry
+                .get(&printed.face_name.to_lowercase())
+                .filter(|face| {
+                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
+                })
+        })
+}
+
 fn printed_choice_text(
     state: &GameState,
     source: &GameObject,
@@ -1070,18 +1126,7 @@ fn printed_choice_text(
     {
         return None;
     }
-    let face = state
-        .card_db
-        .as_ref()
-        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
-        .or_else(|| {
-            state
-                .card_face_registry
-                .get(&printed.face_name.to_lowercase())
-                .filter(|face| {
-                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
-                })
-        })?;
+    let face = printed_face(state, printed)?;
     let mut node = match binding.producer {
         PrintedProducer::Spell(index) => {
             let cast = ability.cast_occurrence?;
@@ -1132,6 +1177,7 @@ fn choice_default(
 ) -> Option<AutoMayChoice> {
     match question {
         ChoiceQuestion::PayResolutionMana { .. }
+        | ChoiceQuestion::ChooseCastingCost { .. }
         | ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
@@ -1284,6 +1330,105 @@ fn entry_payment_presentation(
     })
 }
 
+fn positive_fixed(quantity: &crate::types::ability::QuantityExpr) -> Option<u32> {
+    match quantity {
+        crate::types::ability::QuantityExpr::Fixed { value } if *value > 0 => Some(*value as u32),
+        _ => None,
+    }
+}
+
+// CR 118.9: an alternative cost replaces the mana cost. Describe it only
+// when the entire price and its restrictions can be represented.
+impl CastingCostOperand {
+    pub fn describe(cost: &AbilityCost) -> Option<Self> {
+        use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
+        use CastingCostOperand as Operand;
+
+        fn hand(cost: &AbilityCost, life: Option<u32>) -> Option<CastingCostOperand> {
+            let AbilityCost::Exile {
+                count: count @ (1 | 2),
+                zone: Some(Zone::Hand),
+                filter:
+                    Some(TargetFilter::Typed(TypedFilter {
+                        type_filters,
+                        controller: Some(ControllerRef::You),
+                        properties,
+                    })),
+            } = cost
+            else {
+                return None;
+            };
+            let (
+                [TypeFilter::Card],
+                [FilterProp::HasColor { color }, FilterProp::InZone { zone: Zone::Hand }],
+            ) = (type_filters.as_slice(), properties.as_slice())
+            else {
+                return None;
+            };
+            Some(Operand::ExileFromHand {
+                color: *color,
+                count: *count,
+                life,
+            })
+        }
+
+        match cost {
+            AbilityCost::Mana {
+                cost: ManaCost::NoCost,
+            } => Some(Operand::WithoutPayingManaCost),
+            AbilityCost::Mana { .. } => {
+                super::casting_costs::fixed_declaration_cost(cost).map(|price| Operand::Mana {
+                    cost: price.clone(),
+                })
+            }
+            AbilityCost::PayLife { amount } => {
+                positive_fixed(amount).map(|amount| Operand::Life { amount })
+            }
+            AbilityCost::Exile { .. } => hand(cost, None),
+            AbilityCost::Composite { costs } => match costs.as_slice() {
+                [AbilityCost::PayLife { amount }, exile] => {
+                    hand(exile, Some(positive_fixed(amount)?))
+                }
+                _ => None,
+            },
+            AbilityCost::PayEnergy { amount } => {
+                positive_fixed(amount).map(|amount| Operand::Energy { amount })
+            }
+            AbilityCost::CollectEvidence { amount } => {
+                (*amount > 0).then_some(Operand::CollectEvidence { amount: *amount })
+            }
+            AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::Discard { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => None,
+        }
+    }
+}
+
 fn optional_cost_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -1357,7 +1502,32 @@ fn optional_cost_presentation(
     };
 
     let interaction_id = super::interaction::single_prompt_id_for_viewer(state, *player, viewer);
-    let (question, outcomes) = if let AdditionalCost::Optional { cost: operand, .. } = offer {
+    let neutral = || {
+        [
+            outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
+            outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
+        ]
+    };
+    let (question, outcomes) = if matches!(offer, AdditionalCost::Choice(_)) {
+        source.as_ref()?;
+        if *origin != AdditionalCostOrigin::Other
+            || gift_kind.is_some()
+            || visible.alternative_cost_election != pending_cast.alternative_cost_election
+            || visible.alt_cost_grant_source != pending_cast.alt_cost_grant_source
+            || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
+        {
+            return None;
+        }
+        let (alternative, otherwise) = super::casting_costs::casting_cost_election(state)?;
+        (
+            ChoiceQuestion::ChooseCastingCost {
+                caster: PlayerRef::relative(*player, viewer),
+                alternative,
+                otherwise,
+            },
+            neutral(),
+        )
+    } else if let AdditionalCost::Optional { cost: operand, .. } = offer {
         use super::casting_costs;
         let (_, seen, printed) = visible_face?;
         if gift_kind.is_some()
@@ -1441,13 +1611,7 @@ fn optional_cost_presentation(
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };
-        (
-            ChoiceQuestion::PayKeywordCost { family },
-            [
-                outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
-                outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
-            ],
-        )
+        (ChoiceQuestion::PayKeywordCost { family }, neutral())
     } else {
         let (cost, family) = super::casting_costs::kicker_declaration(state)?;
         let damage = if source.is_some() && family == KickerFamily::Single {
@@ -1817,7 +1981,7 @@ fn resolution_payment(
         }
     }
 
-    // CR 723.5 + CR 723.5a: the submitter may decide for the payer and must use
+    // CR 724.5 + CR 724.5a: the submitter may decide for the payer and must use
     // that player's resources. Use the singular event restored on answer to
     // identify the payer.
     let seat = match payer {
@@ -1862,7 +2026,7 @@ fn payment_consequence(
 ) -> Option<PaymentConsequence> {
     use super::{effects, engine_resolution_choices, replacement};
     use crate::types::ability::{
-        EffectScope, PtValue, QuantityExpr, SubAbilityLink, TapStateChange, TokenAttackDestination,
+        EffectScope, PtValue, SubAbilityLink, TapStateChange, TokenAttackDestination,
     };
     use ChoiceInstruction as Instruction;
 
@@ -1881,10 +2045,6 @@ fn payment_consequence(
         return None;
     }
     let condition = child.condition.as_ref()?;
-    let positive = |quantity: &QuantityExpr| match quantity {
-        QuantityExpr::Fixed { value } if *value > 0 => Some(*value as u32),
-        _ => None,
-    };
     // CR 400.7 + CR 702.26b: zone changes normally create new objects and
     // phased-out permanents are normally treated as nonexistent. CR 113.7a:
     // a triggered ability exists independently of its source on the stack.
@@ -1911,7 +2071,7 @@ fn payment_consequence(
         // name the payer, so require the same reference for the recipient.
         Effect::Draw { target, count } if target == payer => {
             use crate::types::proposed_event::{DrawEventStage, ProposedEvent};
-            let count = positive(count)?;
+            let count = positive_fixed(count)?;
             // CR 121.2a–b: Replacements can modify the instruction before
             // individual draws. Draw limits apply to the individual draws.
             let replaced = |stage, count| {
@@ -1939,7 +2099,7 @@ fn payment_consequence(
             player: recipient,
             amount,
         } if recipient == payer => {
-            let amount = positive(amount)?;
+            let amount = positive_fixed(amount)?;
             // CR 119.7: A prohibited gain leaves no event to replace.
             let gain = effects::life::proposed_life_gain(state, seat, amount, Default::default())?;
             if has_replacement(gain) {
@@ -1964,7 +2124,7 @@ fn payment_consequence(
             }
             Instruction::UntapSource
         }
-        // CR 701.27f: use the generation captured when the ability was stacked.
+        // CR 701.27g: use the generation captured when the ability was stacked.
         Effect::Transform {
             target: TargetFilter::SelfRef,
             scope: EffectScope::Single,
@@ -2008,7 +2168,7 @@ fn payment_consequence(
             && enter_with_counters.is_empty()
             && additional_members.is_empty() =>
         {
-            let count = positive(count)?;
+            let count = positive_fixed(count)?;
             let creation = effects::token::propose_token_member(
                 state,
                 child,
@@ -2217,7 +2377,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_turn_submission: Option<InteractionSubmission>,
     /// The viewer's own Resolve All run is paused at a window the viewer
-    /// answers (their own seat, or a seat they control under CR 723.5) and
+    /// answers (their own seat, or a seat they control under CR 724.5) and
     /// waits on their explicit pass. Visibility only: whether the pass is
     /// offered now is `pass_destination`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2237,7 +2397,7 @@ pub struct DerivedViews {
     /// when there is no actor or multiple distinct authorized submitters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unique_authorized_submitter: Option<PlayerId>,
-    /// CR 805.5a + CR 723.5: each living seat entitled to answer the live
+    /// CR 805.5a + CR 724.5: each living seat entitled to answer the live
     /// priority window that has not passed it yet — the parked representative
     /// plus every unpassed teammate on a shared-team window — paired with its
     /// authorized actor. Omitted on any non-priority window and whenever the
@@ -2250,7 +2410,7 @@ pub struct DerivedViews {
     /// AI membership check, which only the client knows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub priority_decision_bindings: Vec<DecisionBinding>,
-    /// CR 805.10b + CR 723.5: each living seat entitled to submit the combined
+    /// CR 805.10b + CR 724.5: each living seat entitled to submit the combined
     /// attack declaration — the parked representative plus every living
     /// teammate on a shared-turn window — paired with its authorized actor.
     /// Omitted on any non-declaration window and whenever the owners would
@@ -2526,7 +2686,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub web_slinging_costs: HashMap<ObjectId, ManaCost>,
 
-    /// CR 709.3 + CR 712.11b: for each card the VIEWER may cast whose player
+    /// CR 709.3 + CR 712.8b: for each card the VIEWER may cast whose player
     /// chooses a spell face at cast time (a split card such as a Room, or a
     /// spell//spell MDFC), the live cost of the OTHER face — the one the
     /// single-cost `spell_costs` sweep never reports, because that sweep
@@ -2563,8 +2723,8 @@ pub struct DerivedViews {
     /// decided by the projection the caller supplies (CR 400.2).
     ///
     /// It inherits the gaps of `effective_mana_value`: the door costs of a
-    /// battlefield Room, melded permanents, spells cast with disturb while on the
-    /// stack, and aftermath cards, whose second face is not loaded.
+    /// battlefield Room, melded permanents, and spells cast with disturb while on
+    /// the stack.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mana_values: BTreeMap<ObjectId, u32>,
 
@@ -2616,7 +2776,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_ability_payment: Option<ManaAbilityPaymentView>,
 
-    /// CR 605.3b + CR 723.5: the recorded manual mana taps the live prompt
+    /// CR 605.3b + CR 724.5: the recorded manual mana taps the live prompt
     /// lets the viewer undo (`GameAction::UntapLandForMana`) — each seat's
     /// taps, published to that seat's authorized submitter (so a player
     /// controlling another player sees the controlled player's undos), and
@@ -2671,7 +2831,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_play_draw: Option<PlayDrawPosition>,
 
-    /// CR 732.2a: the `∞` HUD rows — one per (attributed player, pumped axis) of
+    /// CR 733.2a: the `∞` HUD rows — one per (attributed player, pumped axis) of
     /// every unbounded-resource loop in `GameState::unbounded_resources`. The
     /// engine decides the axis identity, the player attribution
     /// ([`attribution_player`]) and the display family ([`family_of`], published as
@@ -2685,7 +2845,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unbounded_families: Vec<UnboundedFamilyView>,
 
-    /// CR 732.2a / CR 110.1: the battlefield objects forming an accepted
+    /// CR 733.2a / CR 110.1: the battlefield objects forming an accepted
     /// object-growth loop's "∞ pile" — the winning controller's tapped fodder-class
     /// members (projected from `GameState::unbounded_loop_pile`, filtered to objects
     /// still on the battlefield). The frontend renders `∞` (not `×N`) on any
@@ -2694,14 +2854,14 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unbounded_pile: Vec<ObjectId>,
 
-    /// CR 732.2a: the open loop-shortcut window's own repetition ceiling — the largest number of
+    /// CR 733.2a: the open loop-shortcut window's own repetition ceiling — the largest number of
     /// repetitions the proposal may specify. Absent whenever no such window is open, and absent for
     /// a window whose producer never narrowed the bound. Display surfaces state it; nothing
     /// re-derives or clamps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounded_loop_max_repetitions: Option<u32>,
 
-    /// CR 122.1 + CR 732.2a: the COMPLETE per-object counter-display projection — every counter
+    /// CR 122.1 + CR 733.2a: the COMPLETE per-object counter-display projection — every counter
     /// row every display surface renders, for EVERY object that has one, in ANY zone. The single
     /// authority for counter display: the client looks up its object's [`ObjectCounterDisplay`]
     /// and renders it, joining nothing, filtering nothing, sorting nothing, and interpreting no
@@ -2717,7 +2877,7 @@ pub struct DerivedViews {
     ///     card's time counters in exile (CR 702.62b). The projection defers; it never re-derives.
     ///   - The `Unbounded` ANNOTATION exists iff the pair is registered in
     ///     `GameState::unbounded_counter_targets` AND the bearer is on the LIVE battlefield.
-    ///     CR 110.1: a permanent is a card or token on the battlefield, and the CR 732.2a mark
+    ///     CR 110.1: a permanent is a card or token on the battlefield, and the CR 733.2a mark
     ///     claims a PERMANENT's counters are being pumped — off the battlefield there is no
     ///     permanent, so the annotation drops while a persisting finite row may survive.
     ///
@@ -2738,7 +2898,7 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub counter_display: HashMap<ObjectId, ObjectCounterDisplay>,
 
-    /// CR 119.3 + CR 732.2a: per-player life-readout magnitude — `Unbounded`
+    /// CR 119.3 + CR 733.2a: per-player life-readout magnitude — `Unbounded`
     /// while some marked `Life` axis for that seat is rising. CR 810.9a: a rising
     /// shared-life side marks every living member, because every member's plate
     /// reads the side's total. Only non-`Finite` entries are emitted.
@@ -3450,7 +3610,7 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     target_choice_kind(state, &selection.current_legal_targets)
 }
 
-/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// CR 707.10c + CR 724.5: project the retarget walk's keep permissions for
 /// its authorized submitter. At the final position, either accepted keep
 /// action completes the walk, so the view offers at most one control.
 fn copy_retarget_keep_controls(
@@ -3653,7 +3813,7 @@ fn object_has_copy_effect(state: &GameState, object_id: ObjectId) -> bool {
         // stopped applying. Gated on the layer engine's own predicate so the two
         // cannot drift apart.
         crate::game::layers::transient_effect_is_live(state, effect)
-            // CR 730.2a: merge uses a private Layer 1 `CopyValues` effect to
+            // CR 731.2a: merge uses a private Layer 1 `CopyValues` effect to
             // represent its top component, but a merged permanent is not a
             // copy. Exclude only that recorded representation: a merged object
             // may still acquire an independent copy effect.
@@ -3739,7 +3899,7 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
-/// CR 119.3 + CR 732.2a: a seat reads ∞ while any controller's surviving
+/// CR 119.3 + CR 733.2a: a seat reads ∞ while any controller's surviving
 /// shortcut row marks its life or its shared life pool as rising.
 pub(super) fn unbounded_life_seats(state: &GameState) -> impl Iterator<Item = PlayerId> + '_ {
     state
@@ -4176,7 +4336,7 @@ fn permanent_status_rows(
         rows.push(Suspected);
     }
 
-    // CR 716.2b + CR 719.3b: levels and solved status can outlast the
+    // CR 717.2b + CR 720.3b: levels and solved status can outlast the
     // visible Class or Case. Hidden components use the same gate as redaction.
     // CR 707.2a: a copy of a Case has the copied condition, not its own.
     let visible_face = !object.face_down && object.component_face_down != Some(true);
@@ -4691,7 +4851,7 @@ fn derive_views_with_authority(
             }
         }
 
-        // CR 709.3 + CR 712.11b: second-face costs, only while the viewer
+        // CR 709.3 + CR 712.8b: second-face costs, only while the viewer
         // holds priority. No owner or zone filter here: eligibility is the
         // cast pipeline's (`spell_costs` carries the same warning against an
         // owner pre-filter — a `CastFromZone`-style grant may admit another
@@ -4778,7 +4938,7 @@ fn derive_views_with_authority(
     views.viewer_turn_number = viewer_turn_number;
     views.viewer_play_draw = viewer_play_draw(state, viewer);
 
-    // CR 732.2a: project every unbounded-resource loop into per-(player, axis)
+    // CR 733.2a: project every unbounded-resource loop into per-(player, axis)
     // `∞` HUD rows, and the per-(player, family) badges they group into. Runs in every format (placed BEFORE the Commander
     // short-circuit below) and stays empty (both fields omitted) when no loop is
     // active — the dominant case. The engine owns attribution
@@ -4800,7 +4960,7 @@ fn derive_views_with_authority(
         .map(|(player, family)| UnboundedFamilyView { player, family })
         .collect();
 
-    // CR 732.2a / CR 110.1: project the accepted object-growth loop's ∞ pile — the
+    // CR 733.2a / CR 110.1: project the accepted object-growth loop's ∞ pile — the
     // winning controller's tapped fodder-class members — dropping any that have since
     // left the battlefield (stale member). Public board state (no viewer filtering);
     // the frontend renders `∞` on any group whose members are all pile members.
@@ -4812,12 +4972,12 @@ fn derive_views_with_authority(
         }
     }
 
-    // CR 122.1 + CR 732.2a: the COMPLETE per-object counter-display projection. Emitted HERE,
+    // CR 122.1 + CR 733.2a: the COMPLETE per-object counter-display projection. Emitted HERE,
     // above the Commander short-circuit below, for the same reason the two loops above are: that
     // `return` would drop this channel in every non-Commander format.
     views.counter_display = counter_display_views(state);
 
-    // CR 732.2a: an open shortcut window states the largest number of repetitions its proposal may
+    // CR 733.2a: an open shortcut window states the largest number of repetitions its proposal may
     // specify — the capacity the declare handler will accept, never the threshold its producer
     // measured. Publish that count; nothing downstream may re-derive it. The `is_bounded()` guard
     // is the single authority for "the producer measured a threshold"; an offer that measured none
@@ -4870,7 +5030,7 @@ fn push_counter_row(display: &mut ObjectCounterDisplay, has_loyalty: bool, row: 
     }
 }
 
-/// CR 122.1 + CR 732.2a: build the COMPLETE per-object counter-display projection — every counter
+/// CR 122.1 + CR 733.2a: build the COMPLETE per-object counter-display projection — every counter
 /// row every display surface renders, for every object that has one, in any zone.
 ///
 /// TWO DISJOINT PASSES, so no `(ObjectId, CounterType)` key can be emitted twice and a duplicate
@@ -5030,7 +5190,7 @@ pub fn derive_filtered_views(
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
     // Derive only from authority, and disclose only to the prompt owner while
-    // they submit their own choice. CR 723.4: under turn control, information
+    // they submit their own choice. CR 724.4: under turn control, information
     // about cards outside the game stays visible only to the controlled
     // player, so a controller submitting for them gets no pool suggestions.
     views.named_choice_suggestions = match (&authoritative_state.waiting_for, viewer) {
@@ -5057,7 +5217,7 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
-    // CR 605.3b + CR 723.5: whether the live prompt accepts an undo reads the
+    // CR 605.3b + CR 724.5: whether the live prompt accepts an undo reads the
     // parked optional offer's payment (`optional_effect_pays_mana`), which the
     // viewer projection does not carry. The answer names only permanents whose
     // taps the viewer is authorized to undo, so it is read from authority like
@@ -5493,7 +5653,7 @@ fn unique_authorized_submitter(state: &GameState) -> Option<PlayerId> {
     (submitters.len() == 1).then(|| submitters[0])
 }
 
-/// CR 805.5a + CR 723.5: the living seats entitled to answer the live
+/// CR 805.5a + CR 724.5: the living seats entitled to answer the live
 /// priority window that have not passed it yet, each paired with its
 /// authorized actor. A member who already passed has no new decision until
 /// someone acts (which clears passes), so passed owners are excluded — the
@@ -5515,7 +5675,7 @@ fn priority_window_view(
         return (Vec::new(), None);
     };
     let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
-    // CR 117.4 + CR 723.5: the destination goes only to an actor with an
+    // CR 117.4 + CR 724.5: the destination goes only to an actor with an
     // unpassed seat to answer for. A controller of several seats passes one
     // seat per snapshot; `pass_submission` targets the first passable slot.
     let destination = viewer
@@ -5538,7 +5698,7 @@ fn priority_window_view(
     (bindings, destination)
 }
 
-/// CR 805.10b + CR 723.5: the living seats entitled to submit the combined
+/// CR 805.10b + CR 724.5: the living seats entitled to submit the combined
 /// attack declaration, each paired with its authorized actor. The declaration
 /// has no passes, so every living member of the attacking team is listed —
 /// unlike the priority projection above, nothing is ever excluded as
@@ -5640,13 +5800,13 @@ fn turn_order_views(
     (turn_order, viewer_turn_number)
 }
 
-/// The seat a resource axis LANDS ON, for the four axes that name one — and `None` for every
+/// The seat a resource axis LANDS ON, for each axis that names one — and `None` for every
 /// axis that is a whole-game quantity with no seat at all.
 ///
 /// **This is the SINGLE authority for that partition.** Both consumers derive from it rather
 /// than restating it: [`attribution_player`] below (which resolves `None` to the loop's
-/// controller for the HUD badge) and `game::interaction`'s CR 732.2a shortcut preview (which
-/// publishes `None` as "no seat"). Two exhaustive matches over the same 17 `ResourceAxis`
+/// controller for the HUD badge) and `game::interaction`'s CR 733.2a shortcut preview (which
+/// publishes `None` as "no seat"). Two exhaustive matches over the same `ResourceAxis`
 /// variants would force a future payload-keyed axis to make two decisions but not the SAME
 /// decision, and the offer could then attribute a seat the HUD does not.
 ///
@@ -5669,6 +5829,7 @@ fn turn_order_views(
 ///   10-poison loss, so it belongs to the VICTIM.
 /// - CR 107.14: `Energy(p)` — the reserve is `p`'s own, so it badges on its holder `p`, not on
 ///   a victim.
+/// - CR 106.4: `Mana(p, _)` — mana is in `p`'s own pool, whoever controls the loop that adds it.
 ///
 /// Every aggregate axis carries no victim `PlayerId` and therefore no seat.
 pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
@@ -5677,9 +5838,9 @@ pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
         | ResourceAxis::DamageDealt(p)
         | ResourceAxis::LibraryDelta(p)
         | ResourceAxis::Poison(p)
-        | ResourceAxis::Energy(p) => Some(p),
-        ResourceAxis::Mana(_)
-        | ResourceAxis::Counter(_, _)
+        | ResourceAxis::Energy(p)
+        | ResourceAxis::Mana(p, _) => Some(p),
+        ResourceAxis::Counter(_, _)
         | ResourceAxis::Trigger(_)
         | ResourceAxis::TokensCreated
         | ResourceAxis::CardsDrawn
@@ -5690,13 +5851,13 @@ pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
         | ResourceAxis::DeathTriggers
         | ResourceAxis::EtbTriggers
         | ResourceAxis::LtbTriggers
-        // A whole-game quantity: mana in a pool, tokens on a board, triggers on a stack.
+        // A whole-game quantity: tokens on a board, triggers on a stack.
         // Nothing in the payload names a player, so there is no seat to report.
         | ResourceAxis::SacTriggers => None,
     }
 }
 
-/// CR 732.2a: which player's HUD a pumped `axis` belongs to, given the loop's `controller`.
+/// CR 733.2a: which player's HUD a pumped `axis` belongs to, given the loop's `controller`.
 ///
 /// A thin resolution of [`payload_seat`], which is the authority for the partition and carries
 /// the per-axis CR citations: a payload-keyed axis badges on the seat it names, and every
@@ -8294,7 +8455,7 @@ mod tests {
 
     #[test]
     fn derive_views_does_not_flag_a_merged_permanent_as_a_copy() {
-        // CR 730.2a: merge represents the top component with a private
+        // CR 731.2a: merge represents the top component with a private
         // `CopyValues` Layer-1 effect, but the resulting permanent is merged,
         // not a copy. The projection must exclude that exact effect while
         // continuing to admit independent copy effects on the same object.
@@ -11039,7 +11200,7 @@ mod tests {
         );
     }
 
-    /// CR 709.3 + CR 712.11b: a card whose player chooses a spell face at cast
+    /// CR 709.3 + CR 712.8b: a card whose player chooses a spell face at cast
     /// time has a second payable cost the single-cost sweep never reports.
     /// `back_face_spell_costs` publishes the OTHER face's live cost for both
     /// members of the class — a split card (Room) and a spell//spell MDFC —
@@ -11349,11 +11510,13 @@ mod tests {
         assert_eq!(attribution_player(ResourceAxis::Poison(p1), p0), p1);
         assert_eq!(attribution_player(ResourceAxis::Energy(p1), p0), p1);
 
-        // Aggregate axes (no victim PlayerId) attribute to the controller.
+        // CR 106.4: mana belongs on the HUD of the player whose pool holds it.
         assert_eq!(
-            attribution_player(ResourceAxis::Mana(ManaType::Red), p0),
-            p0
+            attribution_player(ResourceAxis::Mana(p1, ManaType::Red), p0),
+            p1
         );
+
+        // Aggregate axes (no victim PlayerId) attribute to the controller.
         assert_eq!(
             attribution_player(
                 ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
@@ -11527,7 +11690,7 @@ mod tests {
     }
 
     /// M1-c (migrated from `PlayerHud.designations.test.tsx`, where the frontend used to do this
-    /// fold): two distinct `Mana(_)` axes collapse to ONE `mana` badge.
+    /// fold): two distinct `Mana` axes collapse to ONE `mana` badge.
     /// Migrating the test IS the evidence the fold moved into the engine.
     ///
     /// MUTATION: key the accumulator by `axis` instead of `family` ⇒ two mana rows ⇒ RED.
@@ -11540,12 +11703,12 @@ mod tests {
         state.mark_unbounded_loop(
             p0,
             &[
-                ResourceAxis::Mana(ManaType::Green),
-                ResourceAxis::Mana(ManaType::White),
+                ResourceAxis::Mana(P0, ManaType::Green),
+                ResourceAxis::Mana(P0, ManaType::White),
             ],
             &[
-                ResourceAxis::Mana(ManaType::Green),
-                ResourceAxis::Mana(ManaType::White),
+                ResourceAxis::Mana(P0, ManaType::Green),
+                ResourceAxis::Mana(P0, ManaType::White),
             ],
         );
         let views = derive_views(&state, None);
@@ -11586,7 +11749,7 @@ mod tests {
         // One representative per tag. Payloads are arbitrary because `family_of` is
         // payload-independent by construction, exactly as the client's Record keys on the tag.
         const AXIS_REPRESENTATIVES: [ResourceAxis; 18] = [
-            ResourceAxis::Mana(ManaType::Colorless),
+            ResourceAxis::Mana(P0, ManaType::Colorless),
             ResourceAxis::Life(PlayerId(0)),
             ResourceAxis::DamageDealt(PlayerId(0)),
             ResourceAxis::LibraryDelta(PlayerId(0)),
@@ -11747,7 +11910,7 @@ mod tests {
     /// PR-6 tests 4+5 (serde wire shape + round-trip): the `unbounded_resources`
     /// projection serializes through `ClientGameStateRef` → JSON → `ClientGameState`
     /// with the externally-tagged `ResourceAxis` shapes the TS mirror depends on
-    /// (unit → bare string, single-data → `{"Mana":"Red"}`, PlayerId transparent
+    /// (unit → bare string, `Mana` → `{"Mana":[0,"Red"]}`, PlayerId transparent
     /// `{"Life":1}` / `{"Poison":1}`, tuple → `{"Counter":["Energy","Player"]}`), and the empty case
     /// omits the key. Exercises the `Serialize`/`Deserialize` derives added to
     /// `ResourceAxis`/`CounterClass`/`ObjectClass`/`TriggerKind`.
@@ -11761,7 +11924,7 @@ mod tests {
 
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let axes = [
-            ResourceAxis::Mana(ManaType::Red),
+            ResourceAxis::Mana(P0, ManaType::Red),
             ResourceAxis::Life(PlayerId(1)),
             // Victim-keyed poison axis (PlayerId-transparent wire shape).
             ResourceAxis::Poison(PlayerId(1)),
@@ -11779,7 +11942,7 @@ mod tests {
         let json =
             serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
         // The externally-tagged wire shapes the hand-maintained TS union mirrors.
-        assert!(json.contains(r#"{"Mana":"Red"}"#), "single-data axis shape");
+        assert!(json.contains(r#"{"Mana":[0,"Red"]}"#), "`Mana` axis shape");
         assert!(json.contains(r#"{"Life":1}"#), "PlayerId transparent shape");
         assert!(
             json.contains(r#"{"Poison":1}"#),
@@ -11806,7 +11969,7 @@ mod tests {
         assert!(rows
             .iter()
             .any(|r| r.player == PlayerId(1) && r.axis == ResourceAxis::Life(PlayerId(1))));
-        // CR 119.3 + CR 732.2a: a victim-keyed Life axis under P0 marks neither seat's readout.
+        // CR 119.3 + CR 733.2a: a victim-keyed Life axis under P0 marks neither seat's readout.
         assert!(round.derived.life_magnitude.is_empty());
         assert!(!json.contains("life_magnitude"));
 

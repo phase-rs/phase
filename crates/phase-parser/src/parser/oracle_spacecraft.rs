@@ -1,4 +1,4 @@
-//! CR 702.184b / CR 721 — Station card pipe-delimited threshold lines ("N+ | body").
+//! CR 702.184b / CR 722 — Station card pipe-delimited threshold lines ("N+ | body").
 //!
 //! Each line of the form `N+ | <body>` attaches a charge-counter gate to
 //! whatever ability the body describes:
@@ -44,14 +44,14 @@ use crate::types::ability::{
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::keywords::Keyword;
 
-/// Counter type gating station card threshold lines (CR 702.184b / CR 721).
+/// Counter type gating station card threshold lines (CR 702.184b / CR 722).
 pub(crate) const STATION_COUNTER: &str = "charge";
 
-/// CR 721.2a / CR 721.2b: Return the highest `N+` station-symbol threshold
+/// CR 722.2a / CR 722.2b: Return the highest `N+` station-symbol threshold
 /// printed on this station card, reading body lines that `parse_spacecraft_threshold_lines`
 /// would also recognize. Used by the synthesis layer to derive the
 /// creature-shift threshold from the striation with the printed P/T box,
-/// rather than from reminder text (CR 721.3).
+/// rather than from reminder text (CR 722.3).
 pub fn max_spacecraft_threshold(lines: &[&str]) -> Option<u32> {
     lines
         .iter()
@@ -112,7 +112,7 @@ pub(crate) fn parse_spacecraft_threshold_lines(
             minimum: threshold,
             maximum: None,
         };
-        // CR 721.2a + CR 113.7a: The source must have the ability when
+        // CR 722.2a + CR 113.7a: The source must have the ability when
         // it triggers. The ability then exists independently on the stack.
         let trigger_cond = TriggerCondition::EventTime {
             condition: Box::new(TriggerCondition::HasCounters {
@@ -292,7 +292,7 @@ impl ThresholdParser<'_> {
         false
     }
 
-    /// CR 721 + CR 604.2: gate a threshold-line static on the station counter
+    /// CR 722 + CR 604.2: gate a threshold-line static on the station counter
     /// threshold, composing with any condition the body already parsed. That
     /// includes the "during each of your turns" `DuringYourTurn` a graveyard cast
     /// permission carries (Exploration Broodship). Overwriting it would drop the
@@ -579,7 +579,7 @@ mod tests {
                     &["Land".to_string()],
                     &["Planet".to_string()],
                 );
-                // CR 721.2a: every activated ability in this striation needs 12 charge counters.
+                // CR 722.2a: every activated ability in this striation needs 12 charge counters.
                 assert!(
                     parsed.abilities.iter().any(|ability| {
                         ability.activation_restrictions.iter().any(|restriction| {
