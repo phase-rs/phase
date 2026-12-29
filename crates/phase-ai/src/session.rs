@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 
 use engine::ai_support::{CertifiedFetchFollowUp, CertifiedFetchPrompt, CertifiedPactPlan};
 use engine::analysis::decision_template::PinnedDecision::{self, MayChoice};
-use engine::analysis::decision_template::{IterationCount, MayChoiceOption::Take};
+use engine::analysis::decision_template::{IterationCount::Fixed, MayChoiceOption::Take};
 use engine::analysis::resource::{PeriodObjects, ResourceAxis, ResourceVector};
 use engine::game::bracket_estimate::EffectiveBracketTier;
 use engine::game::DeckEntry;
@@ -180,7 +180,10 @@ impl ReversedCast {
 /// Casts this turn by seat, types and name; activations by seat and source name, with no types.
 type Plays = BTreeMap<(PlayerId, Vec<CoreType>, String), u32>;
 
-/// A loop `seat` declared, and per axis it raises the level the whole count reaches.
+/// After a play the engine may need to see the loop this often before it offers it again.
+pub(crate) const REPETITIONS_AFTER_A_PLAY: i64 = 2;
+
+/// A loop `seat` declared, and per axis it raises the level it reaches and one repetition's gain.
 #[derive(Debug, Clone)]
 struct DeclaredLoop {
     step: (u32, Phase),
@@ -189,13 +192,12 @@ struct DeclaredLoop {
     choices: Vec<PinnedDecision>,
     rising: Vec<ResourceAxis>,
     count: u32,
-    reaches: BTreeMap<ResourceAxis, i64>,
+    reaches: BTreeMap<ResourceAxis, (i64, i64)>,
     plays: Plays,
 }
 
 impl DeclaredLoop {
-    /// Whether the offer is this loop, again unbounded: the same objects raise the same axes. Its
-    /// choices can differ, as they name each new incarnation of a card the loop returns.
+    /// Whether the offer is this loop, again unbounded; a card it returns is new in its choices.
     fn is_offered(&self, state: &GameState) -> bool {
         matches!(
             &state.waiting_for,
@@ -217,20 +219,20 @@ impl DeclaredLoop {
     }
 
     /// Whether `action` asks for no more than this loop already gave: its offer at a count no
-    /// higher, or, with one repetition more already held, its own "may" (CR 603.5).
+    /// higher, or, with more already held, its own "may" (CR 603.5).
     fn is_repeated_by(&self, state: &GameState, action: &GameAction) -> bool {
-        let holds = |more: i64| {
+        let holds = |more: i64, times: i64| {
             let held = levels(state, self.seat);
             (self.reaches.iter())
-                .all(|(axis, level)| held.get(axis).is_some_and(|held| *held >= level + more))
+                .all(|(axis, (level, gain))| held.get(axis) >= Some(&(level + more + times * gain)))
         };
         match (&state.waiting_for, action) {
             _ if self.step != (state.turn_number, state.phase) => false,
             (_, GameAction::DeclareShortcut { count, .. }) => {
                 // The seat's own permanent joins the loop, making another one, or rarely adds to it.
-                matches!(count, IterationCount::Fixed(count) if *count <= self.count)
+                matches!(count, Fixed(count) if *count <= self.count)
                     && self.is_offered(state)
-                    && holds(0)
+                    && holds(0, 0)
                     && !self.played(state).keys().any(|(seat, types, _)| {
                         *seat != self.seat || !types.iter().any(|kind| kind.is_permanent_type())
                     })
@@ -249,8 +251,8 @@ impl DeclaredLoop {
                 !choices.is_empty()
                     && (choices.iter()).all(|pin| matches!(pin, MayChoice { take: Take, .. }))
                     && (state.objects.get(source_id)).is_some_and(|one| one.controller == self.seat)
-                    && holds(1)
-                    && self.played(state).is_empty()
+                    && (holds(1, REPETITIONS_AFTER_A_PLAY)
+                        || holds(1, 0) && self.played(state).is_empty())
             }
             _ => false,
         }
@@ -394,50 +396,54 @@ impl AiSession {
             .is_ok_and(|reversed| reversed.contains(&ReversedCast::now(state, player, *object_id)))
     }
 
-    /// Records the unbounded loop `action` declares, or the plays a known one was declined after.
+    /// Records an unbounded take; a take or a known offer moves all levels up, using up the plays.
     pub(crate) fn note_declared_loop(&self, state: &GameState, action: &GameAction) {
-        let Ok(mut loops) = self.declared_loops.write() else {
-            return;
-        };
-        for known in loops.iter_mut().filter(|one| one.is_offered(state)) {
-            known.plays.extend(known.played(state));
-        }
-        let (
-            WaitingFor::LoopShortcut {
-                proposer,
-                certificate,
-                period,
-                ..
-            },
-            GameAction::DeclareShortcut {
-                count: IterationCount::Fixed(count),
-                ..
-            },
-        ) = (&state.waiting_for, action)
+        let WaitingFor::LoopShortcut {
+            proposer,
+            certificate,
+            period,
+            ..
+        } = &state.waiting_for
         else {
             return;
         };
-        let signature = certificate.per_cycle.as_ref();
-        let Some(signature) = signature.filter(|s| s.bounding().is_none()) else {
+        let (Some(signature), Ok(mut loops)) =
+            (&certificate.per_cycle, self.declared_loops.write())
+        else {
             return;
         };
-        let held = levels(state, *proposer);
-        let mut gains = signature.period.total_over(*count);
+        let count = match action {
+            GameAction::DeclareShortcut {
+                count: Fixed(n), ..
+            } => *n,
+            _ => 0,
+        };
+        let mut gains = signature.period.total_over(count);
         gains.tokens_created.retain(|maker, _| maker == proposer);
-        let reaches = (gains.axis_components().into_iter())
-            .filter(|(axis, gain)| *gain > 0 && certificate.rising.contains(axis))
-            .map(|(axis, gain)| (axis, held.get(&axis).unwrap_or(&0) + gain))
-            .collect();
-        let step = (state.turn_number, state.phase);
-        loops.retain(|one| one.step == step && !one.is_offered(state));
+        let gains = BTreeMap::from_iter(gains.axis_components());
+        let held = levels(state, *proposer);
+        let after = |axis: &_| held.get(axis).unwrap_or(&0) + gains.get(axis).unwrap_or(&0);
+        let raises = count > 0 || loops.iter().any(|one| one.is_offered(state));
+        for known in (loops.iter_mut()).filter(|one| raises && one.seat == *proposer) {
+            known.plays.extend(known.played(state));
+            (known.reaches.iter_mut())
+                .for_each(|(axis, (level, _))| *level = (*level).max(after(axis) - 1));
+        }
+        if count == 0 || signature.bounding().is_some() {
+            return;
+        }
+        loops.retain(|one| one.step == (state.turn_number, state.phase) && !one.is_offered(state));
         loops.push(DeclaredLoop {
-            step,
+            step: (state.turn_number, state.phase),
             seat: *proposer,
             objects: certificate.period_objects.clone(),
             choices: period.choices().to_vec(),
             rising: certificate.rising.clone(),
-            count: *count,
-            reaches,
+            count,
+            reaches: (gains.iter())
+                .filter(|(axis, gain)| **gain > 0 && certificate.rising.contains(axis))
+                .map(|(axis, gain)| (*axis, (after(axis), gain / i64::from(count))))
+                .collect(),
             plays: plays(state),
         });
     }
