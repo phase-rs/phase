@@ -1547,10 +1547,15 @@ fn rebind_child_to_forwarded_objects(
             // original source no longer describes this child. Re-stamp it from
             // the forwarded object's current incarnation so the rebound
             // child's SelfRef points at that object, not a stale epoch.
+            // The announcement capture names the original source too, and
+            // readers prefer it to the stamp, so clear it. Only this node is
+            // rebound: its continuations keep the original source and both of
+            // that source's captures.
             child.source_incarnation = state
                 .objects
                 .get(&rebound_source)
                 .map(|object| object.incarnation);
+            child.announced_source_incarnation = None;
         }
     }
     if let Effect::Attach {
@@ -12522,7 +12527,9 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
             target,
             cant_regenerate: _,
         } => (Some(vec![target]), ParentTargetHandling::NotAudited),
+        Effect::Token { attack_requirement: Some(_), .. } => (None, ParentTargetHandling::NotAudited),
         Effect::Token {
+            attack_requirement: None,
             name: _,
             power,
             toughness,
@@ -14906,6 +14913,7 @@ fn trigger_condition_reads_filter_population(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -33646,6 +33654,7 @@ fn simultaneous_token_fan_out_applies(
             matches!(
                 member,
                 Effect::Token {
+                    attack_requirement: None,
                     count: QuantityExpr::Fixed { .. }
                         | QuantityExpr::Ref { qty: QuantityRef::TrackedSetSize },
                     attach_to: None,
@@ -39291,6 +39300,9 @@ fn resolve_chain_body(
                     .copy_token_at_child_boundary(child_stack_start)
                     .is_some()
                 || state
+                    .resolution_stack
+                    .token_event_delivery_at_child_boundary(child_stack_start)
+                || state
                     .active_repeat_for()
                     .is_some_and(|frame| frame.staged_copies.is_some())
                 || deal_damage::is_multi_event_damage_instruction(&ability.effect))
@@ -39303,6 +39315,8 @@ fn resolve_chain_body(
                 // producer's batch frame; a battlefield move must finish its entry
                 // replacements before its later instructions (Flash's payment);
                 // a copy-token producer parks its own batch owner at that boundary;
+                // a token creation of several batches parks the rest of its event there, and
+                // "they" are every token of that event;
                 // a die roll parks its DieRoll frame, and a gift delivery
                 // (`gift_delivery::resolve`) its own completion, at the boundary captured
                 // before the producer, so the rest of the chain is inserted outside both.
@@ -54612,6 +54626,7 @@ mod tests {
         };
         assert!(effect_has_iteration_bound_recipient(&draw_scoped));
         let token_original = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Treasure".to_string(),
             power: PtValue::Fixed(0),
@@ -56146,6 +56161,7 @@ mod tests {
         });
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Zombie".to_string(),
                 power: tracked_pt.clone(),
@@ -56290,6 +56306,7 @@ mod tests {
     fn token_tracked_entry_counter_marks_ability_as_referencing_tracked_set() {
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Zombie".to_string(),
                 power: PtValue::Fixed(2),
@@ -58834,6 +58851,7 @@ mod tests {
         );
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Salamander Warrior".to_string(),
                 power: PtValue::Fixed(4),
@@ -59805,6 +59823,64 @@ mod tests {
             assert!(has_forwarded_test_grant(&state, returned, Keyword::Haste));
             assert!(!has_forwarded_test_grant(&state, other, Keyword::Haste));
         }
+    }
+
+    /// CR 400.7 + CR 608.2c: a child rebound to the forwarded object names that
+    /// object's incarnation, not the one its original source was announced with.
+    /// Its continuation, and a primary SelfRef child, are not rebound and keep the
+    /// original source with both captures.
+    #[test]
+    fn rebound_child_drops_the_original_sources_announced_incarnation() {
+        let (mut state, source, returned, _) = forwarded_test_objects();
+        crate::game::zones::move_to_zone(&mut state, returned, Zone::Battlefield, &mut Vec::new());
+        let returned_incarnation = state.objects[&returned].incarnation;
+        let source_incarnation = state.objects[&source].incarnation;
+        assert_ne!(returned_incarnation, source_incarnation);
+        let destroy = |target| {
+            ResolvedAbility::new(
+                Effect::Destroy {
+                    target,
+                    cant_regenerate: false,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            )
+        };
+        let captures = |ability: &ResolvedAbility| {
+            (
+                ability.source_id,
+                ability.source_incarnation,
+                ability.announced_source_incarnation,
+            )
+        };
+        let original = (source, Some(source_incarnation), Some(source_incarnation));
+
+        let mut child =
+            destroy(TargetFilter::ParentTarget).sub_ability(destroy(TargetFilter::ParentTarget));
+        child.set_source_incarnation_recursive(Some(source_incarnation));
+        child.set_announced_source_incarnation_recursive(Some(source_incarnation));
+        assert_eq!(captures(&child), original);
+        rebind_child_to_forwarded_objects(&state, &mut child, source, &[], &[returned]);
+        assert_eq!(child.source_id, returned);
+        assert_eq!(
+            crate::game::filter::ability_source_incarnation(&state, None, Some(&child), returned),
+            Some(crate::types::identifiers::ObjectIncarnationRef::of(
+                returned,
+                returned_incarnation
+            )),
+        );
+        assert_eq!(
+            captures(&child),
+            (returned, Some(returned_incarnation), None)
+        );
+        assert_eq!(captures(child.sub_ability.as_ref().unwrap()), original);
+
+        let mut self_ref = destroy(TargetFilter::SelfRef);
+        self_ref.set_source_incarnation_recursive(Some(source_incarnation));
+        self_ref.set_announced_source_incarnation_recursive(Some(source_incarnation));
+        rebind_child_to_forwarded_objects(&state, &mut self_ref, source, &[], &[returned]);
+        assert_eq!(captures(&self_ref), original);
     }
 
     #[test]
@@ -63349,6 +63425,7 @@ mod tests {
 
             let token_sub = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Treasure".to_string(),
                     power: PtValue::Fixed(0),
@@ -64563,6 +64640,7 @@ mod tests {
 
         let token_sub = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Spirit".to_string(),
                 power: PtValue::Fixed(3),
@@ -70018,6 +70096,7 @@ mod tests {
         let make_chain = |child_effect: Effect, link: SubAbilityLink| {
             let mut token = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,
@@ -70582,6 +70661,7 @@ mod tests {
     #[test]
     fn mark_co_scoped_created_referent_consumer_requires_the_matching_producer() {
         let token = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Fractal".to_string(),
@@ -70686,6 +70766,7 @@ mod tests {
             end_cost: None,
         };
         let elemental = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Elemental".to_string(),
@@ -71120,6 +71201,7 @@ mod tests {
             }))
         };
         let token = |static_abilities: Vec<StaticDefinition>| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Soldier".to_string(),
@@ -71496,6 +71578,7 @@ mod tests {
             end_cost: None,
         };
         let token = |static_def: StaticDefinition| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Soldier".to_string(),
@@ -72155,6 +72238,7 @@ mod tests {
             target: TargetFilter::LastCreated,
         };
         let token_attached = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Aura".to_string(),
@@ -72987,6 +73071,7 @@ mod tests {
             (
                 "Token keyword Protection(Filter)",
                 effect_row(Box::new(move |filter| Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,
@@ -75597,6 +75682,7 @@ mod tests {
 
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -75763,6 +75849,7 @@ mod tests {
 
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -77218,6 +77305,7 @@ mod tests {
 
         let token_rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),
@@ -79865,6 +79953,7 @@ mod tests {
 
         let token = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Myr".to_string(),
                 power: PtValue::Fixed(1),
@@ -81909,6 +81998,7 @@ mod tests {
         );
 
         let make_cat = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Cat".to_string(),
             power: PtValue::Fixed(1),
@@ -87734,6 +87824,7 @@ mod resolution_progress_contract_tests {
             );
             let effect = if token {
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,

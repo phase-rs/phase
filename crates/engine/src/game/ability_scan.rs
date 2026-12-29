@@ -1053,6 +1053,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         // otherwise-bounded loop. Exhaustive destructure, NO `..`: a new
         // field fails to compile until classified.
         Effect::Token {
+            attack_requirement,
             power,
             toughness,
             keywords,
@@ -1082,6 +1083,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                     acc = acc.or(scan_keyword(kw, mode));
                 }
                 acc = acc.or(scan_quantity_expr(count, mode));
+                if let Some(req) = attack_requirement {
+                    acc = acc
+                        .or(scan_player_filter(&req.defenders, mode))
+                        .or(scan_duration(&req.duration, mode));
+                }
                 acc = acc.or(scan_token_attack_destination(attack_destination, mode));
                 acc = acc.or(scan_target_filter(
                     owner,
@@ -6129,6 +6135,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
         TriggerCondition::SolveConditionMet => Axes::NONE,
         TriggerCondition::ClassLevelGE { level: _ } => Axes::NONE,
         TriggerCondition::SourceIsHarnessed => Axes::NONE,
+        TriggerCondition::SourceIsSolved => Axes::NONE,
         TriggerCondition::AttractionVisitRoll { min: _, max: _ } => Axes::NONE,
         TriggerCondition::WasCast {
             controller, owner, ..
@@ -7041,7 +7048,6 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -7186,6 +7192,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         FilterProp::ProtectorMatches { controller } => scan_controller_ref(controller),
         FilterProp::CastThisTurn { caster } => scan_controller_ref(caster),
         FilterProp::Owned { controller } => scan_controller_ref(controller),
+        FilterProp::CastFromZone { owner, .. } => owner.as_ref().map_or(Axes::NONE, scan_controller_ref),
         FilterProp::AttachedTo { to: AttachmentReferent::Player { player } } => scan_controller_ref(player),
         FilterProp::HasAttachment { controller, .. } => {
             controller.as_ref().map_or(Axes::NONE, scan_controller_ref)
@@ -11012,6 +11019,7 @@ fn scan_face_down_profile(profile: &FaceDownProfile, mode: ScanMode) -> Axes<'_>
 /// A resolved token spec's keywords, granted statics and sacrifice duration.
 fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
     let TokenSpec {
+        required_attack,
         characteristics,
         // Script name, fixed counter list, state flags, attack/host requests,
         // source/controller ids and attacker pins are leaf values.
@@ -11049,6 +11057,9 @@ fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
     }
     for static_def in static_abilities {
         acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    if let Some(req) = required_attack {
+        acc = acc.or(scan_duration(&req.duration, mode));
     }
     if let Some(sacrifice_at) = sacrifice_at {
         acc = acc.or(scan_duration(sacrifice_at, mode));
@@ -12324,6 +12335,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -14216,6 +14228,7 @@ mod tests {
         attack_destination: crate::types::ability::TokenAttackDestination,
     ) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Elf Warrior".to_string(),
             power: PtValue::Fixed(1),
@@ -20587,6 +20600,7 @@ mod comparator_query_tests {
                 _ => unreachable!(),
             }
             TokenSpec {
+                required_attack: None,
                 characteristics,
                 script_name: "Token".to_owned(),
                 static_abilities,
