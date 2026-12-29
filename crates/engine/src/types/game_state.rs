@@ -28018,6 +28018,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -56924,6 +56925,7 @@ impl GameState {
                 | GameEvent::PhysicalContestResolved { .. }
                 | GameEvent::VoteCast { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::VoteResolved { .. }
                 | GameEvent::PowerToughnessChanged { .. }
                 | GameEvent::CascadeMissed { .. }
@@ -57269,6 +57271,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -57460,6 +57463,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }

@@ -2666,6 +2666,11 @@ pub enum GameEvent {
         source_id: Option<ObjectId>,
         name: String,
     },
+    /// CR 101.4b: Publish the creature type for later decision-makers in the game log.
+    CreatureTypeChosen {
+        player_id: PlayerId,
+        creature_type: String,
+    },
     /// CR 701.19a: Regeneration shield — consumed on use, expires at cleanup.
     Regenerated {
         object_id: ObjectId,
@@ -3177,6 +3182,7 @@ impl GameEvent {
             | Self::CardPredicateGuessMade { .. }
             | Self::FaceDilemmaPlaced { .. }
             | Self::CardNamed { .. }
+            | Self::CreatureTypeChosen { .. }
             | Self::Regenerated { .. }
             | Self::CreatureSuspected { .. }
             | Self::CreatureNoLongerSuspected { .. }

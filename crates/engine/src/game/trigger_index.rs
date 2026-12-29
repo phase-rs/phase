@@ -788,6 +788,7 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
         GameEvent::PowerToughnessChanged { .. } => {}
         GameEvent::CascadeMissed { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::CardPredicateGuessMade { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::DebugActionUsed { .. }

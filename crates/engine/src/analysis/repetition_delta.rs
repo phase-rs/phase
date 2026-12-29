@@ -6667,6 +6667,10 @@ impl AdvanceOperands for GameEvent {
             | Self::PlayerEliminated { player_id: _ }
             | Self::CrimeCommitted { player_id: _ }
             | Self::FaceDilemmaPlaced { player_id: _ }
+            | Self::CreatureTypeChosen {
+                player_id: _,
+                creature_type: _,
+            }
             | Self::PlayerPerformedAction {
                 player_id: _,
                 action: _,

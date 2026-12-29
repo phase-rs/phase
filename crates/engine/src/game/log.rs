@@ -642,6 +642,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::PlanarDieRolled { .. }
         | GameEvent::InitiativeTaken { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::PlayerCounterChanged {
             counter_kind: PlayerCounterKind::Poison | PlayerCounterKind::Rad
                 | PlayerCounterKind::Experience,
@@ -822,6 +823,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::Waterbend { .. }
         | GameEvent::Clash { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::PhysicalContestStarted { .. }
         | GameEvent::PhysicalContestResolved { .. }
         | GameEvent::VoteCast { .. }
@@ -1539,6 +1541,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::Specialized { .. }
         | GameEvent::Clash { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::PhysicalContestStarted { .. }
         | GameEvent::PhysicalContestResolved { .. }
         | GameEvent::VoteCast { .. }
@@ -2965,6 +2968,14 @@ fn format_segments_inner(
             }
             segments
         }
+        GameEvent::CreatureTypeChosen {
+            player_id,
+            creature_type,
+        } => vec![
+            player_seg(state, *player_id),
+            text(" chooses the creature type "),
+            text(creature_type),
+        ],
         GameEvent::PhysicalContestStarted { kind, participants } => vec![
             player_seg(state, participants[0]),
             text(" and "),

@@ -27617,6 +27617,7 @@ fn collect_settled_discards(
             | GameEvent::CardPredicateGuessMade { .. }
             | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
+            | GameEvent::CreatureTypeChosen { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
             | GameEvent::CreatureNoLongerSuspected { .. }

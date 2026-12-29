@@ -5695,6 +5695,8 @@ fn event_visible_to_viewer(
             .pile_hand_controller
             .is_some_and(|controller| viewer == record.arrival.owner || viewer == controller),
         GameEvent::HiddenSearchViewed { audience, .. } => audience.contains(&viewer),
+        // The game log already carries the public announcement to every viewer.
+        GameEvent::CreatureTypeChosen { .. } => false,
         // A draw passes the visibility filter for every viewer: the projection
         // step decides what each viewer receives. `project_card_drawn_for_viewer`
         // keeps the raw `CardDrawn` for private-access viewers and projects

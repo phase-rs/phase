@@ -8,14 +8,13 @@ use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::authorized_submitter;
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     ChoiceType, ChosenCreatureTypeBy, ControllerRef, Effect, FilterProp, PlayerFilter,
     TargetChoiceTiming, TargetFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -23,7 +22,7 @@ use engine::types::game_state::{
     WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::log::{GameLogEntry, LogSegment, LogVisibility};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -96,7 +95,7 @@ fn cast_sifter(runner: &mut GameRunner, sifter: ObjectId) {
     runner.resolve_top();
 }
 
-fn choose_type(runner: &mut GameRunner, seat: PlayerId, answer: &str) {
+fn choose_type(runner: &mut GameRunner, seat: PlayerId, answer: &str) -> Vec<GameLogEntry> {
     let prompt = &runner.state().waiting_for;
     assert!(
         matches!(prompt, WaitingFor::NamedChoice {player, options, choice_type: ChoiceType::CreatureType { .. }, ..}
@@ -107,7 +106,19 @@ fn choose_type(runner: &mut GameRunner, seat: PlayerId, answer: &str) {
         .act(GameAction::ChooseOption {
             choice: answer.into(),
         })
-        .unwrap();
+        .unwrap()
+        .log_entries
+}
+
+fn assert_announced(entries: &[GameLogEntry], seat: PlayerId, answer: &str) {
+    assert!(entries.iter().any(|entry| {
+        entry.presentation.visibility == LogVisibility::Public
+            && matches!(
+                entry.segments.as_slice(),
+                [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(label), LogSegment::Text(value)]
+                    if *player_id == seat && label == " chooses the creature type " && value == answer
+            )
+    }), "expected public announcement of {seat:?} choosing {answer}, got {entries:?}");
 }
 
 fn assert_pool(runner: &GameRunner, seat: PlayerId, pool: &[ObjectId]) {
@@ -255,11 +266,8 @@ fn grave_sifter_each_player_creature_type_return_from_graveyard() {
         .with_subtypes(vec!["Bear"])
         .id();
     // CR 205.3m + CR 702.73a: Crib Swap is a Kindred instant with changeling.
-    let crib_swap = scenario
-        .add_spell_to_graveyard(P0, "Crib Swap", true)
-        .with_subtypes(vec!["Shapeshifter"])
-        .with_keyword(Keyword::Changeling)
-        .id();
+    let crib_swap =
+        scenario.add_real_card(P0, "Crib Swap", Zone::Graveyard, shared_card_db().unwrap());
     let giant = scenario
         .add_creature_to_graveyard(P1, "Hill Giant", 3, 3)
         .with_subtypes(vec!["Giant"])
@@ -273,9 +281,6 @@ fn grave_sifter_each_player_creature_type_return_from_graveyard() {
         .with_subtypes(vec!["Elf", "Druid"])
         .id();
     let mut runner = build(scenario);
-    let crib = runner.state_mut().objects.get_mut(&crib_swap).unwrap();
-    crib.card_types.core_types.push(CoreType::Kindred);
-    crib.base_card_types = crib.card_types.clone();
 
     cast_sifter(&mut runner, sifter);
     choose_type(&mut runner, P0, "Bear");
@@ -376,6 +381,36 @@ fn grave_sifter_allows_two_when_only_the_last_seat_has_a_pool() {
     assert_settled(&runner);
 }
 
+#[test]
+fn grave_sifter_first_picker_sees_the_last_type_answer() {
+    let mut scenario = GameScenario::new();
+    let sifter = add_grave_sifter(&mut scenario, P1);
+    let bear = scenario
+        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let mut runner = build(scenario);
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    cast_sifter(&mut runner, sifter);
+    choose_type(&mut runner, P1, "Bear");
+    let last_answer = choose_type(&mut runner, P0, "Giant");
+
+    // CR 101.4b + CR 608.2e: the first picker knows the last type answer.
+    let view = filter_state_for_viewer(runner.state(), P1);
+    assert!(
+        matches!(view.waiting_for, WaitingFor::ChooseFromZoneChoice {
+        player: P1, cards, ..
+    } if cards == [bear])
+    );
+    assert_announced(&last_answer, P0, "Giant");
+    select(&mut runner, &[bear]);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    assert_settled(&runner);
+}
+
 fn restore(runner: &GameRunner) -> GameRunner {
     let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
     let restored = serde_json::from_slice::<PersistedGameState>(&saved)
@@ -392,32 +427,46 @@ fn restore(runner: &GameRunner) -> GameRunner {
 fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
     let sifter = add_grave_sifter(&mut scenario, P0);
+    let types = ["Bear", "Giant", "Bear", "Bear"];
     let pools = [P0, P1, P2, P3].map(|seat| {
-        ["Grizzly Bears", "Runeclaw Bear"].map(|name| {
+        let creature_type = types[usize::from(seat.0)];
+        let names = if seat == P1 {
+            ["Hill Giant", "Craw Giant"]
+        } else {
+            ["Grizzly Bears", "Runeclaw Bear"]
+        };
+        names.map(|name| {
             scenario
                 .add_creature_to_graveyard(seat, name, 2, 2)
-                .with_subtypes(vec!["Bear"])
+                .with_subtypes(vec![creature_type])
                 .id()
         })
     });
     let mut runner = build(scenario);
     cast_sifter(&mut runner, sifter);
+    let mut announcements = Vec::new();
     // CR 805.6: the team elects a separate order for each choice round.
     for (representative, second) in [(P0, P1), (P2, P3)] {
+        let view = filter_state_for_viewer(runner.state(), representative);
         assert!(
-            matches!(&runner.state().waiting_for, WaitingFor::NamedChoice {
+            matches!(&view.waiting_for, WaitingFor::NamedChoice {
             purpose: Some(NamedChoicePurpose::PerPlayerChoiceOrder), player, options, ..
         } if *player == representative && options.contains(&second.0.to_string())),
             "expected a type-order election, got {:?}",
-            runner.state().waiting_for
+            view.waiting_for
         );
+        if representative == P2 {
+            assert_announced(&announcements, P1, "Giant");
+            assert_announced(&announcements, P0, "Bear");
+        }
         runner
             .act(GameAction::ChooseOption {
                 choice: second.0.to_string(),
             })
             .unwrap();
-        choose_type(&mut runner, second, "Bear");
-        choose_type(&mut runner, representative, "Bear");
+        for seat in [second, representative] {
+            announcements.extend(choose_type(&mut runner, seat, types[usize::from(seat.0)]));
+        }
     }
     for (representative, second, first_pick) in [(P0, P1, P0), (P2, P3, P3)] {
         let view = filter_state_for_viewer(runner.state(), representative);
@@ -721,19 +770,42 @@ fn simultaneous_discard_keeps_an_earlier_seats_pick_private() {
         runner.state().waiting_for,
         WaitingFor::DiscardChoice { player: P0, .. }
     ));
-    select(&mut runner, &[hands[0][0]]);
 
-    let view = filter_state_for_viewer(runner.state(), P1);
-    assert!(
-        matches!(&view.waiting_for, WaitingFor::DiscardChoice { player: P1, cards, .. }
-        if hands[1].iter().all(|id| cards.contains(id)))
-    );
-    assert!(json!(view.waiting_for)["data"]["prior_choices"].is_null());
-    assert_eq!(runner.state().objects[&hands[0][0]].zone, Zone::Hand);
-    select(&mut runner, &[hands[1][0]]);
-    for [discarded, kept] in hands {
-        assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&kept].zone, Zone::Hand);
-    }
-    assert_settled(&runner);
+    // CR 101.4a–b + CR 400.2: P1 sees the same view for either hidden pick.
+    let views = [0, 1].map(|pick| {
+        let mut branch = GameRunner::from_state(runner.state().clone());
+        let result = branch
+            .act(GameAction::SelectCards {
+                cards: vec![hands[0][pick]],
+            })
+            .unwrap();
+        let view = filter_state_for_viewer(branch.state(), P1);
+        assert!(
+            matches!(&view.waiting_for, WaitingFor::DiscardChoice { player: P1, cards, .. }
+            if cards.len() == hands[1].len() && hands[1].iter().all(|id| cards.contains(id)))
+        );
+        let visible_events = filter_events_for_viewer(&result.events, branch.state(), P1);
+        for id in hands[0] {
+            assert_eq!(branch.state().objects[&id].zone, Zone::Hand);
+        }
+
+        select(&mut branch, &[hands[1][0]]);
+        for [discarded, kept] in [[hands[0][pick], hands[0][1 - pick]], hands[1]] {
+            assert_eq!(branch.state().objects[&discarded].zone, Zone::Graveyard);
+            assert_eq!(branch.state().objects[&kept].zone, Zone::Hand);
+        }
+        assert_settled(&branch);
+        let public_log: Vec<_> = result
+            .log_entries
+            .into_iter()
+            .filter(|entry| entry.presentation.visibility == LogVisibility::Public)
+            .collect();
+        (
+            view.waiting_for.clone(),
+            json!(view),
+            visible_events,
+            public_log,
+        )
+    });
+    assert_eq!(views[0], views[1]);
 }

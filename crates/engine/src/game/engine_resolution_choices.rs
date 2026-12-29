@@ -11674,6 +11674,11 @@ pub(super) fn handle_resolution_choice(
             if let Some(seat) =
                 persist_player.filter(|_| matches!(choice_type, ChoiceType::CreatureType { .. }))
             {
+                // CR 101.4b: These per-player choices are public as they are made.
+                events.push(GameEvent::CreatureTypeChosen {
+                    player_id: player,
+                    creature_type: choice.clone(),
+                });
                 if effects::choose::record_graveyard_return_type(state, seat, &choice) {
                     effects::choose::record_player_quality_choice(
                         state,
