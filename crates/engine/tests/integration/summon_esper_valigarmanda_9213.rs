@@ -167,14 +167,14 @@ fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
     panic!("stack did not settle: {:?}", runner.state().waiting_for);
 }
 
-/// Castable: "You gain 3 life." Uncastable while no spell is on the stack
-/// (CR 601.2c): "Counter target spell."
 /// Trinisphere, verbatim.
 const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less \
 than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any \
 color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to \
 cast instead.)";
 
+/// Castable: "You gain 3 life." Uncastable while no spell is on the stack
+/// (CR 601.2c): "Counter target spell."
 const GAIN_THREE: &str = "You gain 3 life.";
 const GAIN_ONE: &str = "You gain 1 life.";
 const COUNTERSPELL: &str = "Counter target spell.";
@@ -1809,6 +1809,9 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
             let (fodder, target, forest) = ids.unwrap();
             runner.state_mut().loop_detection =
                 engine::types::game_state::LoopDetectionMode::Interactive;
+            // Escaped Bitter Triumph pauses after its printed cost, but Breach
+            // cannot cast a linked card from exile under the chapter’s permission.
+            let exile = crate::support::add_exile_tax(runner.state_mut(), 1)[0];
             let life_before = runner.life(P0);
             let hand_before = runner.state().players[0].hand.clone();
             let card_to_discard = hand_before[0];
@@ -1867,6 +1870,33 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                     events.extend(result.events.clone());
                 })
                 .expect("decide printed cost");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ManaPayment { .. }
+            ));
+            let selection =
+                engine::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
+                    .into_iter()
+                    .find(|selection| selection.source.object_id == forest)
+                    .expect("Forest mana selection during the payment window");
+            let library_command_start = runner.state().resolved_rules_journal.entries().len();
+            runner
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
+                .expect("activate Forest before spell costs");
+            assert!(runner.state().objects[&forest].tapped);
+            assert_eq!(
+                runner.state().players[0].mana_pool.total(),
+                mana_before.total() + 1
+            );
+            events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("commit mana")
+                    .events,
+            );
             if discard {
                 runner
                     .act(GameAction::SelectCards {
@@ -1887,10 +1917,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                     "reach guard: prior life payment"
                 );
             }
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::ManaPayment { .. }
-            ));
+            crate::support::assert_exile_payment(runner.state());
             let saved = serde_json::to_value(runner.state()).unwrap();
             let reversal = saved
                 .get("spell_cast_reversal")
@@ -1943,23 +1970,6 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 runner.state().players[0].hand.len(),
                 hand_before.len() - usize::from(discard)
             );
-            let selection =
-                engine::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
-                    .into_iter()
-                    .find(|selection| selection.source.object_id == forest)
-                    .expect("Forest mana selection during the payment window");
-            let library_command_start = runner.state().resolved_rules_journal.entries().len();
-            runner
-                .act(GameAction::TapLandForMana {
-                    selection,
-                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
-                })
-                .expect("activate Forest after earlier spell cost");
-            assert!(runner.state().objects[&forest].tapped);
-            assert_eq!(
-                runner.state().players[0].mana_pool.total(),
-                mana_before.total() + 1
-            );
             if reload {
                 let mut legacy = GameRunner::from_state(
                     serde_json::from_value(legacy_pending_save(runner.state()))
@@ -1972,7 +1982,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 assert!(error.to_string().contains("cannot be canceled safely"));
                 assert_eq!(serde_json::to_value(legacy.state()).unwrap(), before);
                 legacy
-                    .act(GameAction::PassPriority)
+                    .act(GameAction::SelectCards { cards: vec![exile] })
                     .expect("finish already determined legacy total");
                 assert_eq!(legacy.state().objects[&linked].zone, Zone::Stack);
                 assert_eq!(legacy.state().objects[&fodder].zone, Zone::Graveyard);
@@ -2025,7 +2035,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                     "refused cancel leaves the legal payment procedure intact"
                 );
                 runner
-                    .act(GameAction::PassPriority)
+                    .act(GameAction::SelectCards { cards: vec![exile] })
                     .expect("the cast can still finish");
                 assert_eq!(runner.state().objects[&linked].zone, Zone::Stack);
                 assert_eq!(runner.state().objects[&fodder].zone, Zone::Graveyard);
@@ -2055,7 +2065,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
             assert_eq!(runner.state().players[0].mana_pool, mana_before);
             assert!(
                 !runner.state().objects[&forest].tapped,
-                "earlier-cost reversal also undoes legal mana"
+                "cancellation of the paid spell also reverses the mana ability"
             );
             assert_eq!(
                 runner.state().all_card_names,
@@ -2146,11 +2156,6 @@ fn linked_alternative_costs_preserve_printed_choice_and_kicker() {
                         index: if pay_extra { 0 } else { 1 },
                     })
                     .expect("elect printed extra");
-                if !kicker && pay_extra {
-                    runner
-                        .act(GameAction::SelectCards { cards: vec![hand] })
-                        .expect("discard one card");
-                }
                 for _ in 0..8 {
                     match runner.state().waiting_for {
                         WaitingFor::ManaPayment { .. } => {
@@ -2158,6 +2163,11 @@ fn linked_alternative_costs_preserve_printed_choice_and_kicker() {
                         }
                         _ => break,
                     }
+                }
+                if !kicker && pay_extra {
+                    runner
+                        .act(GameAction::SelectCards { cards: vec![hand] })
+                        .expect("discard one card");
                 }
                 assert_eq!(runner.state().objects[&linked].zone, Zone::Stack);
                 assert_eq!(
@@ -2436,7 +2446,8 @@ fn canceling_a_paid_cast_preserves_another_players_concession() {
             ],
         );
         let target = scenario.add_creature(P0, "Target", 3, 3).id();
-        let spell = scenario.add_spell_to_hand(P0, "Bitter Triumph", true)
+        crate::support::add_breach(&mut scenario);
+        let spell = scenario.add_spell_to_graveyard(P0, "Bitter Triumph", true)
             .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 1 })
             .from_oracle_text("As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker.").id();
         let mut runner = scenario.build();
@@ -2460,15 +2471,18 @@ fn canceling_a_paid_cast_preserves_another_players_concession() {
         runner
             .act(GameAction::DecideOptionalCost { index: 1 })
             .expect("pay three life");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        assert_eq!(runner.life(P0), 20);
+        runner.act(GameAction::PassPriority).unwrap();
+        crate::support::assert_exile_payment(runner.state());
         assert_eq!(
             runner.life(P0),
             17,
             "reach: an earlier spell payment was committed"
         );
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ManaPayment { .. }
-        ));
         runner
             .act(GameAction::Concede { player_id: p2 })
             .expect("the third player concedes independently");
@@ -2486,7 +2500,7 @@ fn canceling_a_paid_cast_preserves_another_players_concession() {
             runner.state().players[2].is_eliminated,
             "concession is not a casting payment"
         );
-        assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
         assert!(runner.state().pending_cast.is_none());
         assert!(runner.state().stack.is_empty());
         assert!(matches!(
@@ -2498,9 +2512,9 @@ fn canceling_a_paid_cast_preserves_another_players_concession() {
 
 /// CR 601.2g-h + CR 734.1: reserved casualty fodder cannot pay a second
 /// sacrifice. A different Blood Vassal can legally pay its mana ability; cancel
-/// returns that payment and the earlier life payment, while completion keeps both.
+/// returns that payment and the later life payment, while completion keeps both.
 #[test]
-fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
+fn canceling_a_linked_cast_refunds_a_mana_sacrifice_and_later_life() {
     for (cancel_cast, reload) in [(true, false), (true, true), (false, false)] {
         let mut ids = None;
         let Board { mut runner, sorcery: linked, saga, .. } = reach_chapter_two_on_with(
@@ -2529,6 +2543,9 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
         let (reserved, other, target) = ids.unwrap();
         runner.state_mut().loop_detection =
             engine::types::game_state::LoopDetectionMode::Interactive;
+        // Escaped Bitter Triumph pauses after its printed cost, but Breach
+        // cannot cast a linked card from exile under the chapter’s permission.
+        let exile = crate::support::add_exile_tax(runner.state_mut(), 1)[0];
         let mana_before = runner.state().players[0].mana_pool.clone();
         let mut events = Vec::new();
         for action in [
@@ -2548,11 +2565,11 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
             events.extend(
                 runner
                     .act(action)
-                    .expect("declare and pay the printed life choice")
+                    .expect("declare the printed life choice")
                     .events,
             );
         }
-        assert_eq!(runner.life(P0), 17, "reach: a prior action paid three life");
+        assert_eq!(runner.life(P0), 20, "life remains unpaid until settlement");
         assert_eq!(runner.state().objects[&reserved].zone, Zone::Battlefield);
         assert!(matches!(
             runner.state().waiting_for,
@@ -2592,6 +2609,14 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
             runner.state().players[0].mana_pool.total(),
             mana_before.total() + 2
         );
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pay mana and life")
+                .events,
+        );
+        assert_eq!(runner.life(P0), 17);
+        crate::support::assert_exile_payment(runner.state());
         if reload {
             runner = GameRunner::from_state(
                 serde_json::from_str(&serde_json::to_string(runner.state()).unwrap()).unwrap(),
@@ -2600,7 +2625,7 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
         let action = if cancel_cast {
             GameAction::CancelCast
         } else {
-            GameAction::PassPriority
+            GameAction::SelectCards { cards: vec![exile] }
         };
         events.extend(
             runner
@@ -2655,9 +2680,9 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
 
 /// CR 118.9d + CR 734.1: synthetic no-mana-cost spell with one supported
 /// life cost. The printed Room supplies its sole alternative and Dovin supplies
-/// a mana increase, so the selecting input pays life and leaves payment open.
+/// a mana increase. CR 601.2g–h: the selecting input opens the window before life is paid.
 #[test]
-fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life() {
+fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_declares_life() {
     let _reference = engine::game::CastUndoReferenceCheck::enable();
     engine::game::perf_counters::reset();
     for (cancel, reload) in [(true, false), (true, true), (false, false)] {
@@ -2683,6 +2708,9 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
                     .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::WhiteBlue], generic: 2 });
             },
         );
+        // Escaped Bitter Triumph pauses after its printed cost, but Breach
+        // cannot cast a linked card from exile under the chapter’s permission.
+        let exile = crate::support::add_exile_tax(runner.state_mut(), 1)[0];
         let mana_before = runner.state().players[0].mana_pool.clone();
         let mut events = chapter_two_events;
         events.extend(
@@ -2693,11 +2721,7 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
                 .expect("elect the sole alternative and begin its additional cost")
                 .events,
         );
-        assert_eq!(
-            runner.life(P0),
-            17,
-            "reach: the selecting input itself paid life"
-        );
+        assert_eq!(runner.life(P0), 20);
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
             "{:?}",
@@ -2719,6 +2743,14 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
             1,
             "the shared instruction marker already exists while its cast waits for payment"
         );
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pay mana and life")
+                .events,
+        );
+        assert_eq!(runner.life(P0), 17);
+        crate::support::assert_exile_payment(runner.state());
         if reload {
             runner = GameRunner::from_state(
                 serde_json::from_str(&serde_json::to_string(runner.state()).unwrap()).unwrap(),
@@ -2728,7 +2760,7 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
             events.extend(
                 runner
                     .act(GameAction::CancelCast)
-                    .expect("cancel the paid initial input")
+                    .expect("cancel after payment")
                     .events,
             );
             assert_eq!(runner.life(P0), 20);
@@ -2752,7 +2784,7 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
         } else {
             events.extend(
                 runner
-                    .act(GameAction::PassPriority)
+                    .act(GameAction::SelectCards { cards: vec![exile] })
                     .expect("pay the cost increase and complete")
                     .events,
             );
@@ -2824,7 +2856,8 @@ fn canceling_a_paid_cast_keeps_an_independent_loyalty_activation() {
             )
             .id();
         let target = scenario.add_creature(P1, "Target", 3, 3).id();
-        let spell = scenario.add_spell_to_hand(P0, "Bitter Triumph", true)
+        let exile = crate::support::add_breach(&mut scenario);
+        let spell = scenario.add_spell_to_graveyard(P0, "Bitter Triumph", true)
             .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 1 })
             .from_oracle_text("As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker.").id();
         scenario.with_mana_pool(
@@ -2904,7 +2937,7 @@ fn canceling_a_paid_cast_keeps_an_independent_loyalty_activation() {
         runner
             .act(GameAction::DecideOptionalCost { index: 1 })
             .expect("pay three life");
-        assert_eq!(runner.life(P0), 17);
+        assert_eq!(runner.life(P0), 20);
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::ManaPayment { .. }
@@ -2917,16 +2950,25 @@ fn canceling_a_paid_cast_keeps_an_independent_loyalty_activation() {
             })
             .expect("sacrifice Blood Vassal for mana during payment");
         assert_eq!(runner.state().objects[&blood].zone, Zone::Graveyard);
+        runner.act(GameAction::PassPriority).unwrap();
+        assert_eq!(runner.life(P0), 17);
+        crate::support::assert_exile_payment(runner.state());
         runner
             .act(if cancel_cast {
                 GameAction::CancelCast
             } else {
-                GameAction::PassPriority
+                GameAction::SelectCards {
+                    cards: exile.to_vec(),
+                }
             })
             .expect("cancel or complete the spell");
         assert_eq!(
             runner.state().objects[&spell].zone,
-            if cancel_cast { Zone::Hand } else { Zone::Stack }
+            if cancel_cast {
+                Zone::Graveyard
+            } else {
+                Zone::Stack
+            }
         );
         assert_eq!(
             runner.state().objects[&blood].zone,

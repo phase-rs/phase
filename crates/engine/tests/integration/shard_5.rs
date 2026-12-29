@@ -244,6 +244,7 @@ mod spell_cast_trigger_qualifiers;
 mod spell_controller_is_derived;
 mod spell_copula_gate;
 mod spell_cost_and_cant_be_countered;
+mod spell_cost_settlement;
 mod spell_entry_triggers;
 mod spell_queller_ltb_owner_cast;
 mod spell_resolution_child_boundary;
