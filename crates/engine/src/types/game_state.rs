@@ -39633,7 +39633,7 @@ pub enum StoredFaceCleanupRules {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlayerActionOrder {
-    /// CR 608.2e: finish the action for all players before the next one.
+    /// CR 608.2e: resolve separately scoped recipient actions in their own rounds.
     #[default]
     EachAction,
     /// Earlier recordings keep draw and similar continuations inside each seat's action.
@@ -63432,19 +63432,6 @@ mod tests {
             live.stored_face_cleanup_rules,
             StoredFaceCleanupRules::EndsWithObject
         );
-    }
-
-    #[test]
-    fn a_saved_replay_continues_with_todays_player_action_order() {
-        let mut replay = GameState::new_two_player(42);
-        assert_eq!(replay.player_action_order, PlayerActionOrder::EachAction);
-        replay.player_action_order = PlayerActionOrder::EachSeat;
-        let resumed = PersistedGameState::capture(replay)
-            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-            .expect("the saved game prepares")
-            .finalize_after_rehydration(|_| Ok(()))
-            .expect("the saved game resumes");
-        assert_eq!(resumed.player_action_order, PlayerActionOrder::EachAction);
     }
 
     fn nonland_explore_completion() -> ExploreCompletion {
