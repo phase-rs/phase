@@ -47,8 +47,10 @@ pub struct DepartedPlayer {
     /// in, because their side can still win (CR 104.2c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
-    /// The life total they left with, the team's where it is shared (CR 810.9a). Absent
-    /// without a life total and where a loop made it unbounded.
+    /// CR 810.9 + CR 904.13b: Individual life changes apply to the shared total in Two-Headed
+    /// Giant and for Archenemy Commander heroes. The record shows the departing player's
+    /// total, shared where applicable. Absent without a life total or when a loop made it
+    /// unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<i32>,
     /// CR 903.10a: the commander whose combat damage they lost to. Absent unless it is certain
@@ -61,8 +63,11 @@ pub struct DepartedPlayer {
     pub final_blow: Option<FinalBlow>,
 }
 
-/// CR 704.5a / CR 704.6a / CR 903.10a: the one source that took a player from above the limit to a loss
-/// since the check before. Shared-life teammates who leave together have the same one.
+/// CR 704.5a governs individual life loss at zero or less; CR 704.6a governs Two-Headed
+/// Giant's shared-life loss, and CR 904.13b applies CR 810.8c to Archenemy Commander's
+/// heroes. CR 903.10a governs loss to 21 or more combat damage from the same commander.
+/// The record identifies a single source that took the relevant totals from safe to losing
+/// since the previous check. Shared-life teammates leaving together get the same entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinalBlow {
     pub card: Arc<ShownCard>,

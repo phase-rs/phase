@@ -177,7 +177,7 @@ fn life_note_total(state: &GameState, player: PlayerId) -> Option<LossTotal> {
 }
 
 fn life_total_before(state: &GameState, player: PlayerId) -> TotalBefore {
-    if players::team_life_total(state, player) <= 0 {
+    if players::LossPool::life_reached(state, player) {
         TotalBefore::AtLimit
     } else {
         TotalBefore::Safe
@@ -574,7 +574,9 @@ fn live_dealer<'a>(state: &'a GameState, dealer: DamageDealer<'_>) -> Option<&'a
     if !on_battlefield && !resolving_spell {
         return None;
     }
-    // CR 731.2a: the top component supplies the face, but the pile is not one card.
+    // CR 731.2 + CR 731.2a: A merged permanent has multiple components and normally takes
+    // its characteristics from the topmost one. The result display does not pick one
+    // component to name.
     if !object.merged_components.is_empty() {
         return None;
     }

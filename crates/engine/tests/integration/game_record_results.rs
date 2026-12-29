@@ -3837,6 +3837,192 @@ fn a_whole_harms_way_redirect_names_the_attacker_for_the_lethal_hit() {
     );
 }
 
+/// CR 614.9: Harm's Way redirects only 2 of Hill Giant's 3 damage. The record leaves
+/// the entire combat batch unnamed, even the unrelated lethal hit on P2.
+#[test]
+fn split_combat_batch_leaves_unrelated_bears_unnamed() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let harms_way = in_hand(&mut scenario, P1, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0, P2], 2);
+    ready(&mut runner, P1, &[WHITE]);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.life(P1), 20);
+
+    // CR 601.2c + CR 609.7a: P1 targets P0 at cast time and chooses a permanent on resolution.
+    let cast = runner.cast(harms_way).target_player(P0).resolve();
+    assert!(matches!(
+        cast.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. }
+            if options.contains(&giant) && options.contains(&bears)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source: giant })
+        .expect("P1 chooses Hill Giant, not Grizzly Bears");
+    let state = runner.state();
+    assert_eq!(state.objects[&harms_way].zone, Zone::Graveyard);
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.damage_dealt_this_turn.is_empty());
+
+    // CR 802.3 + CR 802.4: choose a defender per attacker; neither defender blocks.
+    play_until(&mut runner, "the attack", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        )
+    });
+    runner
+        .declare_attackers(&[
+            (giant, AttackTarget::Player(P1)),
+            (bears, AttackTarget::Player(P2)),
+        ])
+        .expect("attack both defenders together");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    // CR 510.1a + CR 510.1b + CR 510.2: the unblocked attackers deal their power simultaneously.
+    assert_eq!(state.damage_dealt_this_turn.len(), 3);
+    assert_eq!(combat_hits_on(state, P1, giant), [("Hill Giant", P0, 1)]);
+    assert_eq!(combat_hits_on(state, P0, giant), [("Hill Giant", P0, 2)]);
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+
+    // CR 120.3a + CR 704.5a + CR 704.3: P0 and P2 reach zero and lose in the same check.
+    let result = only_result(&runner);
+    assert_eq!(result.winners, [P1]);
+    assert_eq!(runner.life(P1), 19);
+    assert_eq!(result.departures.len(), 1);
+    assert_eq!(result.departures[0].players.len(), 2);
+    for player in [P0, P2] {
+        let left = departed_player(state, player);
+        assert_eq!(left.life, Some(0));
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    }
+    assert_eq!(final_blow(state, P2), None);
+    assert_eq!(final_blow(state, P0), None);
+}
+
+/// CR 601.2c + CR 608.2b + CR 609.7a: Harm's Way targets P0 and, as it resolves with
+/// that target still legal, P1 chooses the spell waiting underneath it on the stack.
+fn fresh_stack_harms_way(
+    name: &str,
+    hits_on_p1: &[u32],
+    life_p1: i32,
+    expected: Option<(String, PlayerId, BlowCause, u32, Option<PlayerId>)>,
+) {
+    let mut scenario = duel();
+    let spell = in_hand(&mut scenario, P0, name);
+    let harms_way = in_hand(&mut scenario, P1, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 2);
+    ready(&mut runner, P0, &[RED]);
+    runner
+        .state_mut()
+        .add_mana_to_pool(P1, ManaUnit::new(WHITE, ObjectId(0), false, vec![]));
+
+    let mut commit = runner.cast(spell).target_player(P1).commit();
+    commit
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    let response = commit.cast(harms_way).target_player(P0).resolve();
+    assert!(matches!(
+        response.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&spell)
+    ));
+    commit
+        .act(GameAction::ChooseDamageSource { source: spell })
+        .expect("P1 chooses the original spell");
+    let state = commit.state();
+    assert_eq!(state.objects[&harms_way].zone, Zone::Graveyard);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, spell);
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
+    assert_eq!((state.players[0].life, state.players[1].life), (2, 20));
+    assert!(state.damage_dealt_this_turn.is_empty());
+
+    let shield = state
+        .pending_damage_replacements
+        .iter()
+        .find(|shield| {
+            !shield.is_consumed
+                && matches!(
+                    shield.shield_kind,
+                    ShieldKind::Redirection {
+                        amount: PreventionAmount::Next(2),
+                        lifetime: RedirectionLifetime::OneOpportunity,
+                        ..
+                    }
+                )
+        })
+        .expect("Harm's Way left an unspent two-damage redirect");
+    assert_eq!(shield.source_controller, Some(P1));
+    assert_eq!(
+        shield.damage_source_filter,
+        Some(TargetFilter::SpecificObject { id: spell })
+    );
+    assert_eq!(
+        shield
+            .chosen_damage_source
+            .map(|chosen| (chosen.object_id, chosen.incarnation)),
+        Some((spell, state.objects[&spell].incarnation))
+    );
+    assert_eq!(
+        shield.damage_target_filter,
+        Some(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+            player: DamageTargetPlayerScope::Controller,
+            permanent_type: None,
+            source_scope: SourceExclusion::Include,
+        })
+    );
+    assert_eq!(
+        shield.redirect_target,
+        Some(TargetFilter::SpecificPlayer { id: P0 })
+    );
+
+    let outcome = commit.resolve();
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::GameOver { .. }
+    ));
+    assert_over(&runner, false);
+    let state = runner.state();
+    // CR 614.9: the original spell deals the redirected damage as well as any remainder.
+    assert_eq!(state.damage_dealt_this_turn.len(), 1 + hits_on_p1.len());
+    assert!(state
+        .damage_dealt_this_turn
+        .iter()
+        .all(|hit| !hit.is_combat && hit.source_id == spell && hit.source_controller == P0));
+    assert_eq!(hit_amounts(state, spell, P0), [2]);
+    assert_eq!(hit_amounts(state, spell, P1), hits_on_p1);
+
+    // CR 120.3a + CR 704.5a: P0 loses the last 2 life to the redirected damage.
+    assert_eq!(only_result(&runner).winners, [P1]);
+    assert_eq!(runner.life(P1), life_p1);
+    let left = departed_player(state, P0);
+    assert_eq!(left.life, Some(0));
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(final_blow(state, P0), expected);
+}
+
+#[test]
+fn fresh_stack_harms_way_bolt_split_is_unnamed() {
+    fresh_stack_harms_way("Lightning Bolt", &[1], 19, None);
+}
+
+#[test]
+fn fresh_stack_harms_way_shock_whole_is_named() {
+    fresh_stack_harms_way(
+        "Shock",
+        &[],
+        20,
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P0)),
+    );
+}
+
 /// CR 120.4a + CR 120.8 + CR 120.3a + CR 704.5a: under P1's Zilortha, an
 /// undamaged Yoked Ox's lethal damage is its power 0, so all 4 of Flame Spill's
 /// damage is excess and goes to P1 instead. The Ox is dealt no damage, P1 loses,

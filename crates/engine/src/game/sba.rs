@@ -987,7 +987,10 @@ fn collect_life_losers(state: &GameState) -> Vec<PlayerId> {
         // is never a CR 704.5a "0 or less life" loser. Belt-and-suspenders with
         // the life-loss→mill redirect (its life never drops), but this makes
         // "no life total" a hard guarantee independent of the redirect.
-        .filter(|p| super::players::LossPool::life(state, p.id).is_some_and(|pool| pool.reached()))
+        .filter(|p| {
+            super::players::has_life_loss_total(state, p.id)
+                && super::players::LossPool::life_reached(state, p.id)
+        })
         .filter(|p| !player_survives_zero_life(state, p.id))
         .map(|p| p.id)
         .collect()
