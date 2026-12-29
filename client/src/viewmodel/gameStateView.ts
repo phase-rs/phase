@@ -1,5 +1,6 @@
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import type {
+  CounterType,
   GameAction,
   GameObject,
   GameState,
@@ -467,6 +468,7 @@ export type BoardChoiceIntent =
   | "saddle"
   | "station"
   | "blight"
+  | "putCounters"
   | "ringBearer"
   | "keep";
 
@@ -508,6 +510,8 @@ export interface BoardChoiceView {
   priorChoices?: PublicZoneChoice[];
   sourceId?: ObjectId;
   blightCounters?: number;
+  // CR 122.1: the counters a cost puts on the chosen permanent.
+  putCounters?: { counterType: CounterType; count: number };
   affectedObject?: ObjectId | null;
   effectDescription?: string | null;
   skipAction?: GameAction;
@@ -730,6 +734,20 @@ export function getBoardChoiceView(
             sourceId: payCostSourceId(waitingFor.data),
             cancelAction,
           };
+        case "PutCounters":
+          return {
+            player: waitingFor.data.player,
+            objectIds: waitingFor.data.choices,
+            intent: "putCounters",
+            putCounters: {
+              counterType: waitingFor.data.kind.counter_type,
+              count: waitingFor.data.kind.count,
+            },
+            selection: confirmedCountSelection(waitingFor.data.count, waitingFor.data.min_count),
+            response: { type: "SelectCards" },
+            sourceId: payCostSourceId(waitingFor.data),
+            cancelAction,
+          };
         case "TapCreatures": {
           const { mode, direction } = waitingFor.data.kind;
           return {
@@ -869,6 +887,7 @@ function isBattlefieldCostChoice(
     case "Sacrifice":
     case "ReturnToHand":
     case "ExilePermanent":
+    case "PutCounters":
     case "TapCreatures":
       return (
         objects != null &&
