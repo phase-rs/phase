@@ -15019,12 +15019,14 @@ fn a_loop_is_offered_for_no_more_cycles_than_its_controllers_pool_pays() {
 }
 
 /// One board of [`a_mana_loop_is_counted_from_its_proposers_own_pool`]: the mana rock beside the
-/// Chimes, who the Chimes gives its {C}, P0's untapped Plains and hand, the spells castable after a
-/// decline (reach), and the offer's suggestion and shown count (`None`: only the decline).
+/// Chimes, who the Chimes gives its {C}, whose pools the loop fills (reach), P0's untapped Plains and
+/// hand, the spells castable after a decline (reach), and the offer's suggestion and shown count
+/// (`None`: only the decline).
 struct ChimesRow {
     name: &'static str,
     rock: &'static str,
     recipient: PlayerId,
+    gaining: &'static [PlayerId],
     plains: usize,
     hand: &'static [&'static str],
     castable: &'static [&'static str],
@@ -15118,6 +15120,7 @@ fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
             name: "P1's mana alone",
             rock: "Prismatic Lens",
             recipient: P1,
+            gaining: &[P1],
             plains: 2,
             hand: &["Avatar of Hope"],
             castable: &[],
@@ -15128,6 +15131,7 @@ fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
             name: "P1's mana alone, beside a free spell",
             rock: "Prismatic Lens",
             recipient: P1,
+            gaining: &[P1],
             plains: 2,
             hand: &["Avatar of Hope", "Ornithopter"],
             castable: &["Ornithopter"],
@@ -15138,6 +15142,7 @@ fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
             name: "P0's mana",
             rock: "Prismatic Lens",
             recipient: P0,
+            gaining: &[P0],
             plains: 2,
             hand: &["Avatar of Hope"],
             castable: &[],
@@ -15148,6 +15153,7 @@ fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
             name: "mana for both",
             rock: "Thran Dynamo",
             recipient: P1,
+            gaining: &[P0, P1],
             plains: 0,
             hand: &["Darksteel Colossus"],
             castable: &[],
@@ -15171,13 +15177,11 @@ fn a_mana_loop_is_counted_from_its_proposers_own_pool() {
         };
         let axes = (certificate.per_cycle.as_ref())
             .map(|signature| signature.period.delta.unbounded_axes_for(P0));
+        let gaining = (row.gaining.iter())
+            .map(|&seat| ResourceAxis::Mana(seat, ManaType::Colorless))
+            .collect();
         let reach = (schema.iteration_count.clone(), axes);
-        if reach
-            != (
-                IterationCount::Fixed(row.suggestion),
-                Some(vec![ResourceAxis::Mana(ManaType::Colorless)]),
-            )
-        {
+        if reach != (IterationCount::Fixed(row.suggestion), Some(gaining)) {
             failures.push(format!("{name}: reach {reach:?}"));
         }
         let mut declined = state.clone();
