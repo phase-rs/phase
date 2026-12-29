@@ -1456,6 +1456,7 @@ describe("commit-owned cast and arrival", () => {
       ["a creature arriving as the only face in a folded row", "Graveyard", "folded"],
       ["a fifth Forest in a collapsed row", "Library", "summary"],
       ["a fifth Forest in an open battlefield drawer", "Library", "drawer"],
+      ["a fifth Forest clipped inside an open battlefield drawer", "Library", "clipped drawer"],
       ["a fifth Forest with no surface before timeout", "Library", "late"],
     ] as const).map(([label, from, kind]) => ({
       label, from, kind,
@@ -1491,9 +1492,10 @@ describe("commit-owned cast and arrival", () => {
       renderOverlay();
       commitPresentedState(events);
       if (kind === "late") act(() => { vi.advanceTimersByTime(161); });
-      const pile = kind === "summary" || kind === "drawer"
+      const inDrawer = kind === "drawer" || kind === "clipped drawer";
+      const pile = kind === "summary" || inDrawer
         ? document.createElement("button") : mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
-      if (kind === "summary" || kind === "drawer") {
+      if (kind === "summary" || inDrawer) {
         container.dataset.zoneSummary = "lands";
         Object.defineProperty(pile, "offsetWidth", { value: 40 });
         pile.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
@@ -1520,13 +1522,19 @@ describe("commit-owned cast and arrival", () => {
         act(() => claim(pile));
         if (!expectsFlight) expect(particles.summonBurst).toHaveBeenCalledTimes(1);
       }
-      if (kind === "drawer") {
+      if (inDrawer) {
         const drawer = document.createElement("div");
         drawer.dataset.battlefieldDrawer = "right";
+        drawer.setAttribute("role", "dialog");
         container.append(drawer);
-        const tile = mountAnchor(drawer, "data-permanent-card", arriving[0], 500, 200);
+        const scroller = document.createElement("div");
+        scroller.dataset.cardSwingClip = "";
+        scroller.getBoundingClientRect = () => new DOMRect(480, 80, 160, 120);
+        drawer.append(scroller);
+        const tile = mountAnchor(scroller, "data-permanent-card", arriving[0], 500, kind === "drawer" ? 100 : 300);
         drawerTile = tile;
         act(() => claim(tile));
+        if (style === "classic") expect(particles.summonBurst).toHaveBeenCalledTimes(1);
       }
       act(() => { vi.advanceTimersByTime(161); });
       act(() => claim(pile));
@@ -1552,14 +1560,15 @@ describe("commit-owned cast and arrival", () => {
         }
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
-      } else if (style === "webgl" && kind === "drawer") {
-        expect(drawerTile?.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+      } else if (style === "webgl" && inDrawer) {
+        expect(drawerTile?.querySelectorAll("[data-arrival-flash]")).toHaveLength(kind === "drawer" ? 1 : 0);
         expect(pile.querySelector("[data-arrival-flash]")).toBeNull();
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
         expect(layer.present).not.toHaveBeenCalled();
       } else {
         expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
+        if (inDrawer) expect(document.querySelector("[data-arrival-flash]")).toBeNull();
         expect(castArcs()).toEqual([]);
         expect(layer.present).not.toHaveBeenCalled();
       }

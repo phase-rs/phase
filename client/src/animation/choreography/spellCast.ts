@@ -308,7 +308,8 @@ export const presentBoardFlight = (
       refused(commit);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      const destination = visibleArrivalSurface(pileArrival ? drawerPermanentSurface(objectId) ?? surface : surface);
+      const target = pileArrival ? drawerPermanentSurface(objectId) ?? surface : surface;
+      const destination = visibleArrivalSurface(target);
       if (still) {
         if (!destination || !arrive(destination)) {
           const live = visibleArrivalSurface();
@@ -318,6 +319,7 @@ export const presentBoardFlight = (
       }
       if (!destination) {
         releaseVeil?.();
+        if (refused && !newTravel && target.closest(drawerSelector)) refused();
         return;
       }
       if (refused && newTravel && destination.closest(drawerSelector)) {
