@@ -1695,7 +1695,8 @@ mod tests {
     }
 
     // SHAPE: CR 702.5a + CR 903.3: "Enchant noncommander creature" (Become the
-    // Pilot) keeps the designation as a property, in both spellings of the prefix.
+    // Pilot) keeps the designation as a property. SYNTHETIC: no card prints
+    // "non-commander creature"; the nearest printed card is Become the Pilot.
     #[test]
     fn enchant_noncommander_creature_type_leg() {
         for text in ["noncommander creature", "non-commander creature"] {

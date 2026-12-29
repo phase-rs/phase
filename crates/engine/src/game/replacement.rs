@@ -345,15 +345,6 @@ fn object_has_shield_counter(state: &GameState, object_id: ObjectId) -> bool {
         .is_some_and(|count| *count > 0)
 }
 
-/// CR 122.1c: a shield counter replaces only destruction "as the result of an effect".
-/// CR 704.5g + CR 704.5h state-based destruction has no source. CR 702.89a: umbra
-/// armor's "destroy this Aura" inherits the host event's source, so it is recognized
-/// by the armor replacement already applied to the Aura's own event.
-fn destruction_is_from_effect(event: &ProposedEvent) -> bool {
-    matches!(event, ProposedEvent::Destroy { object_id, source, .. }
-        if source.is_some() || event.already_applied(&umbra_armor_replacement_id(*object_id)))
-}
-
 fn finality_counter_replacement_id(object_id: ObjectId) -> ReplacementId {
     ReplacementId {
         source: object_id,
@@ -15769,10 +15760,13 @@ fn find_applicable_replacements_for_batch(
     let mut candidates = Vec::new();
 
     match event {
-        ProposedEvent::Destroy { object_id, .. }
-            if object_has_shield_counter(state, *object_id)
-                && destruction_is_from_effect(event) =>
-        {
+        // CR 122.1c: a shield counter replaces only destruction "as the result of an
+        // effect". CR 704.5g + CR 704.5h state-based destruction has no source.
+        ProposedEvent::Destroy {
+            object_id,
+            source: Some(_),
+            ..
+        } if object_has_shield_counter(state, *object_id) => {
             let rid =
                 shield_counter_replacement_id(*object_id, ShieldCounterReplacementKind::Destroy);
             if !event.already_applied(&rid) {
@@ -16162,8 +16156,9 @@ fn find_applicable_replacements_for_batch(
 
     // CR 702.89a: Umbra armor — a destroy of a permanent enchanted by an Umbra is
     // a candidate for the virtual umbra-armor replacement. Offered independently of
-    // the shield-counter match above so a permanent carrying both a shield counter
-    // and an Umbra exposes both candidates for CR 616 ordering.
+    // the shield-counter match above, so a permanent carrying both a shield counter
+    // and an Umbra exposes both candidates for CR 616 ordering when an effect would
+    // destroy it. A state-based destruction exposes only the Umbra (CR 122.1c).
     if let ProposedEvent::Destroy { object_id, .. } = event {
         for umbra_id in umbra_armor_attachments(state, *object_id) {
             let rid = umbra_armor_replacement_id(umbra_id);
@@ -28762,8 +28757,8 @@ mod tests {
     }
 
     /// CR 122.1c + CR 704.5g + CR 702.89a: the shield candidate exists for a
-    /// destruction with a source and for an umbra-armor child without one, and not
-    /// for a state-based destruction.
+    /// destruction with a source and not for a state-based one. An umbra-armor child
+    /// follows the source it inherits from its host's destruction.
     #[test]
     fn shield_counter_replaces_only_destruction_by_an_effect() {
         let id = ObjectId(10);
@@ -28788,9 +28783,11 @@ mod tests {
 
         assert_eq!(candidates(&destroy(None)), vec![]);
         assert_eq!(candidates(&destroy(Some(ObjectId(20)))), vec![shield]);
-        let mut umbra_child = destroy(None);
-        umbra_child.mark_applied(umbra_armor_replacement_id(id));
-        assert_eq!(candidates(&umbra_child), vec![shield]);
+        for (source, expected) in [(None, vec![]), (Some(ObjectId(20)), vec![shield])] {
+            let mut umbra_child = destroy(source);
+            umbra_child.mark_applied(umbra_armor_replacement_id(id));
+            assert_eq!(candidates(&umbra_child), expected, "source: {source:?}");
+        }
     }
 
     #[test]

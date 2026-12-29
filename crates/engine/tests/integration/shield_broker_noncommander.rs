@@ -1053,8 +1053,9 @@ fn unpreventable_lethal_damage_spends_one_shield_and_kills() {
     assert_held(&runner, broker, 0, P0);
 }
 
-/// T11d. CR 122.1c + CR 704.5g: the damage forecast agrees with the game. Shock's 2
-/// damage is a lethal share for a shielded Bear Cub only under Leyline of Punishment.
+/// T11d. CR 122.1c + CR 704.5g: `DivisionDamage::lethal_share`, called directly, agrees
+/// with the game: Shock's 2 damage is lethal for a shielded Bear Cub only under Leyline of
+/// Punishment. Shock divides nothing, so no choice of division is tested here.
 #[test]
 fn damage_forecast_reads_a_shielded_creature_as_the_game_does() {
     for unpreventable in [true, false] {
@@ -1109,34 +1110,46 @@ fn unpreventable_deathtouch_damage_kills_through_a_second_shield() {
     assert!(in_graveyard_of(&runner, rats, P1));
 }
 
-/// T14. CR 702.89a + CR 122.1c: umbra armor's "destroy this Aura" is an effect even
-/// when the host's own destruction was state-based, so a shield counter on the Aura
-/// (Nesting Grounds can move one there) replaces it.
+/// T14. CR 702.89a + CR 122.1c, Hyena Umbra ruling: when a spell would destroy the host,
+/// that spell causes the Aura's destruction, so a shield counter on the Aura (Nesting
+/// Grounds can move one there) replaces it. After lethal damage "the game rules regarding
+/// lethal damage cause the Aura to be destroyed", which is no effect, so the counter does
+/// not apply. The host is saved either way.
 #[test]
-fn a_shielded_aura_survives_its_umbra_armor() {
-    let mut s = main_phase();
-    let cub = permanent(&mut s, P0, "Bear Cub");
-    // The Cub is the only creature, so the Aura enters attached to it.
-    let umbra = permanent(&mut s, P0, "Hyena Umbra");
-    s.with_counter(umbra, CounterType::Shield, 1);
-    let shock = in_hand(&mut s, P0, "Shock");
-    let disfigure = in_hand(&mut s, P0, "Disfigure");
-    let mut runner = s.build();
-    engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(attached_to(&runner, umbra), Some(cub));
-    assert_eq!(power_toughness(&runner, cub), (3, 3));
-    cast(&mut runner, shock, &[cub]);
-    assert_eq!(damage(&runner, cub), 2);
+fn a_shielded_aura_survives_its_umbra_armor_only_against_an_effect() {
+    // Murder destroys the host; Disfigure makes its marked damage lethal (CR 704.5g).
+    for (removal, aura_survives) in [("Murder", true), ("Disfigure", false)] {
+        let mut s = main_phase();
+        let bugbear = permanent(&mut s, P0, "Hulking Bugbear");
+        // The Bugbear is the only creature, so the Aura enters attached to it.
+        let umbra = permanent(&mut s, P0, "Hyena Umbra");
+        s.with_counter(umbra, CounterType::Shield, 1);
+        let shock = in_hand(&mut s, P0, "Shock");
+        let removal = in_hand(&mut s, P0, removal);
+        let mut runner = s.build();
+        engine::game::layers::flush_layers(runner.state_mut());
+        assert_eq!(attached_to(&runner, umbra), Some(bugbear));
+        assert_eq!(power_toughness(&runner, bugbear), (4, 4));
+        cast(&mut runner, shock, &[bugbear]);
+        assert_eq!(damage(&runner, bugbear), 2);
+        assert_held(&runner, umbra, 1, P0);
 
-    let events = cast(&mut runner, disfigure, &[cub]);
-    assert_eq!(shield_removals(&events, umbra), vec![1]);
-    assert_held(&runner, umbra, 0, P0);
-    assert_eq!(attached_to(&runner, umbra), Some(cub));
-    assert_held(&runner, cub, 0, P0);
-    assert_eq!(damage(&runner, cub), 0);
-    assert_eq!(power_toughness(&runner, cub), (1, 1));
-    assert_eq!(destructions(&events, cub), 0);
-    assert_eq!(destructions(&events, umbra), 0);
+        let events = cast(&mut runner, removal, &[bugbear]);
+        if aura_survives {
+            assert_eq!(shield_removals(&events, umbra), vec![1]);
+            assert_held(&runner, umbra, 0, P0);
+            assert_eq!(attached_to(&runner, umbra), Some(bugbear));
+            assert_eq!(power_toughness(&runner, bugbear), (4, 4));
+        } else {
+            assert_eq!(shield_removals(&events, umbra), Vec::<u32>::new());
+            assert!(in_graveyard_of(&runner, umbra, P0));
+            assert_eq!(attached_to(&runner, umbra), None);
+            assert_eq!(power_toughness(&runner, bugbear), (1, 1));
+        }
+        assert_held(&runner, bugbear, 0, P0);
+        assert_eq!(damage(&runner, bugbear), 0);
+        assert_eq!(destructions(&events, bugbear), 0);
+    }
 }
 
 /// T15. CR 704.5g + CR 702.89a: against lethal marked damage a shielded host's only
@@ -1339,6 +1352,7 @@ fn a_permanent_merged_with_a_commander_is_not_a_noncommander_creature() {
         ("Bear Cub", OTRIMI, MergeSide::Top, Some(OTRIMI)),
         ("Bear Cub", OTRIMI, MergeSide::Bottom, Some(OTRIMI)),
         ("Bear Cub", OTRIMI, MergeSide::Top, None),
+        ("Bear Cub", OTRIMI, MergeSide::Bottom, None),
         (OTRIMI, "Gemrazer", MergeSide::Top, Some(OTRIMI)),
         (OTRIMI, "Gemrazer", MergeSide::Top, None),
     ] {
@@ -1406,6 +1420,45 @@ fn become_the_pilot_falls_off_when_a_commander_merges_with_its_host() {
             assert_eq!(power_toughness(&runner, cub), (8, 8));
         }
         assert_held(&runner, cub, 0, P0);
+    }
+}
+
+/// T29. CR 903.3c: Bastion Protector's "Commander creatures you control get +2/+2 and
+/// have indestructible" reaches a merged permanent with a commander component. The arm
+/// where Otrimi is no commander is the same board without the bonus. Caelorna violates only
+/// "you control", Heart of Kiran (an uncrewed Vehicle) only "creature".
+#[test]
+fn bastion_protector_pumps_a_permanent_merged_with_a_commander() {
+    for is_commander in [true, false] {
+        let mut s = main_phase();
+        let protector = permanent(&mut s, P0, "Bastion Protector");
+        let cub = permanent(&mut s, P0, "Bear Cub");
+        let kiran = permanent(&mut s, P0, "Heart of Kiran");
+        let caelorna = permanent(&mut s, P1, "Caelorna, Coral Tyrant");
+        let otrimi = in_hand(&mut s, P0, "Otrimi, the Ever-Playful");
+        let mut runner = s.build();
+        designate_commander(&mut runner, kiran);
+        designate_commander(&mut runner, caelorna);
+        if is_commander {
+            designate_commander(&mut runner, otrimi);
+        }
+        mutate(&mut runner, otrimi, cub, MergeSide::Top);
+
+        let merged = if is_commander { (8, 8) } else { (6, 6) };
+        for (id, expected, indestructible) in [
+            (cub, merged, is_commander),
+            (protector, (3, 3), false),
+            (kiran, (4, 4), false),
+            (caelorna, (0, 8), false),
+        ] {
+            let name = &runner.state().objects[&id].name;
+            assert_eq!(power_toughness(&runner, id), expected, "{name}");
+            assert_eq!(
+                runner.state().objects[&id].has_keyword(&Keyword::Indestructible),
+                indestructible,
+                "{name}"
+            );
+        }
     }
 }
 
