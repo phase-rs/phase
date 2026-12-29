@@ -6177,6 +6177,7 @@ fn rw_effect(
             (p, None)
         }
         Effect::SearchLibrary {
+            zone_selection: _,
             source_zones: _,
             filter: _,
             count,
@@ -11892,6 +11893,7 @@ mod tests {
     }
     fn search_own() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: creature(),
             count: qfix(1),
