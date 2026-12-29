@@ -773,7 +773,7 @@ fn real_4p_basalt_power_artifact_refills_colorless_only() {
         .expect("P0 must be flagged unbounded in the real dump");
     assert_eq!(
         *p0_axes,
-        BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)]),
+        BTreeSet::from([ResourceAxis::Mana(P0, ManaType::Colorless)]),
         "fixture precondition: P0's only recorded mana axis is Colorless (Basalt + Power Artifact)"
     );
 
@@ -877,7 +877,10 @@ fn real_4p_basalt_mana_loop_boundary_drains_and_derealizes() {
     // NOT debug-toggled — the discriminator that makes it drain rather than persist.
     assert_eq!(
         state.unbounded_resources.get(&P0),
-        Some(&BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)])),
+        Some(&BTreeSet::from([ResourceAxis::Mana(
+            P0,
+            ManaType::Colorless
+        )])),
         "fixture precondition: P0's only unbounded axis is Mana(Colorless)"
     );
     assert!(

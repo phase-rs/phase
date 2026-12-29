@@ -304,6 +304,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "skips undo when a comparison undo is present",
     ),
     (
+        "SpellPaymentInverse",
+        PositionRead::Unread,
+        "compares the payment boundary and rules projection, skipping exact restoration edits",
+    ),
+    (
         "GameState",
         PositionRead::Unread,
         "CR 104.4b's equality, looser by design",
@@ -4632,6 +4637,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             instruction_join: _,
             effect_context_object,
             amassed_army_object,
+            sacrificed_object,
             ability_index: _,
             may_trigger_origin,
             target_selection_mode: _,
@@ -4692,6 +4698,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
         cost_paid_objects.operands(f);
         effect_context_object.operands(f);
         amassed_army_object.operands(f);
+        sacrificed_object.operands(f);
         may_trigger_origin.operands(f);
     }
     if head && ability.trigger_source.is_some() {
@@ -6479,6 +6486,7 @@ impl AdvanceOperands for PendingCast {
             origin_zone: _,
             additional_cost_flow: _,
             deferred_required_additional_cost: _,
+            unpaid_spell_costs: _,
             additional_cost_queue: _,
             additional_cost_prompt: _,
             paying_additional_cost: _,

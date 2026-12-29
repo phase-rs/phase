@@ -1279,8 +1279,8 @@ pub enum InteractionShortcutPreviewFamily {
 ///
 /// `amount` is the FINISHED total, not a per-cycle rate, and it is signed — a drain loop
 /// states its victim's life as negative. `player` is the seat the magnitude lands on for the
-/// per-seat families (life, damage, mill, and the poison term of counters) and `None` for the
-/// whole-game ones (mana, tokens, cards, casts, combats, turns, triggers).
+/// per-seat families (mana, life, damage, mill, and the poison term of counters) and `None` for
+/// the whole-game ones (tokens, cards, casts, combats, turns, triggers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
