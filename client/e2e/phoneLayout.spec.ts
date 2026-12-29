@@ -172,7 +172,7 @@ async function stolenTaps(page: Page, allowOwnBadgeTab = false): Promise<string[
   }, allowOwnBadgeTab);
 }
 
-async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", size: number): Promise<number> {
+async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", size: number, stolenAnyway: string[]): Promise<number> {
   const page = row.page();
   const bottom = axis === "depth"
     ? await row.evaluate((button) => parseFloat(getComputedStyle(button, "::before").bottom))
@@ -185,7 +185,7 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
       await style.evaluate((tag, declaration) => {
         tag.textContent = `[data-testid="tab-more-badges"]::before { ${declaration} !important; }`;
       }, declaration);
-      if ((await stolenTaps(page, true)).length > 0) return candidate - 1;
+      if ((await stolenTaps(page, true)).some((loss) => !stolenAnyway.includes(loss))) return candidate - 1;
     }
     return 44;
   } finally {
@@ -233,16 +233,20 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
     hitsBelowExtension: false,
   });
 
-  expect(await stolenTaps(row.page(), true)).toEqual([]);
+  // On a small phone other controls already take taps from each other: only what the row adds counts.
+  const off = await row.page().addStyleTag({ content: '[data-testid="tab-more-badges"]::before { display: none !important; }' });
+  const stolenAnyway = await stolenTaps(row.page(), true);
+  await off.evaluate((tag) => (tag as HTMLStyleElement).remove());
+  expect(await stolenTaps(row.page(), true)).toEqual(stolenAnyway);
   for (const [axis, size] of [["width", hit.extensionWidth], ["depth", hit.uninterruptedDepth]] as const) {
     if (size >= 44) continue;
-    const largest = await largestAllowedBadgeSize(row, axis, size);
+    const largest = await largestAllowedBadgeSize(row, axis, size, stolenAnyway);
     // The 2px sampling grid can leave one extra pixel before it sees another lost tap.
     expect(largest - size, `badge ${axis}: ships ${size}px; largest allowed is ${largest}px`).toBeLessThanOrEqual(1);
   }
 }
 
-for (const { width, height, badgeDepth, badgeWidth } of [...PHONES, { width: 320, height: 568, badgeWidth: 17, badgeDepth: 44 }].filter(({ width, height }) => width < height)) {
+for (const { width, height, badgeDepth, badgeWidth } of [...PHONES, { width: 320, height: 568, badgeWidth: 17, badgeDepth: 44 }, { width: 360, height: 740, badgeWidth: 17, badgeDepth: 44 }].filter(({ width, height }) => width < height)) {
   test.describe(`badge taps ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
     for (const count of [1, 3]) {
