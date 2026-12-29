@@ -657,6 +657,41 @@ fn augury_departure() {
     apply(&mut state, player, PassPriority).unwrap();
 }
 
+// CR 800.4a + CR 608.2m: nor is a player who has left offered a "you may". Which card
+// Zurgo and Ojutai's offer names is a listed misparse; this asks only who gets it.
+#[test]
+fn zurgo_departure() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let zurgo = printed(&mut s, P0, "Zurgo and Ojutai", Battlefield);
+    printed(&mut s, P1, "Air Elemental", Battlefield);
+    let mut ids: [ObjectId; 4] = std::array::from_fn(|_| armodon(&mut s));
+    ids.reverse();
+    let [a, b, c, _] = ids;
+    let mut r = s.build();
+    r.advance_to_combat();
+    r.declare_attackers(&[(zurgo, AttackTarget::Player(P1))])
+        .unwrap();
+    // Stops at the block declaration, then at the look.
+    r.combat_damage();
+    r.declare_blockers(&[]).unwrap();
+    r.combat_damage();
+    private_keep(&r, &[a, b, c], false);
+    r.act(select(&[b])).unwrap();
+    order(r.state(), &[a, c]);
+    let mut stays = r.state().clone();
+    apply(&mut stays, P0, select(&[c, a])).unwrap();
+    assert!(matches!(
+        stays.waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    r.act(Concede { player_id: P0 }).unwrap();
+    assert!(r.state().active_ability_continuation().is_none());
+    assert!(r.state().resolving_stack_entry.is_none());
+    done(r.state(), &[]);
+    r.act(PassPriority).unwrap();
+}
+
 fn bolt(n: usize) -> (GameRunner, Vec<ObjectId>) {
     let mut s = table([Blue, Red, Red, Red, Red], n);
     let bolt = printed(&mut s, P0, "Prophetic Bolt", Hand);

@@ -25976,16 +25976,15 @@ pub(crate) fn upfront_optional_gate(
     if feasibility.optional_effect_is_infeasible(state, ability) {
         return None;
     }
-    // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
-    // `scoped_player` — a seat leg of an "each player/opponent" instruction, or a
-    // single bound player (the upkeep player of Braids, Conjurer Adept; a damaged or
-    // lone target player) — is offered to no one once that player has left the game,
-    // since they are no longer a player; it resolves as declined (the resolver's
-    // `None` arm). Judged when the offer is reached, as `next_offerable_seat` judges
-    // an any-player offer.
-    let prompt_player = optional_prompt_player(state, ability).filter(|&player| {
-        ability.scoped_player != Some(player) || crate::game::players::is_alive(state, player)
-    });
+    // CR 102.1 + CR 800.4a: a "may" is offered to no one once its prompt player has
+    // left the game, since they are no longer a player; it resolves as declined (the
+    // resolver's `None` arm). That player is a seat leg of an "each player/opponent"
+    // instruction, a single bound player (the upkeep player of Braids, Conjurer Adept;
+    // a damaged or lone target player), or a controller who left while the ability was
+    // resolving (Zurgo and Ojutai). Judged when the offer is reached, as
+    // `next_offerable_seat` judges an any-player offer.
+    let prompt_player = optional_prompt_player(state, ability)
+        .filter(|&player| crate::game::players::is_alive(state, player));
     Some(UpfrontOptionalGate {
         prompt_player,
         key: ability

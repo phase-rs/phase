@@ -5970,6 +5970,17 @@ pub(crate) fn deterministic_choice_with_deadline(
         return Some(GameAction::SelectCards { cards: arrangement });
     }
 
+    // CR 401.4: the order of a bottom pile carries no tactical weight, so submit it
+    // as offered (`fallback_action` does too), a permutation the engine issues.
+    if let WaitingFor::RippleBottomOrder { cards, .. }
+    | WaitingFor::RevealUntilBottomOrder { cards, .. }
+    | WaitingFor::DigBottomOrder { cards, .. } = &state.waiting_for
+    {
+        return Some(GameAction::SelectCards {
+            cards: cards.clone(),
+        });
+    }
+
     if let WaitingFor::SurveilChoice { cards, .. } = &state.waiting_for {
         let mut scored: Vec<_> = cards
             .iter()

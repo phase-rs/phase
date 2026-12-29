@@ -9616,6 +9616,35 @@ pub(crate) mod tests {
         assert_settle_changes_nothing(&mut services, node, &prompt);
     }
 
+    /// Impulse keeps a card and then asks for the bottom order of the other three (CR 401.4). The
+    /// settle answers both, so the kept card is counted.
+    #[test]
+    fn a_settle_orders_the_bottom_pile_after_a_keep() {
+        let prompt = impulse_prompt();
+        let config = settle_config();
+        let Some(GameAction::SelectCards { cards: kept }) = shared_answer(&prompt, &config) else {
+            panic!("the look must have a shared answer");
+        };
+        assert_eq!(kept.len(), 1);
+        let ordering = after(&prompt, select(&kept));
+        let WaitingFor::DigBottomOrder { cards: rest, .. } = &ordering.waiting_for else {
+            panic!("expected the bottom order, got {:?}", ordering.waiting_for);
+        };
+        assert_eq!(rest.len(), 3);
+        assert_eq!(shared_answer(&ordering, &config), Some(select(rest)));
+        assert!(issued(&ordering).contains(&select(rest)));
+
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let node = services.new_search_root();
+        let (_, settled) =
+            services.quiesce_with_policy(Some(node), &prompt, QuiescePolicy::OpenPrompts);
+        assert_at_priority(settled.state());
+        assert_eq!(zone_of(settled.state(), kept[0]), Zone::Hand);
+        let expected = static_value(&services, &after(&ordering, select(rest)));
+        assert_close(services.rollout_estimate(&prompt, 0), expected);
+    }
+
     /// Row 17(b). A step the engine refuses leaves the settle with nothing it can vouch for.
     #[test]
     fn a_settle_whose_step_fails_changes_nothing() {
