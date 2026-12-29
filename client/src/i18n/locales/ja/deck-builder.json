@@ -94,6 +94,8 @@
     "copyLimit": "{{name}}はコピー上限です",
     "makeCommander": "{{name}}を統率者にする",
     "makeCommanderTitle": "これを統率者にする",
+    "makeCompanion": "{{name}}を相棒にする",
+    "makeCompanionTitle": "これを相棒にする",
     "chooseArtFor": "{{name}}のアートを選択",
     "alternateArtTap": "別アートあり — タップして選択",
     "alternateArtRightClick": "別アートあり — 右クリックして選択",
@@ -162,7 +164,9 @@
     "copied": "コピーしました！",
     "copy": "コピー",
     "commanderHeading": "統率者",
-    "removeCommander": "{{name}}を統率者から外す"
+    "removeCommander": "{{name}}を統率者から外す",
+    "companionHeading": "相棒",
+    "removeCompanion": "{{name}}を相棒から外す"
   },
   "moveList": {
     "empty": "空"
@@ -214,7 +218,10 @@
     "addOne": "{{name}}を1枚追加",
     "copyLimit": "{{name}}はコピー上限です",
     "removeOne": "{{name}}を1枚削除",
-    "removeCommander": "{{name}}を統率者から外す"
+    "removeCommander": "{{name}}を統率者から外す",
+    "companionBadge": "相棒",
+    "companionLane": "相棒",
+    "removeCompanion": "{{name}}を相棒から外す"
   },
   "printingPicker": {
     "title": "アートを選択",

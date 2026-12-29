@@ -120,9 +120,12 @@ export function DeckBuilder({
     handleRemoveCommander,
     signatureSpellCandidates,
     companionCandidateNames,
+    offersDedicatedCompanion,
+    isCompanionEligible,
     handleSetSignatureSpell,
     handleRemoveSignatureSpell,
     handleSetCompanion,
+    handleSetAsCompanion,
     handleRemoveCompanion,
   } = useDeckBuilder({ format, onFormatChange, initialDeckName, searchFilters });
   const { t } = useTranslation(["deck-builder", "common"]);
@@ -572,6 +575,10 @@ export function DeckBuilder({
                         onChooseArt={(entry, section, x, y) => handleListContextMenu(entry.name, x, y, { entry, section })}
                         onSetAsCommander={isCommander ? handleSetCommander : undefined}
                         isCommanderEligible={isCommander ? isCommanderEligible : undefined}
+                        onSetAsCompanion={offersDedicatedCompanion ? handleSetAsCompanion : undefined}
+                        isCompanionEligible={offersDedicatedCompanion ? isCompanionEligible : undefined}
+                        companion={deck.companion}
+                        onRemoveCompanion={handleRemoveCompanion}
                         onOpenArtPicker={openListArtPicker}
                         commanders={commanders}
                         commanderTargets={commanderTargets}
@@ -593,12 +600,15 @@ export function DeckBuilder({
                       onRemoveCard={handleRemoveCard}
                       onMoveCard={handleMoveCard}
                       onRemoveCommander={handleRemoveCommander}
+                      onRemoveCompanion={handleRemoveCompanion}
                       onCardHover={onCardHover}
                       format={format}
                       onChangePrinting={handleChangePrinting}
                       onResetPrinting={handleResetPrinting}
                       onSetAsCommander={isCommander ? handleSetCommander : undefined}
                       isCommanderEligible={isCommander ? isCommanderEligible : undefined}
+                      onSetAsCompanion={offersDedicatedCompanion ? handleSetAsCompanion : undefined}
+                      isCompanionEligible={offersDedicatedCompanion ? isCompanionEligible : undefined}
                       pickerReturnFocusRef={deckPanelRef}
                     />
                   )}

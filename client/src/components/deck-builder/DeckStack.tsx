@@ -21,6 +21,8 @@ interface DeckStackProps {
   onOpenCommanderPicker?: (target: CommanderTarget, launcher: HTMLButtonElement) => void;
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
+  onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  isCompanionEligible?: (name: string) => boolean;
   cardDataCache: Map<string, ScryfallCard>;
   onAddCard: (entry: DeckEntry) => void;
   /** CR 100.2a: engine-resolved copy-limit predicate — disables the `+` on a
@@ -29,6 +31,7 @@ interface DeckStackProps {
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (card: string | CommanderTarget) => void;
+  onRemoveCompanion?: () => void;
   onCardHover?: CardHoverHandler;
   /** Deck format — resolves the sideboard policy so the second section
    *  is labelled "Sideboard" or "Maybeboard" consistently with the list view. */
@@ -41,7 +44,7 @@ interface DeckStackProps {
   pickerReturnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
 }
 
-type DeckStackSection = "commander" | "main" | "sideboard";
+type DeckStackSection = "commander" | "companion" | "main" | "sideboard";
 
 interface DeckStackItem extends DeckEntry {
   section: DeckStackSection;
@@ -129,8 +132,22 @@ function createDeckStackItems(
     });
   }
 
+  const companionItems: DeckStackItem[] = deck.companion
+    ? [
+        {
+          count: 1,
+          name: deck.companion,
+          scryfallId: cardDataCache.get(deck.companion)?.id,
+          section: "companion",
+          groupTitle: null,
+          sortKey: [0, cardDataCache.get(deck.companion)?.cmc ?? 0, deck.companion.toLowerCase()],
+        },
+      ]
+    : [];
+
   return {
     commander: sortDeckStackItems(commandersItems),
+    companion: companionItems,
     main: sortDeckStackItems(mainItems),
     sideboard: sortDeckStackItems(sideboardItems),
   };
@@ -180,10 +197,12 @@ function DeckStackCard({
   onRemoveCard,
   onMoveCard,
   onRemoveCommander,
+  onRemoveCompanion,
   onCardHover,
   onContextMenu,
   onOpenCommanderPicker,
   onSetAsCommander,
+  onSetAsCompanion,
 }: {
   item: DeckStackItem;
   zIndex: number;
@@ -194,10 +213,12 @@ function DeckStackCard({
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (card: string | CommanderTarget) => void;
+  onRemoveCompanion?: () => void;
   onCardHover?: CardHoverHandler;
   onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
   onOpenCommanderPicker?: DeckStackProps["onOpenCommanderPicker"];
   onSetAsCommander?: DeckStackProps["onSetAsCommander"];
+  onSetAsCompanion?: DeckStackProps["onSetAsCompanion"];
 }) {
   const { t } = useTranslation("deck-builder");
   const { oracleId, scryfallId } = useDeckEntryPrinting(item);
@@ -206,6 +227,7 @@ function DeckStackCard({
   });
   const hasAlternates = useHasAlternatePrintings(oracleId);
   const isCommander = item.section === "commander";
+  const isCompanion = item.section === "companion";
   const hoverInfo = {
     name: item.name,
     scryfallId: scryfallId ?? (isCommander && item.sourcePrinting ? undefined : item.scryfallId),
@@ -217,12 +239,14 @@ function DeckStackCard({
   const removeLabel =
     item.section === "commander"
       ? t("stack.removeCommander", { name: item.name })
-      : t("stack.removeOne", { name: controlName });
-  // The commander isn't part of the main/maybeboard partition, so it has no
-  // move target. Main cards move out to the sideboard/maybeboard; second-section
-  // cards move back to main — the destination is shown on the button label so
-  // it's explicit on touch (where the title tooltip is invisible).
-  const showMove = item.section !== "commander";
+      : item.section === "companion"
+        ? t("stack.removeCompanion", { name: item.name })
+        : t("stack.removeOne", { name: controlName });
+  // Commander and companion aren't part of the main/maybeboard partition, so
+  // they have no move target. Main cards move out to the sideboard/maybeboard;
+  // second-section cards move back to main — the destination is shown on the
+  // button label so it's explicit on touch (where the title tooltip is invisible).
+  const showMove = item.section !== "commander" && item.section !== "companion";
   const moveTargetLabel =
     item.section === "main"
       ? isMaybeboard
@@ -238,6 +262,10 @@ function DeckStackCard({
       onRemoveCommander(item.commanderTarget ?? item.name);
       return;
     }
+    if (item.section === "companion") {
+      onRemoveCompanion?.();
+      return;
+    }
     onRemoveCard(item, item.section);
   };
 
@@ -249,7 +277,7 @@ function DeckStackCard({
 
   const handleMove = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (item.section === "commander") return;
+    if (item.section === "commander" || item.section === "companion") return;
     onMoveCard(item, item.section);
   };
 
@@ -258,8 +286,9 @@ function DeckStackCard({
   return (
     <div
       className={`relative ${onCardHover ? "cursor-pointer" : ""} ${className ?? ""}`}
-      data-card-name={isCommander ? item.name.toLowerCase() : undefined}
+      data-card-name={isCommander || isCompanion ? item.name.toLowerCase() : undefined}
       data-commander-row={isCommander ? "" : undefined}
+      data-companion-row={isCompanion ? "" : undefined}
       style={{ zIndex, width: CARD_WIDTH }}
       // Tap previews the card on touch; hover previews on mouse (guarded so the
       // touch-compat mouseleave can't tear down the overlay the tap just opened).
@@ -271,7 +300,9 @@ function DeckStackCard({
         className={`group relative overflow-hidden rounded-xl bg-black/35 shadow-[0_16px_36px_rgba(0,0,0,0.32)] ${
           isCommander
             ? "border-2 border-fuchsia-300/80 ring-2 ring-fuchsia-500/40"
-            : "border border-white/12"
+            : isCompanion
+              ? "border-2 border-blue-300/80 ring-2 ring-blue-500/40"
+              : "border border-white/12"
         }`}
       >
         <div className="absolute left-2 top-2 z-10 flex items-center gap-1">
@@ -281,6 +312,11 @@ function DeckStackCard({
           {isCommander && (
             <span className="rounded-full bg-fuchsia-200/95 px-2 py-0.5 text-[10px] font-bold text-fuchsia-950">
               {t("stack.commanderBadge")}
+            </span>
+          )}
+          {isCompanion && (
+            <span className="rounded-full bg-blue-200/95 px-2 py-0.5 text-[10px] font-bold text-blue-950">
+              {t("stack.companionBadge")}
             </span>
           )}
           {hasAlternates && (item.commanderTarget && onOpenCommanderPicker ? (
@@ -340,6 +376,23 @@ function DeckStackCard({
             ♛
           </button>
         )}
+        {onSetAsCompanion && (item.section === "main" || item.section === "sideboard") && (() => {
+          const section = item.section;
+          return (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onSetAsCompanion(item, section);
+              }}
+              className={`absolute bottom-10 ${onSetAsCommander ? "right-10" : "right-2"} z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/78 text-sm font-bold text-blue-300 transition hover:bg-blue-500/85 hover:text-white`}
+              aria-label={t("card.makeCompanion", { name: controlName })}
+              title={t("card.makeCompanionTitle")}
+            >
+              ◆
+            </button>
+          );
+        })()}
         {isLoading || !src ? (
           <div
             className="animate-pulse bg-slate-800"
@@ -394,11 +447,14 @@ function DeckStackSectionLane({
   onRemoveCard,
   onMoveCard,
   onRemoveCommander,
+  onRemoveCompanion,
   onCardHover,
   onContextMenu,
   onOpenCommanderPicker,
   onSetAsCommander,
   isCommanderEligible,
+  onSetAsCompanion,
+  isCompanionEligible,
 }: {
   title: string;
   badge: string;
@@ -414,11 +470,14 @@ function DeckStackSectionLane({
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (card: string | CommanderTarget) => void;
+  onRemoveCompanion?: () => void;
   onCardHover?: CardHoverHandler;
   onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
   onOpenCommanderPicker?: DeckStackProps["onOpenCommanderPicker"];
   onSetAsCommander?: DeckStackProps["onSetAsCommander"];
   isCommanderEligible?: DeckStackProps["isCommanderEligible"];
+  onSetAsCompanion?: DeckStackProps["onSetAsCompanion"];
+  isCompanionEligible?: DeckStackProps["isCompanionEligible"];
 }) {
   const { t } = useTranslation("deck-builder");
   const groups = useMemo(() => {
@@ -478,10 +537,12 @@ function DeckStackSectionLane({
                       onRemoveCard={onRemoveCard}
                       onMoveCard={onMoveCard}
                       onRemoveCommander={onRemoveCommander}
+                      onRemoveCompanion={onRemoveCompanion}
                       onCardHover={onCardHover}
                       onContextMenu={onContextMenu}
                       onOpenCommanderPicker={onOpenCommanderPicker}
                       onSetAsCommander={item.section === "main" && isCommanderEligible?.(item.name) ? onSetAsCommander : undefined}
+                      onSetAsCompanion={(item.section === "main" || item.section === "sideboard") && isCompanionEligible?.(item.name) ? onSetAsCompanion : undefined}
                     />
                   ))}
                 </div>
@@ -501,12 +562,15 @@ export function DeckStack({
   onOpenCommanderPicker,
   onSetAsCommander,
   isCommanderEligible,
+  onSetAsCompanion,
+  isCompanionEligible,
   cardDataCache,
   onAddCard,
   canAddCard,
   onRemoveCard,
   onMoveCard,
   onRemoveCommander,
+  onRemoveCompanion,
   onCardHover,
   format,
   groupMode,
@@ -524,6 +588,7 @@ export function DeckStack({
   const sideboardCount = totalCards(deck.sideboard);
   const hasCards =
     sections.commander.length > 0
+    || sections.companion.length > 0
     || sections.main.length > 0
     || sections.sideboard.length > 0;
   // CR 100.2a: only main-deck lanes carry a `+`, and only up to the card's
@@ -570,7 +635,7 @@ export function DeckStack({
   const contextItem = contextMenu?.item;
   const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
   const contextHasAlternates = useHasAlternatePrintings(contextOracleId ?? null);
-  const contextTarget = contextItem && contextItem.section !== "commander"
+  const contextTarget = contextItem && contextItem.section !== "commander" && contextItem.section !== "companion"
     ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
     : contextItem?.commanderTarget;
   const handleChooseArt = () => {
@@ -632,6 +697,23 @@ export function DeckStack({
                 onOpenCommanderPicker={onOpenCommanderPicker}
               />
             )}
+            {sections.companion.length > 0 && (
+              <DeckStackSectionLane
+                title={t("stack.companionLane")}
+                badge={t("stack.cardCount", { count: sections.companion.length })}
+                entries={sections.companion}
+                emptyLabel={t("stack.companionLane")}
+                isMaybeboard={isMaybeboard}
+                onAddCard={onAddCard}
+                canAddCard={canAddStackCard}
+                onRemoveCard={onRemoveCard}
+                onMoveCard={onMoveCard}
+                onRemoveCommander={onRemoveCommander}
+                onRemoveCompanion={onRemoveCompanion}
+                onCardHover={onCardHover}
+                onContextMenu={handleContextMenu}
+              />
+            )}
             <DeckStackSectionLane
               title={t("stack.mainDeckLane")}
               badge={
@@ -643,6 +725,8 @@ export function DeckStack({
               }
               onSetAsCommander={onSetAsCommander}
               isCommanderEligible={isCommanderEligible}
+              onSetAsCompanion={onSetAsCompanion}
+              isCompanionEligible={isCompanionEligible}
               entries={sections.main}
               emptyLabel={t("stack.mainEmpty")}
               showGroupSections

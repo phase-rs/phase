@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} osiągnęła limit kopii",
     "makeCommander": "Ustaw {{name}} jako dowódcę",
     "makeCommanderTitle": "Ustaw jako mojego dowódcę",
+    "makeCompanion": "Ustaw {{name}} jako towarzysza",
+    "makeCompanionTitle": "Ustaw jako mojego towarzysza",
     "chooseArtFor": "Wybierz grafikę dla {{name}}",
     "alternateArtTap": "Dostępna alternatywna grafika — dotknij, aby wybrać",
     "alternateArtRightClick": "Dostępna alternatywna grafika — kliknij prawym przyciskiem, aby wybrać",
@@ -162,7 +164,9 @@
     "maybeboard": "Maybeboard ({{count}})",
     "maybeboardEmptyHint": "Karty, które rozważasz. Dotknij → Maybeboard na karcie talii, aby ją tu umieścić.",
     "commanderHeading": "Dowódca",
-    "removeCommander": "Usuń {{name}} jako dowódcę"
+    "removeCommander": "Usuń {{name}} jako dowódcę",
+    "companionHeading": "Towarzysz",
+    "removeCompanion": "Usuń {{name}} jako towarzysza"
   },
   "moveList": {
     "empty": "Pusto"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} osiągnęła limit kopii",
     "removeOne": "Usuń jedną kartę {{name}}",
     "removeCommander": "Usuń {{name}} jako dowódcę",
+    "companionBadge": "Towarzysz",
+    "companionLane": "Towarzysz",
+    "removeCompanion": "Usuń {{name}} jako towarzysza",
     "maybeboardBadge": "Maybeboard {{count}}",
     "mainName": "Główna",
     "sideboardName": "Zaplecze",

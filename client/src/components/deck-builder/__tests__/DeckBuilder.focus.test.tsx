@@ -127,9 +127,12 @@ vi.mock("../useDeckBuilder", async () => {
         handleRemoveCommander: vi.fn(),
         signatureSpellCandidates: null,
         companionCandidateNames: null,
+        offersDedicatedCompanion: false,
+        isCompanionEligible: () => false,
         handleSetSignatureSpell: vi.fn(),
         handleRemoveSignatureSpell: vi.fn(),
         handleSetCompanion: vi.fn(),
+        handleSetAsCompanion: vi.fn(),
         handleRemoveCompanion: vi.fn(),
       };
     },

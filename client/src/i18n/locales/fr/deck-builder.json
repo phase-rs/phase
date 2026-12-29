@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} est à la limite de copies",
     "makeCommander": "Faire de {{name}} le commandant",
     "makeCommanderTitle": "En faire mon commandant",
+    "makeCompanion": "Faire de {{name}} le compagnon",
+    "makeCompanionTitle": "En faire mon compagnon",
     "chooseArtFor": "Choisir l'illustration pour {{name}}",
     "alternateArtTap": "Illustration alternative disponible — touchez pour choisir",
     "alternateArtRightClick": "Illustration alternative disponible — clic droit pour choisir",
@@ -162,7 +164,9 @@
     "maybeboard": "Maybeboard ({{count}})",
     "maybeboardEmptyHint": "Cartes que vous envisagez. Touchez → Maybeboard sur une carte du deck pour la placer ici.",
     "commanderHeading": "Commandant",
-    "removeCommander": "Retirer {{name}} comme commandant"
+    "removeCommander": "Retirer {{name}} comme commandant",
+    "companionHeading": "Compagnon",
+    "removeCompanion": "Retirer {{name}} comme compagnon"
   },
   "moveList": {
     "empty": "Vide"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} est à la limite de copies",
     "removeOne": "Retirer un {{name}}",
     "removeCommander": "Retirer {{name}} comme commandant",
+    "companionBadge": "Compagnon",
+    "companionLane": "Compagnon",
+    "removeCompanion": "Retirer {{name}} comme compagnon",
     "maybeboardBadge": "Maybeboard {{count}}",
     "mainName": "Principal",
     "sideboardName": "Réserve",

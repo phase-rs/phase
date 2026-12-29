@@ -285,6 +285,43 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(result.current.companionCandidateNames).toEqual(["Lurrus of the Dream-Den"]);
   });
 
+  it("promotes a companion candidate from the sideboard (maybeboard) instead of silently failing", async () => {
+    const { result } = setup();
+    const lurrus = "Lurrus of the Dream-Den";
+    companionQuery.mockResolvedValue([lurrus]);
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }],
+      sideboard: [{ count: 1, name: lurrus }],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus)).toBe(true));
+
+    await act(async () => result.current.handleSetCompanion(lurrus));
+    expect(result.current.deck.companion).toBe(lurrus);
+    expect(result.current.deck.sideboard).toEqual([]);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+  });
+
+  it("promotes the clicked sideboard printing via handleSetAsCompanion and returns the prior companion to main", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    const kaheera = { count: 1, name: "Kaheera, the Orphanguard" };
+    companionQuery.mockResolvedValue([lurrus.name, kaheera.name]);
+    act(() => result.current.handleImport({
+      main: [lurrus],
+      sideboard: [kaheera],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name)).toBe(true));
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "main"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.main).toEqual([]);
+
+    await act(async () => result.current.handleSetAsCompanion(kaheera, "sideboard"));
+    expect(result.current.deck.companion).toBe(kaheera.name);
+    expect(result.current.deck.sideboard).toEqual([]);
+    expect(result.current.deck.main).toEqual([lurrus]);
+  });
+
   it("decrements the main-deck copy count rather than removing every copy", async () => {
     const { result } = setup();
     await withMain(result, [{ count: 3, name: LEGEND }]);

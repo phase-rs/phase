@@ -42,6 +42,16 @@ interface DeckListProps {
    *  parent (DeckBuilder); MoveList/CardEntryRow stay format-agnostic. */
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
+  /** When provided, each main/sideboard row of a companion-eligible card
+   *  renders a button that promotes one copy into the dedicated companion slot
+   *  (CR 702.139a). Format-gated by the parent (DeckBuilder). */
+  onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  isCompanionEligible?: (name: string) => boolean;
+  /** Designated companion (CR 702.139a). Rendered as a pinned section below
+   *  Commanders (above the section tabs), excluded from main-deck counts. */
+  companion?: string;
+  /** Demotes the companion back into the main deck. Paired with `companion`. */
+  onRemoveCompanion?: () => void;
   /** Touch path for art selection — forwarded to each row's ✦ badge. */
   onOpenArtPicker?: (entry: DeckEntry, section: "main" | "sideboard", launcher: HTMLButtonElement) => void;
   /** Designated commander(s). Rendered as a pinned section above the section
@@ -162,6 +172,10 @@ export function DeckList({
   onChooseArt,
   onSetAsCommander,
   isCommanderEligible,
+  onSetAsCompanion,
+  isCompanionEligible,
+  companion,
+  onRemoveCompanion,
   onOpenArtPicker,
   commanders = [],
   commanderTargets,
@@ -357,6 +371,39 @@ export function DeckList({
         </div>
       )}
 
+      {/* Companion section: pinned above the tabs (CR 702.139a — outside the
+          starting deck, excluded from main count). Self-hides when unset. */}
+      {companion && (
+        <div className="mb-2 rounded-xl border border-blue-300/25 bg-blue-500/8 p-2" data-companion-section="">
+          <div className="mb-1 flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-blue-200/80">
+            <span aria-hidden="true">◆</span>
+            {t("deckList.companionHeading")}
+          </div>
+          <div data-card-name={companion.toLowerCase()} data-companion-row="">
+            <div className="group flex items-center justify-between py-0.5 text-sm">
+              <span
+                className={`text-blue-50 ${onCardHover ? "cursor-pointer" : ""}`}
+                onClick={() => onCardHover?.({ name: companion, scryfallId: cardDataCache.get(companion)?.id })}
+                {...mouseHoverPreview(onCardHover, { name: companion, scryfallId: cardDataCache.get(companion)?.id })}
+              >
+                {companion}
+              </span>
+              {onRemoveCompanion && (
+                <button
+                  type="button"
+                  onClick={onRemoveCompanion}
+                  className="ml-2 h-9 w-9 rounded text-red-400 hover:bg-red-900/40 lg:h-7 lg:w-7"
+                  aria-label={t("deckList.removeCompanion", { name: companion })}
+                  title={t("deckList.removeCompanion", { name: companion })}
+                >
+                  -
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Section selector: tab pair for Main / Sideboard (or Main / Maybeboard
           in Commander/Brawl). Full-width and prominent so the second section is
           discoverable even on the narrow 256px right panel — and so cards moved
@@ -414,6 +461,8 @@ export function DeckList({
                 onChooseArt={onChooseArt}
                 onSetAsCommander={onSetAsCommander}
                 isCommanderEligible={isCommanderEligible}
+                onSetAsCompanion={onSetAsCompanion}
+                isCompanionEligible={isCompanionEligible}
                 density="comfortable"
                 onOpenArtPicker={onOpenArtPicker}
                 moveTargetLabel={sectionName}
@@ -438,6 +487,8 @@ export function DeckList({
                 }
                 warning={sideboardWarning}
                 onChooseArt={onChooseArt}
+                onSetAsCompanion={onSetAsCompanion}
+                isCompanionEligible={isCompanionEligible}
                 density="comfortable"
                 onOpenArtPicker={onOpenArtPicker}
                 moveTargetLabel={mainName}

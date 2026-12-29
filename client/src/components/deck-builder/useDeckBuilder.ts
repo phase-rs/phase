@@ -1091,10 +1091,48 @@ export function useDeckBuilder({
     });
   }, [markDirty, setDeck]);
 
-  const handleSetCompanion = useCallback((cardName: string) => {
-    if (!companionCandidateNames?.includes(cardName)) return;
-    moveOneMainCardToSpecialSlot(cardName, "companion");
-  }, [companionCandidateNames, moveOneMainCardToSpecialSlot]);
+  const setCompanionFromSection = useCallback(
+    (card: string | DeckEntry, fromSection?: "main" | "sideboard") => {
+      const cardName = typeof card === "string" ? card : card.name;
+      if (!companionCandidateNames?.includes(cardName)) return;
+      const current = liveEditor.current;
+      const sections: readonly ("main" | "sideboard")[] = fromSection
+        ? [fromSection, fromSection === "main" ? "sideboard" : "main"]
+        : ["main", "sideboard"];
+      const resolvedSection = sections.find(
+        (section) => removeOneCopy(current.deck[section], card) !== current.deck[section],
+      );
+      if (!resolvedSection) return;
+      setDeck((prev) => {
+        const sectionWithoutSelected = removeOneCopy(prev[resolvedSection], card);
+        if (sectionWithoutSelected === prev[resolvedSection]) return prev;
+        const prior = prev.companion;
+        const mainBase = resolvedSection === "main" ? sectionWithoutSelected : prev.main;
+        const sideboard = resolvedSection === "sideboard" ? sectionWithoutSelected : prev.sideboard;
+        const main = prior && prior !== cardName
+          ? addOneCopy(mainBase, prior)
+          : mainBase;
+        return { ...prev, main, sideboard, companion: cardName };
+      });
+      markDirty();
+    },
+    [companionCandidateNames, markDirty, setDeck],
+  );
+
+  const handleSetCompanion = useCallback(
+    (cardName: string) => setCompanionFromSection(cardName),
+    [setCompanionFromSection],
+  );
+
+  const handleSetAsCompanion = useCallback(
+    (entry: DeckEntry, section: "main" | "sideboard") => setCompanionFromSection(entry, section),
+    [setCompanionFromSection],
+  );
+
+  const isCompanionEligible = useCallback(
+    (name: string) => companionCandidateNames?.includes(name) ?? false,
+    [companionCandidateNames],
+  );
 
   const handleRemoveCompanion = useCallback(() => {
     markDirty();
@@ -1222,7 +1260,10 @@ export function useDeckBuilder({
     companionCandidateNames,
     handleSetSignatureSpell,
     handleRemoveSignatureSpell,
+    offersDedicatedCompanion,
+    isCompanionEligible,
     handleSetCompanion,
+    handleSetAsCompanion,
     handleRemoveCompanion,
   };
 }

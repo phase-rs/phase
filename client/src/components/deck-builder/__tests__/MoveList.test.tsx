@@ -35,12 +35,14 @@ describe("MoveList", () => {
     const onRemove = vi.fn();
     const onMove = vi.fn();
     const onSetAsCommander = vi.fn();
+    const onSetAsCompanion = vi.fn();
     const consoleError = vi.spyOn(console, "error");
     try {
       const { container } = render(
         <MoveList section="main" title="Main" entries={[one, dmu, unprinted, island]}
           onIncrement={onIncrement} onRemove={onRemove} onMove={onMove}
-          onSetAsCommander={onSetAsCommander} isCommanderEligible={() => true} />,
+          onSetAsCommander={onSetAsCommander} isCommanderEligible={() => true}
+          onSetAsCompanion={onSetAsCompanion} isCompanionEligible={(name) => name === "Island"} />,
       );
       expect(screen.getByText("ONE 276")).toBeInTheDocument();
       expect(screen.getByText("DMU 277")).toBeInTheDocument();
@@ -57,6 +59,9 @@ describe("MoveList", () => {
       expect(onMove).toHaveBeenCalledWith(dmu, "main");
       fireEvent.click(screen.getByRole("button", { name: "Make Forest (DMU 277) the commander" }));
       expect(onSetAsCommander).toHaveBeenCalledWith(dmu);
+      fireEvent.click(screen.getByRole("button", { name: "Make Island the companion" }));
+      expect(onSetAsCompanion).toHaveBeenCalledWith(island, "main");
+      expect(screen.queryByRole("button", { name: "Make Forest the companion" })).not.toBeInTheDocument();
     } finally {
       consoleError.mockRestore();
     }
