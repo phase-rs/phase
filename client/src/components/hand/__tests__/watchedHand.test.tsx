@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState, ManaCost, Player, TargetRef, WaitingFor } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, ManaCost, Player, TargetRef } from "../../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
