@@ -877,7 +877,6 @@ const TRAILING_CLAUSE_GAP: &str = "per_opponent_choice_trailing_clause";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ability::AbilityKind;
     use serde_json::{json, Value};
 
     #[test]
