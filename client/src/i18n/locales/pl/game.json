@@ -3117,6 +3117,17 @@
     "reportTitle": "Nieobsłużony WaitingFor: {{type}}",
     "reportWhatHappened": "**Co się stało**\n_opisz krótko, co robiłeś_\n\n**Diagnostyka**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Licytacja punktów życia",
+    "opening": "Wybierz swoją ofertę początkową",
+    "substitute": "Wybierz ofertę początkową w imieniu gracza {{player}}",
+    "high": "Najwyższa oferta: {{amount}} ({{player}})",
+    "outstanding": "Czekamy na odpowiedź: {{players}}",
+    "minimum": "Zaoferuj co najmniej {{min}}",
+    "cannotRaise": "Nie można przebić tej oferty.",
+    "bid": "Licytuj",
+    "decline": "Pasuj"
+  },
   "voteChoice": {
     "subjectName": "Gracz {{number}}",
     "titleLabel": "Oznacz gracza",
@@ -3317,6 +3328,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "wybiera ofertę początkową",
+      "bidding": "licytuje (najwyższa oferta: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3333,6 +3346,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Wybiera ofertę początkową",
+      "bidding": "Licytuje (najwyższa oferta: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

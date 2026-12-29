@@ -3133,6 +3133,8 @@
   },
   "status": {
     "reason": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配战斗伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3149,6 +3151,8 @@
       "thinking": "决策中"
     },
     "seat": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3284,6 +3288,17 @@
     "reportTitle": "未处理的 WaitingFor：{{type}}",
     "reportWhatHappened": "**发生了什么**\n_简要描述你当时在做什么_\n\n**诊断信息**\n```\n{{diagnostic}}\n```",
     "title": "需要你操作，但界面缺失"
+  },
+  "auctionBid": {
+    "title": "生命竞拍",
+    "opening": "选择你的起拍价",
+    "substitute": "为{{player}}选择起拍价",
+    "high": "最高出价：{{amount}}（{{player}}）",
+    "outstanding": "仍需回应：{{players}}",
+    "minimum": "出价至少为{{min}}",
+    "cannotRaise": "无法再加价。",
+    "bid": "出价",
+    "decline": "放弃加价"
   },
   "voteChoice": {
     "subjectName": "牌手 {{number}}",

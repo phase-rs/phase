@@ -3117,6 +3117,17 @@
     "reportTitle": "WaitingFor no gestionado: {{type}}",
     "reportWhatHappened": "**Qué pasó**\n_describe brevemente qué estabas haciendo_\n\n**Diagnóstico**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Subasta de vidas",
+    "opening": "Elige tu puja inicial",
+    "substitute": "Elige la puja inicial de {{player}}",
+    "high": "Puja más alta: {{amount}} de {{player}}",
+    "outstanding": "Falta la respuesta de: {{players}}",
+    "minimum": "Puja al menos {{min}}",
+    "cannotRaise": "No se puede superar esta puja.",
+    "bid": "Pujar",
+    "decline": "Pasar"
+  },
   "voteChoice": {
     "subjectName": "Jugador {{number}}",
     "titleLabel": "Etiquetar jugador",
@@ -3317,6 +3328,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "eligiendo la puja inicial",
+      "bidding": "pujando (máxima: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3333,6 +3346,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Eligiendo la puja inicial",
+      "bidding": "Pujando (máxima: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

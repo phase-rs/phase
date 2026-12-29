@@ -46,6 +46,7 @@ import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { BoosterPackModal, boosterPackEntries } from "./BoosterPackModal.tsx";
 import { NamedChoiceModal, SecretAgendaModal } from "./NamedChoiceModal.tsx";
+import { AuctionBidModal } from "./AuctionBidModal.tsx";
 import { VoteChoiceModal } from "./VoteChoiceModal.tsx";
 import { SpecializeColorModal } from "./SpecializeColorModal.tsx";
 import { RoomDoorChoiceModal } from "./RoomDoorChoiceModal.tsx";
@@ -378,6 +379,14 @@ export function CardChoiceModal() {
     case "DamageSourceChoice":
       if (!canActForWaitingState) return null;
       return <DamageSourceModal data={waitingFor.data} />;
+    case "AuctionBid":
+      if (!canActForWaitingState) return null;
+      return (
+        <AuctionBidModal
+          key={promptIdentity ?? JSON.stringify(waitingFor.data)}
+          data={waitingFor.data}
+        />
+      );
     case "VoteChoice":
       if (!canActForWaitingState) return null;
       return <VoteChoiceModal data={waitingFor.data} />;

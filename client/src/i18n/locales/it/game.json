@@ -3117,6 +3117,17 @@
     "reportTitle": "WaitingFor non gestito: {{type}}",
     "reportWhatHappened": "**Cosa è successo**\n_descrivi brevemente cosa stavi facendo_\n\n**Diagnostica**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Asta di punti vita",
+    "opening": "Scegli la tua offerta iniziale",
+    "substitute": "Scegli l’offerta iniziale per {{player}}",
+    "high": "Offerta più alta: {{amount}} di {{player}}",
+    "outstanding": "In attesa di risposta: {{players}}",
+    "minimum": "Offri almeno {{min}}",
+    "cannotRaise": "Non è possibile superare questa offerta.",
+    "bid": "Offri",
+    "decline": "Passa"
+  },
   "voteChoice": {
     "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
@@ -3317,6 +3328,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "sceglie l’offerta iniziale",
+      "bidding": "fa un’offerta (massima: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3333,6 +3346,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Sceglie l’offerta iniziale",
+      "bidding": "Fa un’offerta (massima: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

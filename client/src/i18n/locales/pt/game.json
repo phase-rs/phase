@@ -3117,6 +3117,17 @@
     "reportTitle": "WaitingFor não tratado: {{type}}",
     "reportWhatHappened": "**O que aconteceu**\n_descreva brevemente o que você estava fazendo_\n\n**Diagnóstico**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Leilão de pontos de vida",
+    "opening": "Escolha seu lance inicial",
+    "substitute": "Escolha o lance inicial de {{player}}",
+    "high": "Maior lance: {{amount}} de {{player}}",
+    "outstanding": "Aguardando resposta: {{players}}",
+    "minimum": "Dê um lance de pelo menos {{min}}",
+    "cannotRaise": "Não é possível superar este lance.",
+    "bid": "Dar lance",
+    "decline": "Passar"
+  },
   "voteChoice": {
     "subjectName": "Jogador {{number}}",
     "titleLabel": "Rotular Jogador",
@@ -3317,6 +3328,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "escolhendo o lance inicial",
+      "bidding": "dando um lance (maior lance: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3333,6 +3346,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Escolhendo o lance inicial",
+      "bidding": "Dando um lance (maior lance: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

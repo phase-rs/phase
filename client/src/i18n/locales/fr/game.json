@@ -3117,6 +3117,17 @@
     "reportTitle": "WaitingFor non géré : {{type}}",
     "reportWhatHappened": "**Ce qui s'est passé**\n_décrivez brièvement ce que vous faisiez_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Enchères en points de vie",
+    "opening": "Choisissez votre mise de départ",
+    "substitute": "Choisissez la mise de départ de {{player}}",
+    "high": "Meilleure offre : {{amount}} par {{player}}",
+    "outstanding": "Réponses attendues : {{players}}",
+    "minimum": "Misez au moins {{min}}",
+    "cannotRaise": "Cette offre ne peut pas être dépassée.",
+    "bid": "Enchérir",
+    "decline": "Passer"
+  },
   "voteChoice": {
     "subjectName": "Joueur {{number}}",
     "titleLabel": "Étiqueter le joueur",
@@ -3317,6 +3328,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choisit la mise de départ",
+      "bidding": "enchérit (meilleure offre : {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3333,6 +3346,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Choisit la mise de départ",
+      "bidding": "Enchérit (meilleure offre : {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",
