@@ -10564,6 +10564,7 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -18001,6 +18002,7 @@ mod tests {
         //     └─ Token{name:"Plant", count: EventContextAmount}
         let create_tokens = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Plant".to_string(),
                 power: PtValue::Fixed(4),

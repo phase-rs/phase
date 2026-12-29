@@ -77,6 +77,7 @@ pub(crate) fn propose_outside_game_card_entry(
     state.liminal_entries.insert(
         entry_ref,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             name: card.name.clone(),
             object: LiminalEntrant::Card(card),
@@ -24700,6 +24701,7 @@ mod simultaneous_entry_tests {
             state.liminal_entries.insert(
                 b,
                 LiminalEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     copy_settlement: None,
                     object,
