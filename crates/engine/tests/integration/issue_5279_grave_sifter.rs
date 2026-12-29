@@ -482,7 +482,10 @@ fn grave_sifter_orders_each_shared_turn_team_in_each_round() {
                 prompt["data"]["prior_choices"][0]["additional_cards"][0]["id"],
                 json!(pools[0][1])
             );
-            assert!(prompt["data"]["prior_choices"][1]["chosen"].is_null());
+            assert_eq!(
+                prompt["data"]["prior_choices"][1],
+                json!({"player": P1, "chosen": null})
+            );
         }
         assert!(view.resolution_stack.is_empty());
         runner
