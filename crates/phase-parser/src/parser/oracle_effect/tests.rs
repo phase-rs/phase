@@ -133327,8 +133327,10 @@ fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilte
 }
 
 /// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
-/// announced target, not an event object. A trigger body with no declared slot,
-/// two matching slots, and no declared slot keep the event-context reading.
+/// announced target, not an event object. Three cards the fallback leaves alone:
+/// Guilty Conscience (a trigger naming its event object), Trial of Agony (two
+/// matching slots) and Ashuza's Breath (no slot). The last two are still
+/// misparsed and keep their census rows.
 #[test]
 fn spell_damage_anaphor_binds_the_declared_target_slot() {
     for (name, core_type, text) in [
@@ -133385,8 +133387,12 @@ fn spell_damage_anaphor_binds_the_declared_target_slot() {
     }
 }
 
-/// CR 608.2c + CR 608.2k: the declared-slot reading of a damage anaphor applies
-/// only to a spell's own instructions, not to a trigger or delayed body.
+/// Parser scope, not a rules limit: CR 608.2c lets a triggered ability's "that
+/// creature" name its own announced target too (Case of the Gateway Express,
+/// bound on the each-source path). This fallback stays out of trigger and
+/// delayed bodies, where `TriggeringSource` can be a real referent. The text is
+/// synthetic; the nearest printed cards are Case of the Gateway Express and, for
+/// a spell, Harnessed Lightning.
 #[test]
 fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
     use crate::parser::oracle_ir::context::SpellAnaphorBinding;

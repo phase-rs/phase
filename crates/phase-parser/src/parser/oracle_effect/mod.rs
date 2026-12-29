@@ -62691,9 +62691,9 @@ fn parse_effect_chain_ir_body(
                 replace_target_with_parent(&mut clause.effect);
             }
         }
-        // CR 608.2c: a spell's own instruction has no triggering object, so a
-        // damage recipient still left as one after the rewrites above ("Choose
-        // target creature. You get {E}. ~ deals that much damage to that
+        // CR 608.2c: outside a triggered or delayed body there is no triggering
+        // object, so a damage recipient still left as one after the rewrites above
+        // ("Choose target creature. You get {E}. ~ deals that much damage to that
         // creature.") names the declared target slot.
         if ctx.effective_spell_anaphor_binding() == SpellAnaphorBinding::ParentTarget {
             if let Effect::DealDamage { target, .. } = &mut clause.effect {
