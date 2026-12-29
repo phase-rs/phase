@@ -11959,7 +11959,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             Some(ContinuationAst::ChooseFromExile { count, chooser })
         }
         Effect::ChangeZone {
-            origin: Some(Zone::Library),
+            origin: None | Some(Zone::Library),
             destination: Zone::Hand,
             ..
         } if matches!(
@@ -13193,6 +13193,32 @@ mod tests {
     use super::*;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{QuantityExpr, SearchSelectionConstraint, ZoneChoiceChooser};
+
+    /// CR 608.2c: the "put it into your hand" of a search clause is one move, also when the
+    /// search looks through several zones.
+    #[test]
+    fn restated_put_into_your_hand_after_a_search_is_one_move() {
+        for text in [
+            "Destroy target creature. You may search your library and/or graveyard for a card named Liliana, Death Mage, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+            "Search your library for a card, put that card into your hand, then shuffle.",
+        ] {
+            let parsed = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let mut node = Some(&parsed);
+            let (mut searches, mut hand_moves) = (0, 0);
+            while let Some(def) = node {
+                match &*def.effect {
+                    Effect::SearchLibrary { .. } => searches += 1,
+                    Effect::ChangeZone {
+                        destination: Zone::Hand,
+                        ..
+                    } => hand_moves += 1,
+                    _ => {}
+                }
+                node = def.sub_ability.as_deref();
+            }
+            assert_eq!((searches, hand_moves), (1, 1), "{text:?}: {parsed:?}");
+        }
+    }
 
     #[test]
     fn comma_and_splits_only_a_complete_phase_grant_inside_a_condition() {
@@ -19760,6 +19786,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19784,6 +19811,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19803,6 +19831,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         };
         assert_eq!(

@@ -277,6 +277,7 @@ fn issue_7384_tutor_after_paused_proliferate_does_not_panic() {
     // with PromptMismatch { frame: Proliferate, waiting_for: "SearchChoice" }.
     let mut search = ResolvedAbility::new(
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![engine::types::zones::Zone::Library],
             filter: TargetFilter::Any,
             count: QuantityExpr::Fixed { value: 1 },
