@@ -50,7 +50,7 @@ use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
     parse_color_disjunction, parse_declared_damage_source_target, parse_target,
     parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_type_phrase_union, scope_target_spell_phrase, split_source_is_blocking_relative,
+    parse_type_phrase_union, scope_target_spell_phrase,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
@@ -12233,22 +12233,15 @@ fn parse_damage_source_subject_filter_with_ctx(
     damage_source_subject_deixis(subject)
         .or_else(|| parse_damage_source_subject(subject))
         .or_else(|| {
-            // CR 509.1g: "creatures it's blocking" carries its relation after the
-            // head noun; the shared type-phrase grammar has no such suffix, so the
-            // clause is split off and added as the pairing prop below.
-            let (head, blocking_relation) = match split_source_is_blocking_relative(subject, ctx) {
-                Some((head, relation)) => (head, Some(relation)),
-                None => (subject, None),
-            };
-            let (mut filter, rest) = parse_type_phrase_folding_with_ctx(head, ctx);
-            if !rest.trim().is_empty() || matches!(filter, TargetFilter::Any) {
+            // CR 509.1g: the type-phrase grammar carries "creatures it's
+            // blocking" as a combat-relation suffix, bound under `ctx`.
+            let (filter, rest) = parse_type_phrase_folding_with_ctx(subject, ctx);
+            if all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(rest.trim())
+                .is_err()
+                || matches!(filter, TargetFilter::Any)
+            {
                 return None;
-            }
-            if let Some(relation) = blocking_relation {
-                let TargetFilter::Typed(typed) = &mut filter else {
-                    return None;
-                };
-                typed.properties.push(relation);
             }
             // CR 109.2 + CR 115.9b: "spells that target it" names spells on the
             // stack; the head noun "spells" alone folds to a bare `Card`, so the

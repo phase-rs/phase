@@ -31,10 +31,10 @@ use crate::types::game_state::{
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, SolvedTriggerRules, StackEntry,
+    StackEntryKind, StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    TapsForManaOccurrence, TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime,
+    TriggerSourceContext, TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -26673,6 +26673,15 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 720.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation. An older recording
+        // was played without that condition and replays without it.
+        TriggerCondition::SourceIsSolved => match state.solved_trigger_rules {
+            SolvedTriggerRules::OnlyWhileSolved => {
+                source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+            }
+            SolvedTriggerRules::AlsoWhileUnsolved => true,
+        },
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),

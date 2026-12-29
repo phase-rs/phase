@@ -173,6 +173,7 @@ use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
 // is the busiest merge point in this file, and a one-name addition inside it
 // conflicts with every sibling branch that adds one too.
+use crate::types::ability::CombatRelationSubject;
 use crate::types::ability::NameDistinctness;
 use crate::types::ability::{CountScope, PlayWindow};
 // `DoubleTarget` has no production use in this module since the counter-doubling
@@ -33032,6 +33033,23 @@ fn replace_target_with_parent(effect: &mut Effect) {
             .iter()
             .any(|p| matches!(p, FilterProp::Another))
         {
+            return;
+        }
+        // CR 608.2c + CR 509.1g: a block relation naming the source ("target
+        // creature it's blocking") already encodes its anaphor; collapsing the
+        // target to `ParentTarget` would discard the restriction. CR 115.1 +
+        // CR 601.2c: a phrase that says "target" is its own target, announced
+        // separately from the first.
+        if tf.properties.iter().any(|p| {
+            matches!(
+                p,
+                FilterProp::BlockingSource
+                    | FilterProp::CombatRelation {
+                        subject: CombatRelationSubject::Source,
+                        ..
+                    }
+            )
+        }) {
             return;
         }
     }
