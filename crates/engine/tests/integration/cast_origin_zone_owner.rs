@@ -15,8 +15,6 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
-const VENGEANCE: &str =
-    "Whenever you cast a spell from your graveyard, this enchantment deals 2 damage to any target.";
 const EMET: &str = "Emet-Selch of the Third Seat";
 const DOC: &str = "Doc Aurlock, Grizzled Genius";
 
@@ -201,9 +199,7 @@ fn secrets_of_the_dead_ignores_an_opponents_graveyard() {
 #[test]
 fn burning_vengeance_ignores_an_opponents_graveyard() {
     let mut s = new_game();
-    let watcher = s
-        .add_enchantment_from_oracle(P0, "Burning Vengeance", VENGEANCE)
-        .id();
+    let watcher = card(&mut s, P0, "Burning Vengeance", Zone::Battlefield);
     let wrexial = card(&mut s, P0, "Wrexial, the Risen Deep", Zone::Battlefield);
     let stolen = card(&mut s, P1, "Revitalize", Zone::Graveyard);
     let own = card(&mut s, P0, "Think Twice", Zone::Graveyard);
