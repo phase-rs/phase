@@ -17982,12 +17982,17 @@ mod tests {
 
     #[test]
     fn auction_bid_policy_jumps_once_per_seat_then_declines() {
-        let mut scenario = GameScenario::new_n_player(3, 4131);
+        let mut scenario = GameScenario::new_n_player(4, 4131);
         scenario.at_phase(Phase::PreCombatMain);
-        for (id, life) in [(P0, 1), (P1, 4), (PlayerId(2), 20)] {
+        for (id, life, cards) in [
+            (P0, 20, 3),
+            (P1, 4, 5),
+            (PlayerId(2), 20, 3),
+            (PlayerId(3), 20, 4),
+        ] {
             scenario
                 .with_life(id, life)
-                .with_library_top(id, &["Forest"; 5]);
+                .with_library_top(id, &["Forest"; 5][..cards]);
         }
         let spell = scenario.add_spell_to_hand_from_oracle(
             P0, "Pain's Reward", false,
@@ -18001,9 +18006,11 @@ mod tests {
         for (player, amount) in [
             (P0, Some(0)),
             (P1, Some(3)),
-            (PlayerId(2), Some(8)),
+            (PlayerId(2), None),
+            (PlayerId(3), Some(8)),
             (P0, None),
             (P1, None),
+            (PlayerId(2), None),
         ] {
             let action =
                 choose_action(runner.state(), player, &config, &mut rng).expect("bid or decline");
@@ -18014,8 +18021,8 @@ mod tests {
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
-        assert_eq!(runner.life(PlayerId(2)), 12);
-        assert_eq!(runner.state().players[2].hand.len(), 4);
+        assert_eq!(runner.life(PlayerId(3)), 12);
+        assert_eq!(runner.state().players[3].hand.len(), 4);
     }
 
     // --- ControllerLabels (Battlebond friend-or-foe) AI heuristic ---

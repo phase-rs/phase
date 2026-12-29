@@ -4010,7 +4010,7 @@ impl VoteRoundState {
     ///   its candidates immediately ([`Self::refresh_candidates`]).
     fn reconcile_after_departure(&mut self, state: &GameState) {
         self.controller =
-            effects::vote::live_vote_controller(state, self.source_id, self.controller);
+            super::stack::live_resolving_controller(state, self.source_id, self.controller);
         let (scope, controller) = (self.voter_scope, self.controller);
         let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
         self.remaining_voters.retain_mut(|(voter, votes)| {

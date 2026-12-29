@@ -4913,7 +4913,19 @@ fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
         Some(Effect::Draw {
             count: QuantityExpr::Fixed { value },
             ..
-        }) => value.saturating_mul(2).max(0) as u32,
+        }) => {
+            // CR 704.5b: don't bid for more draws than the library can supply.
+            let draws = (*value).max(0) as u32;
+            if state
+                .players
+                .iter()
+                .find(|p| p.id == player)
+                .is_none_or(|p| p.library.len() < draws as usize)
+            {
+                return 0;
+            }
+            draws.saturating_mul(2)
+        }
         Some(Effect::GiveControl { .. }) => object.map_or(0, |o| {
             let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
             o.effective_mana_value().saturating_add(power).max(1)

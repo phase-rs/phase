@@ -158,12 +158,13 @@ fn above_life_is_loss_after_bidding_and_before_four_draws() {
             for p in if winner == P0 { [P1, P2] } else { [P2, P0] } {
                 events = bid(&mut r, p, None);
             }
+            let mut payoff = events.iter().filter(|e| matches!(e,
+                GameEvent::LifeChanged { player_id, amount, .. } if *player_id == winner && *amount < 0
+            ) || matches!(e, GameEvent::CardDrawn { player_id, .. } if *player_id == winner));
+            assert!(matches!(payoff.next(), Some(GameEvent::LifeChanged { .. })));
             assert_eq!(
-                events
-                    .iter()
-                    .filter(
-                        |e| matches!(e, GameEvent::CardDrawn { player_id, .. } if *player_id == winner)
-                    )
+                payoff
+                    .filter(|e| matches!(e, GameEvent::CardDrawn { .. }))
                     .count(),
                 4
             );
@@ -198,6 +199,118 @@ fn saving_during_bidding_and_dredge_preserves_remaining_draws() {
         .any(|id| r.state().objects[id].name == "Stinkweed Imp"));
 }
 
+fn departure_into_dredge() -> GameRunner {
+    let mut r = reward(4, Some(P1));
+    bid(&mut r, P0, Some(1));
+    bid(&mut r, P1, Some(3));
+    bid(&mut r, P2, None);
+    bid(&mut r, P3, None);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid { player: P0, .. }
+    ));
+    concede(&mut r, P0);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(r.life(P1), 17);
+    r
+}
+
+fn payoff_finished(r: &GameRunner) {
+    settled(r);
+    assert!(r.state().pending_replacement.is_none());
+    assert!(r.state().active_multi_draw_frame().is_none());
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().stack.is_empty());
+}
+
+#[test]
+fn last_challenger_leaving_preserves_dredge_and_three_more_draws() {
+    let mut r = departure_into_dredge();
+    let events = r
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap()
+        .events;
+    payoff_finished(&r);
+    let winner = &r.state().players[1];
+    assert_eq!(winner.hand.len(), 4);
+    assert_eq!(winner.library.len(), 4);
+    assert!(winner
+        .hand
+        .iter()
+        .any(|id| r.state().objects[id].name == "Stinkweed Imp"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::CardDrawn { player_id: P1, .. }))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn winner_leaving_during_dredge_retires_the_draw_sequence() {
+    let mut r = departure_into_dredge();
+    concede(&mut r, P1);
+    payoff_finished(&r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P2 | P3 }
+    ));
+    for p in r.state().players.iter().skip(2) {
+        assert!(p.hand.is_empty());
+        assert_eq!(p.library.len(), 12);
+    }
+}
+
+#[test]
+fn departed_substitute_or_elector_reopens_the_opening_election() {
+    for leaving in [P2, P1] {
+        let mut r = reward(4, None);
+        concede(&mut r, P0);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ChooseFromZoneOpponentChooser {
+                player: P1,
+                suspended_auction: Some(_),
+                ..
+            }
+        ));
+        if leaving == P2 {
+            r.act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+                .unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::AuctionBid {
+                    player: P2,
+                    high: None,
+                    ..
+                }
+            ));
+        }
+        concede(&mut r, leaving);
+        let elector = if leaving == P2 { P1 } else { P2 };
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::ChooseFromZoneOpponentChooser { player, candidates, suspended_auction: Some(_), .. }
+            if *player == elector && candidates.len() == 2 && candidates.contains(&elector) && candidates.contains(&P3))
+        );
+        r.act(GameAction::ChooseZoneOpponentChooser { opponent: P3 })
+            .unwrap();
+        bid(&mut r, P3, Some(4));
+        bid(&mut r, elector, Some(5));
+        bid(&mut r, P3, None);
+        payoff_finished(&r);
+        assert_eq!(r.life(elector), 15);
+        assert_eq!(r.state().players[elector.0 as usize].hand.len(), 4);
+    }
+}
+
 #[test]
 fn departures_prune_only_outstanding_challengers_and_can_finish() {
     let (mut r, bear) = auction(4, TurnDirection::Normal);
@@ -216,20 +329,35 @@ fn departures_prune_only_outstanding_challengers_and_can_finish() {
 }
 
 #[test]
-fn departed_high_bid_stands_until_topped_and_never_offers_dredge() {
+fn departed_high_bid_stands_until_topped_without_feeding_notion_thief() {
     for raise in [None, Some(6)] {
-        let mut r = reward(3, Some(P1));
+        let mut s = table(3);
+        s.add_creature_from_oracle(P0, "Notion Thief", 3, 1, "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.");
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.resolve_top();
         bid(&mut r, P0, Some(2));
         bid(&mut r, P1, Some(5));
         concede(&mut r, P1);
         assert!(r.act(GameAction::SubmitBid { amount: Some(5) }).is_err());
         bid(&mut r, P2, raise);
-        bid(&mut r, P0, None);
-        settled(&r);
+        let events = bid(&mut r, P0, None);
+        payoff_finished(&r);
+        assert_eq!(r.state().players[1].life_lost_this_turn, 0);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::LifeChanged { player_id: P1, .. }
+                | GameEvent::CardDrawn { player_id: P1, .. }
+        )));
         assert_eq!(
-            r.state().players[2].hand.len(),
+            r.state().players[0].hand.len(),
             if raise.is_some() { 4 } else { 0 }
         );
+        assert!(r.state().players[2].hand.is_empty());
+        assert_eq!(r.life(P2), if raise.is_some() { 14 } else { 20 });
         assert_eq!(r.life(P0), 20);
     }
 }
@@ -266,6 +394,95 @@ fn priority(r: &mut GameRunner, p: PlayerId) {
     panic!("priority never reached {p:?}");
 }
 
+fn commandeer(r: &mut GameRunner, theft: ObjectId, spell: ObjectId) {
+    priority(r, P2);
+    r.cast(theft).target_object(spell).commit();
+    r.resolve_top();
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P2, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert_eq!(r.state().objects[&spell].controller, P2);
+}
+
+#[test]
+fn unanswered_opening_returns_to_the_caster_when_the_thief_leaves() {
+    let mut s = table(3);
+    let reward = s
+        .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+        .id();
+    let theft = s
+        .add_spell_to_hand_from_oracle(P2, "Commandeer", true, THEFT)
+        .id();
+    let mut r = s.build();
+    r.cast(reward).commit();
+    commandeer(&mut r, theft, reward);
+    r.resolve_top();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid {
+            player: P2,
+            high: None,
+            ..
+        }
+    ));
+    concede(&mut r, P2);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid {
+            player: P0,
+            controller: P0,
+            high: None,
+            ..
+        }
+    ));
+    bid(&mut r, P0, Some(3));
+    bid(&mut r, P1, None);
+    payoff_finished(&r);
+    assert_eq!(r.life(P0), 17);
+    assert_eq!(r.state().players[0].hand.len(), 4);
+}
+
+#[test]
+fn contest_uses_the_restored_controller_without_moving_the_standing_bid() {
+    for raise in [false, true] {
+        let mut s = table(3);
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Revitalize", true, REVITALIZE)
+            .id();
+        let contest = s
+            .add_spell_to_hand_from_oracle(P0, "Mages' Contest", true, CONTEST)
+            .id();
+        let theft = s
+            .add_spell_to_hand_from_oracle(P2, "Commandeer", true, THEFT)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.cast(contest).target_object(spell).commit();
+        commandeer(&mut r, theft, contest);
+        r.resolve_top();
+        if raise {
+            bid(&mut r, P0, Some(2));
+        }
+        concede(&mut r, P2);
+        if !raise {
+            bid(&mut r, P0, None);
+        }
+        settled(&r);
+        assert_eq!(r.life(P0), if raise { 18 } else { 20 });
+        assert_eq!(
+            r.state().objects[&spell].zone,
+            if raise { Zone::Graveyard } else { Zone::Stack }
+        );
+    }
+}
+
 fn contest(caster: PlayerId, steal: bool) -> (GameRunner, ObjectId) {
     let mut s = table(3);
     let spell = s
@@ -293,17 +510,7 @@ fn contest(caster: PlayerId, steal: bool) -> (GameRunner, ObjectId) {
         1
     );
     if steal {
-        priority(&mut r, P2);
-        r.cast(theft).target_object(spell).commit();
-        r.resolve_top();
-        if matches!(
-            r.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { .. }
-        ) {
-            r.act(GameAction::DecideOptionalEffect { accept: false })
-                .unwrap();
-        }
-        assert_eq!(r.state().objects[&spell].controller, P2);
+        commandeer(&mut r, theft, spell);
     }
     r.resolve_top();
     (r, spell)

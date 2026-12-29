@@ -3,8 +3,8 @@ use super::{
 };
 use crate::game::players::{self, is_alive, SubstituteChooserPreference};
 use crate::types::ability::{
-    BidOpening, ChosenAttribute, ControllerRef, Effect, EffectError, EffectKind, FreeEntry,
-    PlayerFilter, ResolvedAbility, TargetFilter,
+    BidOpening, ChosenAttribute, ControllerRef, EffectError, EffectKind, FreeEntry, PlayerFilter,
+    ResolvedAbility,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -137,6 +137,22 @@ pub(crate) fn reconcile_auction(
     mut round: AuctionRound,
     events: &mut Vec<GameEvent>,
 ) -> Result<ResolutionProgress, EffectError> {
+    // CR 109.5 + CR 800.4a: "you" can change before the opening choice
+    // or the payoff. The bidder snapshot and bids already made stand.
+    let live =
+        crate::game::stack::live_resolving_controller(state, round.source_id, round.controller);
+    if live != round.controller {
+        round.controller = live;
+        if round.high.is_none() {
+            round.player = live;
+        }
+        state
+            .active_ability_continuation_frame_mut()
+            .ok_or_else(missing_payoff)?
+            .pending
+            .chain
+            .set_controller_recursive(live);
+    }
     round.bidders.retain(|&p| is_alive(state, p));
     round.outstanding.retain(|&p| is_alive(state, p));
     if let Some(high) = round.high {
@@ -197,8 +213,7 @@ fn missing_payoff() -> EffectError {
 // CR 608.2c + CR 119.3: bind the result before the ordinary continuation
 // runs, so even a replacement that suspends the payoff sees the same winner.
 fn settle_auction(state: &mut GameState, high: HighBid) -> Result<(), EffectError> {
-    let alive = is_alive(state, high.bidder);
-    if alive {
+    if is_alive(state, high.bidder) {
         let player = state
             .players
             .iter_mut()
@@ -212,28 +227,5 @@ fn settle_auction(state: &mut GameState, high: HighBid) -> Result<(), EffectErro
         .pending
         .chain;
     tail.set_scoped_player_recursive(high.bidder);
-    // CR 800.4b + CR 608.2m + CR 609.3: skip impossible instructions
-    // before replacement processing, retaining independent riders.
-    if !alive {
-        let mut next = Some(tail.as_mut());
-        while let Some(node) = next {
-            if matches!(
-                node.effect,
-                Effect::LoseLife {
-                    target: Some(TargetFilter::ScopedPlayer),
-                    ..
-                } | Effect::Draw {
-                    target: TargetFilter::ScopedPlayer,
-                    ..
-                } | Effect::GiveControl {
-                    recipient: TargetFilter::ScopedPlayer,
-                    ..
-                }
-            ) {
-                node.effect = Effect::NoOp;
-            }
-            next = node.sub_ability.as_deref_mut();
-        }
-    }
     Ok(())
 }

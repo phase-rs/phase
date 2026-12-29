@@ -5443,6 +5443,12 @@ fn detect_condition_if(
     // sentences of a scope-free top-tally vote are the `Effect::Vote`'s own
     // per-choice branches and tie breaker, not swallowed conditions.
     let stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    // CR 608.2c: BidLife represents only the bidding stop condition.
+    let stripped = if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
+        stripped.replacen(" if the high bid stands.", ".", 1)
+    } else {
+        stripped
+    };
     // CR 608.2h: the "if it has <quality>" of a recipient-qualified grant list is
     // each definition's affected filter, not a swallowed condition.
     let stripped = strip_represented_recipient_qualified_grants(&stripped, parsed, evidence);
@@ -5633,11 +5639,6 @@ fn detect_condition_if(
     // A condition slot being POPULATED is the fact here — which of the three condition
     // enums fills it is not something this detector needs to distinguish, so the slot
     // probes below are deliberately type-agnostic.
-    // CR 608.2c: the all-consuming auction grammar represents the stop
-    // condition in BidLife itself. A winning rider has its own condition slot.
-    if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
-        return;
-    }
     if has_condition_slot_besides_search_gate(evidence)
         || evidence.has_slot("constraint")
         || evidence.has_slot("target_condition")
@@ -7921,6 +7922,31 @@ mod tests {
             parsed.parse_warnings
         );
         found[0]
+    }
+
+    #[test]
+    fn life_auctions_only_exempt_the_bidding_stop_condition() {
+        let text = "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.";
+        let parsed = parse(text, &["Sorcery"]);
+        let evidence = UnitEvidence::of(&parsed);
+        assert!(evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })));
+        assert!(swallows_for(&parsed, "Condition_If").is_empty());
+        let mut warnings = Vec::new();
+        let extra = format!("{text} If all your commanders have been revealed, gain 1 life.");
+        super::detect_condition_if(
+            &extra.to_lowercase(),
+            &extra,
+            &evidence,
+            &parsed,
+            &mut warnings,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].gap(),
+            Some(&ClauseGap::Condition {
+                guard: "all your commanders have been revealed".into()
+            })
+        );
     }
 
     /// `Condition_If` reports the first `if`-guard its ladder rejects, in both
