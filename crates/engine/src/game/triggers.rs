@@ -2225,12 +2225,16 @@ fn entering_instruction(state: &GameState, member: &GameEvent) -> Option<usize> 
 /// its whole-batch grouping. No empty group is produced.
 ///
 /// CR 603.2 + CR 603.6a + CR 603.10: an entering instruction is no firing when
-/// the trigger's source was present for none of its members: that event was
-/// over before the source was on the battlefield ("the token created by the
-/// first mode will already be on the battlefield and won't cause that ability
-/// to trigger", Saheeli's Artistry, ruling 2016-09-20). `source_presence` is
-/// the scan's reading of that source ([`ScanSourcePresence`]); without one,
-/// every group fires. A group that fires keeps all its members.
+/// the scan reads the trigger's source as present for none of its members, as
+/// it does for an event that was over before the source was on the battlefield
+/// ("the token created by the first mode will already be on the battlefield
+/// and won't cause that ability to trigger", Saheeli's Artistry, ruling
+/// 2016-09-20). `source_presence` is the scan's reading of that source
+/// ([`ScanSourcePresence`]), with that reading's gap: a member of the source's
+/// own instruction delivered before the source is read as unobserved unless
+/// the two were stamped as co-entrants or held across answers
+/// ([`scan_source_presence_at_event`]). Without a reading, every group fires.
+/// A group that fires keeps all its members.
 fn split_members_at_simultaneous_occurrences(
     state: &GameState,
     trig_def: &TriggerDefinition,

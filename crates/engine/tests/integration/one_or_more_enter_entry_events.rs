@@ -943,3 +943,57 @@ fn one_return_of_a_target_and_its_namesakes_is_one_entry_event() {
         "the two cards entered together: one trigger"
     );
 }
+
+/// T20 — CR 608.2f + CR 603.6a: Thwart the Grave's one "Return" puts Grizzly Bears and Satoru,
+/// the Infiltrator onto the battlefield from the graveyard together: one event. For that event
+/// "all permanents on the battlefield (including the newcomers) are checked", so Satoru, a
+/// newcomer of it, triggers for it: "Satoru and/or one or more other nontoken creatures you
+/// control enter" matches both cards, and neither was cast. One event, one trigger
+/// (CR 603.2c): one draw. Satoru's is the only triggered ability on the board.
+#[test]
+fn a_newcomer_triggers_for_the_event_it_entered_in() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &LIBRARY);
+    let bears = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let satoru = scenario
+        .add_creature_to_graveyard(P0, "Satoru, the Infiltrator", 2, 3)
+        .from_oracle_text(SATORU)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Ninja", "Rogue"])
+        .id();
+    let thwart = scenario
+        .add_spell_to_hand_from_oracle(P0, "Thwart the Grave", false, THWART_THE_GRAVE)
+        .id();
+    let mut runner = scenario.build();
+    let drawn = cast_and_count_draws(&mut runner, thwart, &[bears, satoru]);
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: settled"
+    );
+    assert_eq!(
+        [bears, satoru].map(|card| {
+            let object = &state.objects[&card];
+            (object.zone, object.controller)
+        }),
+        [(Zone::Battlefield, P0); 2],
+        "reach: Grizzly Bears and Satoru returned under P0's control"
+    );
+    assert_eq!(
+        state
+            .objects
+            .values()
+            .filter(|o| o.zone == Zone::Battlefield)
+            .count(),
+        2,
+        "reach: no other permanent is on the battlefield"
+    );
+    assert_eq!(
+        drawn, 1,
+        "the two cards entered together: Satoru triggers once"
+    );
+}
