@@ -399,6 +399,19 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       companion: umori.name,
     }));
     await waitFor(() => expect(result.current.companionCandidateNames).toEqual([obosh.name]));
+    // Wait until the engine swap check for Obosh (with Umori returned to main) has actually run
+    // so the negative assertion cannot pass vacuously while pending.
+    await waitFor(() =>
+      expect(companionQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          main_deck: expect.arrayContaining([korvold, umori.name]),
+          companion: [obosh.name],
+        }),
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
     // Returning Umori (MV 4) to main breaks Obosh's odd-mana-value condition (CR 702.139a).
     expect(result.current.isCompanionEligible(obosh.name, "main")).toBe(false);
 

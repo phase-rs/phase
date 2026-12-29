@@ -1158,7 +1158,7 @@ export function useDeckBuilder({
       // Do not consume another copy when this card is already in the companion slot.
       if (current.deck.companion === cardName) return;
       const sections: readonly ("main" | "sideboard")[] = fromSection
-        ? [fromSection, fromSection === "main" ? "sideboard" : "main"]
+        ? [fromSection]
         : ["main", "sideboard"];
       const resolvedSection = sections.find(
         (section) => removeOneCopy(current.deck[section], card) !== current.deck[section],

@@ -435,6 +435,7 @@ export function DeckList({
             {t("deckList.companionHeading")}
           </div>
           <CompanionRow
+            key={companion}
             name={companion}
             unsupported={unsupportedMap.get(companion)}
             scryfallId={cardDataCache.get(companion)?.id}
