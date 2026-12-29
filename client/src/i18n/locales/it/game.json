@@ -1303,7 +1303,10 @@
       "subtitleOpeningOne": "Tieni questa mano o fai mulligan per 7 carte nuove (metterai 1 carta in fondo quando tieni).",
       "onThePlay": "Giochi per primo",
       "onTheDraw": "Peschi per primo",
-      "takeTurn": "Giochi il turno {{turn}}"
+      "takeTurn": "Giochi il turno {{turn}}",
+      "eyebrowOpeningDrawTen": "Mano iniziale · Mulligan texano",
+      "subtitleOpeningDrawTenFree": "Tieni questa mano (metterai {{count}} carte in fondo) o fai un mulligan gratuito per 7 carte nuove.",
+      "subtitleOpeningDrawTenOne": "Tieni questa mano (metterai {{count}} carte in fondo) o fai mulligan per 7 carte nuove (1 in fondo quando tieni)."
     },
     "companion": {
       "eyebrow": "Pre-partita",
@@ -1322,7 +1325,8 @@
       "subtitleMulligan_one": "Seleziona {{count}} carta dalla tua mano. Verrà rimessa in fondo al tuo grimorio nell'ordine che scegli qui.",
       "subtitleMulligan_other": "Seleziona {{count}} carte dalla tua mano. Verranno rimesse in fondo al tuo grimorio nell'ordine che scegli qui.",
       "selectedOf": "Selezionate {{selected}} di {{count}}",
-      "confirmSelection": "Conferma selezione"
+      "confirmSelection": "Conferma selezione",
+      "eyebrowDrawTen": "Mulligan texano"
     },
     "gameOver": {
       "draw": "PAREGGIO",
@@ -1555,6 +1559,13 @@
         "random": "Casuale",
         "play": "Gioca",
         "draw": "Pesca"
+      },
+      "mulliganRule": "Regola di mulligan",
+      "mulliganRules": {
+        "london": "Londra (7)",
+        "londonHelp": "Regola MTG standard (CR 103.5): pesca 7 carte; ogni mulligan rimescola la mano e pesca 7, mettendo in fondo tante carte quanti mulligan hai fatto (meno 1 se il primo è gratuito).",
+        "drawTenKeepSeven": "Mulligan texano",
+        "drawTenKeepSevenHelp": "Regola casalinga: pesca 10 carte nella mano iniziale e mettine 3 in fondo per tenerne 7. I mulligan successivi pescano 7 e seguono le regole di Londra (a differenza di Londra che parte sempre da 7)."
       }
     },
     "noLegalAiDecks": {

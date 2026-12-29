@@ -335,6 +335,29 @@ describe("GamePage opening turn position", () => {
     expect(screen.getByRole("heading", { name: "Put 1 card on the bottom" })).toBeInTheDocument();
   });
 
+  it("renders Texas Mulligan prompts from engine-provided viewer_mulligan even after a forced opening bottom", async () => {
+    const afterForcedBottom: WaitingFor = {
+      type: "MulliganDecision",
+      data: {
+        pending: [{ player: 0, mulligan_count: 1, phase: { type: "Declare" } }],
+        free_first_mulligan: false,
+      },
+    };
+    showOpeningHand(afterForcedBottom, {
+      viewer_mulligan: {
+        kind: "TexasOpening",
+        bottom_on_keep: 3,
+        next_mulligan_free: false,
+        next_hand_size: 5,
+      },
+    });
+    renderGamePage();
+
+    expect(await screen.findByText("Opening Hand · Texas Mulligan")).toBeInTheDocument();
+    expect(screen.getByText(/you'll put 3 on the bottom/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mulligan to 5" })).toBeInTheDocument();
+  });
+
   describe("opening-hand deal", () => {
     it("keeps review cards inert and footer actions absent until the last card lands", () => {
       dealOpeningHand(OPEN_ROUND);

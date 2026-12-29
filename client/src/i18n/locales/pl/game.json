@@ -1303,7 +1303,10 @@
       "subtitleOpeningOne": "Zatrzymaj tę rękę lub zrób mulligan po świeże 7 (gdy zatrzymasz, położysz 1 na spód).",
       "onThePlay": "Zaczynasz",
       "onTheDraw": "Dobierasz pierwszy",
-      "takeTurn": "Rozgrywasz turę {{turn}}"
+      "takeTurn": "Rozgrywasz turę {{turn}}",
+      "eyebrowOpeningDrawTen": "Ręka startowa · Mulligan teksaski",
+      "subtitleOpeningDrawTenFree": "Zatrzymaj tę rękę (położysz {{count}} na spód) lub zrób darmowy mulligan po świeże 7.",
+      "subtitleOpeningDrawTenOne": "Zatrzymaj tę rękę (położysz {{count}} na spód) lub zrób mulligan po świeże 7 (gdy zatrzymasz, położysz 1 na spód)."
     },
     "companion": {
       "eyebrow": "Przed grą",
@@ -1322,7 +1325,8 @@
       "subtitleMulligan_one": "Wybierz {{count}} kartę z ręki. Zostanie zwrócona na spód biblioteki w wybranej tutaj kolejności.",
       "subtitleMulligan_other": "Wybierz {{count}} kart z ręki. Zostaną zwrócone na spód biblioteki w wybranej tutaj kolejności.",
       "selectedOf": "Wybrano {{selected}} z {{count}}",
-      "confirmSelection": "Potwierdź wybór"
+      "confirmSelection": "Potwierdź wybór",
+      "eyebrowDrawTen": "Mulligan teksaski"
     },
     "gameOver": {
       "draw": "REMIS",
@@ -1555,6 +1559,13 @@
         "random": "Losowo",
         "play": "Zagrywanie",
         "draw": "Dobieranie"
+      },
+      "mulliganRule": "Zasada mulliganu",
+      "mulliganRules": {
+        "london": "Londyński (7)",
+        "londonHelp": "Standardowa zasada MTG (CR 103.5): dobierz 7 kart; każdy mulligan wtasowuje rękę i dobiera 7, odkładając na spód liczbę kart równą liczbie mulliganów (minus 1, jeśli pierwszy jest darmowy).",
+        "drawTenKeepSeven": "Mulligan teksaski",
+        "drawTenKeepSevenHelp": "Luźna zasada domowa: dobierz 10 kart na rękę startową i odłóż 3 na spód, aby zatrzymać 7. Kolejne mulligany dobierają 7 według zasad londyńskich (w przeciwieństwie do londyńskiego, który zawsze zaczyna od 7)."
       }
     },
     "noLegalAiDecks": {

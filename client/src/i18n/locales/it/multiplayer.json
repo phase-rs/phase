@@ -296,7 +296,12 @@
     "botSeedIgnored": "Alcune impostazioni del post su Discord non possono essere usate qui — controlla il formato e il numero di giocatori.",
     "botP2PNotice": "Il tuo dispositivo esegue la partita. Tieni l'app aperta e resta connesso.",
     "botServerNotice": "Un server dedicato esegue la partita. Potrebbe rallentare o andare offline.",
-    "poolBracketConflict": "Nessuno degli {{selected}} mazzi selezionati è legale con i filtri attuali, quindi gli avversari casuali pescano da tutti gli {{total}} mazzi."
+    "poolBracketConflict": "Nessuno degli {{selected}} mazzi selezionati è legale con i filtri attuali, quindi gli avversari casuali pescano da tutti gli {{total}} mazzi.",
+    "mulliganRule": "Regola di mulligan",
+    "mulliganRuleLondon": "Londra (7)",
+    "mulliganRuleLondonHelp": "Regola MTG standard (CR 103.5): pesca 7 carte; ogni mulligan rimescola la mano e pesca 7, mettendo in fondo tante carte quanti mulligan hai fatto (meno 1 se il primo è gratuito).",
+    "mulliganRuleDrawTenKeepSeven": "Mulligan texano",
+    "mulliganRuleDrawTenKeepSevenHelp": "Regola casalinga: pesca 10 carte nella mano iniziale e mettine 3 in fondo per tenerne 7. I mulligan successivi pescano 7 e seguono le regole di Londra (a differenza di Londra che parte sempre da 7)."
   },
   "page": {
     "deckRejected": "Il mazzo è stato rifiutato dall'host.",

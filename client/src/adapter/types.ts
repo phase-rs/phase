@@ -5095,6 +5095,17 @@ export interface TurnOrderSlotView {
 /** Mirrors `engine::game::derived_views::PlayDrawPosition` (CR 103.1 + CR 103.1a). */
 export type PlayDrawPosition = "OnThePlay" | "OnTheDraw";
 
+/** Mirrors `engine::game::mulligan::MulliganPresentationKind`. */
+export type MulliganPresentationKind = "London" | "TexasOpening";
+
+/** Mirrors `engine::game::mulligan::MulliganView` (CR 103.5 / CR 103.5c). */
+export interface MulliganView {
+  kind: MulliganPresentationKind;
+  bottom_on_keep: number;
+  next_mulligan_free: boolean;
+  next_hand_size: number;
+}
+
 /** CR 509.1g: engine-authored public `(blocker, attacker)` combat display pair. */
 export type BlockerAssignmentPair = [ObjectId, ObjectId];
 
@@ -5633,6 +5644,13 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::viewer_play_draw`.
    */
   viewer_play_draw?: PlayDrawPosition;
+  /**
+   * CR 103.5 / CR 103.5c: Engine-resolved mulligan prompt presentation data
+   * for the seated viewer. Omitted unless `waiting_for` is `MulliganDecision`
+   * and the viewer is pending. Mirrors
+   * `engine::game::derived_views::DerivedViews::viewer_mulligan`.
+   */
+  viewer_mulligan?: MulliganView;
   /**
    * CR 733.2a: `∞` HUD rows — one per (engine-attributed player, pumped axis)
    * of every unbounded-resource loop. Empty/omitted when no loop is active. The

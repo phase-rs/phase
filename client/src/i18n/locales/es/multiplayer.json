@@ -296,7 +296,12 @@
     "botSeedIgnored": "Algunos ajustes de la publicación de Discord no se pueden usar aquí — revisa el formato y el número de jugadores.",
     "botP2PNotice": "Tu dispositivo ejecuta la partida. Mantén la aplicación abierta y conectada.",
     "botServerNotice": "Un servidor dedicado ejecuta la partida. Puede ralentizarse o desconectarse.",
-    "poolBracketConflict": "Ninguno de los {{selected}} mazos elegidos es legal con los filtros actuales, así que los rivales aleatorios eligen entre los {{total}} mazos."
+    "poolBracketConflict": "Ninguno de los {{selected}} mazos elegidos es legal con los filtros actuales, así que los rivales aleatorios eligen entre los {{total}} mazos.",
+    "mulliganRule": "Regla de mulligan",
+    "mulliganRuleLondon": "Londres (7)",
+    "mulliganRuleLondonHelp": "Regla estándar de MTG (CR 103.5): roba 7 cartas; cada mulligan baraja la mano y roba 7, colocando en el fondo tantas cartas como mulligans hayas hecho (menos 1 si el primero es gratis).",
+    "mulliganRuleDrawTenKeepSeven": "Mulligan de Texas",
+    "mulliganRuleDrawTenKeepSevenHelp": "Regla casera casual: roba 10 cartas en el reparto inicial y pon 3 en el fondo para conservar 7. Los mulligans posteriores roban 7 y siguen las reglas de Londres (a diferencia de Londres, que siempre empieza con 7)."
   },
   "page": {
     "deckRejected": "El anfitrión rechazó el mazo.",

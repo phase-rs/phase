@@ -5724,7 +5724,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: Some(Box::new(rules.clone())),
             deck_size_origin: Default::default(),
-            mulligan_rule: Default::default(),
+            mulligan_rule: structural.mulligan_rule,
         }
     }
 }

@@ -1303,7 +1303,10 @@
       "subtitleOpeningOne": "Behalte diese Hand oder nimm einen Mulligan für frische 7 (du legst beim Behalten 1 unter die Bibliothek).",
       "onThePlay": "Du spielst zuerst",
       "onTheDraw": "Du ziehst zuerst",
-      "takeTurn": "Du bist in Zug {{turn}} dran"
+      "takeTurn": "Du bist in Zug {{turn}} dran",
+      "eyebrowOpeningDrawTen": "Starthand · Texas-Mulligan",
+      "subtitleOpeningDrawTenFree": "Behalte diese Hand (du legst {{count}} unter die Bibliothek) oder nimm einen Gratis-Mulligan für frische 7.",
+      "subtitleOpeningDrawTenOne": "Behalte diese Hand (du legst {{count}} unter die Bibliothek) oder nimm einen Mulligan für frische 7 (1 unter die Bibliothek beim Behalten)."
     },
     "companion": {
       "eyebrow": "Vorspiel",
@@ -1322,7 +1325,8 @@
       "subtitleMulligan_one": "Wähle {{count}} Karte aus deiner Hand. Sie wird in der hier von dir gewählten Reihenfolge unter deine Bibliothek zurückgelegt.",
       "subtitleMulligan_other": "Wähle {{count}} Karten aus deiner Hand. Sie werden in der hier von dir gewählten Reihenfolge unter deine Bibliothek zurückgelegt.",
       "selectedOf": "{{selected}} von {{count}} ausgewählt",
-      "confirmSelection": "Auswahl bestätigen"
+      "confirmSelection": "Auswahl bestätigen",
+      "eyebrowDrawTen": "Texas-Mulligan"
     },
     "gameOver": {
       "draw": "UNENTSCHIEDEN",
@@ -1555,6 +1559,13 @@
         "random": "Zufällig",
         "play": "Spielen",
         "draw": "Ziehen"
+      },
+      "mulliganRule": "Mulligan-Regel",
+      "mulliganRules": {
+        "london": "London (7)",
+        "londonHelp": "Standard-MTG-Regel (CR 103.5): Ziehe 7 Karten; jeder Mulligan mischt die Hand zurück und zieht 7, wobei Karten in Höhe der genommenen Mulligans unter die Bibliothek gelegt werden (minus 1 bei kostenlosem erstem Mulligan).",
+        "drawTenKeepSeven": "Texas-Mulligan",
+        "drawTenKeepSevenHelp": "Casual-Hausregel: Ziehe zum Start 10 Karten und lege 3 unter die Bibliothek, um 7 zu behalten. Weitere Mulligans ziehen 7 nach London-Regeln (anders als London, das immer mit 7 startet)."
       }
     },
     "noLegalAiDecks": {

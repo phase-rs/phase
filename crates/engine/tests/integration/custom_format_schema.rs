@@ -2203,6 +2203,41 @@ fn custom_format_round_trip_keeps_the_poison_counter_threshold() {
     );
 }
 
+#[test]
+fn custom_format_round_trip_keeps_texas_mulligan_rule() {
+    let mut commander_with_texas = FormatConfig::commander();
+    commander_with_texas.mulligan_rule = engine::types::format::MulliganRule::DrawTenKeepSeven;
+    let def = CustomFormatDef::from_lobby_config("Texas House".to_string(), &commander_with_texas)
+        .expect("Commander with Texas Mulligan is saveable as a custom format");
+    assert_eq!(
+        def.rules.structural.mulligan_rule,
+        engine::types::format::MulliganRule::DrawTenKeepSeven
+    );
+
+    let resolved = FormatConfig::for_custom_rules(&def.rules);
+    assert_eq!(
+        resolved.mulligan_rule,
+        engine::types::format::MulliganRule::DrawTenKeepSeven
+    );
+
+    let json = serde_json::to_value(&resolved).unwrap();
+    let restored = serde_json::from_value::<FormatConfig>(json)
+        .expect("the Custom arm's equality check passes when mulligan_rule matches");
+    assert_eq!(
+        restored.mulligan_rule,
+        engine::types::format::MulliganRule::DrawTenKeepSeven
+    );
+
+    let mut contradicted = serde_json::to_value(&resolved).unwrap();
+    contradicted["mulligan_rule"] = serde_json::json!("London");
+    let err = serde_json::from_value::<FormatConfig>(contradicted)
+        .expect_err("a runtime London value contradicting structural DrawTenKeepSeven must fail");
+    assert!(
+        err.to_string().contains("mulligan_rule"),
+        "expected mulligan_rule mismatch error, got: {err}"
+    );
+}
+
 /// (a) Free-for-All's own registry magnitudes, both admitted.
 #[test]
 fn format_config_deserialization_free_for_all_deck_size_own_magnitudes() {

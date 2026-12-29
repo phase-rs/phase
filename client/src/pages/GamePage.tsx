@@ -22,7 +22,6 @@ import type {
   FormatConfig,
   GameFormat,
   MatchConfig,
-  MulliganRule,
   ObjectAction,
   ObjectId,
   PhrasePace,
@@ -3013,10 +3012,7 @@ function GamePageContent({
                     playerId={entry.player}
                     count={entry.phase.count}
                     openingHandBottom={false}
-                    drawTenOpening={
-                      entry.mulligan_count === 0
-                      && (gameState?.format_config?.mulligan_rule ?? "London") === "DrawTenKeepSeven"
-                    }
+                    drawTenOpening={gameState?.derived?.viewer_mulligan?.kind === "TexasOpening"}
                     excludedCardId={
                       entry.phase.then.type === "UseSerumPowder"
                         ? entry.phase.then.object_id
@@ -3030,8 +3026,6 @@ function GamePageContent({
                 <MulliganDecisionPrompt
                   playerId={entry.player}
                   mulliganCount={entry.mulligan_count}
-                  freeFirstMulligan={waitingFor.data.free_first_mulligan}
-                  mulliganRule={gameState?.format_config?.mulligan_rule ?? "London"}
                   onChoose={handleMulliganChoice}
                 />
               );
@@ -3250,8 +3244,6 @@ interface MulliganBottomCardsPromptProps {
 interface MulliganDecisionPromptProps {
   playerId: number;
   mulliganCount: number;
-  freeFirstMulligan: boolean;
-  mulliganRule?: MulliganRule;
   onChoose: (id: string) => void;
 }
 
@@ -3384,13 +3376,12 @@ function MulliganPanel({
 function MulliganDecisionPrompt({
   playerId,
   mulliganCount,
-  freeFirstMulligan,
-  mulliganRule = "London",
   onChoose,
 }: MulliganDecisionPromptProps) {
   const { t } = useTranslation("game");
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
+  const mulliganView = useGameStore((s) => s.gameState?.derived?.viewer_mulligan);
   const legalActions = useGameStore((s) => s.legalActions);
   const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   const drawVeils = useAnimationStore((s) => s.drawVeils);
@@ -3420,17 +3411,13 @@ function MulliganDecisionPrompt({
     instant || (arrived.hand === handKey && dealt.every((id) => arrived.ids.has(id)))
   );
 
-  // Engine rule (CR 103.5 + 103.5c + MulliganRule):
-  // `DrawTenKeepSeven` deals 10 on the opening hand (`mulliganCount === 0`) and
-  // puts up to 3 extra cards beyond 7 on the bottom when keeping. Subsequent
-  // mulligans draw 7 and follow standard CR 103.5 / 103.5c.
-  const isDrawTenOpening = mulliganRule === "DrawTenKeepSeven" && mulliganCount === 0;
-  const openingExtra = isDrawTenOpening
-    ? Math.min(3, Math.max(0, (player?.hand.length ?? 10) - 7))
-    : 0;
-  const bottomOnKeep = Math.max(0, mulliganCount - (freeFirstMulligan ? 1 : 0)) + openingExtra;
-  const nextMulliganFree = freeFirstMulligan && mulliganCount === 0;
-  const nextHandSize = 7 - Math.max(0, mulliganCount + 1 - (freeFirstMulligan ? 1 : 0));
+  // Engine-resolved mulligan presentation (CR 103.5 / 103.5c): consume
+  // `DerivedViews::viewer_mulligan` directly rather than re-deriving
+  // opening-hand classification, bottom counts, or next hand size client-side.
+  const isDrawTenOpening = mulliganView?.kind === "TexasOpening";
+  const bottomOnKeep = mulliganView?.bottom_on_keep ?? 0;
+  const nextMulliganFree = mulliganView?.next_mulligan_free ?? false;
+  const nextHandSize = mulliganView?.next_hand_size;
 
   // CR 103.5b + Serum Powder Oracle text: surface one button per legal
   // `UseSerumPowder` action the engine has already enumerated. The engine
@@ -3507,22 +3494,22 @@ function MulliganDecisionPrompt({
       scale="screen"
       dealing={!buttonsVisible}
       eyebrow={
-        mulliganCount > 0
-          ? t("gamePage.mulligan.eyebrowMulligan", { count: mulliganCount })
-          : isDrawTenOpening
-            ? t("gamePage.mulligan.eyebrowOpeningDrawTen")
+        isDrawTenOpening
+          ? t("gamePage.mulligan.eyebrowOpeningDrawTen")
+          : mulliganCount > 0
+            ? t("gamePage.mulligan.eyebrowMulligan", { count: mulliganCount })
             : t("gamePage.mulligan.eyebrowOpening")
       }
       title={t("gamePage.mulligan.reviewTitle")}
       subtitle={
-        mulliganCount > 0
-          ? bottomOnKeep > 0
-            ? t("gamePage.mulligan.subtitleKeepWithBottom", { count: bottomOnKeep })
-            : t("gamePage.mulligan.subtitleKeepFree")
-          : isDrawTenOpening && bottomOnKeep > 0
-            ? nextMulliganFree
-              ? t("gamePage.mulligan.subtitleOpeningDrawTenFree", { count: bottomOnKeep })
-              : t("gamePage.mulligan.subtitleOpeningDrawTenOne", { count: bottomOnKeep })
+        isDrawTenOpening && bottomOnKeep > 0
+          ? nextMulliganFree
+            ? t("gamePage.mulligan.subtitleOpeningDrawTenFree", { count: bottomOnKeep })
+            : t("gamePage.mulligan.subtitleOpeningDrawTenOne", { count: bottomOnKeep })
+          : mulliganCount > 0
+            ? bottomOnKeep > 0
+              ? t("gamePage.mulligan.subtitleKeepWithBottom", { count: bottomOnKeep })
+              : t("gamePage.mulligan.subtitleKeepFree")
             : nextMulliganFree
               ? t("gamePage.mulligan.subtitleOpeningFree")
               : t("gamePage.mulligan.subtitleOpeningOne")
@@ -3542,7 +3529,9 @@ function MulliganDecisionPrompt({
               >
                 {nextMulliganFree
                   ? t("gamePage.mulligan.freeMulligan")
-                  : t("gamePage.mulligan.mulliganTo", { count: nextHandSize })}
+                  : nextHandSize !== undefined
+                    ? t("gamePage.mulligan.mulliganTo", { count: nextHandSize })
+                    : t("gamePage.mulligan.mulligan")}
               </button>
               {freeRevealOffered && (
                 <button

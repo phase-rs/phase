@@ -1303,7 +1303,10 @@
       "subtitleOpeningOne": "Conserva esta mano o haz mulligan para 7 cartas nuevas (pondrás 1 en el fondo de la biblioteca tras quedarte con la mano).",
       "onThePlay": "Juegas primero",
       "onTheDraw": "Robas primero",
-      "takeTurn": "Juegas el turno {{turn}}"
+      "takeTurn": "Juegas el turno {{turn}}",
+      "eyebrowOpeningDrawTen": "Mano inicial · Mulligan de Texas",
+      "subtitleOpeningDrawTenFree": "Conserva esta mano (pondrás {{count}} en el fondo de la biblioteca) o haz un mulligan gratis para 7 cartas nuevas.",
+      "subtitleOpeningDrawTenOne": "Conserva esta mano (pondrás {{count}} en el fondo de la biblioteca) o haz mulligan para 7 cartas nuevas (pondrás 1 en el fondo al conservar)."
     },
     "companion": {
       "eyebrow": "Antes de la partida",
@@ -1322,7 +1325,8 @@
       "subtitleMulligan_one": "Selecciona {{count}} carta de tu mano. Se devolverá al fondo de tu biblioteca en el orden que elijas aquí.",
       "subtitleMulligan_other": "Selecciona {{count}} cartas de tu mano. Se devolverán al fondo de tu biblioteca en el orden que elijas aquí.",
       "selectedOf": "Seleccionadas {{selected}} de {{count}}",
-      "confirmSelection": "Confirmar selección"
+      "confirmSelection": "Confirmar selección",
+      "eyebrowDrawTen": "Mulligan de Texas"
     },
     "gameOver": {
       "draw": "EMPATE",
@@ -1555,6 +1559,13 @@
         "random": "Aleatorio",
         "play": "Jugar",
         "draw": "Robar"
+      },
+      "mulliganRule": "Regla de mulligan",
+      "mulliganRules": {
+        "london": "Londres (7)",
+        "londonHelp": "Regla estándar de MTG (CR 103.5): roba 7 cartas; cada mulligan baraja la mano y roba 7, colocando en el fondo tantas cartas como mulligans hayas hecho (menos 1 si el primero es gratis).",
+        "drawTenKeepSeven": "Mulligan de Texas",
+        "drawTenKeepSevenHelp": "Regla casera casual: roba 10 cartas en el reparto inicial y pon 3 en el fondo para conservar 7. Los mulligans posteriores roban 7 y siguen las reglas de Londres (a diferencia de Londres, que siempre empieza con 7)."
       }
     },
     "noLegalAiDecks": {

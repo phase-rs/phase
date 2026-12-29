@@ -296,7 +296,12 @@
     "botSeedIgnored": "Certains paramètres de la publication Discord ne peuvent pas être utilisés ici — vérifiez le format et le nombre de joueurs.",
     "botP2PNotice": "Votre appareil exécute la partie. Gardez l’application ouverte et restez connecté.",
     "botServerNotice": "Un serveur dédié exécute la partie. Il peut ralentir ou se déconnecter.",
-    "poolBracketConflict": "Aucun des {{selected}} decks sélectionnés n'est légal avec les filtres actuels, les adversaires aléatoires utiliseront les {{total}} decks."
+    "poolBracketConflict": "Aucun des {{selected}} decks sélectionnés n'est légal avec les filtres actuels, les adversaires aléatoires utiliseront les {{total}} decks.",
+    "mulliganRule": "Règle de mulligan",
+    "mulliganRuleLondon": "Londres (7)",
+    "mulliganRuleLondonHelp": "Règle MTG standard (CR 103.5) : piochez 7 cartes ; chaque mulligan remélange la main et pioche 7, puis place en dessous autant de cartes que de mulligans pris (moins 1 si le premier est gratuit).",
+    "mulliganRuleDrawTenKeepSeven": "Mulligan texan",
+    "mulliganRuleDrawTenKeepSevenHelp": "Règle maison décontractée : piochez 10 cartes au départ et placez-en 3 en dessous pour en garder 7. Les mulligans suivants piochent 7 selon les règles de Londres (contrairement à Londres qui commence toujours à 7)."
   },
   "page": {
     "deckRejected": "Le deck a été refusé par l'hôte.",

@@ -1303,7 +1303,10 @@
       "subtitleOpeningOne": "Mantenha esta mão ou faça mulligan para 7 cartas novas (você colocará 1 no fundo ao manter).",
       "onThePlay": "Você joga primeiro",
       "onTheDraw": "Você compra primeiro",
-      "takeTurn": "Você joga no turno {{turn}}"
+      "takeTurn": "Você joga no turno {{turn}}",
+      "eyebrowOpeningDrawTen": "Mão inicial · Mulligan texano",
+      "subtitleOpeningDrawTenFree": "Mantenha esta mão (você colocará {{count}} no fundo) ou faça um mulligan grátis para 7 cartas novas.",
+      "subtitleOpeningDrawTenOne": "Mantenha esta mão (você colocará {{count}} no fundo) ou faça mulligan para 7 cartas novas (1 no fundo ao manter)."
     },
     "companion": {
       "eyebrow": "Pré-Jogo",
@@ -1322,7 +1325,8 @@
       "subtitleMulligan_one": "Selecione {{count}} carta de sua mão. Ela será devolvida ao fundo de seu grimório na ordem que você escolher aqui.",
       "subtitleMulligan_other": "Selecione {{count}} cartas de sua mão. Elas serão devolvidas ao fundo de seu grimório na ordem que você escolher aqui.",
       "selectedOf": "Selecionadas {{selected}} de {{count}}",
-      "confirmSelection": "Confirmar Seleção"
+      "confirmSelection": "Confirmar Seleção",
+      "eyebrowDrawTen": "Mulligan texano"
     },
     "gameOver": {
       "draw": "EMPATE",
@@ -1555,6 +1559,13 @@
         "random": "Aleatório",
         "play": "Jogar",
         "draw": "Comprar"
+      },
+      "mulliganRule": "Regra de mulligan",
+      "mulliganRules": {
+        "london": "London (7)",
+        "londonHelp": "Regra padrão de MTG (CR 103.5): compre 7 cartas; cada mulligan embaralha a mão e compra 7, colocando no fundo cartas iguais ao número de mulligans feitos (menos 1 se o primeiro for grátis).",
+        "drawTenKeepSeven": "Mulligan texano",
+        "drawTenKeepSevenHelp": "Regra caseira casual: compre 10 cartas na mão inicial e coloque 3 no fundo para manter 7. Mulligans seguintes compram 7 seguindo as regras de London (ao contrário de London, que sempre começa com 7)."
       }
     },
     "noLegalAiDecks": {

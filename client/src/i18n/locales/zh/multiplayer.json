@@ -148,7 +148,12 @@
     "hordeSeatHint": "预留座位使用部落套牌（AI），不能更改为人类。",
     "hordeSeatingRejected": "引擎拒绝了此部落设置，因此无法创建房间。请修正其指出的设置：{{reason}}",
     "youHost": "你（房主）",
-    "poolBracketConflict": "所选 {{selected}} 套牌在当前过滤器下均不可用，因此随机对手将从全部 {{total}} 套牌中选择。"
+    "poolBracketConflict": "所选 {{selected}} 套牌在当前过滤器下均不可用，因此随机对手将从全部 {{total}} 套牌中选择。",
+    "mulliganRule": "调度规则",
+    "mulliganRuleLondon": "伦敦 (7)",
+    "mulliganRuleLondonHelp": "标准 MTG 规则（CR 103.5）：抓 7 张牌；每次调度将手牌洗回并重抓 7 张，保留时将等于调度次数的牌置于牌库底（若首次调度免费则减 1）。",
+    "mulliganRuleDrawTenKeepSeven": "得克萨斯调度",
+    "mulliganRuleDrawTenKeepSevenHelp": "休闲房规：开局抓 10 张牌并将 3 张置于牌库底以保留 7 张。后续调度抓 7 张并遵循伦敦调度规则（不同于始终从 7 张开始的伦敦调度）。"
   },
   "joinErrorDialog": {
     "dismiss": "关闭"
