@@ -727,6 +727,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_extra_phase_id,
         last_added_phase_ids,
         turn_direction,
+        current_added_combat,
         current_combat_attacker_restriction,
         current_combat_attacker_restriction_source,
         seat_order,
@@ -763,6 +764,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         game_record: _,
         // Display-only: the game's damage per card. No rule reads it.
         damage_tally: _,
+        // Display-only: what brought each player closer to a loss. No rule reads it.
+        loss_notes: _,
         game_number,
         current_starting_player,
         next_game_chooser,
@@ -1093,6 +1096,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolving_modal_instruction, extra_turns, extra_turn_sequence_anchor, turns_to_skip,
         pending_combat_phase_skips, combat_phase_skip_next_turn, scheduled_turn_controls,
         extra_phases, extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
+        current_added_combat,
         current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
         format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
         debug_permitted,

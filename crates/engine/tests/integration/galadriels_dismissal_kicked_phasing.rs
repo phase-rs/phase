@@ -709,6 +709,7 @@ fn childhood_barn_blinked_pick_is_dropped_and_the_other_still_phases_out() {
     let phase_in = engine::types::ability::ResolvedAbility::new(
         engine::types::ability::Effect::PhaseIn {
             target: engine::types::ability::TargetFilter::SpecificObject { id: second },
+            scope: engine::types::ability::EffectScope::Single,
         },
         vec![TargetRef::Object(second)],
         second,
@@ -849,6 +850,7 @@ fn childhood_barn_declining_one_opponents_slot_keeps_the_other() {
     let phase_in = engine::types::ability::ResolvedAbility::new(
         engine::types::ability::Effect::PhaseIn {
             target: engine::types::ability::TargetFilter::SpecificObject { id: chosen_aura },
+            scope: engine::types::ability::EffectScope::Single,
         },
         vec![TargetRef::Object(chosen_aura)],
         chosen_aura,
@@ -1111,6 +1113,7 @@ fn childhood_barn_removal_response_keeps_the_other_opponents_pick() {
     let phase_in = engine::types::ability::ResolvedAbility::new(
         engine::types::ability::Effect::PhaseIn {
             target: engine::types::ability::TargetFilter::SpecificObject { id: second },
+            scope: engine::types::ability::EffectScope::Single,
         },
         vec![TargetRef::Object(second)],
         second,
@@ -1423,6 +1426,7 @@ fn childhood_barn_binds_selected_objects_not_incidental_attachments() {
         let phase_in = engine::types::ability::ResolvedAbility::new(
             engine::types::ability::Effect::PhaseIn {
                 target: engine::types::ability::TargetFilter::SpecificObject { id: object_id },
+                scope: engine::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(object_id)],
             barn,

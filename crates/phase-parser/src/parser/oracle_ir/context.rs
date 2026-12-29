@@ -1664,7 +1664,7 @@ pub struct ParseContext {
     /// CR 608.2c + CR 701.26a/b: the population filter of the NEAREST earlier
     /// clause of this chain when that clause is a mass tap/untap
     /// (`SetTapState { scope: All }`), the instruction whose selection the
-    /// runtime snapshots before it acts (`tap_untap::selection_before_resolution`)
+    /// runtime snapshots before it acts (`effects::selection_before_resolution`)
     /// and publishes to a following grant on `ParentTarget`. A bare "it" that is
     /// the affected object of the next instruction names each object of that
     /// selection (Triton Tactics: "tap each creature … and it doesn't untap …").
