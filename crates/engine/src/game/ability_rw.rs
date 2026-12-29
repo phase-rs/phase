@@ -1131,7 +1131,7 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
         || (reads.stack_shape && writes.stack_shape)
         || (reads.tap_state && writes.tap_state)
         // CR 500 / CR 506.4 / CR 614.10: sequencing writes only conflict with a
-        // sequencing READ (`TargetFilter::AttackedPlayerOrPlaneswalker`).
+        // sequencing READ.
         || (reads.turn_structure && writes.turn_structure)
     {
         return true;
@@ -2828,6 +2828,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3179,6 +3180,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -4738,6 +4740,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -6739,9 +6742,9 @@ fn rw_effect(
                 CopyRetargetPermission::KeepOriginalTargets
                 | CopyRetargetPermission::MayChooseNewTargets
                 | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
-                // CR 707.10e: Legality depends on the event spell and the live source.
+                // CR 707.10e: Read the event spell and live destination population.
                 CopyRetargetPermission::Specified {
-                    referent: CopyTargetReferent::SourcePermanent,
+                    referent: CopyTargetReferent::SourcePermanent | CopyTargetReferent::LastCreated,
                 } => {
                     p.merge(reads_event_live());
                     p.merge(member_bound_read());
@@ -7125,9 +7128,8 @@ fn rw_effect(
             (p, None)
         }
         // §L13 (CR 506.4): removing a creature from combat is idempotent (a
-        // no-op on an already-removed creature) and observed by no profiled read
-        // but `AttackedPlayerOrPlaneswalker` — a turn/combat-structure write, NOT
-        // the maximal-conservative fallback that falsely conflicted (Gustcloak
+        // no-op on an already-removed creature) — a turn/combat-structure write,
+        // NOT the maximal-conservative fallback that falsely conflicted (Gustcloak
         // Savior / Lost in the Woods / Time Bends to My Will).
         Effect::RemoveFromCombat { target, scope } => {
             let mut p = ext_write(StateKind::TurnStructure);
@@ -11533,9 +11535,9 @@ mod tests {
     }
 
     /// §L13 (CR 506.4 + CR 614.10): removing from combat / skipping a step or turn
-    /// is an idempotent SEQUENCING write (`TurnStructure`) observed by no profiled
-    /// read — not the maximal-conservative fallback (Gustcloak Savior / Lost in the
-    /// Woods / Time Bends). `TurnStructure` only self-conflicts.
+    /// is an idempotent SEQUENCING write (`TurnStructure`) — not the
+    /// maximal-conservative fallback (Gustcloak Savior / Lost in the Woods / Time
+    /// Bends). `TurnStructure` only self-conflicts.
     #[test]
     fn l13_remove_from_combat_and_skips_are_turn_structure() {
         for eff in [
@@ -11588,8 +11590,8 @@ mod tests {
             !conflicts(&pos, &batch()),
             "TurnStructure write × board ObjectPt read ⇒ clean"
         );
-        // NEG: the dormant self-conflict row — a (hand-built) TurnStructure READ ×
-        // a TurnStructure write DOES feed (fail-closed for any future sequencing read).
+        // NEG: the self-conflict row — a (hand-built) TurnStructure READ × a
+        // TurnStructure write DOES feed.
         let mut self_conflict = RwProfile::empty();
         self_conflict.reads_board.set(StateKind::TurnStructure);
         self_conflict.writes_external.set(StateKind::TurnStructure);

@@ -4408,6 +4408,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::WasKicked
         // Counter-adjacent near-misses: neither keys the pool. `Modified`

@@ -202,6 +202,21 @@ pub fn assert_no_damage_to(events: &[GameEvent], target: TargetRef) {
     );
 }
 
+/// The permanents that left the battlefield in `events`, in that order.
+pub fn battlefield_departures(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                ..
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolve the current stack through public actions and return every event those
 /// actions emit. Stops at an interactive prompt the generic helper must not
 /// answer on behalf of the test.

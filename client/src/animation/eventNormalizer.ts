@@ -8,7 +8,7 @@ import {
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
-import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
+import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS, repeatDepartures } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,
   combatStrikeBandForEvent,
@@ -1298,6 +1298,7 @@ export function normalizeEvents(
   }
   const pacingMultipliers = options?.pacingMultipliers ?? defaultPacingMultipliers();
   const departurePairs = pairBattlefieldDepartures(events);
+  const repeats = repeatDepartures(events);
   // One band decision per combat hit, from the state before this batch.
   const strikeBands = new Map<GameEvent, CombatStrikeBand>();
   for (const event of events) {
@@ -1445,6 +1446,7 @@ export function normalizeEvents(
     if (event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed") {
       effect.reportedBattlefieldExit = departure?.move.data.to ?? null;
     }
+    if (repeats.has(event)) effect.repeatDeparture = true;
 
     if (destructionTail && index <= destructionTail.until) {
       destructionTail.step.effects.push(effect);

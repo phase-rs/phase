@@ -1382,6 +1382,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             },
             FilterProp::BlockedThisTurn => parts.push("blocked this turn".into()),
             FilterProp::FoughtThisTurn => parts.push("fought this turn".into()),
+            FilterProp::HadToAttackThisCombat => parts.push("had to attack this combat".into()),
             FilterProp::AttackedOrBlockedThisTurn => {
                 parts.push("attacked or blocked this turn".into());
             }
@@ -24244,6 +24245,22 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             Some(4),
             "reach-guard: all four rows attach to the [0] roll: {:#?}",
             face.abilities
+        );
+        assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+    }
+
+    /// Jhoira, Weatherlight Corsair (FRC): the reveal-until-then-put-and-lose
+    /// compound now lowers without a swallow warning, so the production coverage
+    /// predicate records the card as supported with zero gaps.
+    #[test]
+    fn jhoira_weatherlight_corsair_reads_supported_through_the_production_coverage_predicate() {
+        let (face, coverage) = exported_coverage(
+            "Jhoira, Weatherlight Corsair",
+            "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+            &["Creature"],
+            &["Human", "Pirate"],
         );
         assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
         assert!(coverage.supported, "{:?}", coverage.gap_details);

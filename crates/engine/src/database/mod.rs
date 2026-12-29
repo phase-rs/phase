@@ -15,7 +15,6 @@ pub mod hideaway;
 pub mod integration_fixture;
 pub mod legality;
 pub mod meld;
-pub mod mtgjson;
 pub mod name_copy_gate;
 pub mod oracle_loader;
 pub mod removed_cards;
@@ -49,6 +48,7 @@ pub use combo_table::{
     ComboProvenance, ComboRelevance, ComboResource, ComboSetup, ComboTable, ComboTableDoc,
     ComboTableError, EarlyComboReading, SignalSource,
 };
+pub use phase_parser::mtgjson;
 pub use search::{CardSearchQuery, CardSearchResult, CardSearchResults};
 
 /// Single authority for "is this card runnable by the engine right now?"

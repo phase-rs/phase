@@ -7103,6 +7103,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ControlledContinuouslySinceTurnBegan
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::FaceDown
         | FilterProp::Transformed
@@ -8648,6 +8649,7 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
                 TapCreaturesRequirement::Count { count: _ }
                 | TapCreaturesRequirement::AnnouncedX
                 | TapCreaturesRequirement::ResolutionX
+                | TapCreaturesRequirement::AnyNumber
                 | TapCreaturesRequirement::Aggregate {
                     stat: _,
                     comparator: _,
@@ -10364,6 +10366,7 @@ pub(crate) fn transient_effect_history(
         fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
+        chosen_direction: _,
         end_permission: _,
         granting_object: _,
         source_name: _,

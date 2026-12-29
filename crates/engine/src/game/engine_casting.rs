@@ -12,8 +12,8 @@ use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
-    GameState, PendingCast, PendingCastStage, PendingManaAbility, PersistedRestoreError,
-    PlayerDeckPool, SpellCastReversal, SpellCastUndo, WaitingFor,
+    GameState, PendingCast, PendingCastOwner, PendingCastStage, PendingManaAbility,
+    PersistedRestoreError, PlayerDeckPool, SpellCastReversal, SpellCastUndo, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -555,6 +555,43 @@ pub(super) fn restore_sparse_cast_fields(
     Ok(())
 }
 
+/// CR 734.1: whether the open cast can still be reversed, given what this action did since
+/// `journal_start`. "Players may not reverse actions that moved cards to a library", and the
+/// inverse has to take back every payment.
+pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -> bool {
+    state
+        .spell_cast_reversal
+        .as_ref()
+        .is_some_and(|cast| cast.undoes_every_payment && !cast.library_undo_forbidden)
+        && !cast_has_library_barrier(state, journal_start)
+}
+
+/// CR 616.1 + CR 734.1: the inverse begins with the action that makes the first payment. Until
+/// then, notes at the end of each action whether anything waits for a choice, a mana ability
+/// included. An inverse that begins there can't take it back.
+pub(super) fn note_cast_undo_start(state: &mut GameState) {
+    let nothing_waits = state.pending_replacement.is_none()
+        && state.pending_cost_move_resume.is_none()
+        && state.pending_deferred_life_cost_resume.is_none()
+        && state.pending_discard_for_cost.is_none()
+        && state.pending_triggered_mana_resume.is_none();
+    if let Some(cast) = state
+        .spell_cast_reversal
+        .as_mut()
+        .filter(|cast| !cast.cost_mutations && cast.undoes_every_payment != nothing_waits)
+    {
+        std::sync::Arc::make_mut(cast).undoes_every_payment = nothing_waits;
+    }
+}
+
+/// CR 601.2g: whether the open cast waits for its mana payment. A blight cost that waits for a
+/// choice keeps the cast in the same place, but it is a payment for the spell (CR 601.2h).
+fn cast_awaits_mana(state: &GameState) -> bool {
+    state
+        .pending_cast_at(PendingCastOwner::External)
+        .is_some_and(|cast| cast.blight_in_flight.is_none())
+}
+
 fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
     state
         .resolved_rules_journal
@@ -774,23 +811,28 @@ pub(super) fn preserve_independent_cast_action(
     let Some(root) = before.spell_cast_reversal.as_ref() else {
         return Ok(());
     };
-    if state.spell_cast_reversal.is_none() || !root.cost_mutations || root.library_undo_forbidden {
+    if state.spell_cast_reversal.is_none() || root.library_undo_forbidden {
+        return Ok(());
+    }
+    if !root.cost_mutations {
+        // CR 616.1 + CR 734.1: a payment that waited for a choice can go on when a player leaves.
+        // The inverse begins after this action, so it can't take that payment back.
+        // CR 601.2g: if the cast still waits for its mana payment, only a mana ability went on, and
+        // the rest of that ability is no payment for the spell.
+        if !(cast_awaits_mana(before) && cast_awaits_mana(state)) {
+            note_spell_cost_mutations(state, before.resolved_rules_journal.entries().len());
+            let cast = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
+            cast.undoes_every_payment &= !cast.cost_mutations;
+        }
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);
     let parent = before.active_cast_announcement().and_then(|cast| {
-        let index = cast.casting_permission_index?;
-        (cast.object_id == root.object_id
-            && casting::current_resolution_cast_permission_index(
-                before,
-                root.player,
-                cast.object_id,
-                cast.card_id,
-            ) == Some(index))
-        .then(|| before.resolving_stack_entry.as_ref().map(|entry| entry.id))
-        .flatten()
+        (cast.object_id == root.object_id && casting::resolution_cast_is_in_flight(before, cast))
+            .then(|| before.resolving_stack_entry.as_ref().map(|entry| entry.id))
+            .flatten()
     });
-    let retained = independent_action_on_inverse_base(
+    let mut retained = independent_action_on_inverse_base(
         before,
         &root.undo,
         parent,
@@ -798,9 +840,14 @@ pub(super) fn preserve_independent_cast_action(
         semantic_owner,
         action,
     )?;
+    // Both states hold event receipts of the concession, under other keys once a payment has
+    // moved a card. The next action starts without them, so the inverse can't address them.
+    retained.clear_completed_hidden_search_audiences();
+    let mut settled = state.clone();
+    settled.clear_completed_hidden_search_audiences();
     // The rebased descriptor keeps the form of the descriptor being rebased.
     let retained_values = CastUndoValues::capture(&retained, identity)?;
-    let current_values = CastUndoValues::capture(state, identity)?;
+    let current_values = CastUndoValues::capture(&settled, identity)?;
     let lists = CastUndoLists::between(&retained_values, &current_values);
     let current = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
     current.journal_start = retained.resolved_rules_journal.entries().len();
@@ -2028,7 +2075,9 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                 ) => false,
             }
         });
-    if changed {
+    // CR 616.1: a sacrifice that waits for a replacement choice is a payment that has begun, so
+    // the inverse has to go back past the action that began it.
+    if changed || casting_costs::spell_sacrifice_consult_awaits_replacement_choice(state) {
         std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap()).cost_mutations = true;
     }
 }
@@ -2057,13 +2106,14 @@ pub(super) fn cancel_pending_cast(
     // before replaying its inverse. No events of the undone input are staged.
     super::announcement_triggers::end_action(state, &[]);
     let resolution_cleanup = match pending_cast.casting_permission_index {
-        Some(index) => casting::take_resolution_cast_cleanup(
+        Some(index) => casting::resolution_cast_cleanup(
             state,
             player,
             pending_cast.object_id,
             pending_cast.card_id,
             index,
-        )?,
+        )?
+        .cloned(),
         None => None,
     };
     let parent = resolution_cleanup
@@ -2072,6 +2122,17 @@ pub(super) fn cancel_pending_cast(
     // Read before the restore, which can rewind the journal.
     let offer = originating_cast_offer(state, pending_cast);
     restore_spell_cast_before_cancel(state, player, pending_cast, parent)?;
+    // The inverse can give the grant back its mana value limit, so the grant is
+    // consumed only now.
+    if let (Some(index), Some(_)) = (pending_cast.casting_permission_index, &resolution_cleanup) {
+        casting::take_resolution_cast_cleanup(
+            state,
+            player,
+            pending_cast.object_id,
+            pending_cast.card_id,
+            index,
+        )?;
+    }
     // CR 734.1: retain the pending owner's shape until inverse edits have
     // restored it, then retire that owner together with the announcement.
     if state.pending_cast.as_ref().is_some_and(|pending| {
@@ -2082,13 +2143,18 @@ pub(super) fn cancel_pending_cast(
     }
     casting::handle_cancel_cast(state, pending_cast, events);
     if let Some(cleanup) = resolution_cleanup {
-        return super::engine_resolution_choices::abort_resolution_cast(
+        let resumed_from = events.len();
+        let waiting_for = super::engine_resolution_choices::abort_resolution_cast(
             state,
             player,
             pending_cast.object_id,
             cleanup,
             events,
-        );
+        )?;
+        // CR 603.2 + CR 608.2g: the rest of the resolution that offered the cast can stop at
+        // another choice. What it triggered until then waits for the next priority.
+        super::triggers::park_observer_triggers_if_paused(state, events, resumed_from);
+        return Ok(waiting_for);
     }
     Ok(offer.unwrap_or(WaitingFor::Priority { player }))
 }
@@ -3638,6 +3704,7 @@ mod tests {
             comparison_undo: Some(Vec::new()),
             cost_mutations: true,
             library_undo_forbidden: false,
+            undoes_every_payment: true,
         }));
         let complete =
             cast_undo_value(&state, CastUndoForm::Exact).expect("the complete value builds");
