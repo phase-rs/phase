@@ -189,7 +189,7 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
     }
     return 44;
   } finally {
-    await style.evaluate((tag) => tag.remove());
+    await style.evaluate((tag) => (tag as HTMLStyleElement).remove());
   }
 }
 
