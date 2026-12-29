@@ -1245,11 +1245,10 @@ describe("commit-owned cast and arrival", () => {
     act(() => discardPresentationTail(1));
   });
 
-  it("requires the presented receipt for an unpresented advanced hand arrival", async () => {
+  it("requires the presented receipt for an advanced hand arrival", async () => {
     vi.useFakeTimers();
     layer.supported = true;
     usePreferencesStore.setState({ vfxQuality: "minimal" });
-    const { container } = render(<div />);
     const piperId = 99;
     const abilityId = 100;
     const description = "{G}, {T}: You may put a creature card from your hand onto the battlefield.";
@@ -1288,39 +1287,53 @@ describe("commit-owned cast and arrival", () => {
       object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
     } } satisfies GameEvent;
     const accept = { type: "DecideOptionalEffect", data: { accept: true } } satisfies GameAction;
-    const { pre, post, seq, adapter, submitAction, expectSettled } = arrivalTranscript(beforeChoice, accept, {
-      objects: buildObjectMap(paidForest, piper, arrived),
-      battlefield: [paidForest.id, piperId, X],
-      players: beforeChoice.players.map((player) => player.id === ARRIVAL_HOST ? { ...player, hand: [] } : player),
-    }, [arrival, { type: "EffectResolved", data: { kind: "ChangeZone", source_id: piperId } }]);
-    const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
-    tile.dataset.objectId = String(X);
-    tile.dataset.objectIncarnation = "2";
-    useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
-    renderOverlay();
-    let run!: Promise<void>;
-    await act(async () => {
-      run = dispatchAction(accept, ARRIVAL_HOST);
-    });
-    for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    for (const receipt of ["missing", "matching"] as const) {
+      const { container } = render(<div />);
+      const { pre, post, seq, adapter, submitAction, expectSettled } = arrivalTranscript(beforeChoice, accept, {
+        objects: buildObjectMap(paidForest, piper, arrived),
+        battlefield: [paidForest.id, piperId, X],
+        players: beforeChoice.players.map((player) => player.id === ARRIVAL_HOST ? { ...player, hand: [] } : player),
+      }, [arrival, { type: "EffectResolved", data: { kind: "ChangeZone", source_id: piperId } }]);
+      const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
+      tile.dataset.objectId = String(X);
+      tile.dataset.objectIncarnation = "2";
+      useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
+      renderOverlay();
+      let run!: Promise<void>;
+      await act(async () => {
+        run = dispatchAction(accept, ARRIVAL_HOST);
+      });
+      for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      }
+      expect(submitAction).toHaveBeenCalledExactlyOnceWith(accept, ARRIVAL_HOST);
+      expectSettled();
+      expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().eventHistory).toContain(arrival);
+      expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+        name: "Grizzly Bears", zone: "Battlefield", tapped: false, incarnation: 2,
+      });
+      expect(useGameStore.getState().gameState?.objects[piperId]).toMatchObject({ zone: "Battlefield", tapped: true });
+      expect(useGameStore.getState().presentedEvents).toBeNull();
+      // Keep the advanced dispatch and its landing registration identical up to the claim.
+      if (receipt === "matching") act(() => useGameStore.setState({ presentedEvents: new Set([arrival]) }));
+      expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(0);
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, tile));
+      await run;
+      const rings = receipt === "matching" ? 1 : 0;
+      expect(tile.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+      expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+      expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+      expect(castArcs()).toEqual([]);
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+      act(() => discardPresentationTail(seq));
+      cleanup();
+      vi.clearAllTimers();
+      useAnimationStore.getState().clearQueue();
+      useGameStore.getState().reset();
+      currentSnapshot.clear();
+      vi.clearAllMocks();
     }
-    expect(submitAction).toHaveBeenCalledExactlyOnceWith(accept, ARRIVAL_HOST);
-    expectSettled();
-    expect(useGameStore.getState().gameState).toBe(post);
-    expect(useGameStore.getState().eventHistory).toContain(arrival);
-    expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
-      name: "Grizzly Bears", zone: "Battlefield", tapped: false, incarnation: 2,
-    });
-    expect(useGameStore.getState().gameState?.objects[piperId]).toMatchObject({ zone: "Battlefield", tapped: true });
-    expect(useGameStore.getState().presentedEvents).toBeNull();
-    act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, seq, tile));
-    await run;
-    expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(0);
-    expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
-    expect(castArcs()).toEqual([]);
-    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
-    act(() => discardPresentationTail(seq));
   });
 
   it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
@@ -2007,20 +2020,21 @@ describe("commit-owned cast and arrival", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(11)).toBe(false);
   });
 
-  function launchGroupedFifthForestFlight() {
+  function commitGroupedFifthForest() {
     vi.useFakeTimers();
     layer.supported = true;
     const { container } = render(<div />);
-    const source = mountAnchor(container, "data-library-pile", 0, 10, 20);
+    const source = mountAnchor(container, "data-library-pile", ARRIVAL_AI, 10, 20);
+    // Nature's Lore: "Search your library for a Forest card, put that card onto the battlefield, then shuffle."
+    // Isolate the move after the opponent selected the fifth Forest, before the shuffle.
     const ids = [7, 8, 9, 10, 11];
-    const forest = gameObjectFactory.named("Forest").land();
-    const before = ids.map((id) => forest.withId(id).params({
-      zone: id === 11 ? "Library" : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
-    }).build());
-    const after = before.map((obj): GameObject => obj.id === 11
-      ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
-    const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter((id) => id !== 11) });
-    const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+    const forest = arrivalForest.ownedBy(ARRIVAL_AI);
+    const grouped = ids.slice(0, 4).map((id) => forest.withId(id).onBattlefield().params({ incarnation: 1 }).build());
+    const fifth = forest.withId(11);
+    const pre = arrivalTurn.withPlayers(ARRIVAL_HOST, { id: ARRIVAL_AI, library: [11] })
+      .withObjects(...grouped, fifth.inLibrary().params({ incarnation: 1, display_visible_to_viewer: false }).build()).build();
+    const post = arrivalTurn.withPlayers(ARRIVAL_HOST, ARRIVAL_AI)
+      .withObjects(...grouped, fifth.onBattlefield().params({ incarnation: 2, entered_battlefield_turn: ARRIVAL_TURN }).build()).build();
     const event = { type: "ZoneChanged", data: {
       object_id: 11, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
@@ -2037,6 +2051,11 @@ describe("commit-owned cast and arrival", () => {
     representative.dataset.objectIncarnation = "1";
     representative.dataset.groupedIds = ids.join(" ");
     representative.dataset.groupedOccurrences = ids.map((id) => `${id}:${id === 11 ? 2 : 1}`).join(" ");
+    return { container, ids, representative };
+  }
+
+  function launchGroupedFifthForestFlight() {
+    const { container, ids, representative } = commitGroupedFifthForest();
     // No claim: the covered fifth Forest must resolve from the timeout's representative.
     act(() => { vi.advanceTimersByTime(161); });
     const offer = layer.present.mock.calls
@@ -2047,6 +2066,47 @@ describe("commit-owned cast and arrival", () => {
     expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(true);
     return { container, ids, representative, offer };
   }
+
+  it.each([
+    ["full", "visible"], ["full", "clipped"], ["full", "clipped during travel"],
+    ["minimal", "visible"], ["minimal", "clipped"],
+  ] as const)("aims Nature's Lore at the grouped Forest only through the opponent rows scrollport (%s, %s)", (quality, position) => {
+    usePreferencesStore.setState({ vfxQuality: quality });
+    const { container, representative } = commitGroupedFifthForest();
+    const rows = document.createElement("div");
+    rows.dataset.opponentRowsScroller = "";
+    rows.getBoundingClientRect = () => new DOMRect(200, 80, 400, 200);
+    container.append(rows);
+    rows.append(representative);
+    const clip = () => {
+      representative.getBoundingClientRect = () => new DOMRect(300, 300, 40, 56);
+      expect(representative.getBoundingClientRect().bottom).toBeLessThan(window.innerHeight);
+    };
+    if (position === "clipped") clip();
+    act(() => { vi.advanceTimersByTime(161); });
+    const flights = layer.present.mock.calls.map(([spec]) => spec)
+      .filter((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight");
+    if (quality === "full" && position !== "clipped") {
+      expect(flights).toHaveLength(1);
+      const [offer] = flights;
+      expect(offer).toMatchObject({ objectId: 11, route: { from: "Library", to: "Battlefield" } });
+      expect(offer.board?.aim()).toMatchObject({ x: 320, y: 228, w: 40, h: 56 });
+      if (position === "clipped during travel") {
+        releaseFlightThroughCardFlight(offer, () => {
+          clip();
+          expect(offer.board?.aim()).toBeNull();
+        });
+      } else act(() => offer.board?.complete());
+    } else expect(flights).toEqual([]);
+    const rings = quality === "minimal" && position === "visible" ? 1 : 0;
+    expect(representative.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+    expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+    expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(false);
+    expect(particles.summonBurst).not.toHaveBeenCalled();
+    expect(CardRevealBurst).not.toHaveBeenCalled();
+    expect(castArcs()).toEqual([]);
+    act(() => discardPresentationTail(1));
+  });
 
   it("follows a launched grouped arrival to the entrant's own tile after the pile expands", () => {
     const { container, ids, representative, offer } = launchGroupedFifthForestFlight();

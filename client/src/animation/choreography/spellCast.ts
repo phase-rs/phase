@@ -187,16 +187,15 @@ export const presentBoardFlight = (
       const inline = incarnation == null ? null : findTurnTile({ id: objectId, incarnation });
       return inline && inline.offsetWidth > 0 && !inline.closest(drawerSelector) ? inline : null;
     };
-    // The drawer portal covers its inline copy without unmounting it. A drawer
-    // copy wholly clipped by its scrollport is not an eligible cue surface and
-    // must not fall back to the inline copy behind the portal.
-    const visibleArrivalSurface = (): HTMLElement | null => {
-      const drawer = drawerPermanentSurface(objectId);
-      if (drawer) return showsThroughScrollport(drawer) ? drawer : null;
-      return inlineArrivalSurface() ?? arrivalSummarySurface(objectId);
+    // Select before testing the clip: even a clipped drawer copy covers the inline tile.
+    const visibleArrivalSurface = (
+      surface = drawerPermanentSurface(objectId) ?? inlineArrivalSurface() ?? arrivalSummarySurface(objectId),
+    ): HTMLElement | null => {
+      if (surface && (pileArrival || surface.closest(drawerSelector)) && !showsThroughScrollport(surface)) return null;
+      return surface;
     };
     const arrive = (surface: HTMLElement, commit = useGameStore.getState(), admission?: BoardArcAdmission): boolean => {
-      const pose = surface.closest(drawerSelector) && !showsThroughScrollport(surface) ? null : viewportCardPose(surface);
+      const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = commit;
       if (!pose || context.presentationLifetime?.aborted || !acceptedAtCommit(gameState, presentedEvents)) {
         releaseVeil?.();
@@ -244,8 +243,9 @@ export const presentBoardFlight = (
       const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
         ? arrivalArtAim(surface, gameState?.objects[objectId],
           pileArrival ? { kind: "resident-only" } : { kind: "warm", signal: context.presentationLifetime }) : undefined;
-      if (!pileArrival || (!newTravel && !sharedSurface && !isFoldedSurface(surface))) {
-        return launch(() => viewportCardPose(surface), artAim);
+      if (!pileArrival) return launch(() => viewportCardPose(surface), artAim);
+      if (!newTravel && !sharedSurface && !isFoldedSurface(surface)) {
+        return launch(() => viewportCardPose(visibleArrivalSurface(surface)), artAim);
       }
       // Any New pile destination can be replaced by a summary, a drawer copy,
       // or another inline tile, including an initially ungrouped card.
@@ -262,7 +262,7 @@ export const presentBoardFlight = (
         // The close is tied to the original art tile. Do not restart it after
         // re-aiming, even if the original tile is still attached.
         artStillAimed &&= pose !== null && live === surface && hasOwnArtSurface(surface);
-        if (fallback && !cued && showsThroughScrollport(live)) {
+        if (fallback && !cued) {
           cued = true;
           flashCardArrival(live, spec.pace, snapshotSeq, context.presentationLifetime);
         }
@@ -296,25 +296,28 @@ export const presentBoardFlight = (
           };
         }
         const surface = visibleArrivalSurface();
-        if (surface && newTravel && surface.closest(drawerSelector)) {
+        if (!surface) return;
+        if (surface.closest(drawerSelector)) {
           arrive(surface, commit, admission);
           return;
         }
-        if (surface && !usesClassicFallback(surface)
+        if (!usesClassicFallback(surface)
           && (admission || surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface))
           && arrive(surface, commit, admission)) return;
-        const drawer = drawerPermanentSurface(objectId);
-        if (drawer && !showsThroughScrollport(drawer)) return;
       }
       refused(commit);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      const destination = pileArrival ? drawerPermanentSurface(objectId) ?? surface : surface;
+      const destination = visibleArrivalSurface(pileArrival ? drawerPermanentSurface(objectId) ?? surface : surface);
       if (still) {
-        if (!arrive(destination)) {
+        if (!destination || !arrive(destination)) {
           const live = visibleArrivalSurface();
           if (live && live !== destination) arrive(live);
         }
+        return;
+      }
+      if (!destination) {
+        releaseVeil?.();
         return;
       }
       if (refused && newTravel && destination.closest(drawerSelector)) {
@@ -322,9 +325,7 @@ export const presentBoardFlight = (
         return;
       }
       if (refused && usesClassicFallback(destination)) {
-        // A New pile flight does not fall back to a concealed inline/Classic
-        // burst when the drawer's own copy is clipped out of its scrollport.
-        if (!newTravel || showsThroughScrollport(destination)) refused();
+        refused();
         return;
       }
       arrive(destination);
