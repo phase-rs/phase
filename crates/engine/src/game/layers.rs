@@ -782,7 +782,7 @@ fn permission_duration_expires_at(
         Duration::UntilEndOfNextTurnOf { .. } => false,
         // CR 611.2a: the granted-turn window is never a seam expiry; the
         // bound turn's end and both skip sites retire it (`turns.rs`).
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
         Duration::UntilNextStepOf { step, player } => {
             PermissionSeam::for_step(*step) == Some(seam)
                 && permission_scope_selects(player, keyed, active_player)
@@ -878,7 +878,7 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         Duration::UntilEvent { .. } => false,
         // CR 611.2a: the granted-turn window is unrepresentable on a casting
         // permission — refused, fail-closed.
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
     }
 }
 
@@ -1343,6 +1343,7 @@ pub(crate) fn prune_lapsed_host_bound_casting_permissions(state: &mut GameState)
                 | Duration::UntilEndOfCombat
                 | Duration::UntilNextTurnOf { .. }
                 | Duration::UntilEndOfNextTurnOf { .. }
+                | Duration::UntilEndOfAddedCombat { .. }
                 | Duration::UntilEndOfGrantedTurn { .. }
                 | Duration::UntilNextStepOf { .. }
                 | Duration::ForAsLongAs { .. }
@@ -10729,10 +10730,14 @@ pub(crate) fn transient_effect_is_live(state: &GameState, tce: &TransientContinu
     transient_effect_passes_other_gates(state, tce)
         && transient_duration_holds(state, tce)
         && host_bound_duration_holds(state, &tce.duration, tce.source_id, tce.controller)
-        && granted_turn_duration_window_holds(state, &tce.duration)
 }
 
 fn transient_effect_passes_other_gates(state: &GameState, tce: &TransientContinuousEffect) -> bool {
+    // CR 611.2a: schedule identity is independent of derived characteristics,
+    // so it can gate the layer pass itself as well as settled-board reads.
+    if !identity_window_holds(state, &tce.duration) {
+        return false;
+    }
     // CR 400.7: a recipient that has changed zones is a new object, so a
     // continuous effect tied to its prior incarnation cannot keep applying.
     if let Some(recipient) = tce.affected_recipient {
@@ -10961,13 +10966,14 @@ fn transient_duration_condition(tce: &TransientContinuousEffect) -> Option<&Stat
 ///   own CR 611.3a gate riding along on the transient
 ///   (`effects/counter.rs::apply_source_static`).
 ///
-/// [`transient_effect_is_live`] consults this pair plus four gates that sit
-/// outside this iterator and outside [`live_characteristic_reads`]. Three read
-/// no layer-writable characteristic at all — the CR 400.7
+/// [`transient_effect_is_live`] consults this pair plus five gates that sit
+/// outside this iterator and outside [`live_characteristic_reads`]. Four read
+/// no layer-writable characteristic at all — the CR 611.2a named turn or
+/// combat ([`identity_window_holds`]), the CR 400.7
 /// recipient-incarnation check, the host source-zone check
 /// (`ends_when_host_leaves_play`) and the CR 702.26f `WhileHostOnBattlefield`
-/// phased-in check — because a zone, identity or phasing change is not
-/// something layers 1-7 can write. The fourth, the CR 611.2b
+/// phased-in check — because a schedule, zone, identity or phasing change is
+/// not something layers 1-7 can write. The fifth, the CR 611.2b
 /// `WhileControllingHost` control gate, does read one (the source's
 /// controller, layer 2) and is still not registered here: it is answered only
 /// on the settled board, where `prune_lapsed_host_bound_effects` REMOVES the
@@ -11038,12 +11044,13 @@ pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTur
     turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
 }
 
-/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
-/// still holds. Every other duration holds here — this predicate answers only
-/// the granted-turn window.
-pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
+/// CR 611.2a + CR 500.7 + CR 500.8: a named turn or phase must be in progress.
+pub(crate) fn identity_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
         Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
+        Duration::UntilEndOfAddedCombat { entry } => {
+            entry.is_some() && state.current_added_combat == *entry
+        }
         _ => true,
     }
 }
@@ -11087,6 +11094,7 @@ fn host_bound_duration_holds(
         | Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. }
         // CR 611.2b: `transient_duration_holds` owns this reading.

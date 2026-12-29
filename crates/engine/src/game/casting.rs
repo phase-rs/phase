@@ -31896,11 +31896,12 @@ pub(super) fn has_manual_mana_ability_for_effect_payment(
     player: PlayerId,
 ) -> bool {
     let context = Some(&PaymentContext::Effect);
+    let gates = super::mana_abilities::ManaActivationGates::compute(state);
     witness_mana_ability_candidates(state, player)
         .iter()
         .any(|(object_id, index, ability)| {
             super::mana_sources::player_choice_mana_ability_usable_for_payment(
-                state, player, *object_id, *index, ability, context,
+                state, player, *object_id, *index, ability, context, &gates,
             ) || super::mana_sources::auto_tap_may_underuse_mana_ability(
                 state, player, *object_id, *index, ability, context,
             )
@@ -31963,9 +31964,8 @@ pub(super) fn can_pay_effect_mana_cost_after_auto_tap(
     let settlement = super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &tap_events);
     // CR 608.2g + CR 605.3b + CR 605.4a + CR 616.1: a payment with no resume
     // root cannot suspend for an interaction its mana frame leaves unanswered
-    // (Overabundance's damage under Furnace of Rath and Torbran; Battlefield
-    // Forge's under Urza's Armor and Furnace of Rath), so a source whose frame
-    // leaves one cannot fund it, whatever the pool already covers (tracker
+    // (Overabundance's damage under Furnace of Rath and Torbran), so a source
+    // whose frame leaves one cannot fund it, whatever the pool already covers (tracker
     // #11908). Same refusal as the cost-move pause above.
     if !resumable && super::triggers::mana_frame_left_interaction_unanswered(state, &simulated) {
         return false;
@@ -37036,7 +37036,7 @@ fn mana_ability_window_life_witness(
         }
         crate::game::perf_counters::record_state_clone_for_legality();
         let mut next = witness.clone();
-        let resolved = super::mana_abilities::activate_mana_ability(
+        let resolved = super::mana_abilities::activate_mana_ability_on_copy(
             &mut next,
             mana_source,
             player,
@@ -38281,13 +38281,6 @@ fn manual_activation_untap_witness_successors(
             // succeeds or fails by itself.
             WitnessSearch::GraveyardExile(exile) => {
                 if exile.reserved.contains(&src)
-                    || super::mana_sources::mana_window_use(
-                        witness,
-                        player,
-                        src,
-                        &def,
-                        exile.payers.contains(&src),
-                    ) != super::mana_sources::WindowUse::PlayerChoice
                     || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                         witness,
                         player,
@@ -38297,6 +38290,14 @@ fn manual_activation_untap_witness_successors(
                         super::mana_abilities::ManaPayabilityMode::Planning,
                         &gates,
                     )
+                    || super::mana_sources::mana_window_use(
+                        witness,
+                        player,
+                        src,
+                        &def,
+                        exile.payers.contains(&src),
+                        &gates,
+                    ) != super::mana_sources::WindowUse::PlayerChoice
                 {
                     continue;
                 }
@@ -38306,7 +38307,7 @@ fn manual_activation_untap_witness_successors(
             break;
         };
         let mut events = Vec::new();
-        let Ok(waiting) = super::mana_abilities::activate_mana_ability(
+        let Ok(waiting) = super::mana_abilities::activate_mana_ability_on_copy(
             &mut next,
             src,
             player,
@@ -38854,8 +38855,10 @@ fn settle_witness_mana_ability(
         // CR 601.2g + CR 605.3b: every interactive prompt a simulated
         // automatic mana-ability activation can return is settled above
         // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
-        // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). Any
-        // other prompt is not produced on that path and fails closed.
+        // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). A later
+        // instruction's equal tied rolls and replacement orders are answered on
+        // the copy (`follow_mana_tails_on_copy`). What it asks besides those
+        // stays open here, and a board with an open question pays for nothing.
         _ => search.left_answers_untried(),
     }
 }
@@ -39081,11 +39084,12 @@ pub(super) fn sacrifice_remaining_payers(
     player: PlayerId,
     search: &mut ExileWindowSearch,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for (id, index, ability) in witness_mana_ability_candidates(board, player) {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         if !search.payers.contains(&id)
             || !(super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
                 || super::mana_sources::may_sacrifice_source_on_resolution(&ability))
@@ -39119,11 +39123,12 @@ fn tap_for_mana_before_sacrifice(
     sacrificed: &[ObjectId],
     mana_cost: &ManaCost,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for &id in sacrificed {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         let ready = board.objects.get(&id).and_then(|object| {
             object
                 .abilities
@@ -39145,7 +39150,19 @@ fn tap_for_mana_before_sacrifice(
                 .map(|(index, ability)| (index, ability.clone()))
         });
         if let Some((index, ability)) = ready {
-            activate_mana_ability_in_place(board, player, id, index, &ability, mana_cost);
+            // CR 605.3b + CR 608.2c: with nothing to follow after its mana, the ability asks
+            // nothing then and is used on the board itself.
+            if super::mana_abilities::instructions_after_mana(&ability).is_none() {
+                activate_mana_ability_in_place(board, player, id, index, &ability, mana_cost);
+                continue;
+            }
+            // Otherwise the tap is kept only when the ability finished. One that still asks
+            // something can't pay for anything yet.
+            crate::game::perf_counters::record_state_clone_for_legality();
+            let mut tapped = board.clone();
+            if activate_mana_ability_in_place(&mut tapped, player, id, index, &ability, mana_cost) {
+                *board = tapped;
+            }
         }
     }
 }
@@ -39162,7 +39179,7 @@ fn activate_mana_ability_in_place(
     mana_cost: &ManaCost,
 ) -> bool {
     let mut events = Vec::new();
-    let mut waiting = super::mana_abilities::activate_mana_ability(
+    let mut waiting = super::mana_abilities::activate_mana_ability_on_copy(
         board,
         source_id,
         player,
@@ -51029,5 +51046,65 @@ mod holder_bound_condition_tests {
         assert!(!holder_bound_condition_is_modeled(&attacked_with_token(
             CountScope::All
         )));
+    }
+}
+
+#[cfg(test)]
+mod tap_before_sacrifice_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::types::phase::Phase;
+
+    /// P0's board after a search tapped an artifact with `text` before sacrificing it, the
+    /// board before that, and the artifact.
+    fn tapped_first(text: &str) -> (GameState, GameState, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Card A", "Card B"]);
+        let artifact = scenario
+            .add_artifact_from_oracle(P0, "Test Relic", text)
+            .id();
+        let before = scenario.build().state().clone();
+        let mut after = before.clone();
+        tap_for_mana_before_sacrifice(&mut after, P0, &[artifact], &ManaCost::generic(1));
+        (before, after, artifact)
+    }
+
+    #[test]
+    fn an_artifact_that_finishes_its_mana_ability_pays_before_its_sacrifice() {
+        let (_, after, artifact) = tapped_first("{T}: Add {C}.");
+        assert!(after.objects[&artifact].tapped);
+        assert_eq!(after.players[0].mana_pool.total(), 1);
+    }
+
+    /// CR 605.3b + CR 608.2c: its mana ability isn't finished while the scry is open.
+    /// No printed artifact has this ability. The nearest is Ham Sandwich, which also asks
+    /// after its mana ("{T}: Add one mana of any color. This artifact deals 1 damage to each
+    /// opponent. You may remove a counter from a permanent you control.").
+    #[test]
+    fn an_artifact_that_still_asks_something_pays_nothing() {
+        let (before, after, artifact) = tapped_first("{T}: Add {C}. Scry 1.");
+        // The ability can be used, and it stops at the scry with its mana made.
+        let mut used = before.clone();
+        let ability = used.objects[&artifact].abilities[0].clone();
+        let asked = crate::game::mana_abilities::activate_mana_ability_on_copy(
+            &mut used,
+            artifact,
+            P0,
+            0,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            None,
+        );
+        assert!(
+            matches!(asked, Ok(WaitingFor::ScryChoice { .. })),
+            "{asked:?}"
+        );
+        assert_eq!(used.players[0].mana_pool.total(), 1);
+        assert!(!after.objects[&artifact].tapped);
+        assert_eq!(after.players[0].mana_pool.total(), 0);
+        assert!(after.pending_cost_move_resume.is_none());
+        assert_eq!(after.waiting_for, before.waiting_for);
     }
 }
