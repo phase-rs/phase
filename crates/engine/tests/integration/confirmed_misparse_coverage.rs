@@ -1664,6 +1664,14 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `chosen_group_damage.rs`.
+#[test]
+fn chosen_group_damage_census_rows_are_retired() {
+    for key in ["mega flare", "shellshock"] {
+        assert_released_census_row_retired(key, MisparseClass::WrongPlayer);
+    }
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {

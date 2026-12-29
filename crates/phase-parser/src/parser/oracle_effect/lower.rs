@@ -12103,13 +12103,18 @@ fn damage_to_each(
     player_filter: Option<PlayerFilter>,
     ctx: &ParseContext,
 ) -> Effect {
-    if target == TargetFilter::ParentTarget
-        && player_filter.is_none()
+    if matches!(
+        target,
+        TargetFilter::ParentTarget
+            | TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+    ) && player_filter.is_none()
         && ctx.parent_target_is_chosen
     {
         Effect::DealDamage {
             amount,
-            target,
+            target: TargetFilter::ParentTarget,
             damage_source: None,
             excess: None,
         }

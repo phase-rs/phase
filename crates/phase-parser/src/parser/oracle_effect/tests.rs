@@ -133529,6 +133529,88 @@ fn printed_ability_nodes(name: &str, core_type: &str, text: &str) -> Vec<Ability
     found
 }
 
+// SHAPE — CR 601.2c + CR 608.2c: damage reads the announced object group.
+#[test]
+fn chosen_group_damage_binds_both_plural_forms() {
+    let shellshock = printed_ability_nodes("Shellshock", "Instant", "For each opponent, choose up to one target creature that player controls. Shellshock deals X damage to each of those creatures. You create a Mutagen token for each creature dealt damage this way. (They're artifacts with \"{1}, {T}, Sacrifice this token: Put a +1/+1 counter on target creature. Activate only as a sorcery.\")");
+    let flare = printed_ability_nodes("Mega Flare", "Sorcery", "Kicker {3}{R}{R}\nIf this spell was kicked, create a 6/6 red Dragon creature token with flying.\nFor each opponent, choose up to one target creature that player controls. Mega Flare deals damage equal to the greatest power among creatures you control to each of the chosen creatures.");
+    for nodes in [shellshock, flare] {
+        let declaration = nodes
+            .iter()
+            .find(|node| matches!(*node.effect, Effect::TargetOnly { .. }))
+            .expect("choice");
+        assert_eq!(
+            declaration.multi_target,
+            Some(MultiTargetSpec::bounded(
+                0,
+                QuantityExpr::Fixed { value: 1 }
+            ))
+        );
+        assert!(matches!(
+            declaration.repeat_for,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent
+                }
+            })
+        ));
+        let group = declaration.declares_chosen_group.expect("group");
+        let damage = declaration.sub_ability.as_deref().expect("damage");
+        assert!(matches!(
+            *damage.effect,
+            Effect::DealDamage {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(damage.reads_chosen_group, Some(group));
+        assert_eq!(chain_unimplemented_count(declaration), 0);
+    }
+}
+
+// SHAPE — CR 608.2c: an ordinary parent, a filtered set and unrelated
+// continuations keep their own bindings.
+#[test]
+fn chosen_group_damage_preserves_other_readers() {
+    let comet = printed_ability_nodes("Comet Storm", "Instant", COMET_STORM);
+    assert!(comet.iter().any(|node| matches!(
+        *node.effect,
+        Effect::DealDamage {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && node.reads_chosen_group.is_none()));
+    let winter = printed_ability_nodes("Winter Blast", "Sorcery", "Tap X target creatures. Winter Blast deals 2 damage to each of those creatures with flying.");
+    assert!(winter.iter().any(|node| matches!(
+        *node.effect,
+        Effect::DamageAll {
+            target: TargetFilter::TrackedSetFiltered { .. },
+            ..
+        }
+    )));
+    let choice = printed_ability_nodes("Disorienting Choice", "Sorcery", "For each opponent, choose up to one target artifact or enchantment that player controls. For each permanent chosen this way, its controller may exile it. Then if one or more of the chosen permanents are still on the battlefield, you search your library for up to that many land cards, put them onto the battlefield tapped, then shuffle.");
+    let contempt = printed_ability_nodes("Tolarian Contempt", "Enchantment", "When this enchantment enters, put a rejection counter on each creature your opponents control.\nAt the beginning of your end step, for each opponent, choose up to one target creature they control with a rejection counter on it. That creature's owner puts it on their choice of the top or bottom of their library.");
+    for nodes in [&choice, &contempt] {
+        let head = nodes
+            .iter()
+            .find(|node| matches!(*node.effect, Effect::TargetOnly { .. }))
+            .expect("per-opponent declaration");
+        assert!(head.repeat_for.is_some());
+        let next = head.sub_ability.as_deref().expect("continuation");
+        assert!(matches!(
+            *next.effect,
+            Effect::ChangeZone { .. } | Effect::PutOnTopOrBottom { .. }
+        ));
+        assert!(next.reads_chosen_group.is_none());
+    }
+    let decoy = printed_ability_nodes("Decoy Gambit", "Instant", "For each opponent, choose up to one target creature that player controls, then return that creature to its owner's hand unless its controller has you draw a card.");
+    assert!(decoy
+        .iter()
+        .any(|node| matches!(*node.effect, Effect::Bounce { .. })
+            && node.unless_pay.is_some()
+            && node.repeat_for.is_some()));
+}
+
 fn player_or_any_target_permanent() -> TargetFilter {
     TargetFilter::Or {
         filters: vec![
