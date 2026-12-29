@@ -451,8 +451,9 @@ pub fn free_reveal_futile_for(state: &GameState, seat: PlayerId) -> bool {
     lands + nonlands > 0 && !redraw_can_clear(min_lands, min_nonlands, lands, nonlands)
 }
 
-/// Whether a seven-card draw from `lands` lands and `nonlands` nonland cards
-/// can hold at least `min_lands` lands and at least `min_nonlands` nonlands.
+/// Whether a redraw from `lands` lands and `nonlands` nonland cards can hold at
+/// least `min_lands` lands and at least `min_nonlands` nonlands. Judged for a
+/// seven-card hand; a larger opening deal clears whenever that one does.
 fn redraw_can_clear(min_lands: u8, min_nonlands: u8, lands: usize, nonlands: usize) -> bool {
     let (min_lands, min_nonlands) = (usize::from(min_lands), usize::from(min_nonlands));
     lands >= min_lands && nonlands >= min_nonlands && min_lands + min_nonlands <= STARTING_HAND_SIZE
