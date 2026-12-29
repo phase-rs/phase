@@ -38451,28 +38451,13 @@ fn resolve_chain_body(
         // only conditioned tail in the corpus) reads the tail's first object target,
         // which is why the tail is handed its targets below.
         //
-        // No park site, and none is needed. `counter::resolve` returns early on
-        // `ZoneMoveResult::NeedsChoice` so a CR 616.1 ordering choice can be
-        // parked centrally. The exile rider is a self-replacement effect
-        // (CR 614.15), which applies before any other replacement (CR 616.1a), so
-        // `counter::resolve` proposes the exile directly. MEASURED over the
-        // corpus: of 2353 `Moved`
-        // replacements, none names exile as the replaced destination; 2138 are
-        // battlefield-bound, 145 graveyard-bound, and of the 70
-        // destination-agnostic ones 65 are unearth-class `SelfRef` grants scoped
-        // `UntilHostLeavesPlay` and 5 are unscoped `SelfRef` battlefield→exile
-        // replacements (Realmbreaker class); all 70 are `valid_card: SelfRef`,
-        // so each can only ever apply to its own host permanent, never to a
-        // spell leaving the stack (their moves run battlefield→exile). The 65
-        // replacements on the separate `ChangeZone` event — a different
-        // population that happens to share the count — are all
-        // battlefield-bound. Spelljack with Rest in Peace on the battlefield
-        // resolves with no choice pending. `NeedsAuraAttachmentChoice` needs an Aura
-        // entering the battlefield and cannot arise from a spell leaving the
-        // stack for exile. So a pending resolution choice here is not reachable
-        // from a printed card; if one ever is, the tail is left as it was on
-        // `main` — dropped — rather than resolved against an unanswered choice.
+        // `counter::resolve` returns early on `BatchMoveResult::NeedsChoice`
+        // so an ordering choice can park centrally. The counter's own exile
+        // rider applies first (CR 614.15 + CR 616.1a), so the proposed move
+        // already goes to exile and graveyard redirects cannot affect it.
         //
+        // The tail receives targets through `should_propagate_parent_targets`
+        // and chain context through `apply_parent_chain_context`.
         // The tail is handed the parent's context the way the generic sub loop
         // below and the `CastFromZone` branch above hand it: targets through
         // `should_propagate_parent_targets` (issue #8795 — Delay's "it gains
