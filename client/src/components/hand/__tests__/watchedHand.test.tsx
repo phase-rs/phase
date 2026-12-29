@@ -23,6 +23,7 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import projectedDisenchant from "../../../test/fixtures/telepathy-disenchant-spectator-hand.json";
+import { HandBadge } from "../HandBadge.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
 import { OpponentHand } from "../OpponentHand.tsx";
 import { PlayerHand } from "../PlayerHand.tsx";
@@ -120,7 +121,7 @@ type DrawerPrompt = {
   life?: number;
 };
 
-function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
+function drawerPrompt(type: typeof drawerPromptTypes[number], player = 1): DrawerPrompt {
   const source = gameObjectFactory.withId(601).ownedBy(1);
   const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
   const pending = buildPendingCast({ object_id: 601, card_id: 601, activation_ability_index: 0 });
@@ -142,7 +143,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         entered_battlefield_turn: 6,
       });
       return {
-        waitingFor: targetSelectionWaitingForFactory.forPlayer(1).withData({
+        waitingFor: targetSelectionWaitingForFactory.forPlayer(player).withData({
           pending_cast: pending, ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
         }).build(),
         permanents: [pyromancer, ...lands],
@@ -157,7 +158,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         ...bears(id), zone: "Battlefield" as const, entered_battlefield_turn: index === 0 ? 3 : 5,
       }));
       return {
-        waitingFor: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
+        waitingFor: triggerTargetSelectionWaitingForFactory.forPlayer(player).withData({
           trigger_controller: 1, source_id: chupacabra.id,
           description: "When this creature enters, destroy target creature an opponent controls.",
           ...targetFields(targets.map((target) => ({ Object: target.id }))),
@@ -172,7 +173,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
       });
       // Both viewers are outside the choosing seat, so the X range collapses to its minimum.
       return {
-        waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
+        waitingFor: chooseXValueWaitingForFactory.forPlayer(player).withData({
           min: 0, max: 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
         }).build(),
         permanents: [candelabra, ...lands],
@@ -184,7 +185,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         entered_battlefield_turn: 8,
       });
       return {
-        waitingFor: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
+        waitingFor: payAmountChoiceWaitingForFactory.forPlayer(player).withData({
           resource: { type: "ManaGeneric", data: { base_cost: xCost } }, min: 0, max: 3, source_id: well.id,
         }).build(),
         permanents: [well, ...lands],
@@ -193,6 +194,31 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
       };
     }
   }
+}
+
+function deliverPrompt(type: typeof drawerPromptTypes[number], player = 1) {
+  const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type, player);
+  const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
+  const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
+  act(() => useGameStore.setState((s) => ({
+    waitingFor,
+    gameState: s.gameState && ({
+      ...s.gameState,
+      ...extras,
+      waiting_for: waitingFor,
+      active_player: player,
+      priority_player: player,
+      turn_number: 10,
+      players: s.gameState.players.map((p) =>
+        p.id === 1 && life !== undefined ? ({ ...p, ...playerExtras } as Player) : p),
+      battlefield: permanents.map((card) => card.id),
+      objects: {
+        ...s.gameState.objects,
+        ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
+      },
+      next_object_id: 615,
+    } as GameState),
+  })));
 }
 
 const handCard = (id: number) => document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
@@ -375,38 +401,32 @@ describe("the hand of a player who is being watched", () => {
     expect(document.querySelector("select")).not.toBeNull();
   });
 
-  it.each(drawerPromptTypes)("keeps the watcher's drawer open for %s and closes the seated player's", (type) => {
-    const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type);
-    const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
-    const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
-    for (const mode of ["spectate", "online"] as const) {
+  it.each(drawerPromptTypes)("keeps the drawer open for %s when this viewer cannot answer the prompt", (type) => {
+    for (const [mode, player] of [["spectate", 1], ["spectate", 0], ["online", 1], ["local", 1]] as const) {
       setHands(mode);
-      useUiStore.getState().setMobileHandOpen(true);
-      const view = render(<MobileHandDrawer />);
+      const view = render(<><HandBadge /><MobileHandDrawer /></>);
+      fireEvent.click(screen.getByRole("button", { name: /View full hand/ }));
       expect(drawerCard(REVEALED)).toBeInTheDocument();
 
-      act(() => useGameStore.setState((s) => ({
-        waitingFor,
-        gameState: s.gameState && ({
-          ...s.gameState,
-          ...extras,
-          waiting_for: waitingFor,
-          active_player: 1,
-          priority_player: 1,
-          turn_number: 10,
-          players: s.gameState.players.map((player) =>
-            player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
-          battlefield: permanents.map((card) => card.id),
-          objects: {
-            ...s.gameState.objects,
-            ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
-          },
-          next_object_id: 615,
-        } as GameState),
-      })));
+      deliverPrompt(type, player);
 
-      expect(useUiStore.getState().mobileHandOpen).toBe(mode === "spectate");
-      if (mode === "spectate") expect(drawerCard(REVEALED)).toBeInTheDocument();
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+      expect(drawerCard(REVEALED)).toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it.each(drawerPromptTypes)("closes the open drawer for %s once the prompt names this viewer", (type) => {
+    for (const mode of ["online", "local"] as const) {
+      setHands(mode);
+      const view = render(<><HandBadge /><MobileHandDrawer /></>);
+      fireEvent.click(screen.getByRole("button", { name: /View full hand/ }));
+      deliverPrompt(type, 1);
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+
+      deliverPrompt(type, 0);
+
+      expect(useUiStore.getState().mobileHandOpen).toBe(false);
       view.unmount();
     }
   });

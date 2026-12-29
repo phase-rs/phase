@@ -190,14 +190,17 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   useEffect(() => {
     if (useGameStore.getState().gameMode === "spectate") return;
     if (
-      waitingForType === "TargetSelection"
-      || waitingForType === "TriggerTargetSelection"
-      || waitingForType === "ChooseXValue"
-      || waitingForType === "PayAmountChoice"
+      canActForWaitingState
+      && (
+        waitingForType === "TargetSelection"
+        || waitingForType === "TriggerTargetSelection"
+        || waitingForType === "ChooseXValue"
+        || waitingForType === "PayAmountChoice"
+      )
     ) {
       setOpen(false);
     }
-  }, [waitingForType, setOpen]);
+  }, [canActForWaitingState, waitingForType, setOpen]);
 
   // FocusScope owns Escape while focus is in the drawer. The sticky card
   // preview renders outside it, so Escape from the preview's buttons still
