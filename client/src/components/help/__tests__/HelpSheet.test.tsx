@@ -223,6 +223,25 @@ describe("HelpSheet focus return", () => {
     expect(field).toHaveFocus();
   });
 
+  it("returns focus to a usable opener, not to the fallback", () => {
+    useUiStore.setState({ helpSheetOpen: false });
+    render(
+      <div data-focus-fallback="" tabIndex={-1}>
+        <button type="button">Opener</button>
+        <HelpSheet />
+      </div>,
+    );
+    const opener = screen.getByRole("button", { name: "Opener" });
+    opener.focus();
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
+    const search = screen.getByRole("dialog", { name: "Help & Shortcuts" }).querySelector("input")!;
+    search.focus();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+
+    expect(opener).toHaveFocus();
+  });
+
   it.each<[string, (opener: HTMLElement) => void]>([
     ["disabled", (opener) => { (opener as HTMLButtonElement).disabled = true; }],
     ["hidden", (opener) => { opener.hidden = true; }],
