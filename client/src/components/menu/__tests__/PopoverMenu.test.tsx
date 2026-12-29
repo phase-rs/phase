@@ -147,6 +147,19 @@ describe("PopoverMenu", () => {
       expect(screen.getByRole("menu", { name: "Keyboard controls" })).toBeInTheDocument();
     });
 
+    it("still lets the Escape that closes a menu without its own keys reach the game shortcuts", () => {
+      setGameStoreForTest({
+        gameMode: "ai",
+        gameState: gameStateFactory.manaPayment(0).build(),
+      });
+      render(<KeyboardPopoverHarness variant="menu" />);
+      fireEvent.click(screen.getByRole("button", { name: "Keyboard controls" }));
+
+      fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(dispatchActionMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    });
+
     it("keeps the repeats of an Escape held to close a menu out of the game shortcuts", () => {
       setGameStoreForTest({
         gameMode: "ai",
