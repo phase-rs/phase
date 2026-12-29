@@ -109108,8 +109108,10 @@ fn repeat_process_directive_unconditional_cap_is_a_counted_repeat() {
 /// Paired negative reach guard for the counted form above: a conditional cap keeps
 /// its loop predicate, and neither the bare directive nor "any number of times" is
 /// promoted to an unconditional fixed repeat. The bare directive is the structural
-/// `Bare` outcome (CR 608.2c: reached through its clause's gate); "any number of
-/// times" and "if you do" stay consume-only; "you may" stays the controller's choice.
+/// `Bare` outcome (CR 608.2c: reached through its clause's gate); the uncapped "if
+/// you do" form is `IfYouDo` (the directive carries that gate); "any number of times"
+/// and the capped "if you do" form stay consume-only; "you may" stays the
+/// controller's choice.
 #[test]
 fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
     let mut ctx = ParseContext::default();
@@ -109125,8 +109127,20 @@ fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
         Some(RepeatProcessOutcome::Bare)
     ));
     for text in [
-        "repeat this process any number of times",
         "if you do, repeat this process",
+        "If you do, repeat this process.",
+    ] {
+        assert!(
+            matches!(
+                try_parse_repeat_process_directive(text, &mut ctx),
+                Some(RepeatProcessOutcome::IfYouDo)
+            ),
+            "{text}"
+        );
+    }
+    for text in [
+        "repeat this process any number of times",
+        "if you do, repeat this process once",
     ] {
         assert!(
             matches!(
@@ -109372,6 +109386,226 @@ fn repeat_directive_without_a_gate_or_with_successors_is_removed() {
     assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
 }
 
+/// CR 608.2c: a directive carrying its own "if you do" is valid only as the tail of
+/// an OPTIONAL parent. Hand-built chains: under a mandatory, ungated parent, or with
+/// a successor, it is replaced by a gap in its position.
+#[test]
+fn self_gated_repeat_directive_needs_an_optional_parent_and_the_tail() {
+    let directive = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::RuntimeHandled {
+                handler: RuntimeHandler::RepeatProcess,
+            },
+        )
+        .condition(AbilityCondition::effect_performed())
+    };
+    let step = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Shuffle {
+                target: TargetFilter::Controller,
+            },
+        )
+    };
+    let optional_step = || {
+        let mut def = step();
+        def.optional = true;
+        def
+    };
+
+    let mut tail = optional_step().sub_ability(directive());
+    assert!(bind_repeat_directives(&mut tail));
+    let chain = collect_chain_effects(&tail);
+    assert_eq!(chain.len(), 2, "{tail:?}");
+    assert!(chain[1].is_repeat_directive(), "{tail:?}");
+
+    let mut mandatory = step().sub_ability(directive());
+    assert!(!bind_repeat_directives(&mut mandatory));
+    let chain = collect_chain_effects(&mandatory);
+    assert_eq!(chain.len(), 2, "{mandatory:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mandatory:?}"
+    );
+
+    // An optional parent alone is not enough: the directive must carry the gate.
+    let mut ungated_directive = directive();
+    ungated_directive.condition = None;
+    let mut ungated = optional_step().sub_ability(ungated_directive);
+    assert!(!bind_repeat_directives(&mut ungated));
+    let chain = collect_chain_effects(&ungated);
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{ungated:?}"
+    );
+
+    let mut mid = optional_step().sub_ability(directive().sub_ability(step()));
+    assert!(!bind_repeat_directives(&mut mid));
+    let chain = collect_chain_effects(&mid);
+    assert_eq!(chain.len(), 3, "{mid:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mid:?}"
+    );
+    assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
+}
+
+/// CR 608.2c + CR 608.2d: Insatiable Frugivore (verbatim Oracle text). "You may exile
+/// three cards from your graveyard. If you do, repeat this process." parses to the
+/// optional exile with the repeat directive as its tail, gated on the exile having
+/// been performed, and the root loops on the directive being reached.
+#[test]
+fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.\n{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
+        "Insatiable Frugivore",
+        &[],
+        &["Creature".to_string()],
+        &["Rat".to_string(), "Berserker".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{parsed:?}");
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:?}");
+    let root = parsed.triggers[0].execute.as_deref().expect("the ETB body");
+    assert!(matches!(*root.effect, Effect::Token { .. }), "{root:?}");
+    assert!(!root.optional, "{root:?}");
+    assert_eq!(root.repeat_until, Some(repeat_directive_loop()), "{root:?}");
+
+    let exile = root.sub_ability.as_deref().expect("the exile");
+    assert!(
+        matches!(
+            *exile.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ),
+        "{exile:?}"
+    );
+    assert!(exile.optional, "{exile:?}");
+    assert_eq!(exile.condition, None, "{exile:?}");
+    assert_eq!(
+        exile.multi_target,
+        Some(MultiTargetSpec::fixed(3, 3)),
+        "{exile:?}"
+    );
+    assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    let directive = exile.sub_ability.as_deref().expect("the directive");
+    assert!(directive.effect.is_repeat_directive(), "{directive:?}");
+    assert_eq!(
+        directive.condition,
+        Some(AbilityCondition::effect_performed()),
+        "{directive:?}"
+    );
+    assert!(directive.sub_ability.is_none(), "{directive:?}");
+
+    assert!(
+        !collect_chain_effects(root)
+            .into_iter()
+            .chain(collect_chain_effects(&parsed.abilities[0]))
+            .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+        "{parsed:?}"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 608.2c + CR 608.2d fail closed: behind an instruction whose "if you do" gate is
+/// not verified for the repeat, the directive is the named
+/// `repeat_process_unverified_gate` gap: no directive and no loop.
+///
+/// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
+/// printed card: Insatiable Frugivore), one per conjunct of
+/// `is_performed_gate_antecedent_for_repeat`: a mandatory instruction, a targeted
+/// exile, and a zero-minimum pick.
+#[test]
+fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
+    type Antecedent = fn(&AbilityDefinition) -> bool;
+    fn optional_exile(def: &AbilityDefinition) -> bool {
+        def.optional
+            && matches!(
+                *def.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+            )
+    }
+    let rows: [(&str, usize, Antecedent); 4] = [
+        (
+            "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
+            1,
+            |def| {
+                def.optional
+                    && matches!(
+                        *def.effect,
+                        Effect::ChangeZone {
+                            destination: Zone::Battlefield,
+                            ..
+                        }
+                    )
+            },
+        ),
+        ("Draw a card. If you do, repeat this process.", 0, |def| {
+            !def.optional && matches!(*def.effect, Effect::Draw { .. })
+        }),
+        (
+            "You may exile target card from your graveyard. If you do, repeat this process.",
+            0,
+            optional_exile,
+        ),
+        (
+            "You may exile any number of cards from your graveyard. If you do, repeat this process.",
+            0,
+            optional_exile,
+        ),
+    ];
+    for (text, antecedent_index, is_antecedent) in rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let antecedent = (0..antecedent_index).fold(&def, |node, _| {
+            node.sub_ability.as_deref().expect("the antecedent node")
+        });
+        assert!(
+            is_antecedent(antecedent),
+            "reach guard: {text}: {antecedent:?}"
+        );
+        let effects = collect_chain_effects(&def);
+        if antecedent_index == 1 {
+            assert!(
+                matches!(effects[0], Effect::ExileTop { .. }),
+                "reach guard: {text}: {def:?}"
+            );
+        }
+        let gaps: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Unimplemented { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            vec!["repeat_process_unverified_gate"],
+            "{text}: {def:?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| effect.is_repeat_directive()),
+            "{text}: {def:?}"
+        );
+        assert_eq!(def.repeat_until, None, "{text}: {def:?}");
+    }
+}
+
 /// CR 608.2c: a "repeat this process" in an otherwise-branch is outside the
 /// supported "If C, do A and repeat this process" class (no printed card has one:
 /// the only "otherwise ... repeat this process" Oracle text is explore's reminder
@@ -109460,7 +109694,7 @@ fn bare_repeat_directive_needs_the_comma_joined_form() {
 /// Oracle text; no `Unimplemented` count is asserted).
 #[test]
 fn neighbouring_repeat_this_process_cards_gain_no_directive() {
-    let cards: [(&str, &str, &[&str], &[&str]); 5] = [
+    let cards: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "Crooked Scales",
             "{4}, {T}: Flip a coin. If you win the flip, destroy target creature an opponent controls. If you lose the flip, destroy target creature you control unless you pay {3} and repeat this process.",
@@ -109472,13 +109706,6 @@ fn neighbouring_repeat_this_process_cards_gain_no_directive() {
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             &["Sorcery"],
             &[],
-        ),
-        (
-            "Insatiable Frugivore",
-            "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.
-{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
-            &["Creature"],
-            &["Rat", "Berserker"],
         ),
         (
             "Sphinx's Tutelage",

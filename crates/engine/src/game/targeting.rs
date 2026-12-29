@@ -2409,7 +2409,7 @@ fn entry_carries_ability(entry: &StackEntry, ability: &ResolvedAbility) -> bool 
 }
 
 /// The resolution carrier (`resolving_stack_entry`) when `ability` belongs to it.
-fn resolution_carrier_entry<'a>(
+pub(crate) fn resolution_carrier_entry<'a>(
     state: &'a GameState,
     ability: &ResolvedAbility,
 ) -> Option<&'a StackEntry> {

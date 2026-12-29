@@ -3,7 +3,8 @@
 //! CR 608.2c: an instruction that says to repeat the process is followed again
 //! from its start, here only when the clause it trails was reached (its gate
 //! held). Cards (verbatim Oracle text): Grist, the Hunger Tide (+1), Cultivator
-//! Colossus (#9109), Countryside Crusher, The Tale of Tamiyo.
+//! Colossus (#9109), Countryside Crusher, The Tale of Tamiyo, Insatiable Frugivore
+//! (#11995, whose "If you do" clause is the directive itself).
 //!
 //! Library contents are forced by card type, never by seed: `K::Insect` is a
 //! creature card with the Insect subtype, `K::Other` a sorcery, `K::Land` a land,
@@ -13,6 +14,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -23,10 +25,12 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoMayChoice, GameState, MayTriggerAutoChoiceKey, MayTriggerAutoChoiceScope, MayTriggerOrigin,
-    PersistedGameState, PersistedRestoreFinalization, RepeatProcessRequest, WaitingFor,
+    AutoMayChoice, CastPaymentMode, GameState, MayTriggerAutoChoiceKey, MayTriggerAutoChoiceScope,
+    MayTriggerOrigin, PayCostKind, PersistedGameState, PersistedRestoreFinalization,
+    RepeatProcessRequest, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::resolution::ResolutionFrame;
@@ -39,6 +43,7 @@ const GRIST: &str = "As long as Grist isn't on the battlefield, it's a 1/1 Insec
 const COLOSSUS: &str = "Trample\nCultivator Colossus's power and toughness are each equal to the number of lands you control.\nWhen this creature enters, you may put a land card from your hand onto the battlefield tapped. If you do, draw a card and repeat this process.";
 const CRUSHER: &str = "At the beginning of your upkeep, reveal the top card of your library. If it's a land card, put it into your graveyard and repeat this process.\nWhenever a land card is put into your graveyard from anywhere, put a +1/+1 counter on this creature.";
 const TAMIYO: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III \u{2014} Mill two cards. If two cards that share a card type were milled this way, draw a card and repeat this process.\nIV \u{2014} Exile any number of target instant, sorcery, and/or Tamiyo planeswalker cards from your graveyard. Copy them. You may cast any number of the copies.";
+const FRUG: &str = "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.\n{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.";
 const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
 
 #[derive(Clone, Copy, Debug)]
@@ -763,7 +768,8 @@ fn colossus_scenario(
     (scenario, source, hand, library)
 }
 
-fn cast_colossus_etb(runner: &mut GameRunner, source: ObjectId) {
+/// Cast `source` and resolve it, leaving its enters trigger on the stack.
+fn cast_until_etb_is_on_the_stack(runner: &mut GameRunner, source: ObjectId) {
     runner.cast(source).commit();
     assert_eq!(runner.state().stack.len(), 1);
     runner.act(GameAction::PassPriority).expect("caster passes");
@@ -777,6 +783,10 @@ fn cast_colossus_etb(runner: &mut GameRunner, source: ObjectId) {
         "the actual ETB trigger was collected"
     );
     assert_eq!(runner.state().stack.last().unwrap().source_id, source);
+}
+
+fn cast_colossus_etb(runner: &mut GameRunner, source: ObjectId) {
+    cast_until_etb_is_on_the_stack(runner, source);
     runner.resolve_top();
 }
 
@@ -1324,4 +1334,588 @@ fn legacy_optional_repeat_carriers_restore_and_resume() {
             assert_repeat_idle(&restored);
         }
     }
+}
+
+/// CR 608.2d: a pass resumed after its predecessor's prompt judges the offer as the
+/// first pass did. Cultivator Colossus with one land in hand draws a nonland card, so
+/// the second pass has no land card to put and must not ask.
+#[test]
+fn colossus_resumed_pass_without_a_land_in_hand_makes_no_offer() {
+    let db = shared_card_db().unwrap();
+    for (library, offered_again) in [
+        (["Shock", "Lightning Bolt"], false),
+        (["Forest", "Lightning Bolt"], true),
+    ] {
+        let (scenario, source, hand, library) = colossus_scenario(1, &library);
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        cast_colossus_etb(&mut runner, source);
+        colossus_prompt_key(&runner, source);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert_eq!(
+            runner.state().objects[&hand[0]].zone,
+            Zone::Battlefield,
+            "reach guard: the first pass put the land"
+        );
+        assert_eq!(runner.state().objects[&library[0]].zone, Zone::Hand);
+        assert_eq!(runner.state().players[0].cards_drawn_this_turn, 1);
+        if offered_again {
+            colossus_prompt_key(&runner, source);
+        } else {
+            assert_repeat_idle(&runner);
+        }
+    }
+}
+
+/// Insatiable Frugivore in P0's hand, `mine` / `theirs` Grizzly Bears cards in P0's /
+/// P1's graveyard, and black mana in P0's pool.
+fn frugivore_scenario(
+    phase: Phase,
+    mine: usize,
+    theirs: usize,
+) -> (GameScenario, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("production repeat fixtures must load");
+    assert_eq!(
+        db.get_face_by_name("Insatiable Frugivore")
+            .unwrap()
+            .oracle_text
+            .as_deref(),
+        Some(FRUG)
+    );
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(phase);
+    let source = scenario
+        .add_creature_to_hand_from_oracle(P0, "Insatiable Frugivore", 2, 4, FRUG)
+        .id();
+    let graveyard = (0..mine)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+        .collect();
+    for _ in 0..theirs {
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    }
+    black_mana(&mut scenario);
+    (scenario, source, graveyard)
+}
+
+fn black_mana(scenario: &mut GameScenario) {
+    scenario.with_mana_pool(
+        P0,
+        (0..20)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+}
+
+/// The tokens with `subtype` P0 controls on the battlefield.
+fn p0_tokens(state: &GameState, subtype: &str) -> Vec<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            object.is_token
+                && object.controller == P0
+                && object.card_types.subtypes.iter().any(|s| s == subtype)
+        })
+        .collect()
+}
+
+fn exiled(state: &GameState, cards: &[ObjectId]) -> usize {
+    cards
+        .iter()
+        .filter(|id| state.objects[id].zone == Zone::Exile)
+        .count()
+}
+
+/// The live "you may exile three cards" offer of Frugivore's enters trigger. The
+/// offer is the effect's own choice, with nothing put on the stack meanwhile.
+fn assert_frugivore_offer(runner: &GameRunner, source: ObjectId) -> MayTriggerAutoChoiceKey {
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing waits on the stack"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            may_trigger_key: Some(key),
+            ..
+        } => {
+            assert_eq!((*player, *source_id), (P0, source));
+            assert_eq!((key.player, key.source_id), (P0, source));
+            key.clone()
+        }
+        other => panic!("expected Frugivore's optional offer, got {other:?}"),
+    }
+}
+
+/// The live "exile three cards from your graveyard" choice, and the cards it lists.
+fn frugivore_exile_choice(runner: &GameRunner, source: ObjectId) -> Vec<ObjectId> {
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing waits on the stack"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::EffectZoneChoice {
+            player,
+            cards,
+            count,
+            up_to,
+            source_id,
+            zone,
+            destination,
+            ..
+        } => {
+            assert_eq!((*player, *source_id), (P0, source));
+            assert_eq!((*count, *up_to), (3, false), "exactly three");
+            assert_eq!((*zone, *destination), (Zone::Graveyard, Some(Zone::Exile)));
+            cards.clone()
+        }
+        other => panic!("expected Frugivore's exile choice, got {other:?}"),
+    }
+}
+
+fn decide(runner: &mut GameRunner, accept: bool) {
+    runner
+        .act(GameAction::DecideOptionalEffect { accept })
+        .expect("the answer is accepted");
+}
+
+/// Exile the first three listed cards.
+fn exile_three(runner: &mut GameRunner, source: ObjectId) {
+    let cards = frugivore_exile_choice(runner, source)[..3].to_vec();
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("three cards are exiled");
+}
+
+/// Answer the live offer with "yes" and exile three cards.
+fn accept_and_exile_three(runner: &mut GameRunner, source: ObjectId) {
+    assert_frugivore_offer(runner, source);
+    decide(runner, true);
+    exile_three(runner, source);
+}
+
+/// CR 608.2d (ruling: "You can't try to exile three cards from your graveyard if you
+/// don't have at least three cards in your graveyard."): pass 1 makes no offer.
+#[test]
+fn frugivore_makes_no_offer_with_fewer_than_three_graveyard_cards() {
+    for cards in 0..3 {
+        let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, cards, 0);
+        let mut runner = scenario.build();
+        cast_colossus_etb(&mut runner, source);
+        assert_repeat_idle(&runner);
+        assert_eq!(p0_tokens(runner.state(), "Food").len(), 1, "{cards} cards");
+        assert_eq!(runner.state().players[0].graveyard.len(), cards);
+        assert_eq!(exiled(runner.state(), &graveyard), 0);
+    }
+}
+
+/// CR 608.2c + CR 608.2d: exiling the last three cards repeats the process once; the
+/// resumed pass creates its Food and, with an empty graveyard, makes no offer.
+#[test]
+fn frugivore_repeats_once_with_exactly_three_graveyard_cards() {
+    let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 0);
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 1);
+    accept_and_exile_three(&mut runner, source);
+    assert_repeat_idle(&runner);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 2);
+    assert_eq!(exiled(runner.state(), &graveyard), 3);
+}
+
+/// CR 608.2c + CR 117.2e (ruling: "Players can't take other actions during the
+/// resolution of Insatiable Frugivore's first ability."): seven cards allow two
+/// repeats, and every wait before the end is one of the effect's own choices.
+#[test]
+fn frugivore_repeats_until_fewer_than_three_cards_are_left() {
+    let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 7, 0);
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    assert_frugivore_offer(&runner, source);
+    decide(&mut runner, true);
+
+    let cards = frugivore_exile_choice(&runner, source);
+    assert_eq!(cards.len(), 7);
+    match runner.act(GameAction::SelectCards {
+        cards: cards[..2].to_vec(),
+    }) {
+        Err(EngineError::InvalidAction(message)) => {
+            assert_eq!(message, "Must select exactly 3 card(s), got 2");
+        }
+        other => panic!("two cards are not three: {other:?}"),
+    }
+    assert_eq!(exiled(runner.state(), &graveyard), 0);
+    exile_three(&mut runner, source);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 2);
+    assert_eq!(exiled(runner.state(), &graveyard), 3);
+
+    accept_and_exile_three(&mut runner, source);
+    assert_repeat_idle(&runner);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 3);
+    assert_eq!(exiled(runner.state(), &graveyard), 6);
+    assert_eq!(runner.state().players[0].graveyard.len(), 1);
+}
+
+/// CR 608.2c (ruling: "The process in Insatiable Frugivore's first ability is repeated
+/// until you decline to exile three cards from your graveyard."): a decline ends the
+/// process on the first pass and on a repeated one.
+#[test]
+fn frugivore_decline_ends_the_process_on_any_pass() {
+    for accepted in [0, 1] {
+        let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 6, 0);
+        let mut runner = scenario.build();
+        cast_colossus_etb(&mut runner, source);
+        for _ in 0..accepted {
+            accept_and_exile_three(&mut runner, source);
+        }
+        assert_frugivore_offer(&runner, source);
+        decide(&mut runner, false);
+        assert_repeat_idle(&runner);
+        assert_eq!(p0_tokens(runner.state(), "Food").len(), accepted + 1);
+        assert_eq!(exiled(runner.state(), &graveyard), 3 * accepted);
+        assert_eq!(runner.state().players[0].graveyard.len(), 6 - 3 * accepted);
+    }
+}
+
+/// CR 603.5 + CR 608.2c: a remembered answer is applied on every pass. "Yes" skips the
+/// later offers but still asks for the three cards; "no" ends the process.
+#[test]
+fn frugivore_remembered_answer_applies_to_every_pass() {
+    for choice in [AutoMayChoice::Accept, AutoMayChoice::Decline] {
+        let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 7, 0);
+        let mut runner = scenario.build();
+        cast_colossus_etb(&mut runner, source);
+        assert_frugivore_offer(&runner, source);
+        runner
+            .act(GameAction::DecideOptionalEffectAndRemember {
+                choice,
+                scope: MayTriggerAutoChoiceScope::ExactInstance,
+            })
+            .expect("the remembered answer is accepted");
+        let passes = if choice == AutoMayChoice::Accept {
+            exile_three(&mut runner, source);
+            exile_three(&mut runner, source);
+            2
+        } else {
+            0
+        };
+        assert_repeat_idle(&runner);
+        assert_eq!(p0_tokens(runner.state(), "Food").len(), passes + 1);
+        assert_eq!(exiled(runner.state(), &graveyard), 3 * passes);
+    }
+}
+
+/// "from YOUR graveyard": only the controller's cards count toward the offer and are
+/// listed in the choice.
+#[test]
+fn frugivore_reads_only_its_controllers_graveyard() {
+    let (scenario, source, _) = frugivore_scenario(Phase::PreCombatMain, 2, 3);
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    assert_repeat_idle(&runner);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 1);
+
+    let (scenario, source, mut graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 3);
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    assert_frugivore_offer(&runner, source);
+    decide(&mut runner, true);
+    let mut listed = frugivore_exile_choice(&runner, source);
+    listed.sort();
+    graveyard.sort();
+    assert_eq!(listed, graveyard, "exactly P0's three cards");
+}
+
+/// CR 603.3 (ruling: "If the Food token you created or the cards you exiled from your
+/// graveyard caused any abilities to trigger, those abilities won't go on the stack
+/// until after Insatiable Frugivore's first ability has finished resolving."): the Food
+/// half, with Reckless Fireweaver ("Whenever an artifact you control enters, this
+/// creature deals 1 damage to each opponent.").
+#[test]
+fn frugivore_food_triggers_wait_for_the_whole_process() {
+    let (mut scenario, source, _) = frugivore_scenario(Phase::PreCombatMain, 6, 0);
+    scenario.add_real_card(
+        P0,
+        "Reckless Fireweaver",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    accept_and_exile_three(&mut runner, source);
+    assert_frugivore_offer(&runner, source);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 2);
+    assert_eq!(
+        runner.state().players[1].life,
+        20,
+        "no trigger has resolved between the passes"
+    );
+    decide(&mut runner, false);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[1].life, 18, "one damage per Food");
+    assert_repeat_idle(&runner);
+}
+
+/// CR 603.3 (the same ruling): the exiled-cards half, with Desecrated Tomb ("Whenever
+/// one or more creature cards leave your graveyard, create a 1/1 black Bat creature
+/// token with flying.").
+#[test]
+fn frugivore_graveyard_departure_triggers_wait_for_the_whole_process() {
+    let (mut scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 6, 0);
+    scenario.add_real_card(
+        P0,
+        "Desecrated Tomb",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    accept_and_exile_three(&mut runner, source);
+    assert_frugivore_offer(&runner, source);
+    assert_eq!(exiled(runner.state(), &graveyard), 3);
+    assert_eq!(p0_tokens(runner.state(), "Bat").len(), 0);
+    accept_and_exile_three(&mut runner, source);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        p0_tokens(runner.state(), "Bat").len(),
+        2,
+        "one trigger per three cards exiled together"
+    );
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 3);
+    assert_eq!(exiled(runner.state(), &graveyard), 6);
+    assert_repeat_idle(&runner);
+}
+
+/// CR 608.2c: a process saved at its exile choice resumes with the same trigger
+/// context, so the repeated pass still judges its offer (empty graveyard: none).
+#[test]
+fn frugivore_process_survives_save_and_restore() {
+    for trusted in [false, true] {
+        let (scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 3, 0);
+        let mut original = scenario.build();
+        cast_colossus_etb(&mut original, source);
+        assert_frugivore_offer(&original, source);
+        decide(&mut original, true);
+        let listed = frugivore_exile_choice(&original, source);
+
+        let mut restored = restore_repeat_state(saved_repeat_state(&original, trusted));
+        assert_eq!(
+            frugivore_exile_choice(&restored, source),
+            listed,
+            "reach guard: restored at the same choice"
+        );
+        exile_three(&mut restored, source);
+        assert_repeat_idle(&restored);
+        assert_eq!(p0_tokens(restored.state(), "Food").len(), 2);
+        assert_eq!(exiled(restored.state(), &graveyard), 3);
+    }
+}
+
+/// CR 113.7a + CR 608.2d: the trigger resolves without its source, and its resumed
+/// pass still judges the offer. P1's Murder puts Frugivore into the graveyard as the
+/// third card.
+#[test]
+fn frugivore_process_continues_after_frugivore_dies() {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, source, graveyard) = frugivore_scenario(Phase::PreCombatMain, 2, 0);
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+    cast_until_etb_is_on_the_stack(&mut runner, source);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.cast(murder).target_object(source).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&source].zone,
+        Zone::Graveyard,
+        "reach guard: Frugivore died with its trigger on the stack"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+
+    assert_frugivore_offer(&runner, source);
+    decide(&mut runner, true);
+    let mut listed = frugivore_exile_choice(&runner, source);
+    let mut expected = graveyard;
+    expected.push(source);
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected, "Frugivore is the third card");
+    exile_three(&mut runner, source);
+    assert_repeat_idle(&runner);
+    assert_eq!(p0_tokens(runner.state(), "Food").len(), 2);
+    assert_eq!(exiled(runner.state(), &expected), 3);
+}
+
+/// Activate Frugivore's "{3}{B}, Sacrifice X Foods" and return the Foods offered.
+fn activate_sacrifice_x_foods(runner: &mut GameRunner, source: ObjectId) -> Vec<ObjectId> {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the ability can be activated");
+    sacrifice_x_choices(runner)
+}
+
+/// The live sacrifice payment: any number of the listed permanents, zero included.
+fn sacrifice_x_choices(runner: &GameRunner) -> Vec<ObjectId> {
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            player,
+            kind: PayCostKind::Sacrifice,
+            choices,
+            count,
+            min_count,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!((*min_count, *count), (0, choices.len()));
+            choices.clone()
+        }
+        other => panic!("expected the Food sacrifice payment, got {other:?}"),
+    }
+}
+
+/// Pay with `foods` and resolve the ability.
+fn sacrifice_foods_and_resolve(runner: &mut GameRunner, foods: &[ObjectId]) {
+    runner
+        .act(GameAction::SelectCards {
+            cards: foods.to_vec(),
+        })
+        .expect("the Foods are sacrificed");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the ability is on the stack");
+    runner.resolve_top();
+    assert_repeat_idle(runner);
+}
+
+fn power_and_menace(runner: &GameRunner, id: ObjectId) -> (Option<i32>, bool) {
+    let object = &runner.state().objects[&id];
+    (
+        object.power(Reader::Outside),
+        object.has_keyword(&Keyword::Menace),
+    )
+}
+
+/// CR 107.3a + CR 701.21a: X is the number of Foods sacrificed (ruling: "You can choose
+/// 0 for the value of X in the cost of Insatiable Frugivore's last ability. If you do,
+/// creatures you control will just gain menace until end of turn."). Three Foods come
+/// from the real enters trigger.
+#[test]
+fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
+    let db = shared_card_db().unwrap();
+    for x in [0usize, 2] {
+        let (mut scenario, source, _) = frugivore_scenario(Phase::PostCombatMain, 6, 0);
+        let ally = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let enemy = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        cast_colossus_etb(&mut runner, source);
+        accept_and_exile_three(&mut runner, source);
+        accept_and_exile_three(&mut runner, source);
+        assert_repeat_idle(&runner);
+
+        let mut foods = p0_tokens(runner.state(), "Food");
+        assert_eq!(foods.len(), 3);
+        let mut choices = activate_sacrifice_x_foods(&mut runner, source);
+        foods.sort();
+        choices.sort();
+        assert_eq!(choices, foods);
+        sacrifice_foods_and_resolve(&mut runner, &foods[..x]);
+
+        let pumped = (Some(2 + x as i32), true);
+        assert_eq!(power_and_menace(&runner, source), pumped, "X={x}");
+        assert_eq!(power_and_menace(&runner, ally), pumped, "X={x}");
+        assert_eq!(power_and_menace(&runner, enemy), (Some(2), false));
+        let mut left = p0_tokens(runner.state(), "Food");
+        left.sort();
+        assert_eq!(left, foods[x..], "exactly the chosen Foods are sacrificed");
+
+        // CR 514.2: "until end of turn" ends in the cleanup step.
+        runner.advance_to_upkeep();
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert_eq!(power_and_menace(&runner, source), (Some(2), false));
+        assert_eq!(power_and_menace(&runner, ally), (Some(2), false));
+    }
+}
+
+/// The X=0 ruling with no Food at all: the cost is payable and grants menace only.
+#[test]
+fn frugivore_sacrifice_zero_foods_without_a_food() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Insatiable Frugivore", 2, 4, FRUG)
+        .id();
+    black_mana(&mut scenario);
+    let mut runner = scenario.build();
+    assert_eq!(power_and_menace(&runner, source), (Some(2), false));
+    let choices = activate_sacrifice_x_foods(&mut runner, source);
+    assert!(choices.is_empty(), "no Food is on the battlefield");
+    sacrifice_foods_and_resolve(&mut runner, &[]);
+    assert_eq!(power_and_menace(&runner, source), (Some(2), true));
+}
+
+/// CR 701.21a (rulings: "If an effect refers to a Food, it means any Food artifact, not
+/// just a Food artifact token." and "You can't sacrifice a Food to pay multiple
+/// costs."): Gingerbrute (Artifact Creature, Food Golem) is a Food; an opponent's
+/// Gingerbrute and a non-Food artifact are not offered; one Food counts once.
+#[test]
+fn frugivore_sacrifices_any_food_artifact_its_controller_controls_once_each() {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, source, _) = frugivore_scenario(Phase::PostCombatMain, 0, 0);
+    let gingerbrute = scenario.add_real_card(P0, "Gingerbrute", Zone::Battlefield, db);
+    let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    let theirs = scenario.add_real_card(P1, "Gingerbrute", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    cast_colossus_etb(&mut runner, source);
+    assert_repeat_idle(&runner);
+    let tokens = p0_tokens(runner.state(), "Food");
+    assert_eq!(tokens.len(), 1, "reach guard: the enters trigger's Food");
+    let token = tokens[0];
+
+    let mut choices = activate_sacrifice_x_foods(&mut runner, source);
+    let mut expected = vec![gingerbrute, token];
+    choices.sort();
+    expected.sort();
+    assert_eq!(choices, expected);
+
+    match runner.act(GameAction::SelectCards {
+        cards: vec![token, token],
+    }) {
+        Err(EngineError::InvalidAction(message)) => assert_eq!(
+            message,
+            "Cannot sacrifice the same permanent more than once for a cost"
+        ),
+        other => panic!("one Food can't be sacrificed twice: {other:?}"),
+    }
+    let mut still_offered = sacrifice_x_choices(&runner);
+    still_offered.sort();
+    assert_eq!(still_offered, expected, "nothing was paid");
+
+    sacrifice_foods_and_resolve(&mut runner, &expected);
+    let battlefield = &runner.state().battlefield;
+    assert!(!battlefield.contains(&gingerbrute) && !battlefield.contains(&token));
+    assert!(battlefield.contains(&sol_ring) && battlefield.contains(&theirs));
+    assert_eq!(runner.state().objects[&gingerbrute].zone, Zone::Graveyard);
+    assert_eq!(power_and_menace(&runner, source), (Some(4), true));
 }
