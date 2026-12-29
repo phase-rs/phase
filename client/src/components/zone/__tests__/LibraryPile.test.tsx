@@ -229,6 +229,26 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the same visible top-card image mounted during a pending refresh", () => {
+    setStore({ canPeek: true, actions: [] });
+    const mock = vi.mocked(useCardImage);
+    const previous = mock.getMockImplementation()!;
+    let isLoading = false;
+    mock.mockImplementation(() => ({ src: "card.png", isLoading, isRotated: false, isFlip: false }));
+    try {
+      const { rerender } = render(<LibraryPile playerId={0} />);
+      const image = screen.getByRole("img", { name: "Sol Ring" });
+
+      isLoading = true;
+      rerender(<LibraryPile playerId={0} />);
+
+      expect(screen.queryByRole("img", { name: "Sol Ring" })).toBe(image);
+      expect(image).toHaveAttribute("src", "card.png");
+    } finally {
+      mock.mockImplementation(previous);
+    }
+  });
+
   it("uses the projected library sleeve without reading the hidden top card", () => {
     setStore({ canPeek: false, actions: [] });
     const state = useGameStore.getState().gameState!;

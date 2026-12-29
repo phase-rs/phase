@@ -11,7 +11,7 @@ use nom::Parser;
 use super::super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
-use super::super::oracle_static::is_all_creature_types_phrase;
+use super::super::oracle_static::{is_all_creature_types_phrase, split_type_retention_clause};
 use super::super::oracle_util::{parse_count_expr_combinator, split_around};
 use super::token::{
     map_token_keyword, push_unique_string, split_token_keyword_list, title_case_word,
@@ -137,6 +137,10 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         rest = after_colors;
     }
 
+    // Read the statement from the whole text: a retention clause can sit in a
+    // part that the steps above cut off the descriptor.
+    spec.card_types = card_type_statement(text, rest);
+
     let (parsed_supertypes, types) = parse_animation_type_parts(
         rest,
         spec.power.is_some()
@@ -164,6 +168,35 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         None
     } else {
         Some(spec)
+    }
+}
+
+/// CR 205.1a + CR 205.1b: whether the animation replaces the permanent's card
+/// types or adds to them. Only card types written in `descriptor` count, so a
+/// `Creature` inferred from a P/T states nothing. Quoted abilities in `text`
+/// are granted text and are not read.
+fn card_type_statement(text: &str, descriptor: &str) -> CardTypeStatement {
+    let written: Vec<CoreType> = parse_animation_type_parts(descriptor, false)
+        .1
+        .iter()
+        .filter_map(|name| CoreType::from_str(name).ok())
+        .collect();
+    if written.is_empty() {
+        return CardTypeStatement::Unstated;
+    }
+
+    let lower = text.to_lowercase();
+    let own_text = nom_primitives::mask_double_quoted_spans_preserving_len(&lower);
+    // CR 205.1b: an "artifact creature" keeps its prior card types.
+    let artifact_creature =
+        written.contains(&CoreType::Artifact) && written.contains(&CoreType::Creature);
+    if artifact_creature
+        || has_in_addition_to_other_types(&own_text)
+        || split_type_retention_clause(&own_text).is_some()
+    {
+        CardTypeStatement::Retained
+    } else {
+        CardTypeStatement::Replaced
     }
 }
 
@@ -279,6 +312,23 @@ pub(in crate::parser) fn replace_added_card_types(
     modifications
 }
 
+/// CR 205.1b: the inverse of [`replace_added_card_types`], for a retention
+/// stated after the animation, or an as-enters choice (CR 613.2a). Each set card type becomes an additive grant in
+/// the same position. Only card types are restored: prior creature types are
+/// still dropped.
+pub(in crate::parser) fn restore_added_card_types(modifications: &mut Vec<ContinuousModification>) {
+    *modifications = std::mem::take(modifications)
+        .into_iter()
+        .flat_map(|modification| match modification {
+            ContinuousModification::SetCardTypes { core_types } => core_types
+                .into_iter()
+                .map(|core_type| ContinuousModification::AddType { core_type })
+                .collect(),
+            other => vec![other],
+        })
+        .collect();
+}
+
 /// CR 205.1a + CR 613.1d (Layer 4): Build the layer-4 modifications for a
 /// "[subject] becomes a [type]" animation, applying SUBTYPE **replacement** (not
 /// addition) unless the effect is "in addition to its other types".
@@ -291,9 +341,9 @@ pub(in crate::parser) fn replace_added_card_types(
 /// `RemoveAllSubtypes` for each affected subtype set before its first
 /// `AddSubtype`.
 ///
-/// CR 205.1a: A nonadditive grant of Artifact as the sole core type together
-/// with an artifact subtype replaces the permanent's card types with Artifact.
-/// Other core-type grants in this wrapper use `AddType`.
+/// CR 205.1a: When the animation's text names a card type and retains nothing
+/// (`CardTypeStatement::Replaced`), the named types replace the permanent's card
+/// types. An unwritten or retained card type uses `AddType`.
 pub(crate) fn animation_modifications_with_replacement(
     spec: &AnimationSpec,
     is_additive: bool,
@@ -305,11 +355,7 @@ pub(crate) fn animation_modifications_with_replacement(
         return base;
     }
 
-    let replaces_card_types = added_card_types(&base).eq([CoreType::Artifact])
-        && base.iter().any(|modification| {
-            matches!(modification, ContinuousModification::AddSubtype { subtype }
-                if noncreature_subtype_set(subtype) == Some(SubtypeSet::Artifact))
-        });
+    let replaces_card_types = spec.card_types == CardTypeStatement::Replaced;
 
     let mut out = Vec::with_capacity(base.len() + 1);
     let mut removed_sets: Vec<SubtypeSet> = Vec::new();
@@ -325,10 +371,10 @@ pub(crate) fn animation_modifications_with_replacement(
         }
         out.push(modification);
     }
-    let artifact_slot = out
+    let first_type_slot = out
         .iter()
         .position(|modification| matches!(modification, ContinuousModification::AddType { .. }));
-    match artifact_slot {
+    match first_type_slot {
         Some(index) if replaces_card_types => replace_added_card_types(out, index),
         _ => out,
     }
@@ -479,10 +525,9 @@ fn parse_base_pt_trailing_grants(input: &str) -> OracleResult<'_, Vec<AnimationG
     Ok((rest, grants))
 }
 
-fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
-    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
-    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
-    let (rest, _) = alt((
+/// The words that introduce a power and toughness read from a quantity.
+fn parse_dynamic_pt_intro(input: &str) -> OracleResult<'_, &str> {
+    alt((
         tag("power and toughness each equal to "),
         tag("power and toughness are each equal to "),
         tag("base power and base toughness each equal to "),
@@ -490,7 +535,13 @@ fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)
         tag("base power and toughness each equal to "),
         tag("base power and toughness are each equal to "),
     ))
-    .parse(rest)?;
+    .parse(input)
+}
+
+fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
+    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
+    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
+    let (rest, _) = parse_dynamic_pt_intro(rest)?;
     let (rest, qty) = alt((
         nom::combinator::map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
             qty,
@@ -2247,5 +2298,186 @@ mod test_all_creature_types_grant {
                 ContinuousModification::AddAllCreatureTypes,
             ])
         );
+    }
+}
+
+#[cfg(test)]
+mod test_card_type_statement {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+
+    /// Every `modifications` list in the parse of a card, in print order.
+    fn lists(name: &str, types: &[&str], text: &str) -> Vec<Vec<ContinuousModification>> {
+        fn walk(value: &serde_json::Value, out: &mut Vec<Vec<ContinuousModification>>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, inner) in map {
+                        if key == "modifications" {
+                            out.push(serde_json::from_value(inner.clone()).unwrap());
+                        }
+                        walk(inner, out);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|item| walk(item, out));
+                }
+                _ => {}
+            }
+        }
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let parsed = parse_oracle_text(text, name, &[], &types, &[]);
+        let mut out = Vec::new();
+        walk(&serde_json::to_value(&parsed).unwrap(), &mut out);
+        out
+    }
+
+    fn set_lists(lists: &[Vec<ContinuousModification>]) -> Vec<Vec<CoreType>> {
+        lists
+            .iter()
+            .flatten()
+            .filter_map(|m| match m {
+                ContinuousModification::SetCardTypes { core_types } => Some(core_types.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn added(lists: &[Vec<ContinuousModification>]) -> Vec<CoreType> {
+        lists
+            .iter()
+            .flat_map(|list| added_card_types(list))
+            .collect()
+    }
+
+    /// CR 205.1a: a written card type with no retention replaces the types.
+    #[test]
+    fn a_written_card_type_replaces_the_card_types() {
+        use CoreType::{Creature, Enchantment, Land};
+        let cases: [(&str, &str, &str, Vec<CoreType>); 10] = [
+            ("Opal Guardian", "Enchantment", "When an opponent casts a creature spell, if this permanent is an enchantment, this enchantment becomes a 3/4 Gargoyle creature with flying and protection from red.", vec![Creature]),
+            ("Lurking Evil", "Enchantment", "Pay half your life, rounded up: This enchantment becomes a 4/4 Phyrexian Horror creature with flying.", vec![Creature]),
+            ("Opal Acrolith", "Enchantment", "Whenever an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/4 Soldier creature.\n{0}: This permanent becomes an enchantment.", vec![Creature, Enchantment]),
+            ("Hidden Stag", "Enchantment", "Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.\nWhenever you play a land, if this permanent is a creature, it becomes an enchantment.", vec![Creature, Enchantment]),
+            ("Soul Sculptor", "Creature", "{1}{W}, {T}: Target creature becomes an enchantment and loses all abilities until a player casts a creature spell.", vec![Enchantment]),
+            ("Hydro-Man, Fluid Felon", "Creature", "Whenever you cast a blue spell, if Hydro-Man is a creature, he gets +1/+1 until end of turn.\nAt the beginning of your end step, untap Hydro-Man. Until your next turn, he becomes a land and gains \"{T}: Add {U}.\" (He's not a creature during that time.)", vec![Land]),
+            ("Arlinn, the Moon's Fury", "Planeswalker", "[+2]: Add {R}{G}.\n[0]: Until end of turn, Arlinn becomes a 5/5 Werewolf creature with trample, indestructible, and haste.", vec![Creature]),
+            ("Sarkhan, the Dragonspeaker", "Planeswalker", "[+1]: Until end of turn, Sarkhan becomes a legendary 4/4 red Dragon creature with flying, indestructible, and haste. (He doesn't lose loyalty while he's not a planeswalker.)", vec![Creature]),
+            ("Sarkhan the Masterless", "Planeswalker", "[+1]: Until end of turn, each planeswalker you control becomes a 4/4 red Dragon creature and gains flying.", vec![Creature]),
+            ("The Multifaceted Phyrexian", "Creature", "Pay 1 life, Sacrifice another creature: Target creature an opponent controls becomes a 3/3 green Elk creature. (This effect lasts indefinitely.)", vec![Creature]),
+        ];
+        for (name, card_type, text, expected) in cases {
+            let lists = lists(name, &[card_type], text);
+            let set: Vec<CoreType> = set_lists(&lists).into_iter().flatten().collect();
+            let mut set_sorted = set.clone();
+            set_sorted.sort_by_key(|t| format!("{t:?}"));
+            let mut expected = expected;
+            expected.sort_by_key(|t| format!("{t:?}"));
+            assert_eq!(set_sorted, expected, "{name}: {lists:?}");
+            assert!(added(&lists).is_empty(), "{name}: {lists:?}");
+        }
+        let lists = lists(
+            "Sarkhan, the Dragonspeaker",
+            &["Planeswalker"],
+            "[+1]: Until end of turn, Sarkhan becomes a legendary 4/4 red Dragon creature with flying, indestructible, and haste.",
+        );
+        assert!(lists.iter().flatten().any(|m| matches!(
+            m,
+            ContinuousModification::AddSupertype {
+                supertype: Supertype::Legendary
+            }
+        )));
+    }
+
+    /// CR 613.2a: an as-enters choice that sets power and toughness is copiable,
+    /// so its modes add the card type and leave other type effects in place.
+    #[test]
+    fn an_as_enters_choice_adds_its_card_type() {
+        for (name, text) in [
+            ("Primal Plasma", "As this creature enters, it becomes your choice of a 3/3 creature, a 2/2 creature with flying, or a 1/6 creature with defender."),
+            ("Corrupted Shapeshifter", "Devoid (This card has no color.)\nAs this creature enters, it becomes your choice of a 3/3 creature with flying, a 2/5 creature with vigilance, or a 0/12 creature with defender."),
+        ] {
+            let lists = lists(name, &["Creature"], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), vec![CoreType::Creature; 3], "{name}: {lists:?}");
+        }
+    }
+
+    /// CR 205.1b: every retention wording keeps `AddType`.
+    #[test]
+    fn a_retained_card_type_stays_additive() {
+        use CoreType::{Creature, Enchantment, Land, Planeswalker};
+        let cases: [(&str, &str, &str, Vec<CoreType>); 7] = [
+            ("Treetop Village", "Land", "{1}{G}: This land becomes a 3/3 green Ape creature with trample until end of turn. It's still a land.", vec![Creature, Land]),
+            ("Cavernous Maw", "Land", "{2}: This land becomes a 3/3 Elemental creature until end of turn. It's still a Cave land.", vec![Creature, Land]),
+            ("Cacophony Unleashed", "Enchantment", "Whenever this enchantment or another enchantment you control enters, until end of turn, this enchantment becomes a legendary 6/6 Nightmare God creature with menace and deathtouch. It's still an enchantment.", vec![Creature, Enchantment]),
+            ("Gideon, Champion of Justice", "Planeswalker", "[0]: Until end of turn, Gideon becomes a Human Soldier creature with power and toughness each equal to the number of loyalty counters on him and gains indestructible. He's still a planeswalker.", vec![Creature, Planeswalker]),
+            ("Raging Ravine", "Land", "{2}{R}{G}: Until end of turn, this land becomes a 3/3 red and green Elemental creature with \"Whenever this creature attacks, put a +1/+1 counter on it.\" It's still a land.", vec![Creature]),
+            ("Rude Awakening", "Sorcery", "Until end of turn, lands you control become 2/2 creatures that are still lands.", vec![Creature]),
+            ("Animate Land", "Instant", "Until end of turn, target land becomes a 3/3 creature that's still a land.", vec![Creature]),
+        ];
+        for (name, card_type, text, expected) in cases {
+            let lists = lists(name, &[card_type], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), expected, "{name}: {lists:?}");
+            // Reach: the animation itself lowered.
+            assert!(
+                lists.iter().flatten().any(|m| matches!(
+                    m,
+                    ContinuousModification::SetPower { .. }
+                        | ContinuousModification::AddSubtype { .. }
+                )),
+                "{name}: {lists:?}"
+            );
+        }
+    }
+
+    /// CR 205.1: an animation that writes no card type sets none.
+    #[test]
+    fn an_unwritten_card_type_sets_nothing() {
+        for (name, card_type, text) in [
+            ("Figure of Destiny", "Creature", "{R/W}: This creature becomes a Kithkin Spirit with base power and toughness 2/2."),
+            ("Dance of the Skywise", "Instant", "Until end of turn, target creature you control becomes a blue Dragon Illusion with base power and toughness 4/4, loses all abilities, and gains flying."),
+            ("Tenth District Hero", "Creature", "{1}{W}, Collect evidence 2: This creature becomes a Human Detective with base power and toughness 4/4 and gains vigilance."),
+        ] {
+            let lists = lists(name, &[card_type], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert!(
+                lists
+                    .iter()
+                    .flatten()
+                    .any(|m| matches!(m, ContinuousModification::AddSubtype { .. })),
+                "{name}: {lists:?}"
+            );
+        }
+    }
+
+    /// CR 205.1b: artifact creatures and "in addition" retain; a granted
+    /// ability's text says nothing about the animation itself.
+    #[test]
+    fn artifact_creature_retains_and_quoted_text_is_not_read() {
+        use CoreType::{Artifact, Creature};
+        for (name, text) in [
+            ("Karn's Touch", "Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn. (It retains its abilities.)"),
+            ("Skilled Animator", "When this creature enters, target artifact you control becomes an artifact creature with base power and toughness 5/5 for as long as this creature remains on the battlefield."),
+        ] {
+            let lists = lists(name, &["Instant"], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), vec![Artifact, Creature], "{name}");
+        }
+
+        let statement = |text: &str| {
+            parse_animation_spec(text, &mut ParseContext::default())
+                .expect("animation spec")
+                .card_types
+        };
+        assert_eq!(
+            statement("a 3/3 Beast creature with \"If it's still a creature, draw a card.\""),
+            CardTypeStatement::Replaced
+        );
+        assert_eq!(
+            statement("a Zombie creature in addition to its other types"),
+            CardTypeStatement::Retained
+        );
+        assert_eq!(statement("a green Frog"), CardTypeStatement::Unstated);
     }
 }

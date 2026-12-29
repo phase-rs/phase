@@ -635,7 +635,7 @@ pub fn synthesize_reconfigure(face: &mut CardFace) {
 /// CR 702.167a/b: Craft is an activated ability "[Cost], Exile this permanent,
 /// Exile [materials] from among permanents you control and/or cards in your
 /// graveyard: Return this card to the battlefield transformed under its owner's
-/// control. Activate only as a sorcery." (CR 712.14a: "transformed" enters the
+/// control. Activate only as a sorcery." (CR 712.11a: "transformed" enters the
 /// back face up.) Synthesized as a sorcery-speed activated ability whose cost is
 /// a `Composite` of the mana cost, the self-exile (`Exile { filter: SelfRef }`),
 /// and the materials exile (`ExileMaterials`); the effect returns the source
@@ -662,7 +662,7 @@ pub fn synthesize_craft(face: &mut CardFace) {
                     destination: Zone::Battlefield,
                     target: TargetFilter::SelfRef,
                     owner_library: false,
-                    // CR 712.14a: "transformed" — the card enters showing its back face.
+                    // CR 712.11a: "transformed" — the card enters showing its back face.
                     enter_transformed: true,
                     enters_under: None,
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
@@ -1024,10 +1024,10 @@ pub fn synthesize_for_mirrodin(face: &mut CardFace) {
 /// If the card has Changeling as a printed keyword, emit a characteristic-defining
 /// static ability that grants all creature types (expanded at runtime via
 /// `GameState::all_creature_types`).
-/// CR 702.184a + CR 721.2b: Synthesize Station's creature-at-threshold static.
+/// CR 702.184a + CR 722.2b: Synthesize Station's creature-at-threshold static.
 ///
 /// The Station keyword's reminder text includes "It's an artifact creature at
-/// N+." (CR 721.2b). The threshold N is the highest station symbol printed on
+/// N+." (CR 722.2b). The threshold N is the highest station symbol printed on
 /// the card — the point at which the Spacecraft gains the Creature type and
 /// uses its printed P/T. We extract N from the parenthesized Station reminder
 /// paragraph (kept on `oracle_text` before `strip_reminder_text` eats it for
@@ -1040,10 +1040,10 @@ pub fn synthesize_for_mirrodin(face: &mut CardFace) {
 /// minimum: N, maximum: None }`.
 ///
 /// Non-battlefield zones automatically do not apply this (layer system only
-/// evaluates battlefield objects), matching CR 721.2c: while in any zone
+/// evaluates battlefield objects), matching CR 722.2c: while in any zone
 /// other than the battlefield, station cards do not have power or toughness.
 pub fn synthesize_station(face: &mut CardFace) {
-    // CR 721.2b: Require printed P/T. Station Spacecraft without a printed P/T
+    // CR 722.2b: Require printed P/T. Station Spacecraft without a printed P/T
     // box (e.g. "The Eternity Elevator") are support-only; no creature-shift.
     let (Some(PtValue::Fixed(power)), Some(PtValue::Fixed(toughness))) =
         (face.power.as_ref(), face.toughness.as_ref())
@@ -1053,7 +1053,7 @@ pub fn synthesize_station(face: &mut CardFace) {
     let power = *power;
     let toughness = *toughness;
 
-    // CR 721.1: Spacecraft is the marker subtype — no Spacecraft subtype, no
+    // CR 722.1: Spacecraft is the marker subtype — no Spacecraft subtype, no
     // station striations, so no creature shift applies.
     if !face
         .card_type
@@ -1064,9 +1064,9 @@ pub fn synthesize_station(face: &mut CardFace) {
         return;
     }
 
-    // CR 721.2b / CR 721.3: The striation containing the printed P/T box is the
+    // CR 722.2b / CR 722.3: The striation containing the printed P/T box is the
     // highest N+ threshold on the card. Reminder text ("It's an artifact
-    // creature at N+") has no rules force (CR 721.3) and is deliberately
+    // creature at N+") has no rules force (CR 722.3) and is deliberately
     // ignored.
     let Some(oracle) = face.oracle_text.as_deref() else {
         return;
@@ -1095,7 +1095,7 @@ pub fn synthesize_station(face: &mut CardFace) {
                 ContinuousModification::SetToughness { value: toughness },
             ])
             .description(format!(
-                "CR 721.2b: Spacecraft is an artifact creature at {threshold}+"
+                "CR 722.2b: Spacecraft is an artifact creature at {threshold}+"
             )),
     );
 }
@@ -1546,7 +1546,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
     }
 }
 
-/// CR 719.3a: Synthesize the intrinsic Case auto-solve trigger.
+/// CR 720.3a: Synthesize the intrinsic Case auto-solve trigger.
 /// Every Case with a solve condition has: "At the beginning of your end step,
 /// if this Case is not solved and its requirement is met, it becomes solved."
 pub fn synthesize_case_solve(face: &mut CardFace) {
@@ -1578,10 +1578,10 @@ pub fn synthesize_case_solve(face: &mut CardFace) {
                 Effect::SolveCase,
             ))
             .condition(TriggerCondition::SolveConditionMet)
-            // CR 719.3a: "your end step" - only on its controller's turn.
+            // CR 720.3a: "your end step" - only on its controller's turn.
             .constraint(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
             .description(
-                "CR 719.3a: At the beginning of your end step, if this Case's \"To solve\" condition is met and this Case is not solved, it becomes solved."
+                "CR 720.3a: At the beginning of your end step, if this Case's \"To solve\" condition is met and this Case is not solved, it becomes solved."
                     .to_string(),
             ),
     );
@@ -9973,9 +9973,9 @@ pub(crate) fn build_plot_activation(
     def
 }
 
-/// CR 702.155a-b + CR 714.3b: Read Ahead — a Saga with read ahead lets its
+/// CR 702.155a-b + CR 715.3b: Read Ahead — a Saga with read ahead lets its
 /// controller choose which chapter it enters at. Replace the default Saga
-/// "enters with one lore counter" replacement (CR 714.3a, installed by
+/// "enters with one lore counter" replacement (CR 715.3a, installed by
 /// `parse_saga_chapters`) with "as it enters, choose a number between one and
 /// this Saga's final chapter number; it enters with that many lore counters."
 ///
@@ -9983,7 +9983,7 @@ pub(crate) fn build_plot_activation(
 /// pattern (Devour: a choice effect with a `PutCounter` sub-ability) and the
 /// `Effect::Choose { NumberRange, persist }` → `QuantityRef::ChosenNumber`
 /// number-choice primitive (Talion). `final` is the greatest chapter threshold
-/// among the Saga's parsed chapter triggers (CR 714.2d). The CR 702.155a
+/// among the Saga's parsed chapter triggers (CR 715.2d). The CR 702.155a
 /// suppression half — chapters 1..N-1 don't trigger the turn it enters at N —
 /// is enforced in `match_counter_added` (an exact-count gate for read-ahead
 /// Sagas that entered this turn), since the chapter triggers are
@@ -9996,9 +9996,9 @@ pub fn synthesize_read_ahead(face: &mut CardFace) {
     if !face.keywords.contains(&Keyword::ReadAhead) {
         return;
     }
-    // CR 714.2d: final chapter number = the greatest value among this Saga's
+    // CR 715.2d: final chapter number = the greatest value among this Saga's
     // chapter abilities, read from the chapter-symbol provenance the Saga parser
-    // records. Not inferred from lore thresholds: CR 714.2b gives a chapter
+    // records. Not inferred from lore thresholds: CR 715.2b gives a chapter
     // symbol that shape, but a lore threshold trigger acquired some other way is
     // not a chapter ability. No chapter abilities → nothing to read ahead to.
     let Some(final_chapter) = face.triggers.iter().filter_map(|t| t.saga_chapter).max() else {
@@ -10045,7 +10045,7 @@ pub fn synthesize_read_ahead(face: &mut CardFace) {
 }
 
 /// True for the default Saga "enters with one lore counter" replacement
-/// installed by `parse_saga_chapters` (CR 714.3a): a `Moved` replacement on
+/// installed by `parse_saga_chapters` (CR 715.3a): a `Moved` replacement on
 /// `SelfRef` whose execute puts exactly one `Lore` counter on `SelfRef`. After
 /// `synthesize_read_ahead` swaps the execute, this returns false (idempotency).
 fn is_default_saga_lore_etb(r: &ReplacementDefinition) -> bool {
@@ -10217,7 +10217,7 @@ pub fn synthesize_all(face: &mut CardFace) {
     // that fires from exile when the haunted creature dies. Runs after parser
     // triggers so the creature-form payoff can clone the parsed ETB effect.
     crate::database::haunt::synthesize_haunt(face);
-    // CR 701.42 / CR 712.4: Meld parity hook. The parser fully wires the meld
+    // CR 701.42 / CR 713.1: Meld parity hook. The parser fully wires the meld
     // instigator's gated ability + `Effect::Meld`; this hook exists for parity
     // with sibling keyword synthesizers and as a future-proofing seam.
     crate::database::meld::synthesize_meld(face);
@@ -10434,7 +10434,7 @@ pub fn synthesize_all(face: &mut CardFace) {
     // The parenthetical reminder text is stripped by the oracle parser, so
     // this trigger must be synthesized from the Keyword::Partner(With(name)).
     synthesize_partner_with(face);
-    // CR 721.2b: Spacecraft creature-shift at the max station-symbol striation
+    // CR 722.2b: Spacecraft creature-shift at the max station-symbol striation
     // threshold. Must run after Oracle parsing so `face.power`/`face.toughness`
     // are in place and `Keyword::Station` has been normalized.
     synthesize_station(face);
@@ -20107,8 +20107,8 @@ mod station_synthesis_tests {
         assert_eq!(count, 1);
     }
 
-    /// CR 721.2b: Reminder text "It's an artifact creature at N+" has no
-    /// rules force (CR 721.3). The creature-shift threshold is derived from
+    /// CR 722.2b: Reminder text "It's an artifact creature at N+" has no
+    /// rules force (CR 722.3). The creature-shift threshold is derived from
     /// the highest N+ striation containing the printed P/T box.
     #[test]
     fn station_creature_shift_derived_from_max_threshold_not_reminder_text() {
@@ -20164,7 +20164,7 @@ mod station_synthesis_tests {
 
     #[test]
     fn station_no_creature_shift_when_no_printed_pt() {
-        // CR 721.2b: support-only Spacecraft (null P/T) gets no creature-shift.
+        // CR 722.2b: support-only Spacecraft (null P/T) gets no creature-shift.
         // Mirrors "the eternity elevator" — Station + 20+ threshold but no P/T.
         let mut face = spacecraft_face_with_reminder();
         face.power = None;
@@ -20196,7 +20196,7 @@ mod station_synthesis_tests {
         assert_eq!(face.static_abilities.len(), before);
     }
 
-    /// CR 721.2b: End-to-end regression for every TDM Spacecraft in the
+    /// CR 722.2b: End-to-end regression for every TDM Spacecraft in the
     /// pre-built export. Locks in per-card expected creature-shift thresholds
     /// against the ground-truth table derived from printed P/T + `N+ |`
     /// striations (plan §C3). A future data edit (MTGJSON patch, Oracle text
@@ -21251,7 +21251,7 @@ mod idempotency_tests {
             1,
             "case-solve trigger should only register once"
         );
-        // CR 719.3a: it triggers at the beginning of your end step only.
+        // CR 720.3a: it triggers at the beginning of your end step only.
         assert_eq!(
             face.triggers[0].constraint,
             Some(crate::types::ability::TriggerConstraint::OnlyDuringYourTurn)
@@ -21606,7 +21606,7 @@ mod sorcery_speed_invariant_tests {
                 assert_eq!(*origin, Some(Zone::Exile));
                 assert_eq!(*destination, Zone::Battlefield);
                 assert_eq!(*target, TargetFilter::SelfRef);
-                assert!(*enter_transformed, "CR 712.14a: enters transformed");
+                assert!(*enter_transformed, "CR 712.11a: enters transformed");
             }
             other => panic!("expected ChangeZone effect, got {other:?}"),
         }
@@ -26210,7 +26210,7 @@ mod devour_synthesis_tests {
 
     /// Build a Saga face mirroring what `parse_saga_chapters` produces: one
     /// `CounterAdded` chapter trigger per chapter number, plus the default
-    /// CR 714.3a "enters with one lore counter" replacement.
+    /// CR 715.3a "enters with one lore counter" replacement.
     fn saga_face_with_chapters(chapters: &[u32], read_ahead: bool) -> CardFace {
         let mut face = CardFace::default();
         if read_ahead {
@@ -26224,7 +26224,7 @@ mod devour_synthesis_tests {
                         counter_type: CounterType::Lore,
                         threshold: Some(n),
                     })
-                    // CR 714.2: mirror what the Saga parser records — these
+                    // CR 715.2: mirror what the Saga parser records — these
                     // fixtures stand in for real chapter symbols.
                     .saga_chapter(n),
             );
@@ -26270,7 +26270,7 @@ mod devour_synthesis_tests {
         else {
             panic!("read-ahead ETB should choose a number");
         };
-        // CR 702.155b + CR 714.2d: between one and the final chapter number (3).
+        // CR 702.155b + CR 715.2d: between one and the final chapter number (3).
         assert_eq!((*min, *max), (1, Some(3)));
         assert!(*persist, "chosen number must persist for ChosenNumber");
 

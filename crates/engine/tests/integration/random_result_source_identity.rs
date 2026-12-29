@@ -802,7 +802,7 @@ fn ral_flip(won: bool, accept: bool, blink: bool, targeted: bool) {
     );
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(object.controller, P0);
-    // CR 712.14a + CR 400.7j: the accepted exile's own return finds the moved
+    // CR 712.11a + CR 400.7j: the accepted exile's own return finds the moved
     // card and puts its printed planeswalker face onto the battlefield. A stale
     // source's exile is never offered, so its dependent "If you do" return does
     // not happen and the returned permanent keeps its front face.

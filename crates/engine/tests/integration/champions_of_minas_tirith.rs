@@ -505,7 +505,7 @@ fn x_zero_decline_installs_restriction() {
 /// checkpoints. Positive: monarch throughout → prompt. Negative: monarch at
 /// fire, lost before resolution → removed with no prompt and no restriction.
 /// The loss runs through a REAL instant-speed response (Throne of the High
-/// City activation), standing in for the CR 725.2 inherent combat-damage
+/// City activation), standing in for the CR 726.2 inherent combat-damage
 /// transfer, which cannot interleave between a BeginCombat trigger's firing
 /// and its resolution.
 #[test]
@@ -857,7 +857,7 @@ fn decline_restricts_only_the_declining_opponent() {
 /// V8 (row 8) — CR 511.2: the end-of-combat teardown is the SOLE prune
 /// authority for EndOfCombat game restrictions. Both teardown callers prune
 /// (the natural EndCombat step, proven by V5's absence legs, and the CR
-/// 724.2d skip path, driven here through the real
+/// 725.2d skip path, driven here through the real
 /// `end_combat_phase_to_postcombat`); the other retains provably spare the
 /// combat window (untap handles only UntilPlayerNextTurn, cleanup only
 /// EndOfTurn — read-verified at their match arms and pinned at runtime
@@ -913,7 +913,7 @@ fn end_of_combat_prune_covers_both_callers_selectively() {
                 protected_scope: None,
             },
         });
-    // Second teardown caller (CR 724.2d skip path) through the real function.
+    // Second teardown caller (CR 725.2d skip path) through the real function.
     {
         let mut events = Vec::new();
         let state = stage.runner.state_mut();
@@ -943,7 +943,7 @@ fn end_of_combat_prune_covers_both_callers_selectively() {
     }
 }
 
-/// MED 3 — CR 724.1d + CR 511.2: declining Champions then ending the turn
+/// MED 3 — CR 725.1d + CR 511.2: declining Champions then ending the turn
 /// mid-combat expires the EndOfCombat ban through the end-of-combat teardown
 /// (cleanup provably spares it — V8). A later combat with a paid fresh offer
 /// attacks freely: the old ban is gone.

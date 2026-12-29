@@ -1659,7 +1659,7 @@ fn mana_ability_inside_a_cast_stays_owned_by_the_cast() {
     assert_eq!(priority_holder(&runner), Some(P0), "CR 117.3c: the caster");
 }
 
-/// N5 (unchanged existing behavior). CR 733.1 + CR 733.2: P0 taps a Mountain
+/// N5 (unchanged existing behavior). CR 734.1 + CR 734.2: P0 taps a Mountain
 /// inside Cabal Coffers' own payment window, then withdraws Coffers, which
 /// reverses the activation; nothing triggers, P0 keeps priority, and the passes
 /// {P1, P2} stand.
@@ -1716,8 +1716,8 @@ fn withdrawn_mana_ability_keeps_the_recorded_passes() {
     runner
         .act(GameAction::CancelCast)
         .expect("P0 withdraws the mana ability");
-    assert_eq!(priority_holder(&runner), Some(P0), "CR 733.2");
-    assert!(!runner.state().objects[&coffers].tapped, "CR 733.1");
+    assert_eq!(priority_holder(&runner), Some(P0), "CR 734.2");
+    assert!(!runner.state().objects[&coffers].tapped, "CR 734.1");
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(passes(&runner), seats(&[P1, P2]));
 }

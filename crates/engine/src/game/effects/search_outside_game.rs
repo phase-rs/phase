@@ -71,7 +71,7 @@ fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardF
     face
 }
 
-/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for an
+/// CR 701.20a + CR 709.4a + CR 712.1 + CR 713.1: Full printed identity for an
 /// outside-the-game `CardFace` shown in choice prompts and public reveals
 /// (`"Front // Back"` for split, transform, modal, and meld cards, matching
 /// `private_library::public_pile_identity`; single face name otherwise).
@@ -97,7 +97,7 @@ pub(crate) fn outside_game_face_display_name(state: &GameState, face: &CardFace)
         .clone()
 }
 
-/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for a live
+/// CR 701.20a + CR 709.4a + CR 712.1 + CR 713.1: Full printed identity for a live
 /// `GameObject` shown in outside-game choice prompts or direct wish reveals.
 pub(crate) fn outside_game_object_display_name(
     obj: &crate::game::game_object::GameObject,
@@ -113,7 +113,7 @@ pub(crate) fn outside_game_object_display_name(
     obj.name.clone()
 }
 
-/// CR 400.11a + CR 406.3 + CR 702.139a + CR 723.4 + MTR 7.2: Single authority
+/// CR 400.11a + CR 406.3 + CR 702.139a + CR 724.4 + MTR 7.2: Single authority
 /// assembling the eligible outside-game candidate pool (sideboard, Limited basic
 /// land supply, revealed unused companion, and format/pool-gated owned face-up
 /// exile). Shared by `resolve` and `optional_search_is_infeasible` so
@@ -125,7 +125,7 @@ fn collect_outside_game_candidates(
     source_pool: OutsideGameSourcePool,
     supply_count: u32,
 ) -> Vec<OutsideGameChoiceEntry> {
-    // CR 723.4: Controlling another player does NOT allow viewing their
+    // CR 724.4: Controlling another player does NOT allow viewing their
     // sideboard or choosing any card from outside the game for them. Public
     // in-game face-up exile candidates (CR 406.3) remain accessible below.
     let controlled_by_another =
@@ -222,7 +222,7 @@ fn collect_outside_game_candidates(
         outside
     };
 
-    // CR 406.3 + CR 400.11 + CR 723.4: Karn/Coax-class (and pre-M10 Wish scope)
+    // CR 406.3 + CR 400.11 + CR 724.4: Karn/Coax-class (and pre-M10 Wish scope)
     // — also append face-up exile cards the controller owns and that match the
     // filter. Exile is an in-game public zone, so it remains accessible even
     // while another player controls the controller's turn.
@@ -826,7 +826,7 @@ fn collect_face_up_exile_candidates(
     // CR 406.3: A card's default face state in exile is face-up; the
     // `face_down: true` marker means the card is exiled face-down.
     // CR 108.2 + CR 109.1: the candidates are CARDS in exile, so iterate the
-    // card-level `targeting::zone_card_ids` listing; the CR 722.3c retained
+    // card-level `targeting::zone_card_ids` listing; the CR 723.3c retained
     // prepare copy is not a card.
     crate::game::targeting::zone_card_ids(state, Zone::Exile)
         .into_iter()
@@ -1781,8 +1781,8 @@ mod tests {
         assert!(!legacy.exile.contains(&exiled));
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: the face-up exile half of the pool
-    /// offers CARDS. A non-card copy of a card (the CR 722.3c retained prepare
+    /// CR 108.2 + CR 109.1 + CR 723.3c: the face-up exile half of the pool
+    /// offers CARDS. A non-card copy of a card (the CR 723.3c retained prepare
     /// copy's shape: `is_copy`, not a token, owned by the Wish's controller)
     /// in exile is not offered, while the real card of the same type is.
     #[test]
@@ -2863,13 +2863,13 @@ mod tests {
         );
         assert!(
             optional_search_is_infeasible(&state, &extrapolate),
-            "CR 723.4: sideboard-only search must be infeasible under turn control"
+            "CR 724.4: sideboard-only search must be infeasible under turn control"
         );
         let mut events = Vec::new();
         resolve(&mut state, &extrapolate, &mut events).unwrap();
         assert!(
             !matches!(state.waiting_for, WaitingFor::OutsideGameChoice { .. }),
-            "CR 723.4: direct resolve under turn control must not open OutsideGameChoice"
+            "CR 724.4: direct resolve under turn control must not open OutsideGameChoice"
         );
 
         // F2: Coax-class SideboardOrFaceUpExile keeps ONLY the face-up exiled Eldrazi.
@@ -3017,7 +3017,7 @@ mod tests {
         );
         assert!(optional_search_is_infeasible(&cmd_draft, &extrapolate_cd));
 
-        // 4. Limited under Mindslaver offers 0 basics (CR 723.4).
+        // 4. Limited under Mindslaver offers 0 basics (CR 724.4).
         let mut limited_controlled = make_limited(crate::types::format::FormatConfig::limited());
         limited_controlled.active_player = PlayerId(0);
         limited_controlled.turn_decision_controller = Some(PlayerId(1));
@@ -3031,7 +3031,7 @@ mod tests {
         let extrapolate_mc = make_wish(src_mc, TargetFilter::Any, 2, true);
         assert!(
             optional_search_is_infeasible(&limited_controlled, &extrapolate_mc),
-            "CR 723.4: Limited basic-land supply must be excluded under turn control"
+            "CR 724.4: Limited basic-land supply must be excluded under turn control"
         );
 
         // 5. Physical sideboard Forest + LimitedBasicLand(Forest) share conflict_keys and

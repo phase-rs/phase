@@ -29,6 +29,7 @@ const ABIGALE: &str = "Flying, first strike, lifelink\nWhen Abigale enters, up t
 const ADMIRAL_BRASS: &str = "When Admiral Brass enters, mill four cards.\nAt the beginning of combat on your turn, you may return target Pirate creature card from your graveyard to the battlefield with a finality counter on it. It has base power and toughness 4/4. It gains haste until end of turn. (If a creature with a finality counter on it would die, exile it instead.)";
 const HELLCAT: &str = "Haste\nWhen Hellcat dies, return her to the battlefield under her owner's control with a +1/+1 counter on her. She loses all abilities and gains haste.";
 const MURDER: &str = "Destroy target creature.";
+const COMBADGE: &str = "When you cast this spell, copy it. (The copy becomes a token.)\nEquipped creature has \"Whenever this creature attacks while you control another creature with a Communicator attached to it, this creature can't be blocked this turn.\"\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
 const GIGANTOPLASM: &str = "You may have this creature enter as a copy of any creature on the battlefield, except it has \"{X}: This creature has base power and toughness X/X.\"";
 
 const OKO_PLUS_ONE: usize = 1;
@@ -160,6 +161,26 @@ fn oko_elk_persists_on_a_creature_and_on_an_artifact() {
         assert_elk(&runner, target, "after two turns");
         assert_printed_bear(&runner, bystander, "after two turns");
     }
+}
+
+/// CR 205.1a + CR 205.3g: an artifact that becomes only a creature loses its Communicator artifact type.
+#[test]
+fn oko_elk_drops_the_communicator_artifact_type() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let oko = add_oko(&mut scenario);
+    let combadge = scenario
+        .add_artifact_from_oracle(P1, "Combadge", COMBADGE)
+        .with_subtypes(vec!["Communicator", "Equipment"])
+        .id();
+    let mut runner = scenario.build();
+    set_creature_types(&mut runner, &["Bear", "Elk"]);
+
+    runner
+        .activate(oko, OKO_PLUS_ONE)
+        .target_object(combadge)
+        .resolve();
+    assert_elk(&runner, combadge, "after Oko's +1");
 }
 
 /// CR 611.2a: Lizard's enters trigger states no duration.

@@ -2322,9 +2322,9 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         }
     }
 
-    // CR 702.160a + CR 718.3b: Prototype {cost} — {P}/{T}. The Oracle line carries
+    // CR 702.160a + CR 719.3b: Prototype {cost} — {P}/{T}. The Oracle line carries
     // the secondary (prototype) power/toughness that the bare MTGJSON keyword lacks;
-    // the generic name/param split below would drop the "— P/T" segment. CR 718.3b:
+    // the generic name/param split below would drop the "— P/T" segment. CR 719.3b:
     // the prototyped spell/permanent uses ONLY this alternative P/T — never the
     // top-level (full-cast) P/T — so it must come from this Oracle segment.
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("prototype ").parse(text) {
@@ -6282,7 +6282,7 @@ mod tests {
     fn parse_prototype_keyword_line_extracts_pt() {
         use crate::types::mana::ManaCost;
 
-        // CR 702.160a + CR 718.3b: "Prototype {cost} — {P}/{T}" carries the
+        // CR 702.160a + CR 719.3b: "Prototype {cost} — {P}/{T}" carries the
         // alternative power/toughness. The prototype P/T (2/1) must come from the
         // Oracle "— P/T" segment, NOT the card's top-level P/T (Arcane Proxy: 4/3).
         let kw = parse_granted_keyword_fragment("prototype {1}{u}{u} \u{2014} 2/1").unwrap();

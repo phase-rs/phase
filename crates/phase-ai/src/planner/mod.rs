@@ -265,7 +265,7 @@ const MAX_SETTLED_ANSWERS: usize = 100;
 /// cleanup discard (CR 514.1).
 ///
 /// Another player's prompt stays a search node, and so does the AI's own while
-/// someone else controls it (CR 723.5): the shared answers stand for what the
+/// someone else controls it (CR 724.5): the shared answers stand for what the
 /// AI itself would submit.
 fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
     state.waiting_for.acting_player() == Some(ai_player)
@@ -1408,7 +1408,7 @@ impl<'a> PlannerServices<'a> {
             // Mulligan as the complete legal set; neither can fail apply_as_current.
             // Skipping the clone+simulate eliminates ~2 state clones per mulligan step.
             engine::types::actions::GameAction::MulliganDecision { .. } => true,
-            // CR 608.2d + CR 614.12a + CR 701.23a + CR 732.2a + CR 732.2b: a named-choice
+            // CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: a named-choice
             // answer from the prompt's enumerated domain, a library search selection, or a
             // loop-shortcut declaration or responder's answer is admitted by its submission guard
             // without mutating the game; the engine decides that through the same authority
@@ -4365,7 +4365,7 @@ pub(crate) mod tests {
         action: GameAction,
         route: Route,
         derived: bool,
-        /// CR 723.5: the submitter a multi-authority board must derive.
+        /// CR 724.5: the submitter a multi-authority board must derive.
         submitter: Option<PlayerId>,
     }
 
@@ -4614,7 +4614,7 @@ pub(crate) mod tests {
     }
 
     /// T3. The prompt-answer arm agrees with the planner's own simulation on
-    /// every row: answers the engine authority admits (including CR 723.5
+    /// every row: answers the engine authority admits (including CR 724.5
     /// controlled-player and latched-search-controller boards, where someone
     /// other than the prompted player submits) and hostile shapes it must
     /// decline. Each row's simulation verdict also equals the reading derived
@@ -4713,7 +4713,7 @@ pub(crate) mod tests {
             true,
         ));
 
-        // CR 723.5: under player control the controller submits; legality is
+        // CR 724.5: under player control the controller submits; legality is
         // unchanged.
         let mut controlled_2p = melody.clone();
         controlled_2p.turn_decision_controller = Some(P1);
@@ -4745,7 +4745,7 @@ pub(crate) mod tests {
             });
         }
 
-        // CR 723.5: the controller makes the controlled player's choices; here
+        // CR 724.5: the controller makes the controlled player's choices; here
         // the search's latched controller (P1), not live turn control (P2),
         // submits. Legality is unchanged.
         let mut latched_3p = demonic_tutor_prompt(GameScenario::new_n_player(3, 42));
@@ -5000,9 +5000,12 @@ pub(crate) mod tests {
     const CR_205_3M_CREATURE_TYPES: &[&str] = &[
         "Time Lord",
         "Advisor",
+        "Aenar",
         "Aetherborn",
         "Alien",
         "Ally",
+        "Andorian",
+        "Android",
         "Angel",
         "Antelope",
         "Ape",
@@ -5019,6 +5022,7 @@ pub(crate) mod tests {
         "Avatar",
         "Azra",
         "Badger",
+        "Bajoran",
         "Balloon",
         "Barbarian",
         "Bard",
@@ -5030,15 +5034,21 @@ pub(crate) mod tests {
         "Beeble",
         "Beholder",
         "Berserker",
+        "Betazoid",
         "Bird",
         "Bison",
         "Blinkmoth",
         "Boar",
+        "Bolian",
+        "Borg",
+        "Brikar",
         "Bringer",
         "Brushwagg",
+        "Caitian",
         "Camarid",
         "Camel",
         "Capybara",
+        "Cardassian",
         "Caribou",
         "Carrier",
         "Cat",
@@ -5062,6 +5072,7 @@ pub(crate) mod tests {
         "Dauthi",
         "Demigod",
         "Demon",
+        "Denobulan",
         "Deserter",
         "Detective",
         "Devil",
@@ -5078,8 +5089,10 @@ pub(crate) mod tests {
         "Dryad",
         "Dwarf",
         "Echidna",
+        "Edosian",
         "Efreet",
         "Egg",
+        "El-Aurian",
         "Elder",
         "Eldrazi",
         "Elemental",
@@ -5088,8 +5101,10 @@ pub(crate) mod tests {
         "Elk",
         "Employee",
         "Eternal",
+        "Excalbian",
         "Eye",
         "Faerie",
+        "Ferengi",
         "Ferret",
         "Fish",
         "Flagbearer",
@@ -5112,6 +5127,7 @@ pub(crate) mod tests {
         "God",
         "Golem",
         "Gorgon",
+        "Gorn",
         "Graveborn",
         "Gremlin",
         "Griffin",
@@ -5125,6 +5141,7 @@ pub(crate) mod tests {
         "Hero",
         "Hippo",
         "Hippogriff",
+        "Hirogen",
         "Homarid",
         "Homunculus",
         "Horror",
@@ -5133,6 +5150,7 @@ pub(crate) mod tests {
         "Hydra",
         "Hyena",
         "Illusion",
+        "Illyrian",
         "Imp",
         "Incarnation",
         "Inhuman",
@@ -5141,19 +5159,24 @@ pub(crate) mod tests {
         "Insect",
         "Jackal",
         "Jellyfish",
+        "Jem’Hadar",
         "Juggernaut",
         "Kangaroo",
         "Kavu",
+        "Kelpien",
         "Kirin",
         "Kithkin",
+        "Klingon",
         "Knight",
         "Kobold",
         "Kor",
         "Kraken",
         "Kree",
+        "Kwejian",
         "Llama",
         "Lamia",
         "Lammasu",
+        "Lanthanite",
         "Leech",
         "Lemur",
         "Leviathan",
@@ -5163,6 +5186,8 @@ pub(crate) mod tests {
         "Lobster",
         "Manticore",
         "Masticore",
+        "Medusan",
+        "Melkotian",
         "Mercenary",
         "Merfolk",
         "Metathran",
@@ -5181,6 +5206,7 @@ pub(crate) mod tests {
         "Mutant",
         "Myr",
         "Mystic",
+        "Na’kuhl",
         "Nautilus",
         "Necron",
         "Nephilim",
@@ -5191,12 +5217,15 @@ pub(crate) mod tests {
         "Noggle",
         "Nomad",
         "Nymph",
+        "Ocampa",
         "Octopus",
+        "Officer",
         "Ogre",
         "Ooze",
         "Orb",
         "Orc",
         "Orgg",
+        "Orion",
         "Otter",
         "Ouphe",
         "Ox",
@@ -5221,6 +5250,7 @@ pub(crate) mod tests {
         "Primarch",
         "Prism",
         "Processor",
+        "Q",
         "Qu",
         "Rabbit",
         "Raccoon",
@@ -5232,6 +5262,7 @@ pub(crate) mod tests {
         "Rigger",
         "Robot",
         "Rogue",
+        "Romulan",
         "Sable",
         "Salamander",
         "Samurai",
@@ -5284,14 +5315,22 @@ pub(crate) mod tests {
         "Survivor",
         "Symbiote",
         "Synth",
+        "Talaxian",
+        "Talosian",
+        "Tamarian",
+        "Tellarite",
         "Tentacle",
         "Tetravite",
         "Thalakos",
+        "Tholian",
         "Thopter",
         "Thrull",
         "Tiefling",
+        "Tosk",
         "Toy",
         "Treefolk",
+        "Tribble",
+        "Trill",
         "Trilobite",
         "Triskelavite",
         "Troll",
@@ -5301,9 +5340,12 @@ pub(crate) mod tests {
         "Utrom",
         "Vampire",
         "Varmint",
+        "Vau-N’Akat",
         "Vedalken",
         "Villain",
         "Volver",
+        "Vorta",
+        "Vulcan",
         "Wall",
         "Walrus",
         "Warlock",
@@ -5319,6 +5361,7 @@ pub(crate) mod tests {
         "Worm",
         "Wraith",
         "Wurm",
+        "Xindi",
         "Yeti",
         "Zombie",
         "Zubera",
@@ -5917,25 +5960,25 @@ pub(crate) mod tests {
 
     /// Production path where the root beam holds an answer both a policy and the
     /// engine reject: Energy Rain (`ENERGY_RAIN_ORACLE`) for a P0 at
-    /// `u32::MAX - 1` energy controlling one Ally, decided by a Medium seat whose
+    /// `u32::MAX - 1` energy controlling one Alien, decided by a Medium seat whose
     /// only policy rejects every creature type. Every type then scores −∞, so the
     /// root beam is the first five types in the stable action order (Advisor,
-    /// Aetherborn, Alien, Ally, Angel). Ally's apply fails: 2 more energy is
+    /// Aenar, Aetherborn, Alien, Ally). Alien's apply fails: 2 more energy is
     /// outside the engine's range (CR 107.14 + CR 122.1: each {E} is an energy
     /// counter on the player, and the rules set no maximum). The root search's
     /// first rung simulates the admitted answers in its beam in order although a
-    /// policy rejects them, stops at Ally, which it finds
+    /// policy rejects them, stops at Alien, which it finds
     /// rejected, and the decision is scored again with every type simulated before
     /// anything is selected. That
-    /// gate's beam (Advisor, Aetherborn, Alien, Angel, Antelope) is all −∞, so its
+    /// gate's beam (Advisor, Aenar, Aetherborn, Ally, Andorian) is all −∞, so its
     /// selection takes no draw and falls back to the last row in the stable order,
-    /// Antelope, which the driver simulates once more before submitting it.
+    /// Andorian, which the driver simulates once more before submitting it.
     ///
     /// Fails if the first rung skips a rejected admitted answer: the AI then
-    /// selects Angel from the beam that holds Ally, after one state copy.
+    /// selects Ally from the beam that holds Alien, after one state copy.
     #[test]
     fn ai_driver_scores_again_when_a_policy_rejected_beam_type_fails() {
-        const CONTROLLED: [&str; 1] = ["Ally"];
+        const CONTROLLED: [&str; 1] = ["Alien"];
         let rejects_every_type = RejectsNamedChoices { except: &[] };
         let prompt = energy_rain_prompt_rejecting(&CONTROLLED);
         let offered = named_options(&prompt).len() as u64;
@@ -5966,13 +6009,13 @@ pub(crate) mod tests {
         );
         assert_eq!(
             reference.action,
-            choose("Antelope"),
+            choose("Andorian"),
             "reach guard: that gate's beam is the first five accepted types in the stable order, and its selection falls back to the last"
         );
         assert_eq!(
             decision.clones,
             offered + 1,
-            "the first rung simulates the policy-rejected Ally in the beam and finds it rejected, every offered type is then simulated, and the submitted one once more"
+            "the first rung simulates the policy-rejected Alien in the beam and finds it rejected, every offered type is then simulated, and the submitted one once more"
         );
         assert_eq!(
             decision.action, reference.action,
@@ -9166,7 +9209,7 @@ pub(crate) mod tests {
 
     /// `player`'s cleanup discard (CR 514.1) at eight cards in hand. With a `controller`, that
     /// turn is one the controller took over by activating a real Mindslaver the turn before
-    /// (CR 723.5).
+    /// (CR 724.5).
     fn cleanup_discard(player: PlayerId, controller: Option<PlayerId>) -> GameState {
         let db = shared_integration_card_db();
         let mut scenario = stocked_scenario(&[], &[]);

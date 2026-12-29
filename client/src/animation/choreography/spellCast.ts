@@ -43,7 +43,7 @@ export const presentBoardFlight = (
   const event = effect.event;
   if (event.type !== "SpellCast" && event.type !== "StackPushed" && event.type !== "ZoneChanged"
     && event.type !== "SpellCastCancelled") return false;
-  // CR 733.1: a cancelled cast leaves from the copy held in the stack slot (the
+  // CR 734.1: a cancelled cast leaves from the copy held in the stack slot (the
   // pending cast hold), else from the stack entry/tab pose, when the stack is shown.
   const cancelling = event.type === "SpellCastCancelled";
   const post = useAnimationStore.getState().animationNewState;
