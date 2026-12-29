@@ -11917,6 +11917,23 @@ pub(super) fn parse_put_ast(
     ctx: &mut ParseContext,
 ) -> Option<PutImperativeAst> {
     let (after_put, _) = tag::<_, _, OracleError<'_>>("put ").parse(lower).ok()?;
+    // CR 614.1a: parse the primary destination and keep the full clause for
+    // the gap when that destination is unsupported.
+    let displaced = nom_primitives::scan_at_word_boundaries_with_offset(after_put, |input| {
+        terminated(tag("instead of"), alt((space1, eof))).parse(input)
+    });
+    let original = text;
+    let (text, lower, after_put) = if let Some((offset, _, _)) = displaced {
+        let primary_end = lower.len() - after_put.len() + offset;
+        let (primary, _) = TextPair::new(text, lower).split_at(primary_end);
+        (
+            primary.original.trim_end(),
+            primary.lower.trim_end(),
+            after_put[..offset].trim_end(),
+        )
+    } else {
+        (text, lower, after_put)
+    };
 
     // CR 100.7 + CR 608.2c: refuse "… onto the battlefield combined into one
     // creature …" before any specialized put interpretation or the generic
@@ -12306,14 +12323,10 @@ pub(super) fn parse_put_ast(
         };
     }
 
-    // CR 614.1a: Keep an unsupported replacement destination from
-    // falling through to a move that applies the displaced instruction.
-    if nom_primitives::scan_at_word_boundaries(lower, tag::<_, _, OracleError<'_>>("instead of "))
-        .is_some()
-    {
+    if displaced.is_some() {
         return Some(PutImperativeAst::Unimplemented {
             gap: "put_destination_instead_of",
-            fragment: text.to_string(),
+            fragment: original.to_string(),
         });
     }
 

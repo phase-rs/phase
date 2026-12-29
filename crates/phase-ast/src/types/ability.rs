@@ -23827,6 +23827,8 @@ pub enum AdditionalCostOrigin {
     Squad,
     Replicate,
     Conspire,
+    /// CR 702.27a: The buyback cost declared for this spell.
+    Buyback,
     /// CR 702.166a: Bargain's optional sacrifice of an artifact, enchantment,
     /// or token. A dedicated origin prevents an unrelated additional cost from
     /// satisfying an "if it was bargained" rider.

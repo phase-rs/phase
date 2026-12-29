@@ -11014,20 +11014,34 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
 #[test]
 fn put_uses_the_destination_before_instead_of() {
     let ability = parse_effect_chain(
-        "Put it on top of your library instead of into your graveyard.",
+        "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
         AbilityKind::Spell,
     );
     assert!(
         matches!(
             ability.effect.as_ref(),
-            Effect::PutAtLibraryPosition {
-                position: LibraryPosition::Top,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                enters_under: Some(ControllerRef::You),
                 ..
             }
         ),
-        "expected library placement, got {:?}",
+        "expected the battlefield destination under the caster's control, got {:?}",
         ability.effect
     );
+
+    // The battlefield destination would otherwise win the generic scan.
+    let ability = parse_effect_chain(
+        "Put this creature into its owner's graveyard instead of onto the battlefield.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        ability.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            ..
+        }
+    ));
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field

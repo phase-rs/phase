@@ -135,11 +135,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
 /// Version 23 applies stack-exit exile through replacement ordering and
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
-/// earlier recordings when a new choice or a changed destination can affect play.
+/// earlier recordings at new stack-exit choices and affected moves, and
+/// conservatively rejects casts from another player's graveyard or library.
 pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
 
-/// First format version with shared stack-exit replacements and ownership-aware
-/// graveyard and library cast origins.
+/// First format version with stack-exit exile handled by replacement ordering.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;
 
 /// First format version in which a "Solved" triggered ability needs its Case to be solved.

@@ -1608,6 +1608,7 @@ fn optional_cost_presentation(
                 }
             }
             AdditionalCostOrigin::Kicker
+            | AdditionalCostOrigin::Buyback
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };

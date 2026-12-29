@@ -175,6 +175,7 @@ fn keyword(origin: Origin, c: ManaCost) -> Keyword {
         | Origin::Teamwork
         | Origin::Gift
         | Origin::Printed
+        | Origin::Buyback
         | Origin::Other => panic!("{origin:?} is not repeatable"),
     }
 }

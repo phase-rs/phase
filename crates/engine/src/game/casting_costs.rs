@@ -2160,9 +2160,14 @@ pub(crate) fn handle_decide_additional_cost(
                 if let Some(instance) = current_instance.as_ref() {
                     ability.context.record_payment_for_instance(instance, 1);
                 } else {
-                    ability
-                        .context
-                        .record_additional_cost_payment(AdditionalCostOrigin::Other, 1);
+                    let origin = if cost_source == SpellCostSource::Other
+                        && is_buyback_cost(state, player, pending.object_id, additional_cost)
+                    {
+                        AdditionalCostOrigin::Buyback
+                    } else {
+                        AdditionalCostOrigin::Other
+                    };
+                    ability.context.record_additional_cost_payment(origin, 1);
                 }
                 optional_cost_paid = true;
                 Some(cost.clone())
@@ -4799,6 +4804,32 @@ fn buyback_matches(keyword: &Keyword, offered: &AbilityCost) -> bool {
     }
 }
 
+/// CR 702.27a: the spell's synthesized optional cost mirrors its Buyback
+/// keyword. Match the actual offer so restored unkeyed prompts identify it too.
+fn is_buyback_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    offered: &AdditionalCost,
+) -> bool {
+    let AdditionalCost::Optional {
+        cost,
+        printed_additional_cost_ordinal: None,
+        repeatability: AdditionalCostRepeatability::Once,
+    } = offered
+    else {
+        return false;
+    };
+    state
+        .objects
+        .get(&object_id)
+        .and_then(|spell| spell.additional_cost.as_ref())
+        == Some(offered)
+        && super::casting::effective_spell_keywords(state, player, object_id)
+            .iter()
+            .any(|keyword| buyback_matches(keyword, cost))
+}
+
 pub(super) fn unique_buyback(keywords: &[Keyword], offered: &AbilityCost) -> bool {
     let mut instances = keywords.iter().filter(|k| matches!(k, Keyword::Buyback(_)));
     instances
@@ -5577,6 +5608,7 @@ pub(super) fn repeatable_declaration(
         | AdditionalCostOrigin::Bargain
         | AdditionalCostOrigin::Teamwork
         | AdditionalCostOrigin::Gift
+        | AdditionalCostOrigin::Buyback
         | AdditionalCostOrigin::Printed
         | AdditionalCostOrigin::Other => return None,
     };
@@ -18003,17 +18035,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
 
     let object_source = match own_additional {
         Some(AdditionalCost::Kicker { .. }) | None => SpellCostSource::Other,
-        // Buyback's synthesized legacy mirror has no queue key.
-        Some(AdditionalCost::Optional {
-            ref cost,
-            printed_additional_cost_ordinal: None,
-            ..
-        }) if super::casting::effective_spell_keywords(state, player, object_id)
-            .iter()
-            .any(|keyword| buyback_matches(keyword, cost)) =>
-        {
-            SpellCostSource::Other
-        }
+        Some(ref cost) if is_buyback_cost(state, player, object_id, cost) => SpellCostSource::Other,
         Some(_) => SpellCostSource::Additional(AdditionalCostOrigin::Printed),
     };
     let (additional, deferred_required, additional_cost_source) = if legacy_obj_additional.is_some()

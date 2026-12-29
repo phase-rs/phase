@@ -65443,15 +65443,6 @@ fn try_parse_put_zone_change_parts(
         (" on top of", Zone::Library),
     ] {
         if let Some((before, after)) = after_put_tp.split_around(needle) {
-            // CR 614.1a: A destination that follows "instead of" names the
-            // replaced move. The needle can own the space after "of".
-            if nom_primitives::scan_at_word_boundaries(before.lower, |input| {
-                terminated(tag("instead of"), alt((space1, eof))).parse(input)
-            })
-            .is_some()
-            {
-                continue;
-            }
             let target_text = before.original.trim();
             if target_text.is_empty() {
                 return None;

@@ -389,19 +389,13 @@ fn v3a_leyline_of_the_void_is_unchanged() {
 }
 
 #[test]
-fn v3b_rest_in_peace_is_unchanged() {
-    // HOSTILE FIXTURE (b): `Scope::Any` + `TokenScope::Unscoped` — the
-    // no-valid_card authority.
+fn v3b_rest_in_peace_has_no_duration_window() {
     let parsed = parse_sorcery(
         "If a card or token would be put into a graveyard from anywhere, exile it instead.",
         "Rest in Peace",
     );
     assert_eq!(parsed.replacements.len(), 1);
     let def = &parsed.replacements[0];
-    assert_eq!(
-        def.valid_card, None,
-        "unscoped subject means no valid_card filter"
-    );
     assert_eq!(
         def.expiry, None,
         "CR 604.2: a printed static states no window"

@@ -3,12 +3,12 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
-    cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
-    CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ReplacementPurpose,
-    ResolvedAbility, SiblingCondition, SpellContext, SpellStackToGraveyardReplacement,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
-    TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
+    cost_paid_object_snapshot_ids_eq, AbilityKind, AdditionalCostOrigin, ContinuousEffectOnset,
+    ContinuousModification, CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind,
+    IllegalTargetsDisposition, InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr,
+    ReplacementPurpose, ResolvedAbility, SiblingCondition, SpellContext,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetReadOrigin, TargetRef, TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -21,7 +21,6 @@ use crate::types::game_state::{
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
-use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -1425,22 +1424,24 @@ fn deliver_resolved_spell_off_stack(
         .and_then(|o| o.exile_from_stack_rider.clone());
     // CR 702.27a + CR 616.1: paid buyback applies to the final move of a
     // resolving spell and competes with other redirects of that move.
-    if dest == Zone::Graveyard && ability.is_some_and(|a| a.context.additional_cost_paid) {
-        if let Some(spell) = state.objects.get_mut(&spell_id).filter(|spell| {
-            // allow-raw-authority: Buyback has no KeywordKind. Read the resolving spell's keywords.
-            spell
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword, Keyword::Buyback(_)))
-        }) {
-            let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
-                SpellStackToGraveyardReplacement::Hand,
-            );
-            buyback.source_object = Some(spell_id);
-            buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
-            buyback.description = Some("Buyback: return it to its owner's hand instead".into());
-            spell.install_resolution_replacement(buyback);
-        }
+    if dest == Zone::Graveyard
+        && ability.is_some_and(|a| {
+            a.context
+                .instance_payment_count(AdditionalCostOrigin::Buyback)
+                > 0
+        })
+    {
+        let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
+            SpellStackToGraveyardReplacement::Hand,
+        );
+        buyback.source_object = Some(spell_id);
+        buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
+        buyback.description = Some("Buyback: return it to its owner's hand instead".into());
+        state
+            .objects
+            .get_mut(&spell_id)
+            .unwrap()
+            .install_resolution_replacement(buyback);
     }
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
     let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
@@ -7901,7 +7902,7 @@ mod tests {
         PendingCast, StackPaidSnapshot, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggerFiring};
-    use crate::types::keywords::Keyword;
+    use crate::types::keywords::{BuybackCost, Keyword};
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
@@ -11931,10 +11932,8 @@ mod tests {
 
     /// CR 702.27a: Build an instant spell on the stack with a draw effect and
     /// a `Keyword::Buyback` on the game object. `buyback_paid` controls
-    /// `ability.context.additional_cost_paid`. Returns the spell's object id.
+    /// the spell's buyback payment record. Returns the spell's object id.
     fn push_buyback_spell(state: &mut GameState, buyback_paid: bool) -> ObjectId {
-        use crate::types::keywords::{BuybackCost, Keyword};
-        use crate::types::mana::ManaCost;
         let spell_id = create_object(
             state,
             CardId(300),
@@ -11961,7 +11960,11 @@ mod tests {
             spell_id,
             PlayerId(0),
         );
-        resolved.context.additional_cost_paid = buyback_paid;
+        if buyback_paid {
+            resolved
+                .context
+                .record_additional_cost_payment(AdditionalCostOrigin::Buyback, 1);
+        }
 
         state.stack.push_back(StackEntry {
             id: spell_id,
